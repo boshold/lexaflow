@@ -62,6 +62,12 @@ export { validate } from './core/validator.js'
 export { tokenize, detokenize, detectLinkedMessages } from './core/tokenizer.js'
 export type { TokenizedValue, LinkedMessage } from './core/tokenizer.js'
 
+// Adapters
+export { DeepLAdapter, groupByContext, createBatches, resolveAdapter } from './adapters/index.js'
+
+// Emitters
+export { VueI18nEmitter, I18nextEmitter, NuxtI18nEmitter, resolveEmitter } from './emitters/index.js'
+
 // Log
 export { hash, LogManager } from './log/index.js'
 export type { TranslationLog } from './log/index.js'
