@@ -21,6 +21,9 @@
     "commander": "^13.1.0",
     "@bosdev/lexaflow-library": "workspace:*"
   },
+  "devDependencies": {
+    "@types/node": "^25.3.5"
+  },
   "publishConfig": {
     "registry": "https://registry.npmjs.org",
     "access": "public"

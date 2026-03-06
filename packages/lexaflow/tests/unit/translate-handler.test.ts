@@ -1,0 +1,163 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import type { LexaflowEngine, TranslateResult } from '@bosdev/lexaflow-library'
+
+vi.mock('lexaflow-library', () => ({
+  createEngine: vi.fn(),
+  loadLexaflowConfig: vi.fn(),
+  createLogger: vi.fn(() => ({
+    info: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn(),
+    debug: vi.fn(),
+  })),
+}))
+
+import { createEngine, loadLexaflowConfig } from '@bosdev/lexaflow-library'
+import { translateHandler } from '../../src/cli/commands/translate.js'
+import type { TranslateCliOptions } from '../../src/options.js'
+
+const mockLoadConfig = vi.mocked(loadLexaflowConfig)
+const mockCreateEngine = vi.mocked(createEngine)
+
+function successResult(overrides?: Partial<TranslateResult>): TranslateResult {
+  return {
+    translated: 5,
+    skipped: 0,
+    failed: 0,
+    errors: [],
+    duration: 100,
+    ...overrides,
+  }
+}
+
+function mockEngine(overrides?: Partial<LexaflowEngine>): LexaflowEngine {
+  return {
+    translate: vi.fn(async () => successResult()),
+    validate: vi.fn(async () => ({ isValid: true, errors: [], warnings: [] })),
+    status: vi.fn(async () => ({ locales: [], totalKeys: 0 })),
+    watch: vi.fn(async () => {}),
+    stopWatch: vi.fn(),
+    ...overrides,
+  }
+}
+
+describe('translateHandler', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockLoadConfig.mockResolvedValue({} as any)
+  })
+
+  it('calls engine.translate with correct options', async () => {
+    const engine = mockEngine()
+    mockCreateEngine.mockReturnValue(engine)
+
+    const opts: TranslateCliOptions = { dry: true, force: false }
+    await translateHandler(opts)
+
+    expect(mockLoadConfig).toHaveBeenCalledWith({
+      configFile: undefined,
+      overrides: undefined,
+    })
+    expect(mockCreateEngine).toHaveBeenCalled()
+    expect(engine.translate).toHaveBeenCalledWith({
+      dry: true,
+      ci: undefined,
+      force: false,
+      prune: undefined,
+      locales: undefined,
+      keys: undefined,
+    })
+  })
+
+  it('--dry passes dry=true', async () => {
+    const engine = mockEngine()
+    mockCreateEngine.mockReturnValue(engine)
+
+    await translateHandler({ dry: true })
+
+    const callArg = vi.mocked(engine.translate).mock.calls[0]![0]
+    expect(callArg?.dry).toBe(true)
+  })
+
+  it('--force passes force=true', async () => {
+    const engine = mockEngine()
+    mockCreateEngine.mockReturnValue(engine)
+
+    await translateHandler({ force: true })
+
+    const callArg = vi.mocked(engine.translate).mock.calls[0]![0]
+    expect(callArg?.force).toBe(true)
+  })
+
+  it('--locales parsed to array', async () => {
+    const engine = mockEngine()
+    mockCreateEngine.mockReturnValue(engine)
+
+    await translateHandler({ locales: 'de, fr, es' })
+
+    const callArg = vi.mocked(engine.translate).mock.calls[0]![0]
+    expect(callArg?.locales).toEqual(['de', 'fr', 'es'])
+  })
+
+  it('exit code 0 on success', async () => {
+    const engine = mockEngine()
+    mockCreateEngine.mockReturnValue(engine)
+
+    const code = await translateHandler({})
+    expect(code).toBe(0)
+  })
+
+  it('exit code 2 on validation error', async () => {
+    mockLoadConfig.mockRejectedValue(new Error('Invalid lexaflow config:\n  - adapter: Required'))
+
+    const code = await translateHandler({})
+    expect(code).toBe(2)
+  })
+
+  it('--watch calls engine.watch', async () => {
+    const engine = mockEngine()
+    mockCreateEngine.mockReturnValue(engine)
+
+    const code = await translateHandler({ watch: true })
+
+    expect(engine.watch).toHaveBeenCalled()
+    expect(engine.translate).not.toHaveBeenCalled()
+    expect(code).toBe(0)
+  })
+
+  it('--provider passes adapter override', async () => {
+    const engine = mockEngine()
+    mockCreateEngine.mockReturnValue(engine)
+
+    await translateHandler({ provider: 'custom' })
+
+    expect(mockLoadConfig).toHaveBeenCalledWith({
+      configFile: undefined,
+      overrides: { adapter: 'custom' },
+    })
+  })
+
+  it('exit code 1 in CI mode with errors', async () => {
+    const engine = mockEngine({
+      translate: vi.fn(async () =>
+        successResult({
+          errors: [{ key: 'nav.home', locale: 'de', error: 'interpolation mismatch' }],
+        }),
+      ),
+    })
+    mockCreateEngine.mockReturnValue(engine)
+
+    const code = await translateHandler({ ci: true })
+    expect(code).toBe(1)
+  })
+
+  it('exit code 3 on failed translations', async () => {
+    const engine = mockEngine({
+      translate: vi.fn(async () => successResult({ failed: 2 })),
+    })
+    mockCreateEngine.mockReturnValue(engine)
+
+    const code = await translateHandler({})
+    expect(code).toBe(3)
+  })
+})
