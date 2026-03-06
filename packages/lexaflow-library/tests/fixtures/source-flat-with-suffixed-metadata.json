@@ -1,0 +1,7 @@
+{
+  "nav.home": "Home",
+  "nav.home.$context": "Main navigation",
+  "nav.home.$example": "Home link in navbar",
+  "nav.about": "About Us",
+  "nav.about.$context": "Footer navigation"
+}

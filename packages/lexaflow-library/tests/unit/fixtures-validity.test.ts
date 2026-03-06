@@ -62,6 +62,32 @@ describe('fixture file validity', () => {
     expect(parsed.friend.$male).toBe('boyfriend')
   })
 
+  it('source-flat-with-suffixed-metadata.json has flat keys with $-suffixed metadata (Style B)', async () => {
+    const content = await readFile(resolve(fixturesDir, 'source-flat-with-suffixed-metadata.json'), 'utf-8')
+    const parsed = JSON.parse(content)
+    // Plain values
+    expect(parsed['nav.home']).toBe('Home')
+    expect(parsed['nav.about']).toBe('About Us')
+    // $-suffixed metadata alongside flat keys
+    expect(parsed['nav.home.$context']).toBe('Main navigation')
+    expect(parsed['nav.home.$example']).toBe('Home link in navbar')
+    expect(parsed['nav.about.$context']).toBe('Footer navigation')
+  })
+
+  it('source-mixed-with-metadata.json has flat strings and nested $-objects (Style D)', async () => {
+    const content = await readFile(resolve(fixturesDir, 'source-mixed-with-metadata.json'), 'utf-8')
+    const parsed = JSON.parse(content)
+    // Flat string values
+    expect(typeof parsed['nav.home']).toBe('string')
+    expect(typeof parsed['dashboard.title']).toBe('string')
+    // Nested $-object values
+    expect(parsed['nav.about'].$value).toBe('About')
+    expect(parsed['nav.about'].$context).toBe('Footer')
+    expect(parsed['dashboard.users'].$value).toBe('Users')
+    expect(parsed['dashboard.users'].$context).toBe('Admin section')
+    expect(parsed['dashboard.users'].$example).toBe('List of users')
+  })
+
   it('log-sample.json validates against TranslationLogSchema', async () => {
     const content = await readFile(resolve(fixturesDir, 'log-sample.json'), 'utf-8')
     const parsed = JSON.parse(content)
