@@ -124,9 +124,16 @@ describe('createEngine', () => {
     expect(engine).toBeDefined()
   })
 
-  it('watch/stopWatch are stubs', async () => {
+  it('watch starts and stopWatch stops it', async () => {
     const engine = createEngine(baseConfig(testDir))
-    await expect(engine.watch()).resolves.toBeUndefined()
+    const watchPromise = engine.watch()
+    // stopWatch should resolve the watch promise
+    engine.stopWatch()
+    await expect(watchPromise).resolves.toBeUndefined()
+  })
+
+  it('stopWatch is safe to call when not watching', () => {
+    const engine = createEngine(baseConfig(testDir))
     expect(() => engine.stopWatch()).not.toThrow()
   })
 })

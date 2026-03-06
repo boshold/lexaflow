@@ -14,6 +14,7 @@ import { LogManager } from '../log/manager.js'
 import { resolveAdapter } from '../adapters/registry.js'
 import { resolveEmitter } from '../emitters/registry.js'
 import { resolveSourceFiles } from '../utils/glob.js'
+import { createWatcher } from '../watch/watcher.js'
 import { createLogger } from '../utils/logger.js'
 import {
   DEFAULT_SOURCE_LOCALE,
@@ -51,6 +52,7 @@ function buildConfig(overrides?: Partial<LexaflowConfig>): LexaflowConfig {
 export function createEngine(configOverrides?: Partial<LexaflowConfig>): LexaflowEngine {
   const config = buildConfig(configOverrides)
   const cwd = process.cwd()
+  let watcher: ReturnType<typeof createWatcher> | undefined
 
   return {
     async translate(options?: TranslateOptions): Promise<TranslateResult> {
@@ -84,11 +86,17 @@ export function createEngine(configOverrides?: Partial<LexaflowConfig>): Lexaflo
     },
 
     async watch(): Promise<void> {
-      logger.warn('watch() is a stub — will be implemented in T16')
+      const adapter = resolveAdapter(config.adapter, config)
+      const emitter = resolveEmitter(config.outputFormat)
+      watcher = createWatcher({ config, adapter, emitter, cwd })
+      return watcher.start()
     },
 
     stopWatch(): void {
-      // stub — will be implemented in T16
+      if (watcher) {
+        watcher.stop()
+        watcher = undefined
+      }
     },
   }
 }

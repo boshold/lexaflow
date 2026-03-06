@@ -76,6 +76,15 @@ export { VueI18nEmitter, I18nextEmitter, NuxtI18nEmitter, resolveEmitter } from 
 export { hash, LogManager } from './log/index.js'
 export type { TranslationLog } from './log/index.js'
 
+// Config loader
+export { loadLexaflowConfig, detectFramework } from './config/loader.js'
+export type { LoadConfigOptions } from './config/loader.js'
+
+// Watch
+export { createWatcher, createDebounce } from './watch/index.js'
+export type { WatcherOptions } from './watch/index.js'
+
 // Utils
 export { createLogger } from './utils/logger.js'
 export { resolveSourceFiles, matchKeys } from './utils/glob.js'
+export { resolveEnvVars } from './utils/env.js'
