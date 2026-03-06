@@ -51,5 +51,12 @@ export {
 // API
 export { defineConfig } from './api/define-config.js'
 
+// Parsers
+export { parseJson, parseJson5, parseYaml, parseSourceFile } from './parsers/index.js'
+
+// Log
+export { hash, LogManager } from './log/index.js'
+export type { TranslationLog } from './log/index.js'
+
 // Utils
 export { createLogger } from './utils/logger.js'
