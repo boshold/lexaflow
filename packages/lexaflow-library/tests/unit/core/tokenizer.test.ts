@@ -1,0 +1,137 @@
+import { describe, it, expect } from 'vitest'
+import { tokenize, detokenize, detectLinkedMessages } from '../../../src/core/tokenizer.js'
+import type { InterpolationConfig } from '../../../src/types/config.js'
+
+const DEFAULT_CONFIG: InterpolationConfig = { prefix: '{{', suffix: '}}' }
+const VUE_CONFIG: InterpolationConfig = { prefix: '{', suffix: '}' }
+
+describe('tokenize', () => {
+  it('single variable tokenization + detokenization', () => {
+    const result = tokenize('Hello {{name}}!', DEFAULT_CONFIG)
+
+    expect(result.tokenized).toBe('Hello <x id="1">name</x>!')
+    expect(result.tokens.get(1)).toBe('name')
+    expect(result.tokens.size).toBe(1)
+
+    const restored = detokenize(result.tokenized, DEFAULT_CONFIG)
+    expect(restored).toBe('Hello {{name}}!')
+  })
+
+  it('multiple variables with sequential IDs', () => {
+    const result = tokenize('{{greeting}}, {{name}}! You have {{count}} items.', DEFAULT_CONFIG)
+
+    expect(result.tokenized).toBe('<x id="1">greeting</x>, <x id="2">name</x>! You have <x id="3">count</x> items.')
+    expect(result.tokens.get(1)).toBe('greeting')
+    expect(result.tokens.get(2)).toBe('name')
+    expect(result.tokens.get(3)).toBe('count')
+  })
+
+  it('round-trip: tokenize → detokenize = original ({{}} config)', () => {
+    const original = 'Welcome {{user}}, you have {{count}} messages from {{sender}}'
+    const tokenized = tokenize(original, DEFAULT_CONFIG)
+    const restored = detokenize(tokenized.tokenized, DEFAULT_CONFIG)
+    expect(restored).toBe(original)
+  })
+
+  it('round-trip: tokenize → detokenize with {} config (format conversion)', () => {
+    const original = '{{name}} has {{count}} items'
+    const tokenized = tokenize(original, DEFAULT_CONFIG)
+    const converted = detokenize(tokenized.tokenized, VUE_CONFIG)
+    expect(converted).toBe('{name} has {count} items')
+  })
+
+  it('adjacent variables: {{a}}{{b}}', () => {
+    const result = tokenize('{{a}}{{b}}', DEFAULT_CONFIG)
+
+    expect(result.tokenized).toBe('<x id="1">a</x><x id="2">b</x>')
+    expect(result.tokens.size).toBe(2)
+    expect(result.tokens.get(1)).toBe('a')
+    expect(result.tokens.get(2)).toBe('b')
+  })
+
+  it('no variables: plain string unchanged', () => {
+    const result = tokenize('Hello World', DEFAULT_CONFIG)
+
+    expect(result.tokenized).toBe('Hello World')
+    expect(result.tokens.size).toBe(0)
+    expect(result.linkedMessages).toHaveLength(0)
+  })
+})
+
+describe('detectLinkedMessages', () => {
+  it('i18next linked message: $t(app.name) detected', () => {
+    const messages = detectLinkedMessages('Welcome to $t(app.name)')
+
+    expect(messages).toHaveLength(1)
+    expect(messages[0].type).toBe('i18next')
+    expect(messages[0].raw).toBe('$t(app.name)')
+    expect(messages[0].key).toBe('app.name')
+  })
+
+  it('vue-i18n linked message: @:key.path detected', () => {
+    const messages = detectLinkedMessages('Welcome to @:app.name')
+
+    expect(messages).toHaveLength(1)
+    expect(messages[0].type).toBe('vue-i18n')
+    expect(messages[0].raw).toBe('@:app.name')
+    expect(messages[0].key).toBe('app.name')
+    expect(messages[0].modifier).toBeUndefined()
+  })
+
+  it('vue-i18n linked message with modifier: @.upper:key.path detected', () => {
+    const messages = detectLinkedMessages('Name: @.upper:user.name')
+
+    expect(messages).toHaveLength(1)
+    expect(messages[0].type).toBe('vue-i18n')
+    expect(messages[0].raw).toBe('@.upper:user.name')
+    expect(messages[0].key).toBe('user.name')
+    expect(messages[0].modifier).toBe('upper')
+  })
+
+  it('mixed interpolation + linked messages', () => {
+    const value = 'Hello {{name}}, see $t(help.page) or @:app.title'
+    const result = tokenize(value, DEFAULT_CONFIG)
+
+    expect(result.tokens.size).toBe(1)
+    expect(result.tokens.get(1)).toBe('name')
+    expect(result.linkedMessages).toHaveLength(2)
+    expect(result.linkedMessages[0].type).toBe('i18next')
+    expect(result.linkedMessages[1].type).toBe('vue-i18n')
+    // Linked messages are preserved in tokenized output
+    expect(result.tokenized).toContain('$t(help.page)')
+    expect(result.tokenized).toContain('@:app.title')
+  })
+})
+
+describe('custom config', () => {
+  it('custom prefix/suffix (e.g., %{ / })', () => {
+    const config: InterpolationConfig = { prefix: '%{', suffix: '}' }
+    const result = tokenize('Hello %{name}!', config)
+
+    expect(result.tokenized).toBe('Hello <x id="1">name</x>!')
+    expect(result.tokens.get(1)).toBe('name')
+
+    const restored = detokenize(result.tokenized, config)
+    expect(restored).toBe('Hello %{name}!')
+  })
+})
+
+describe('property-based', () => {
+  it('random strings round-trip correctly', () => {
+    const testStrings = [
+      'simple text',
+      '{{a}} and {{b}}',
+      'no vars here!',
+      '{{x}}',
+      'start {{mid}} end',
+      '{{one}}{{two}}{{three}}',
+      'mixed {{var}} text with more {{stuff}} here',
+    ]
+
+    for (const original of testStrings) {
+      const tokenized = tokenize(original, DEFAULT_CONFIG)
+      const restored = detokenize(tokenized.tokenized, DEFAULT_CONFIG)
+      expect(restored).toBe(original)
+    }
+  })
+})

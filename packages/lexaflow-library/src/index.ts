@@ -58,6 +58,9 @@ export { parseJson, parseJson5, parseYaml, parseSourceFile } from './parsers/ind
 export { normalizeSource } from './core/normalizer.js'
 export { resolveContexts } from './core/context-resolver.js'
 export { diff } from './core/differ.js'
+export { validate } from './core/validator.js'
+export { tokenize, detokenize, detectLinkedMessages } from './core/tokenizer.js'
+export type { TokenizedValue, LinkedMessage } from './core/tokenizer.js'
 
 // Log
 export { hash, LogManager } from './log/index.js'
