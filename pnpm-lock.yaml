@@ -11,6 +11,9 @@ importers:
       '@types/micromatch':
         specifier: ^4.0.10
         version: 4.0.10
+      '@types/node':
+        specifier: ^25.3.5
+        version: 25.3.5
       tsdown:
         specifier: ^0.12.5
         version: 0.12.9(typescript@5.9.3)
@@ -29,6 +32,10 @@ importers:
       '@bosdev/lexaflow-library':
         specifier: workspace:*
         version: link:../lexaflow-library
+    devDependencies:
+      '@types/node':
+        specifier: ^25.3.5
+        version: 25.3.5
 
   packages/lexaflow-library:
     dependencies:
