@@ -1,0 +1,55 @@
+export interface GroupedText {
+  key: string
+  value: string
+  context?: string
+}
+
+export interface ContextGroup {
+  tier: 1 | 2 | 3
+  context?: string
+  texts: GroupedText[]
+}
+
+/**
+ * Groups texts into 3 tiers based on context:
+ * - Tier 1: unique context + example → individual requests
+ * - Tier 2: shared context (no example) → grouped batch
+ * - Tier 3: no context → large batch
+ */
+export function groupByContext(
+  texts: Array<{ key: string; value: string; context?: string; example?: string }>,
+): ContextGroup[] {
+  const tier1: ContextGroup[] = []
+  const tier2Map = new Map<string, GroupedText[]>()
+  const tier3: GroupedText[] = []
+
+  for (const t of texts) {
+    if (t.context && t.example) {
+      // Tier 1: unique context + example → individual
+      tier1.push({
+        tier: 1,
+        context: `${t.context} Example: ${t.example}`,
+        texts: [{ key: t.key, value: t.value, context: t.context }],
+      })
+    } else if (t.context) {
+      // Tier 2: shared context
+      if (!tier2Map.has(t.context)) tier2Map.set(t.context, [])
+      tier2Map.get(t.context)!.push({ key: t.key, value: t.value, context: t.context })
+    } else {
+      // Tier 3: no context
+      tier3.push({ key: t.key, value: t.value })
+    }
+  }
+
+  const groups: ContextGroup[] = [...tier1]
+
+  for (const [context, groupTexts] of tier2Map) {
+    groups.push({ tier: 2, context, texts: groupTexts })
+  }
+
+  if (tier3.length > 0) {
+    groups.push({ tier: 3, texts: tier3 })
+  }
+
+  return groups
+}
