@@ -1,0 +1,252 @@
+import { readFileSync } from 'node:fs'
+import { writeFile, rename, unlink, mkdir } from 'node:fs/promises'
+import { basename, dirname, extname } from 'node:path'
+import type { LexaflowConfig } from '../types/config.js'
+import type {
+  TranslateOptions,
+  TranslateResult,
+} from '../types/engine.js'
+import type { TranslationEntry, TranslatedEntry } from '../types/entry.js'
+import type { TranslationAdapter } from '../types/adapter.js'
+import type { OutputEmitter } from '../types/emitter.js'
+import type { TranslationLog } from '../log/manager.js'
+import { parseSourceFile } from '../parsers/detect.js'
+import { normalizeSource } from './normalizer.js'
+import { resolveContexts } from './context-resolver.js'
+import { validate } from './validator.js'
+import { diff } from './differ.js'
+import { tokenize, detokenize } from './tokenizer.js'
+import { merge } from './merger.js'
+import { LogManager } from '../log/manager.js'
+import { hash } from '../log/hasher.js'
+import { resolveSourceFiles, matchKeys } from '../utils/glob.js'
+import { createLogger } from '../utils/logger.js'
+
+const logger = createLogger('engine')
+
+export interface EngineContext {
+  config: LexaflowConfig
+  adapter: TranslationAdapter
+  emitter: OutputEmitter
+  cwd: string
+}
+
+export async function runPipeline(
+  ctx: EngineContext,
+  options: TranslateOptions = {},
+): Promise<TranslateResult> {
+  const start = Date.now()
+  const { config, adapter, emitter, cwd } = ctx
+  const errors: Array<{ key: string; locale: string; error: string }> = []
+  let translated = 0
+  let skipped = 0
+  let failed = 0
+
+  // 1. Resolve source files
+  const sourceFiles = resolveSourceFiles(config.sourceFiles, cwd)
+  if (sourceFiles.length === 0) {
+    return { translated: 0, skipped: 0, failed: 0, errors: [], duration: Date.now() - start }
+  }
+
+  // 2-4. Parse → Normalize → Resolve contexts
+  let allEntries: TranslationEntry[] = []
+  const parsedSources = new Map<string, Record<string, unknown>>()
+
+  for (const filePath of sourceFiles) {
+    const content = readFileSync(filePath, 'utf-8')
+    const namespace = basename(filePath, extname(filePath))
+    const parsed = parseSourceFile(filePath, content)
+    parsedSources.set(namespace, parsed)
+
+    let entries = normalizeSource(parsed, namespace)
+    entries = resolveContexts(entries, parsed, { contextSeparator: config.contextSeparator })
+    allEntries.push(...entries)
+  }
+
+  // 5. Validate
+  const validation = validate(allEntries, config.validation)
+  if (!validation.isValid) {
+    logger.error('Validation failed:', validation.errors)
+    return {
+      translated: 0,
+      skipped: 0,
+      failed: allEntries.length,
+      errors: validation.errors.map((e) => ({
+        key: e.key,
+        locale: '*',
+        error: `[${e.rule}] ${e.message}`,
+      })),
+      duration: Date.now() - start,
+    }
+  }
+
+  // 6. Read log + diff
+  const logManager = new LogManager(config.logFile)
+  const log = await logManager.read()
+
+  const targetLocales = options.locales ?? config.targetLocales
+  const diffResult = diff(allEntries, log, targetLocales, { force: options.force })
+
+  // Apply key filter
+  let toTranslate = [...diffResult.newKeys, ...diffResult.changedKeys]
+  if (options.keys) {
+    const matchedKeys = new Set(matchKeys(toTranslate.map((e) => e.key), options.keys))
+    toTranslate = toTranslate.filter((e) => matchedKeys.has(e.key))
+  }
+
+  // Dry run: report and return
+  if (options.dry) {
+    return {
+      translated: 0,
+      skipped: diffResult.unchangedKeys.length,
+      failed: 0,
+      errors: [],
+      duration: Date.now() - start,
+    }
+  }
+
+  // 7-9. Tokenize → Translate → Detokenize per locale
+  const emitterInterp = emitter.getInterpolationConfig()
+  const allTranslated: TranslatedEntry[] = []
+
+  for (const locale of targetLocales) {
+    if (toTranslate.length === 0) {
+      skipped += diffResult.unchangedKeys.length
+      continue
+    }
+
+    // Tokenize
+    const tokenized = toTranslate.map((entry) => {
+      const t = tokenize(entry.value, config.interpolation)
+      return { entry, tokenized: t.tokenized }
+    })
+
+    // Translate
+    const batchResult = await adapter.translateBatch({
+      texts: tokenized.map((t) => ({
+        key: t.entry.key,
+        value: t.tokenized,
+        context: t.entry.context,
+      })),
+      sourceLocale: config.sourceLocale,
+      targetLocale: locale,
+    })
+
+    // Process results
+    for (const t of batchResult.translations) {
+      const detokenized = detokenize(t.translatedValue, emitterInterp)
+      const sourceEntry = toTranslate.find((e) => e.key === t.key)!
+      allTranslated.push({
+        ...sourceEntry,
+        translatedValue: detokenized,
+        targetLocale: locale,
+      })
+      translated++
+    }
+
+    // Collect errors
+    if (batchResult.errors) {
+      for (const err of batchResult.errors) {
+        errors.push({ key: err.key, locale, error: err.error })
+        failed++
+      }
+    }
+  }
+
+  // Build unchanged entries for each locale from log
+  const unchangedTranslated: TranslatedEntry[] = []
+  for (const locale of targetLocales) {
+    for (const entry of diffResult.unchangedKeys) {
+      const logEntry = log.entries[`${entry.namespace}::${entry.key}`]
+      const target = logEntry?.targets[locale]
+      if (target) {
+        unchangedTranslated.push({
+          ...entry,
+          translatedValue: target.value,
+          targetLocale: locale,
+        })
+        skipped++
+      }
+    }
+  }
+
+  // 10. Merge
+  const merged = merge(allTranslated, unchangedTranslated, {
+    prune: options.prune ?? false,
+    orphanedKeys: diffResult.orphanedKeys,
+  })
+
+  // 11-12. Emit + Write per locale per namespace
+  const namespaces = [...new Set(allEntries.map((e) => e.namespace))]
+
+  for (const locale of targetLocales) {
+    for (const ns of namespaces) {
+      const localeEntries = merged.filter(
+        (e) => e.targetLocale === locale && e.namespace === ns,
+      )
+      if (localeEntries.length === 0) continue
+
+      const output = emitter.emit(localeEntries, locale, ns)
+      const outputPath = emitter.getOutputPath(config.outputDir, locale, ns)
+
+      await atomicWrite(outputPath, output)
+    }
+  }
+
+  // Source locale generation
+  for (const ns of namespaces) {
+    const nsEntries = allEntries.filter((e) => e.namespace === ns)
+    const sourceTranslated: TranslatedEntry[] = nsEntries.map((e) => ({
+      ...e,
+      translatedValue: e.value,
+      targetLocale: config.sourceLocale,
+    }))
+    const output = emitter.emit(sourceTranslated, config.sourceLocale, ns)
+    const outputPath = emitter.getOutputPath(config.outputDir, config.sourceLocale, ns)
+    await atomicWrite(outputPath, output)
+  }
+
+  // 13. Update log
+  for (const entry of allTranslated) {
+    const logEntry = log.entries[`${entry.namespace}::${entry.key}`] ?? {
+      sourceHash: '',
+      translatedAt: new Date().toISOString(),
+      targets: {},
+    }
+    logEntry.sourceHash = hash(entry.value)
+    logEntry.targets[entry.targetLocale] = {
+      hash: hash(entry.translatedValue),
+      value: entry.translatedValue,
+    }
+    logEntry.translatedAt = new Date().toISOString()
+    log.entries[`${entry.namespace}::${entry.key}`] = logEntry
+  }
+
+  await logManager.write(log)
+
+  return {
+    translated,
+    skipped,
+    failed,
+    errors,
+    duration: Date.now() - start,
+  }
+}
+
+async function atomicWrite(filePath: string, content: string): Promise<void> {
+  const dir = dirname(filePath)
+  await mkdir(dir, { recursive: true })
+
+  const tmpPath = `${filePath}.tmp`
+  try {
+    await writeFile(tmpPath, content, 'utf-8')
+    await rename(tmpPath, filePath)
+  } catch (error) {
+    try {
+      await unlink(tmpPath)
+    } catch {
+      // tmp may not exist
+    }
+    throw error
+  }
+}

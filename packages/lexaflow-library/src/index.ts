@@ -61,6 +61,9 @@ export { diff } from './core/differ.js'
 export { validate } from './core/validator.js'
 export { tokenize, detokenize, detectLinkedMessages } from './core/tokenizer.js'
 export type { TokenizedValue, LinkedMessage } from './core/tokenizer.js'
+export { merge } from './core/merger.js'
+export { runPipeline } from './core/engine.js'
+export type { EngineContext } from './core/engine.js'
 
 // Adapters
 export { DeepLAdapter, groupByContext, createBatches, resolveAdapter } from './adapters/index.js'
@@ -74,3 +77,4 @@ export type { TranslationLog } from './log/index.js'
 
 // Utils
 export { createLogger } from './utils/logger.js'
+export { resolveSourceFiles, matchKeys } from './utils/glob.js'

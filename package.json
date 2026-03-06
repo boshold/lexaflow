@@ -13,6 +13,7 @@
     "build": "pnpm -r build"
   },
   "devDependencies": {
+    "@types/micromatch": "^4.0.10",
     "tsdown": "^0.12.5",
     "typescript": "^5.8.2",
     "vitest": "^3.1.4"
