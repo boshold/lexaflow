@@ -54,6 +54,11 @@ export { defineConfig } from './api/define-config.js'
 // Parsers
 export { parseJson, parseJson5, parseYaml, parseSourceFile } from './parsers/index.js'
 
+// Core
+export { normalizeSource } from './core/normalizer.js'
+export { resolveContexts } from './core/context-resolver.js'
+export { diff } from './core/differ.js'
+
 // Log
 export { hash, LogManager } from './log/index.js'
 export type { TranslationLog } from './log/index.js'
