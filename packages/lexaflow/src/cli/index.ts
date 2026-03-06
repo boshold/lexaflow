@@ -1,4 +1,6 @@
-import { createRequire } from 'node:module'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { dirname, resolve } from 'node:path'
 import { Command } from 'commander'
 import { translateHandler } from './commands/translate.js'
 import { validateHandler } from './commands/validate.js'
@@ -10,8 +12,20 @@ import type { ImportCliOptions } from './commands/import.js'
 import type { TranslateCliOptions } from '../options.js'
 import type { GlobalOptions } from '../options.js'
 
-const require = createRequire(import.meta.url)
-const { version } = require('../../package.json') as { version: string }
+function loadVersion(): string {
+  try {
+    const dir = dirname(fileURLToPath(import.meta.url))
+    // Walk up until we find package.json
+    for (let d = dir; d !== dirname(d); d = dirname(d)) {
+      try {
+        const pkg = JSON.parse(readFileSync(resolve(d, 'package.json'), 'utf-8'))
+        if (pkg.name === 'lexaflow') return pkg.version
+      } catch { /* keep walking */ }
+    }
+  } catch { /* fallback */ }
+  return '0.0.0-dev'
+}
+const version = loadVersion()
 
 const program = new Command()
 
