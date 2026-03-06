@@ -1,0 +1,1 @@
+// nuxt-lexaflow module — placeholder

@@ -1,0 +1,25 @@
+{
+  "name": "@bosdev/lexaflow",
+  "version": "0.0.1",
+  "type": "module",
+  "bin": {
+    "lexaflow": "./dist/bin/lexaflow.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsdown",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "lint": "echo 'no linter configured yet'"
+  },
+  "dependencies": {
+    "commander": "^13.1.0",
+    "@bosdev/lexaflow-library": "workspace:*"
+  },
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org",
+    "access": "public"
+  }
+}
