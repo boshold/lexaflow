@@ -1,0 +1,17 @@
+{
+  "dashboard": {
+    "title": "Übersicht",
+    "users": {
+      "count": "Keine Benutzer | {count} Benutzer | {count} Benutzer",
+      "form": {
+        "email": "E-Mail-Adresse",
+        "name": "Vollständiger Name"
+      }
+    }
+  },
+  "friend": "Freund",
+  "nav": {
+    "about": "Über uns",
+    "home": "Startseite"
+  }
+}

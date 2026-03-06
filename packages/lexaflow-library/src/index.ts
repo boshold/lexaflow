@@ -1,2 +1,55 @@
-// lexaflow-library entry point
-export {}
+// Types
+export type {
+  TranslationEntry,
+  TranslatedEntry,
+  PluralForm,
+  ContextVariant,
+  LexaflowConfig,
+  DeepLConfig,
+  ValidationConfig,
+  InterpolationConfig,
+  OutputConfig,
+  WatchConfig,
+  TranslationConfig,
+  TranslationAdapter,
+  TranslateBatchRequest,
+  TranslateBatchResult,
+  AdapterStatus,
+  OutputEmitter,
+  OutputInterpolationConfig,
+  LexaflowEngine,
+  TranslateOptions,
+  TranslateResult,
+  StatusResult,
+  LocaleStatus,
+  DiffResult,
+  ValidationResult,
+  ValidationIssue,
+} from './types/index.js'
+
+// Schemas
+export {
+  LexaflowConfigSchema,
+  DeepLConfigSchema,
+  TranslationLogSchema,
+  ReservedDollarKeys,
+} from './config/schema.js'
+
+// Config defaults
+export {
+  DEFAULT_SOURCE_LOCALE,
+  DEFAULT_OUTPUT_DIR,
+  DEFAULT_LOG_FILE,
+  DEFAULT_CONTEXT_SEPARATOR,
+  DEFAULT_INTERPOLATION,
+  DEFAULT_OUTPUT,
+  DEFAULT_WATCH,
+  DEFAULT_TRANSLATION,
+  DEFAULT_VALIDATION,
+} from './config/defaults.js'
+
+// API
+export { defineConfig } from './api/define-config.js'
+
+// Utils
+export { createLogger } from './utils/logger.js'

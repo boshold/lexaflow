@@ -1,0 +1,71 @@
+import { z } from 'zod'
+import type { TranslationAdapter } from '../types/adapter.js'
+
+export const DeepLConfigSchema = z.object({
+  apiKey: z.string(),
+  freeApi: z.boolean().default(false),
+  modelType: z.enum(['quality_optimized', 'latency_optimized', 'prefer_quality_optimized']).default('quality_optimized'),
+  formality: z.enum(['default', 'more', 'less', 'prefer_more', 'prefer_less']).default('prefer_more'),
+  formalityPerLocale: z.record(z.string(), z.string()).default({}),
+  splitSentences: z.enum(['0', '1', 'nonewlines']).default('0'),
+  glossaryIds: z.record(z.string(), z.string()).default({}),
+  customInstructions: z.array(z.string()).default([]),
+  batchSize: z.number().min(1).max(50).default(50),
+})
+
+export const LexaflowConfigSchema = z.object({
+  sourceLocale: z.string().default('en'),
+  targetLocales: z.array(z.string()),
+  sourceFiles: z.array(z.string()),
+  outputFormat: z.enum(['vue-i18n', 'i18next', 'nuxt-i18n']),
+  outputDir: z.string().default('locales'),
+  logFile: z.string().default('.lexaflow-log.json'),
+  interpolation: z.object({
+    prefix: z.string().default('{{'),
+    suffix: z.string().default('}}'),
+  }).default({}),
+  contextSeparator: z.string().default(' > '),
+  output: z.object({
+    namespaceMode: z.enum(['merge', 'separate']).default('merge'),
+    indent: z.number().min(0).default(2),
+    sortKeys: z.boolean().default(true),
+  }).default({}),
+  watch: z.object({
+    debounce: z.number().min(100).default(500),
+  }).default({}),
+  translation: z.object({
+    concurrency: z.number().min(1).max(10).default(3),
+    retries: z.number().min(0).default(3),
+    failureMode: z.enum(['continue', 'abort']).default('continue'),
+  }).default({}),
+  validation: z.object({
+    keyCollisions: z.boolean().default(true),
+    crossFileCollisions: z.boolean().default(true),
+    requiredSuffixes: z.array(z.string()).default([]),
+    orphanedKeys: z.enum(['warn', 'error', 'ignore']).default('warn'),
+    dollarCheck: z.boolean().default(true),
+    consistentInterpolation: z.boolean().default(true),
+  }).default({}),
+  adapter: z.union([z.string(), z.custom<TranslationAdapter>()]).default('deepl'),
+  deepl: DeepLConfigSchema.optional(),
+})
+
+export const ReservedDollarKeys = z.enum([
+  '$value', '$context', '$contextOverride', '$example',
+  '$one', '$other', '$zero', '$two', '$few', '$many',
+  '$male', '$female', '$neutral',
+  '$note', '$maxLength',
+])
+
+export const TranslationLogSchema = z.object({
+  version: z.literal(1),
+  generatedAt: z.string().datetime(),
+  entries: z.record(z.string(), z.object({
+    sourceHash: z.string(),
+    translatedAt: z.string().datetime(),
+    targets: z.record(z.string(), z.object({
+      hash: z.string(),
+      value: z.string(),
+    })),
+  })),
+})
