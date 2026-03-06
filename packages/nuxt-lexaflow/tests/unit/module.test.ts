@@ -1,0 +1,123 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+
+// Mock lexaflow-library
+const mockEngine = {
+  translate: vi.fn(async () => ({ translated: 0, skipped: 0, failed: 0, errors: [], duration: 0 })),
+  validate: vi.fn(async () => ({ isValid: true, errors: [] })),
+  status: vi.fn(async () => ({ locales: [], totalKeys: 0 })),
+  watch: vi.fn(async () => {}),
+  stopWatch: vi.fn(),
+}
+
+const mockCreateEngine = vi.fn(() => mockEngine)
+
+vi.mock('lexaflow-library', () => ({
+  createEngine: mockCreateEngine,
+}))
+
+// Mock @nuxt/kit
+let capturedSetup: ((options: any, nuxt: any) => Promise<void>) | undefined
+
+vi.mock('@nuxt/kit', () => ({
+  defineNuxtModule: vi.fn((definition: any) => {
+    capturedSetup = definition.setup
+    return definition
+  }),
+}))
+
+function createMockNuxt(dev = false) {
+  const hooks: Record<string, Function[]> = {}
+  return {
+    options: { dev },
+    hook(name: string, fn: Function) {
+      if (!hooks[name]) hooks[name] = []
+      hooks[name]!.push(fn)
+    },
+    async triggerHook(name: string) {
+      for (const fn of hooks[name] ?? []) await fn()
+    },
+    _hooks: hooks,
+  }
+}
+
+// Import module to trigger defineNuxtModule
+await import('../../src/module.js')
+
+describe('nuxt-lexaflow module', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('creates engine with config overrides', async () => {
+    const nuxt = createMockNuxt()
+    await capturedSetup!({ watchOnDev: true, targetLocales: ['de'] }, nuxt)
+
+    expect(mockCreateEngine).toHaveBeenCalledWith({ targetLocales: ['de'] })
+  })
+
+  it('does not pass watchOnDev to createEngine', async () => {
+    const nuxt = createMockNuxt()
+    await capturedSetup!({ watchOnDev: true, sourceLocale: 'en' }, nuxt)
+
+    const passedConfig = mockCreateEngine.mock.calls[0]![0]
+    expect(passedConfig).not.toHaveProperty('watchOnDev')
+    expect(passedConfig).toEqual({ sourceLocale: 'en' })
+  })
+
+  it('dev mode: registers watch on ready and stopWatch on close', async () => {
+    const nuxt = createMockNuxt(true)
+    await capturedSetup!({ watchOnDev: true }, nuxt)
+
+    expect(nuxt._hooks['ready']).toHaveLength(1)
+    expect(nuxt._hooks['close']).toHaveLength(1)
+
+    await nuxt.triggerHook('ready')
+    expect(mockEngine.watch).toHaveBeenCalledOnce()
+
+    await nuxt.triggerHook('close')
+    expect(mockEngine.stopWatch).toHaveBeenCalledOnce()
+  })
+
+  it('dev mode: watchOnDev=false disables watch', async () => {
+    const nuxt = createMockNuxt(true)
+    await capturedSetup!({ watchOnDev: false }, nuxt)
+
+    expect(nuxt._hooks['ready']).toBeUndefined()
+    expect(nuxt._hooks['close']).toBeUndefined()
+  })
+
+  it('production mode: no watch hooks registered', async () => {
+    const nuxt = createMockNuxt(false)
+    await capturedSetup!({ watchOnDev: true }, nuxt)
+
+    expect(nuxt._hooks['ready']).toBeUndefined()
+    expect(nuxt._hooks['close']).toBeUndefined()
+  })
+
+  it('registers build:before hook for translate', async () => {
+    const nuxt = createMockNuxt()
+    await capturedSetup!({ watchOnDev: true }, nuxt)
+
+    expect(nuxt._hooks['build:before']).toHaveLength(1)
+
+    await nuxt.triggerHook('build:before')
+    expect(mockEngine.translate).toHaveBeenCalledWith({ ci: true })
+  })
+
+  it('uses shared engine instance across hooks', async () => {
+    const nuxt = createMockNuxt(true)
+    await capturedSetup!({ watchOnDev: true }, nuxt)
+
+    // Only one engine created
+    expect(mockCreateEngine).toHaveBeenCalledOnce()
+
+    // All hooks use same engine
+    await nuxt.triggerHook('ready')
+    await nuxt.triggerHook('build:before')
+    await nuxt.triggerHook('close')
+
+    expect(mockEngine.watch).toHaveBeenCalledOnce()
+    expect(mockEngine.translate).toHaveBeenCalledOnce()
+    expect(mockEngine.stopWatch).toHaveBeenCalledOnce()
+  })
+})
