@@ -18,7 +18,7 @@
   "references": [
     { "path": "packages/lexaflow-library" },
     { "path": "packages/lexaflow" },
-    { "path": "packages/nuxt-lexaflow" }
+    { "path": "packages/lexaflow-nuxt" }
   ],
   "exclude": ["node_modules", "dist"]
 }

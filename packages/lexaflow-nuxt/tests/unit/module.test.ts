@@ -43,7 +43,7 @@ function createMockNuxt(dev = false) {
 // Import module to trigger defineNuxtModule
 await import('../../src/module.js')
 
-describe('nuxt-lexaflow module', () => {
+describe('lexaflow-nuxt module', () => {
   beforeEach(() => {
     vi.clearAllMocks()
   })

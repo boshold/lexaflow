@@ -71,7 +71,7 @@ importers:
         specifier: ^25.3.5
         version: 25.3.5
 
-  packages/nuxt-lexaflow:
+  packages/lexaflow-nuxt:
     dependencies:
       '@nuxt/kit':
         specifier: ^3.16.0
