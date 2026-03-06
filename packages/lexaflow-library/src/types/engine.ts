@@ -27,6 +27,7 @@ export interface TranslateResult {
 
 export interface StatusResult {
   locales: Array<LocaleStatus>
+  totalKeys: number
 }
 
 export interface LocaleStatus {
