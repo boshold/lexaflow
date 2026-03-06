@@ -57,7 +57,7 @@ export function createEngine(configOverrides?: Partial<LexaflowConfig>): Lexaflo
   return {
     async translate(options?: TranslateOptions): Promise<TranslateResult> {
       const adapter = resolveAdapter(config.adapter, config)
-      const emitter = resolveEmitter(config.outputFormat)
+      const emitter = resolveEmitter(config.outputFormat, config.output)
       return runPipeline({ config, adapter, emitter, cwd }, options)
     },
 
@@ -87,7 +87,7 @@ export function createEngine(configOverrides?: Partial<LexaflowConfig>): Lexaflo
 
     async watch(): Promise<void> {
       const adapter = resolveAdapter(config.adapter, config)
-      const emitter = resolveEmitter(config.outputFormat)
+      const emitter = resolveEmitter(config.outputFormat, config.output)
       watcher = createWatcher({ config, adapter, emitter, cwd })
       return watcher.start()
     },

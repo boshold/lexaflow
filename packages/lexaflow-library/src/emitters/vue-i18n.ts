@@ -6,6 +6,7 @@ interface VueI18nEmitterOptions {
   indent?: number
   namespaceMode?: 'merge' | 'separate'
   sortKeys?: boolean
+  flatKeys?: boolean
 }
 
 const PLURAL_ORDER: PluralForm[] = ['zero', 'one', 'two', 'few', 'many', 'other']
@@ -36,6 +37,14 @@ function sortObjectKeys(obj: Record<string, unknown>): Record<string, unknown> {
   return sorted
 }
 
+function sortFlatKeys(obj: Record<string, unknown>): Record<string, unknown> {
+  const sorted: Record<string, unknown> = {}
+  for (const key of Object.keys(obj).sort()) {
+    sorted[key] = obj[key]
+  }
+  return sorted
+}
+
 function flattenObject(
   obj: Record<string, unknown>,
   prefix = '',
@@ -57,11 +66,13 @@ export class VueI18nEmitter implements OutputEmitter {
   private readonly indent: number
   private readonly namespaceMode: 'merge' | 'separate'
   private readonly sortKeys: boolean
+  private readonly flatKeys: boolean
 
   constructor(options: VueI18nEmitterOptions = {}) {
     this.indent = options.indent ?? 2
     this.namespaceMode = options.namespaceMode ?? 'merge'
     this.sortKeys = options.sortKeys ?? true
+    this.flatKeys = options.flatKeys ?? false
   }
 
   emit(entries: TranslatedEntry[], _locale: string, _namespace: string): string {
@@ -90,9 +101,13 @@ export class VueI18nEmitter implements OutputEmitter {
 
     const obj: Record<string, unknown> = {}
 
+    const setKey = this.flatKeys
+      ? (o: Record<string, unknown>, k: string, v: string) => { o[k] = v }
+      : setNestedKey
+
     // Simple entries
     for (const entry of simpleEntries) {
-      setNestedKey(obj, entry.baseKey, entry.translatedValue)
+      setKey(obj, entry.baseKey, entry.translatedValue)
     }
 
     // Plural entries → pipe format
@@ -104,17 +119,17 @@ export class VueI18nEmitter implements OutputEmitter {
           parts.push(value)
         }
       }
-      setNestedKey(obj, baseKey, parts.join(' | '))
+      setKey(obj, baseKey, parts.join(' | '))
     }
 
     // Context variant entries → separate keys
     for (const [baseKey, variants] of variantEntries) {
       for (const [variant, value] of variants) {
-        setNestedKey(obj, `${baseKey}.${variant}`, value)
+        setKey(obj, `${baseKey}.${variant}`, value)
       }
     }
 
-    const sorted = this.sortKeys ? sortObjectKeys(obj) : obj
+    const sorted = this.sortKeys && !this.flatKeys ? sortObjectKeys(obj) : this.sortKeys ? sortFlatKeys(obj) : obj
     return JSON.stringify(sorted, null, this.indent) + '\n'
   }
 

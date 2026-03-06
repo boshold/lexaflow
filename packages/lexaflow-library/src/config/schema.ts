@@ -29,6 +29,7 @@ export const LexaflowConfigSchema = z.object({
     namespaceMode: z.enum(['merge', 'separate']).default('merge'),
     indent: z.number().min(0).default(2),
     sortKeys: z.boolean().default(true),
+    flatKeys: z.boolean().default(false),
   }).default({}),
   watch: z.object({
     debounce: z.number().min(100).default(500),

@@ -26,6 +26,7 @@ export interface OutputConfig {
   namespaceMode: 'merge' | 'separate'
   indent: number
   sortKeys: boolean
+  flatKeys: boolean
 }
 
 export interface WatchConfig {

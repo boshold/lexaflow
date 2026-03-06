@@ -205,7 +205,7 @@ describe('loadLexaflowConfig', () => {
 
     // Zod defaults should be applied
     expect(config.interpolation).toEqual({ prefix: '{{', suffix: '}}' })
-    expect(config.output).toEqual({ namespaceMode: 'merge', indent: 2, sortKeys: true })
+    expect(config.output).toEqual({ namespaceMode: 'merge', indent: 2, sortKeys: true, flatKeys: false })
     expect(config.validation.dollarCheck).toBe(true)
   })
 

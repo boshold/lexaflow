@@ -14,6 +14,7 @@ export const DEFAULT_OUTPUT: OutputConfig = {
   namespaceMode: 'merge',
   indent: 2,
   sortKeys: true,
+  flatKeys: false,
 }
 
 export const DEFAULT_WATCH: WatchConfig = {

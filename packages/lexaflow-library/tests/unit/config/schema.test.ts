@@ -17,7 +17,7 @@ describe('LexaflowConfigSchema', () => {
     expect(result.logFile).toBe('.lexaflow-log.json')
     expect(result.contextSeparator).toBe(' > ')
     expect(result.interpolation).toEqual({ prefix: '{{', suffix: '}}' })
-    expect(result.output).toEqual({ namespaceMode: 'merge', indent: 2, sortKeys: true })
+    expect(result.output).toEqual({ namespaceMode: 'merge', indent: 2, sortKeys: true, flatKeys: false })
     expect(result.watch).toEqual({ debounce: 500 })
     expect(result.translation).toEqual({ concurrency: 3, retries: 3, failureMode: 'continue' })
     expect(result.validation).toEqual({
