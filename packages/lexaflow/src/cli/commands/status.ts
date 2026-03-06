@@ -1,0 +1,57 @@
+import { createEngine, createLogger, loadLexaflowConfig } from '@bosdev/lexaflow-library'
+import type { GlobalOptions } from '../../options.js'
+
+const logger = createLogger('cli')
+
+export interface StatusCliOptions extends GlobalOptions {
+  json?: boolean
+}
+
+export async function statusHandler(opts: StatusCliOptions): Promise<number> {
+  try {
+    const config = await loadLexaflowConfig({
+      configFile: opts.config,
+    })
+
+    const engine = createEngine(config)
+    const result = await engine.status()
+
+    if (opts.json) {
+      process.stdout.write(JSON.stringify(result, null, 2) + '\n')
+      return 0
+    }
+
+    logger.info(`Total keys: ${result.totalKeys}`)
+    logger.info('')
+
+    if (result.locales.length === 0) {
+      logger.info('No target locales configured.')
+      return 0
+    }
+
+    const header = 'Locale     Translated  Missing  Outdated  Coverage'
+    const separator = '─'.repeat(header.length)
+    logger.info(header)
+    logger.info(separator)
+
+    for (const loc of result.locales) {
+      const line = [
+        loc.locale.padEnd(10),
+        String(loc.translated).padStart(10),
+        String(loc.missing).padStart(8),
+        String(loc.outdated).padStart(9),
+        `${loc.coverage}%`.padStart(9),
+      ].join(' ')
+      logger.info(line)
+    }
+
+    return 0
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('Invalid lexaflow config')) {
+      logger.error(error.message)
+      return 2
+    }
+    logger.error('Status check failed:', error)
+    return 3
+  }
+}

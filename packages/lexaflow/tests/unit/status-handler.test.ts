@@ -1,0 +1,73 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import type { LexaflowEngine, StatusResult } from '@bosdev/lexaflow-library'
+
+vi.mock('lexaflow-library', () => ({
+  createEngine: vi.fn(),
+  loadLexaflowConfig: vi.fn(),
+  createLogger: vi.fn(() => ({
+    info: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn(),
+    debug: vi.fn(),
+  })),
+}))
+
+import { createEngine, loadLexaflowConfig } from '@bosdev/lexaflow-library'
+import { statusHandler } from '../../src/cli/commands/status.js'
+
+const mockLoadConfig = vi.mocked(loadLexaflowConfig)
+const mockCreateEngine = vi.mocked(createEngine)
+
+function mockEngine(statusResult: StatusResult): LexaflowEngine {
+  return {
+    translate: vi.fn(async () => ({ translated: 0, skipped: 0, failed: 0, errors: [], duration: 0 })),
+    validate: vi.fn(async () => ({ isValid: true, errors: [], warnings: [] })),
+    status: vi.fn(async () => statusResult),
+    watch: vi.fn(async () => {}),
+    stopWatch: vi.fn(),
+  }
+}
+
+const sampleStatus: StatusResult = {
+  totalKeys: 10,
+  locales: [
+    { locale: 'de', translated: 8, missing: 1, outdated: 1, coverage: 80 },
+    { locale: 'fr', translated: 5, missing: 3, outdated: 2, coverage: 50 },
+  ],
+}
+
+describe('statusHandler', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockLoadConfig.mockResolvedValue({} as any)
+  })
+
+  it('calls engine.status and returns 0', async () => {
+    const engine = mockEngine(sampleStatus)
+    mockCreateEngine.mockReturnValue(engine)
+
+    const code = await statusHandler({})
+
+    expect(engine.status).toHaveBeenCalled()
+    expect(code).toBe(0)
+  })
+
+  it('--json outputs JSON to stdout', async () => {
+    const engine = mockEngine(sampleStatus)
+    mockCreateEngine.mockReturnValue(engine)
+    const writeSpy = vi.spyOn(process.stdout, 'write').mockReturnValue(true)
+
+    const code = await statusHandler({ json: true })
+
+    expect(code).toBe(0)
+    expect(writeSpy).toHaveBeenCalledWith(JSON.stringify(sampleStatus, null, 2) + '\n')
+    writeSpy.mockRestore()
+  })
+
+  it('returns exit code 2 on config error', async () => {
+    mockLoadConfig.mockRejectedValue(new Error('Invalid lexaflow config:\n  - adapter: Required'))
+
+    const code = await statusHandler({})
+    expect(code).toBe(2)
+  })
+})

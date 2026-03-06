@@ -1,0 +1,37 @@
+import { createEngine, createLogger, loadLexaflowConfig } from '@bosdev/lexaflow-library'
+import type { GlobalOptions } from '../../options.js'
+
+const logger = createLogger('cli')
+
+export async function validateHandler(opts: GlobalOptions): Promise<number> {
+  try {
+    const config = await loadLexaflowConfig({
+      configFile: opts.config,
+    })
+
+    const engine = createEngine(config)
+    const result = await engine.validate()
+
+    for (const err of result.errors) {
+      logger.error(`[${err.rule}] ${err.key}: ${err.message}`)
+    }
+    for (const warn of result.warnings) {
+      logger.warn(`[${warn.rule}] ${warn.key}: ${warn.message}`)
+    }
+
+    if (result.isValid) {
+      logger.info('Validation passed')
+      return 0
+    }
+
+    logger.error(`Validation failed: ${result.errors.length} error(s), ${result.warnings.length} warning(s)`)
+    return 2
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('Invalid lexaflow config')) {
+      logger.error(error.message)
+      return 2
+    }
+    logger.error('Validation failed:', error)
+    return 3
+  }
+}
