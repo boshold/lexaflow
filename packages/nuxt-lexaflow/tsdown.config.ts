@@ -4,4 +4,5 @@ export default defineConfig({
   entry: ['src/module.ts'],
   format: ['esm'],
   dts: true,
+  hash: false,
 })

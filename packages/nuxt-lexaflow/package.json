@@ -8,6 +8,9 @@
       "import": "./dist/module.js"
     }
   },
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "typecheck": "tsc --noEmit",
     "build": "tsdown",

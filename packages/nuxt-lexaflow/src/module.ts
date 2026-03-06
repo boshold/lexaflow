@@ -24,7 +24,9 @@ const module: NuxtModule<NuxtLexaflowOptions> = defineNuxtModule<NuxtLexaflowOpt
       nuxt.hook('close', () => engine.stopWatch())
     }
 
-    nuxt.hook('build:before', () => engine.translate({ ci: true }))
+    nuxt.hook('build:before', async () => {
+      await engine.translate({ ci: true })
+    })
   },
 })
 
