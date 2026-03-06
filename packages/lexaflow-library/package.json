@@ -1,0 +1,37 @@
+{
+  "name": "@bosdev/lexaflow-library",
+  "version": "0.0.0",
+  "type": "module",
+  "main": "dist/index.cjs",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsdown",
+    "test": "vitest run",
+    "lint": "echo \"no linter configured\""
+  },
+  "dependencies": {
+    "c12": "^2.0.0",
+    "chokidar": "^4.0.0",
+    "consola": "^3.4.0",
+    "deepl-node": "^1.24.0",
+    "json5": "^2.2.0",
+    "micromatch": "^4.0.0",
+    "yaml": "^2.7.0",
+    "zod": "^3.24.0"
+  },
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org",
+    "access": "public"
+  }
+}

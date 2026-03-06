@@ -1,0 +1,25 @@
+{
+  "name": "@bosdev/lexaflow-nuxt",
+  "version": "0.0.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/module.d.ts",
+      "import": "./dist/module.js"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsdown",
+    "test": "vitest run",
+    "lint": "echo \"no linter configured\""
+  },
+  "dependencies": {
+    "@nuxt/kit": "^3.16.0",
+    "@bosdev/lexaflow-library": "workspace:*"
+  },
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org",
+    "access": "public"
+  }
+}
