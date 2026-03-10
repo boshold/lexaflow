@@ -11,6 +11,7 @@ export const DeepLConfigSchema = z.object({
   glossaryIds: z.record(z.string(), z.string()).default({}),
   customInstructions: z.array(z.string()).default([]),
   batchSize: z.number().min(1).max(50).default(50),
+  includeKeyContext: z.boolean().default(true),
 })
 
 export const LexaflowConfigSchema = z.object({

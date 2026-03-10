@@ -19,6 +19,7 @@ import { tokenize, detokenize } from './tokenizer.js'
 import { merge } from './merger.js'
 import { LogManager } from '../log/manager.js'
 import { hash } from '../log/hasher.js'
+import { compositeKey } from '../utils/composite-key.js'
 import { resolveSourceFiles, matchKeys } from '../utils/glob.js'
 import { createLogger } from '../utils/logger.js'
 
@@ -67,8 +68,15 @@ export async function runPipeline(
     return { translated: 0, pending: 0, skipped: 0, failed: 0, errors: [], duration: Date.now() - start }
   }
 
-  // 5. Validate
-  const validation = validate(allEntries, config.validation)
+  // 5. Read log + diff (moved before validation so logKeys are available)
+  const logManager = new LogManager(config.logFile)
+  const log = await logManager.read()
+
+  const targetLocales = options.locales ?? config.targetLocales
+  const diffResult = diff(allEntries, log, targetLocales, { force: options.force })
+
+  // 6. Validate (with log keys for orphaned key detection)
+  const validation = validate(allEntries, config.validation, Object.keys(log.entries))
   if (!validation.isValid) {
     logger.error('Validation failed:', validation.errors)
     return {
@@ -84,13 +92,6 @@ export async function runPipeline(
       duration: Date.now() - start,
     }
   }
-
-  // 6. Read log + diff
-  const logManager = new LogManager(config.logFile)
-  const log = await logManager.read()
-
-  const targetLocales = options.locales ?? config.targetLocales
-  const diffResult = diff(allEntries, log, targetLocales, { force: options.force })
 
   // Apply key filter
   let toTranslate = [...diffResult.newKeys, ...diffResult.changedKeys]
@@ -115,11 +116,22 @@ export async function runPipeline(
   const emitterInterp = emitter.getInterpolationConfig()
   const allTranslated: TranslatedEntry[] = []
 
+  // Build lookup for toTranslate keys to avoid duplicating with missingPerLocale
+  const toTranslateKeySet = new Set(toTranslate.map(e => compositeKey(e.namespace, e.key)))
+
   for (const locale of targetLocales) {
-    if (toTranslate.length === 0) continue
+    // Merge missing-per-locale entries that aren't already in toTranslate
+    const missingForLocale = diffResult.missingPerLocale.get(locale) ?? []
+    let filteredMissing = missingForLocale.filter(e => !toTranslateKeySet.has(compositeKey(e.namespace, e.key)))
+    if (options.keys) {
+      const matchedKeys = new Set(matchKeys(filteredMissing.map((entry) => entry.key), options.keys))
+      filteredMissing = filteredMissing.filter((entry) => matchedKeys.has(entry.key))
+    }
+    const localeToTranslate = [...toTranslate, ...filteredMissing]
+    if (localeToTranslate.length === 0) continue
 
     // Tokenize
-    const tokenized = toTranslate.map((entry) => {
+    const tokenized = localeToTranslate.map((entry) => {
       const tokenResult = tokenize(entry.value, config.interpolation)
       return { entry, tokenized: tokenResult.tokenized }
     })
@@ -130,13 +142,14 @@ export async function runPipeline(
         key: item.entry.key,
         value: item.tokenized,
         context: item.entry.context,
+        example: item.entry.example,
       })),
       sourceLocale: config.sourceLocale,
       targetLocale: locale,
     })
 
     // Process results
-    const sourceByKey = new Map(toTranslate.map(entry => [entry.key, entry]))
+    const sourceByKey = new Map(localeToTranslate.map(entry => [entry.key, entry]))
     for (const translation of batchResult.translations) {
       const sourceEntry = sourceByKey.get(translation.key)!
       const detokenized = detokenize(translation.translatedValue, emitterInterp)
@@ -161,7 +174,7 @@ export async function runPipeline(
   const unchangedTranslated: TranslatedEntry[] = []
   for (const locale of targetLocales) {
     for (const entry of diffResult.unchangedKeys) {
-      const logEntry = log.entries[`${entry.namespace}::${entry.key}`]
+      const logEntry = log.entries[compositeKey(entry.namespace, entry.key)]
       const target = logEntry?.targets[locale]
       if (target) {
         unchangedTranslated.push({
@@ -212,7 +225,8 @@ export async function runPipeline(
 
   // 13. Update log
   for (const entry of allTranslated) {
-    const logEntry = log.entries[`${entry.namespace}::${entry.key}`] ?? {
+    const ck = compositeKey(entry.namespace, entry.key)
+    const logEntry = log.entries[ck] ?? {
       sourceHash: '',
       translatedAt: new Date().toISOString(),
       targets: {},
@@ -223,7 +237,14 @@ export async function runPipeline(
       value: entry.translatedValue,
     }
     logEntry.translatedAt = new Date().toISOString()
-    log.entries[`${entry.namespace}::${entry.key}`] = logEntry
+    log.entries[ck] = logEntry
+  }
+
+  // Prune orphaned keys from log
+  if (options.prune) {
+    for (const orphanedKey of diffResult.orphanedKeys) {
+      delete log.entries[orphanedKey]
+    }
   }
 
   await logManager.write(log)

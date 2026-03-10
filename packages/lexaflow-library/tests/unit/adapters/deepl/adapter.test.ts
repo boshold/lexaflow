@@ -37,6 +37,7 @@ const defaultDeepLConfig: DeepLConfig = {
   glossaryIds: {},
   customInstructions: [],
   batchSize: 50,
+  includeKeyContext: true,
 }
 
 const defaultTranslationConfig: TranslationConfig = {

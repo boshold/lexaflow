@@ -58,4 +58,5 @@ export interface DeepLConfig {
   glossaryIds: Record<string, string>
   customInstructions: string[]
   batchSize: number
+  includeKeyContext: boolean
 }

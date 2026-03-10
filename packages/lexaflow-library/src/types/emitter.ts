@@ -1,5 +1,4 @@
-import type { TranslatedEntry } from './entry.js'
-import type { TranslationEntry } from './entry.js'
+import type { TranslatedEntry, TranslationEntry } from './entry.js'
 
 export interface OutputEmitter {
   readonly name: string

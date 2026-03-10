@@ -8,6 +8,7 @@ import type {
 import type { DeepLConfig, TranslationConfig } from '../../types/config.js'
 import { groupByContext } from './context-grouper.js'
 import { createBatches } from './batcher.js'
+import { toDeepLSource, toDeepLTarget } from './locale.js'
 import { DeepLConfigSchema } from './schema.js'
 
 export class DeepLAdapter implements TranslationAdapter {
@@ -23,25 +24,12 @@ export class DeepLAdapter implements TranslationAdapter {
   }
 
   async translateBatch(request: TranslateBatchRequest): Promise<TranslateBatchResult> {
-    const groups = groupByContext(
-      request.texts.map((t) => ({
-        key: t.key,
-        value: t.value,
-        context: t.context,
-      })),
-    )
+    const groups = groupByContext(request.texts)
+    const allBatches = groups.flatMap(g => createBatches(g.texts, g.context))
 
     const translations: Array<{ key: string; translatedValue: string }> = []
     const errors: Array<{ key: string; error: string }> = []
     let billedCharacters = 0
-
-    // Collect all batches across groups
-    const allBatches: Array<{ texts: Array<{ key: string; value: string }>; context?: string }> = []
-    for (const group of groups) {
-      for (const batch of createBatches(group.texts, group.context)) {
-        allBatches.push({ texts: batch.texts, context: batch.context })
-      }
-    }
 
     // Execute with concurrency limit
     const limit = this.translationConfig.concurrency
@@ -78,6 +66,7 @@ export class DeepLAdapter implements TranslationAdapter {
   }
 
   private buildContextString(context: string | undefined, keys: string[]): string | undefined {
+    if (!this.config.includeKeyContext) return context || undefined
     const keyInfo = `Key: ${keys.join(', ')}`
     if (context) return `${context}. ${keyInfo}`
     return keyInfo
@@ -89,8 +78,8 @@ export class DeepLAdapter implements TranslationAdapter {
     targetLocale: string,
     context?: string,
   ): Promise<{ translations: Array<{ key: string; translatedValue: string }>; billedCharacters: number }> {
-    const sourceLang = sourceLocale.toUpperCase() as deepl.SourceLanguageCode
-    const targetLang = targetLocale.toUpperCase() as deepl.TargetLanguageCode
+    const sourceLang = toDeepLSource(sourceLocale)
+    const targetLang = toDeepLTarget(targetLocale)
 
     const formality = this.getFormality(targetLocale)
     const glossaryId = this.config.glossaryIds[targetLocale]

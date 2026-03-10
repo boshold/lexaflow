@@ -31,7 +31,9 @@ export function createEngine(configOverrides?: Partial<LexaflowConfig>): Lexaflo
 
     async validate(): Promise<ValidationResult> {
       const { entries } = resolveAndParse(config, cwd)
-      return validate(entries, config.validation)
+      const logManager = new LogManager(config.logFile)
+      const log = await logManager.read()
+      return validate(entries, config.validation, Object.keys(log.entries))
     },
 
     async status(): Promise<StatusResult> {

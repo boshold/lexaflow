@@ -19,8 +19,8 @@ function walkDir(dir: string): string[] {
   const entries = readdirSync(dir, { withFileTypes: true })
   for (const entry of entries) {
     const full = resolve(dir, entry.name)
-    if (entry.isDirectory() && !EXCLUDED_DIRS.has(entry.name)) {
-      files.push(...walkDir(full))
+    if (entry.isDirectory()) {
+      if (!EXCLUDED_DIRS.has(entry.name)) files.push(...walkDir(full))
     } else {
       files.push(full)
     }

@@ -2,13 +2,10 @@ import type { TranslationEntry } from '../types/entry.js'
 import type { DiffResult } from '../types/diff.js'
 import type { TranslationLog } from '../log/manager.js'
 import { hash } from '../log/hasher.js'
+import { compositeKey } from '../utils/composite-key.js'
 
 interface DiffOptions {
   force?: boolean
-}
-
-function compositeKey(namespace: string, key: string): string {
-  return `${namespace}::${key}`
 }
 
 export function diff(

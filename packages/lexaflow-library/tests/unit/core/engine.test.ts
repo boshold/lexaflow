@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { mkdirSync, writeFileSync, rmSync, existsSync, readFileSync, readdirSync } from 'node:fs'
+import { mkdirSync, writeFileSync, rmSync, existsSync, readFileSync } from 'node:fs'
 import { resolve, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { hash } from '../../../src/log/hasher.js'
@@ -71,7 +71,7 @@ function createConfig(dir: string, overrides?: Partial<LexaflowConfig>): Lexaflo
     logFile: join(dir, '.lexaflow-log.json'),
     interpolation: { prefix: '{{', suffix: '}}' },
     contextSeparator: ' > ',
-    output: { namespaceMode: 'merge', indent: 2, sortKeys: true },
+    output: { namespaceMode: 'merge', indent: 2, sortKeys: true, flatKeys: false },
     watch: { debounce: 500 },
     translation: { concurrency: 3, retries: 3, failureMode: 'continue' },
     validation: {
@@ -278,6 +278,69 @@ describe('engine (runPipeline)', () => {
     expect(result.translated).toBe(0)
     expect(result.pending).toBe(2)
     expect(result.skipped).toBe(1)
+  })
+
+  it('missingPerLocale: translates locale-specific missing entries', async () => {
+    writeSourceFile(testDir, 'common.json', { 'nav.home': 'Home' })
+
+    // Log has translation for de but not fr
+    const logContent = {
+      version: 1,
+      generatedAt: new Date().toISOString(),
+      entries: {
+        'common::nav.home': {
+          sourceHash: hash('Home'),
+          translatedAt: new Date().toISOString(),
+          targets: { de: { hash: 'x', value: '[DE] Home' } },
+        },
+      },
+    }
+    writeFileSync(join(testDir, '.lexaflow-log.json'), JSON.stringify(logContent))
+
+    const adapter = createMockAdapter()
+    const ctx = createCtx(testDir, adapter, undefined, { targetLocales: ['de', 'fr'] })
+    const result = await runPipeline(ctx)
+
+    // de should be skipped (unchanged + has translation), fr should be translated via missingPerLocale
+    const calls = vi.mocked(adapter.translateBatch).mock.calls
+    const frCall = calls.find(c => c[0].targetLocale === 'fr')
+    expect(frCall).toBeDefined()
+    expect(frCall![0].texts).toHaveLength(1)
+    expect(frCall![0].texts[0]!.key).toBe('nav.home')
+
+    // de should not be called (already translated, hash unchanged)
+    const deCall = calls.find(c => c[0].targetLocale === 'de')
+    expect(deCall).toBeUndefined()
+  })
+
+  it('prune: removes orphaned keys from log', async () => {
+    writeSourceFile(testDir, 'common.json', { 'nav.home': 'Home' })
+
+    // Log has an orphaned key
+    const logContent = {
+      version: 1,
+      generatedAt: new Date().toISOString(),
+      entries: {
+        'common::nav.home': {
+          sourceHash: hash('Home'),
+          translatedAt: new Date().toISOString(),
+          targets: { de: { hash: 'x', value: '[DE] Home' } },
+        },
+        'common::nav.old': {
+          sourceHash: hash('Old'),
+          translatedAt: new Date().toISOString(),
+          targets: { de: { hash: 'y', value: '[DE] Old' } },
+        },
+      },
+    }
+    writeFileSync(join(testDir, '.lexaflow-log.json'), JSON.stringify(logContent))
+
+    const ctx = createCtx(testDir)
+    await runPipeline(ctx, { prune: true })
+
+    const logAfter = JSON.parse(readFileSync(join(testDir, '.lexaflow-log.json'), 'utf-8'))
+    expect(logAfter.entries['common::nav.home']).toBeDefined()
+    expect(logAfter.entries['common::nav.old']).toBeUndefined()
   })
 
   it('multiple source files: processed alphabetically', async () => {

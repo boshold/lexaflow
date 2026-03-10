@@ -157,6 +157,26 @@ describe('resolveContexts', () => {
     expect(result[1].context).toBe('Admin dashboard')
   })
 
+  it('$example on parent inherited by plural/gender entries', () => {
+    const parsed = {
+      items: {
+        $context: 'Shopping cart',
+        count: {
+          $example: '3 items in cart',
+          $one: '{{count}} item',
+          $other: '{{count}} items',
+        },
+      },
+    }
+    const entries = [
+      entry({ key: 'items.count', baseKey: 'items.count', value: '{{count}} items', pluralForm: 'other' }),
+    ]
+
+    const result = resolveContexts(entries, parsed, { contextSeparator: DEFAULT_SEP })
+    expect(result[0].context).toBe('Shopping cart')
+    expect(result[0].example).toBe('3 items in cart')
+  })
+
   it('custom separator string', () => {
     const parsed = {
       app: {

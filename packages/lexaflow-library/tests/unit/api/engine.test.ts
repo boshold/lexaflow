@@ -86,6 +86,46 @@ describe('createEngine', () => {
     expect(result.errors).toHaveLength(0)
   })
 
+  it('validate detects orphaned keys from log', async () => {
+    writeSource(testDir, 'common.json', { 'nav.home': 'Home' })
+
+    // Log has an orphaned key
+    const log = {
+      version: 1,
+      generatedAt: new Date().toISOString(),
+      entries: {
+        'common::nav.home': {
+          sourceHash: hash('Home'),
+          translatedAt: new Date().toISOString(),
+          targets: { de: { hash: 'x', value: '[DE] Home' } },
+        },
+        'common::nav.old': {
+          sourceHash: hash('Old'),
+          translatedAt: new Date().toISOString(),
+          targets: { de: { hash: 'y', value: '[DE] Old' } },
+        },
+      },
+    }
+    writeFileSync(join(testDir, '.lexaflow-log.json'), JSON.stringify(log))
+
+    const engine = createEngine({
+      ...baseConfig(testDir),
+      validation: {
+        keyCollisions: true,
+        crossFileCollisions: true,
+        requiredSuffixes: [],
+        orphanedKeys: 'warn',
+        dollarCheck: true,
+        consistentInterpolation: true,
+      },
+    })
+    const result = await engine.validate()
+
+    expect(result.warnings).toContainEqual(
+      expect.objectContaining({ rule: 'orphanedKeys', key: 'common::nav.old' }),
+    )
+  })
+
   it('status computes coverage stats', async () => {
     writeSource(testDir, 'common.json', { 'nav.home': 'Home', 'nav.about': 'About' })
 

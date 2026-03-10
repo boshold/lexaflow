@@ -76,15 +76,17 @@ function buildContextMap(
             result.set(dotPath, meta)
           }
         } else if (hasPluralOrGenderKeys(value as Record<string, unknown>)) {
-          // Plural/gender object — each variant is a leaf
+          // Plural/gender object — variants inherit context from parent, example from self or parent
           const innerContext = resolveNodeContext(value as Record<string, unknown>, nodeContext, separator)
-          for (const vk of Object.keys(value as Record<string, unknown>)) {
-            if (!vk.startsWith('$')) continue
-            if (vk === '$context' || vk === '$contextOverride' || vk === '$example') continue
-            // Plural/gender variants inherit context from parent
-            if (innerContext !== undefined) {
-              result.set(dotPath, { context: innerContext })
-            }
+          const ownExample = typeof (value as Record<string, unknown>).$example === 'string'
+            ? (value as Record<string, unknown>).$example as string
+            : undefined
+          const effectiveExample = ownExample ?? nodeExample
+          const meta: { context?: string; example?: string } = {}
+          if (innerContext !== undefined) meta.context = innerContext
+          if (effectiveExample !== undefined) meta.example = effectiveExample
+          if (meta.context !== undefined || meta.example !== undefined) {
+            result.set(dotPath, meta)
           }
         } else {
           // Nested object — recurse

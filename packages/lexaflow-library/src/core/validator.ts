@@ -2,6 +2,7 @@ import type { TranslationEntry } from '../types/entry.js'
 import type { ValidationConfig } from '../types/config.js'
 import type { ValidationResult, ValidationIssue } from '../types/validation.js'
 import { ReservedDollarKeys } from '../config/schema.js'
+import { compositeKey } from '../utils/composite-key.js'
 
 const RESERVED_SET = new Set(ReservedDollarKeys.options)
 
@@ -99,7 +100,7 @@ function checkOrphanedKeys(
 ): ValidationIssue[] {
   if (mode === 'ignore' || logKeys.length === 0) return []
   const issues: ValidationIssue[] = []
-  const sourceKeys = new Set(entries.map((e) => e.key))
+  const sourceKeys = new Set(entries.map((e) => compositeKey(e.namespace, e.key)))
 
   for (const logKey of logKeys) {
     if (!sourceKeys.has(logKey)) {

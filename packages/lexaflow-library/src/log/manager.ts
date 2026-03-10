@@ -2,6 +2,7 @@ import { readFile, writeFile, rename, unlink } from 'node:fs/promises'
 import type { z } from 'zod'
 import { TranslationLogSchema } from './schema.js'
 import { hash } from './hasher.js'
+import { compositeKey } from '../utils/composite-key.js'
 import { createLogger } from '../utils/logger.js'
 
 export type TranslationLog = z.infer<typeof TranslationLogSchema>
@@ -15,10 +16,6 @@ function emptyLog(): TranslationLog {
     generatedAt: new Date().toISOString(),
     entries: {},
   }
-}
-
-function logKey(namespace: string, key: string): string {
-  return `${namespace}::${key}`
 }
 
 export class LogManager {
@@ -81,13 +78,13 @@ export class LogManager {
     if (!this.log) {
       await this.read()
     }
-    const compositeKey = logKey(namespace, key)
+    const ck = compositeKey(namespace, key)
     const targets: Record<string, { hash: string; value: string }> = {}
     for (const [locale, value] of Object.entries(translations)) {
       targets[locale] = { hash: hash(value), value }
     }
 
-    this.log!.entries[compositeKey] = {
+    this.log!.entries[ck] = {
       sourceHash,
       translatedAt: new Date().toISOString(),
       targets,
@@ -98,7 +95,7 @@ export class LogManager {
 
   getEntry(key: string, namespace: string): LogEntry | undefined {
     if (!this.log) return undefined
-    return this.log.entries[logKey(namespace, key)]
+    return this.log.entries[compositeKey(namespace, key)]
   }
 
   hasChanged(key: string, namespace: string, currentHash: string): boolean {

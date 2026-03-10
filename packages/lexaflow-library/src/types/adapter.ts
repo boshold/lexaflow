@@ -6,7 +6,7 @@ export interface TranslationAdapter {
 }
 
 export interface TranslateBatchRequest {
-  texts: Array<{ key: string; value: string; context?: string }>
+  texts: Array<{ key: string; value: string; context?: string; example?: string }>
   sourceLocale: string
   targetLocale: string
 }
