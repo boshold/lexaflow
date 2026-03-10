@@ -4,17 +4,7 @@ import { resolve } from 'node:path'
 import type { LexaflowConfig } from '../types/config.js'
 import { LexaflowConfigSchema } from './schema.js'
 import { resolveEnvVars } from '../utils/env.js'
-import {
-  DEFAULT_SOURCE_LOCALE,
-  DEFAULT_OUTPUT_DIR,
-  DEFAULT_LOG_FILE,
-  DEFAULT_CONTEXT_SEPARATOR,
-  DEFAULT_INTERPOLATION,
-  DEFAULT_OUTPUT,
-  DEFAULT_WATCH,
-  DEFAULT_TRANSLATION,
-  DEFAULT_VALIDATION,
-} from './defaults.js'
+import { buildDefaultConfig } from './defaults.js'
 import { createLogger } from '../utils/logger.js'
 
 const logger = createLogger('config')
@@ -36,19 +26,7 @@ export async function loadLexaflowConfig(options: LoadConfigOptions = {}): Promi
   })
 
   const merged = {
-    sourceLocale: DEFAULT_SOURCE_LOCALE,
-    targetLocales: [] as string[],
-    sourceFiles: [] as string[],
-    outputFormat: 'vue-i18n' as const,
-    outputDir: DEFAULT_OUTPUT_DIR,
-    logFile: DEFAULT_LOG_FILE,
-    interpolation: { ...DEFAULT_INTERPOLATION },
-    contextSeparator: DEFAULT_CONTEXT_SEPARATOR,
-    output: { ...DEFAULT_OUTPUT },
-    watch: { ...DEFAULT_WATCH },
-    translation: { ...DEFAULT_TRANSLATION },
-    validation: { ...DEFAULT_VALIDATION },
-    adapter: 'deepl' as string,
+    ...buildDefaultConfig(),
     ...fileConfig,
     ...options.overrides,
   }

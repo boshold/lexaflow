@@ -12,12 +12,14 @@ export function resolveSourceFiles(patterns: string[], cwd: string): string[] {
   return matched.sort().map((f) => resolve(cwd, f))
 }
 
+const EXCLUDED_DIRS = new Set(['node_modules', '.git', 'dist', '.output', '.nuxt', '.next'])
+
 function walkDir(dir: string): string[] {
   const files: string[] = []
   const entries = readdirSync(dir, { withFileTypes: true })
   for (const entry of entries) {
     const full = resolve(dir, entry.name)
-    if (entry.isDirectory()) {
+    if (entry.isDirectory() && !EXCLUDED_DIRS.has(entry.name)) {
       files.push(...walkDir(full))
     } else {
       files.push(full)

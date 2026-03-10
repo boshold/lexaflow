@@ -1,4 +1,4 @@
-import type { InterpolationConfig, OutputConfig, TranslationConfig, ValidationConfig, WatchConfig } from '../types/config.js'
+import type { LexaflowConfig, InterpolationConfig, OutputConfig, TranslationConfig, ValidationConfig, WatchConfig } from '../types/config.js'
 
 export const DEFAULT_SOURCE_LOCALE = 'en'
 export const DEFAULT_OUTPUT_DIR = 'locales'
@@ -34,4 +34,22 @@ export const DEFAULT_VALIDATION: ValidationConfig = {
   orphanedKeys: 'warn',
   dollarCheck: true,
   consistentInterpolation: true,
+}
+
+export function buildDefaultConfig(): LexaflowConfig {
+  return {
+    sourceLocale: DEFAULT_SOURCE_LOCALE,
+    targetLocales: [],
+    sourceFiles: [],
+    outputFormat: 'vue-i18n',
+    outputDir: DEFAULT_OUTPUT_DIR,
+    logFile: DEFAULT_LOG_FILE,
+    interpolation: { ...DEFAULT_INTERPOLATION },
+    contextSeparator: DEFAULT_CONTEXT_SEPARATOR,
+    output: { ...DEFAULT_OUTPUT },
+    watch: { ...DEFAULT_WATCH },
+    translation: { ...DEFAULT_TRANSLATION },
+    validation: { ...DEFAULT_VALIDATION },
+    adapter: 'deepl',
+  }
 }

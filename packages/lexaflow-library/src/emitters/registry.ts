@@ -16,9 +16,17 @@ export function resolveEmitter(format: string, output?: Partial<OutputConfig>): 
         flatKeys: output?.flatKeys,
       })
     case 'i18next':
-      return new I18nextEmitter()
+      return new I18nextEmitter({
+        indent: output?.indent,
+        namespaceMode: output?.namespaceMode,
+        sortKeys: output?.sortKeys,
+      })
     case 'nuxt-i18n':
-      return new NuxtI18nEmitter()
+      return new NuxtI18nEmitter({
+        indent: output?.indent,
+        namespaceMode: output?.namespaceMode,
+        sortKeys: output?.sortKeys,
+      })
     default:
       throw new Error(
         `Unknown output format "${format}". Supported formats: ${SUPPORTED_FORMATS.join(', ')}`,

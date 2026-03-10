@@ -31,6 +31,25 @@ export interface EngineContext {
   cwd: string
 }
 
+export function resolveAndParse(
+  config: LexaflowConfig,
+  cwd: string,
+): { entries: TranslationEntry[]; parsedSources: Map<string, Record<string, unknown>> } {
+  const sourceFiles = resolveSourceFiles(config.sourceFiles, cwd)
+  const allEntries: TranslationEntry[] = []
+  const parsedSources = new Map<string, Record<string, unknown>>()
+  for (const filePath of sourceFiles) {
+    const content = readFileSync(filePath, 'utf-8')
+    const namespace = basename(filePath, extname(filePath))
+    const parsed = parseSourceFile(filePath, content)
+    parsedSources.set(namespace, parsed)
+    let entries = normalizeSource(parsed, namespace)
+    entries = resolveContexts(entries, parsed, { contextSeparator: config.contextSeparator })
+    allEntries.push(...entries)
+  }
+  return { entries: allEntries, parsedSources }
+}
+
 export async function runPipeline(
   ctx: EngineContext,
   options: TranslateOptions = {},
@@ -42,25 +61,10 @@ export async function runPipeline(
   let skipped = 0
   let failed = 0
 
-  // 1. Resolve source files
-  const sourceFiles = resolveSourceFiles(config.sourceFiles, cwd)
-  if (sourceFiles.length === 0) {
+  // 1-4. Resolve → Parse → Normalize → Resolve contexts
+  const { entries: allEntries, parsedSources } = resolveAndParse(config, cwd)
+  if (allEntries.length === 0) {
     return { translated: 0, skipped: 0, failed: 0, errors: [], duration: Date.now() - start }
-  }
-
-  // 2-4. Parse → Normalize → Resolve contexts
-  let allEntries: TranslationEntry[] = []
-  const parsedSources = new Map<string, Record<string, unknown>>()
-
-  for (const filePath of sourceFiles) {
-    const content = readFileSync(filePath, 'utf-8')
-    const namespace = basename(filePath, extname(filePath))
-    const parsed = parseSourceFile(filePath, content)
-    parsedSources.set(namespace, parsed)
-
-    let entries = normalizeSource(parsed, namespace)
-    entries = resolveContexts(entries, parsed, { contextSeparator: config.contextSeparator })
-    allEntries.push(...entries)
   }
 
   // 5. Validate
@@ -110,10 +114,7 @@ export async function runPipeline(
   const allTranslated: TranslatedEntry[] = []
 
   for (const locale of targetLocales) {
-    if (toTranslate.length === 0) {
-      skipped += diffResult.unchangedKeys.length
-      continue
-    }
+    if (toTranslate.length === 0) continue
 
     // Tokenize
     const tokenized = toTranslate.map((entry) => {
@@ -133,9 +134,10 @@ export async function runPipeline(
     })
 
     // Process results
-    for (const t of batchResult.translations) {
+    for (let i = 0; i < batchResult.translations.length; i++) {
+      const t = batchResult.translations[i]!
       const detokenized = detokenize(t.translatedValue, emitterInterp)
-      const sourceEntry = toTranslate.find((e) => e.key === t.key)!
+      const sourceEntry = toTranslate[i]!
       allTranslated.push({
         ...sourceEntry,
         translatedValue: detokenized,
@@ -223,6 +225,10 @@ export async function runPipeline(
   }
 
   await logManager.write(log)
+
+  if (options.ci && (translated > 0 || failed > 0)) {
+    throw new Error(`CI mode: ${translated} translations needed, ${failed} failed`)
+  }
 
   return {
     translated,
