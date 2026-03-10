@@ -47,7 +47,7 @@ function createMockEmitter(): OutputEmitter {
     name: 'mock',
     emit: vi.fn((entries: TranslatedEntry[], locale: string, ns: string) => {
       const obj: Record<string, string> = {}
-      for (const e of entries) obj[e.key] = e.translatedValue
+      for (const entry of entries) obj[entry.key] = entry.translatedValue
       return JSON.stringify(obj, null, 2)
     }),
     parse: vi.fn(() => []),
@@ -239,6 +239,45 @@ describe('engine (runPipeline)', () => {
     expect(result.translated).toBe(0)
     expect(adapter.translateBatch).not.toHaveBeenCalled()
     expect(emitter.emit).not.toHaveBeenCalled()
+  })
+
+  it('key-based pairing: reversed adapter order still pairs correctly', async () => {
+    writeSourceFile(testDir, 'common.json', { 'a': 'Alpha', 'b': 'Beta' })
+
+    const adapter = createMockAdapter((texts) => ({
+      translations: [...texts].reverse().map((t: any) => ({
+        key: t.key,
+        translatedValue: `[DE] ${t.value}`,
+      })),
+      billedCharacters: 10,
+    }))
+    const emitter = createMockEmitter()
+    const ctx = createCtx(testDir, adapter, emitter)
+    const result = await runPipeline(ctx)
+
+    expect(result.translated).toBe(2)
+    const emitCalls = (emitter.emit as any).mock.calls
+    const deCall = emitCalls.find((c: any) => c[1] === 'de')
+    const entries = deCall[0] as TranslatedEntry[]
+    const aEntry = entries.find((e: any) => e.key === 'a')
+    const bEntry = entries.find((e: any) => e.key === 'b')
+    expect(aEntry!.translatedValue).toBe('[DE] Alpha')
+    expect(bEntry!.translatedValue).toBe('[DE] Beta')
+  })
+
+  it('dry-run: skipped excludes filtered keys, pending shows count', async () => {
+    writeSourceFile(testDir, 'common.json', {
+      'nav.home': 'Home',
+      'nav.about': 'About',
+      'dashboard.title': 'Dashboard',
+    })
+
+    const ctx = createCtx(testDir)
+    const result = await runPipeline(ctx, { dry: true, keys: 'nav.*' })
+
+    expect(result.translated).toBe(0)
+    expect(result.pending).toBe(2)
+    expect(result.skipped).toBe(1)
   })
 
   it('multiple source files: processed alphabetically', async () => {

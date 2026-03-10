@@ -10,9 +10,9 @@ export interface Batch {
 
 function estimateSize(texts: GroupedText[], context?: string): number {
   let size = 0
-  for (const t of texts) {
+  for (const text of texts) {
     // Estimate: key + value + XML overhead + JSON overhead
-    size += t.key.length + t.value.length + 50
+    size += text.key.length + text.value.length + 50
   }
   if (context) size += context.length + 20
   // Base request overhead (parameters, headers estimate)
@@ -28,19 +28,20 @@ function estimateSize(texts: GroupedText[], context?: string): number {
 export function createBatches(texts: GroupedText[], context?: string): Batch[] {
   if (texts.length === 0) return []
 
+  const baseOverhead = 200 + (context ? context.length + 20 : 0)
   const batches: Batch[] = []
   let current: GroupedText[] = []
-  let currentSize = 200 + (context ? context.length + 20 : 0)
+  let currentSize = baseOverhead
 
   for (const text of texts) {
     const textSize = text.key.length + text.value.length + 50
 
     // Single text exceeds limit → send alone
-    if (textSize + 200 + (context ? context.length + 20 : 0) > MAX_BODY_SIZE_BYTES) {
+    if (textSize + baseOverhead > MAX_BODY_SIZE_BYTES) {
       if (current.length > 0) {
         batches.push({ texts: current, context })
         current = []
-        currentSize = 200 + (context ? context.length + 20 : 0)
+        currentSize = baseOverhead
       }
       batches.push({ texts: [text], context })
       continue
@@ -52,7 +53,7 @@ export function createBatches(texts: GroupedText[], context?: string): Batch[] {
         batches.push({ texts: current, context })
       }
       current = [text]
-      currentSize = 200 + (context ? context.length + 20 : 0) + textSize
+      currentSize = baseOverhead + textSize
     } else {
       current.push(text)
       currentSize += textSize

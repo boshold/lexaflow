@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 // Mock lexaflow-library
 const mockEngine = {
-  translate: vi.fn(async () => ({ translated: 0, skipped: 0, failed: 0, errors: [], duration: 0 })),
+  translate: vi.fn(async () => ({ translated: 0, pending: 0, skipped: 0, failed: 0, errors: [], duration: 0 })),
   validate: vi.fn(async () => ({ isValid: true, errors: [] })),
   status: vi.fn(async () => ({ locales: [], totalKeys: 0 })),
   watch: vi.fn(async () => {}),
@@ -104,20 +104,22 @@ describe('lexaflow-nuxt module', () => {
     expect(mockEngine.translate).toHaveBeenCalledWith({ ci: true })
   })
 
-  it('uses shared engine instance across hooks', async () => {
+  it('dev mode: does NOT register build:before hook', async () => {
     const nuxt = createMockNuxt(true)
+    await capturedSetup!({ watchOnDev: true }, nuxt)
+
+    expect(nuxt._hooks['build:before']).toBeUndefined()
+  })
+
+  it('uses shared engine instance across hooks', async () => {
+    const nuxt = createMockNuxt(false)
     await capturedSetup!({ watchOnDev: true }, nuxt)
 
     // Only one engine created
     expect(mockCreateEngine).toHaveBeenCalledOnce()
 
-    // All hooks use same engine
-    await nuxt.triggerHook('ready')
+    // build:before registered in prod mode
     await nuxt.triggerHook('build:before')
-    await nuxt.triggerHook('close')
-
-    expect(mockEngine.watch).toHaveBeenCalledOnce()
     expect(mockEngine.translate).toHaveBeenCalledOnce()
-    expect(mockEngine.stopWatch).toHaveBeenCalledOnce()
   })
 })

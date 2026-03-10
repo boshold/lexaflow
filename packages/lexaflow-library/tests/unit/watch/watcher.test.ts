@@ -19,19 +19,19 @@ const chokidarClose = vi.fn()
 
 vi.mock('chokidar', () => ({
   watch: vi.fn(() => {
-    const w = {
+    const mockWatcher = {
       on(event: string, handler: Function) {
         if (!chokidarHandlers[event]) chokidarHandlers[event] = []
         chokidarHandlers[event]!.push(handler)
-        return w
+        return mockWatcher
       },
       close: chokidarClose,
     }
-    return w
+    return mockWatcher
   }),
 }))
 
-const mockRunPipeline = vi.fn(async () => ({ translated: 1, skipped: 0, failed: 0, errors: [] }))
+const mockRunPipeline = vi.fn(async () => ({ translated: 1, pending: 0, skipped: 0, failed: 0, errors: [] }))
 vi.mock('../../../src/core/engine.js', () => ({
   runPipeline: mockRunPipeline,
 }))
@@ -39,7 +39,7 @@ vi.mock('../../../src/core/engine.js', () => ({
 const { createWatcher } = await import('../../../src/watch/watcher.js')
 
 function emitChokidar(event: string, ...args: unknown[]) {
-  for (const h of chokidarHandlers[event] ?? []) h(...args)
+  for (const handler of chokidarHandlers[event] ?? []) handler(...args)
 }
 
 function mockConfig(overrides?: Partial<LexaflowConfig>): LexaflowConfig {
@@ -92,7 +92,7 @@ describe('createWatcher', () => {
     chokidarHandlers = {}
     chokidarClose.mockClear()
     mockRunPipeline.mockClear()
-    mockRunPipeline.mockResolvedValue({ translated: 1, skipped: 0, failed: 0, errors: [] })
+    mockRunPipeline.mockResolvedValue({ translated: 1, pending: 0, skipped: 0, failed: 0, errors: [] })
   })
 
   afterEach(() => {
@@ -119,7 +119,7 @@ describe('createWatcher', () => {
     expect(mockRunPipeline).toHaveBeenCalledOnce()
 
     // Watcher still works after error
-    mockRunPipeline.mockResolvedValueOnce({ translated: 1, skipped: 0, failed: 0, errors: [] })
+    mockRunPipeline.mockResolvedValueOnce({ translated: 1, pending: 0, skipped: 0, failed: 0, errors: [] })
     emitChokidar('change', 'src/test.json')
     await vi.advanceTimersByTimeAsync(600)
     expect(mockRunPipeline).toHaveBeenCalledTimes(2)

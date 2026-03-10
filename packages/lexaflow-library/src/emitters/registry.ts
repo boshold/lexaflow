@@ -26,6 +26,7 @@ export function resolveEmitter(format: string, output?: Partial<OutputConfig>): 
         indent: output?.indent,
         namespaceMode: output?.namespaceMode,
         sortKeys: output?.sortKeys,
+        flatKeys: output?.flatKeys,
       })
     default:
       throw new Error(

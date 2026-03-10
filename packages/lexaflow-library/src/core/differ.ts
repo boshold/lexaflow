@@ -44,10 +44,12 @@ export function diff(
       }
     }
 
-    // Per-locale missing check
-    for (const locale of targetLocales) {
-      if (!logEntry?.targets[locale]) {
-        missingPerLocale.get(locale)!.push(entry)
+    // Per-locale missing check (only for entries that exist in the log)
+    if (logEntry) {
+      for (const locale of targetLocales) {
+        if (!logEntry.targets[locale]) {
+          missingPerLocale.get(locale)!.push(entry)
+        }
       }
     }
   }

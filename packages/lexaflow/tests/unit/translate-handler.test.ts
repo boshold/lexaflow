@@ -22,6 +22,7 @@ const mockCreateEngine = vi.mocked(createEngine)
 function successResult(overrides?: Partial<TranslateResult>): TranslateResult {
   return {
     translated: 5,
+    pending: 0,
     skipped: 0,
     failed: 0,
     errors: [],

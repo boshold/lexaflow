@@ -20,7 +20,7 @@ const mockCreateEngine = vi.mocked(createEngine)
 
 function mockEngine(validateResult: ValidationResult): LexaflowEngine {
   return {
-    translate: vi.fn(async () => ({ translated: 0, skipped: 0, failed: 0, errors: [], duration: 0 })),
+    translate: vi.fn(async () => ({ translated: 0, pending: 0, skipped: 0, failed: 0, errors: [], duration: 0 })),
     validate: vi.fn(async () => validateResult),
     status: vi.fn(async () => ({ locales: [], totalKeys: 0 })),
     watch: vi.fn(async () => {}),

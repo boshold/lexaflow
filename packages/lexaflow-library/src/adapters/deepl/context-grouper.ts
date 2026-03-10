@@ -23,21 +23,21 @@ export function groupByContext(
   const tier2Map = new Map<string, GroupedText[]>()
   const tier3: GroupedText[] = []
 
-  for (const t of texts) {
-    if (t.context && t.example) {
+  for (const text of texts) {
+    if (text.context && text.example) {
       // Tier 1: unique context + example → individual
       tier1.push({
         tier: 1,
-        context: `${t.context} Example: ${t.example}`,
-        texts: [{ key: t.key, value: t.value, context: t.context }],
+        context: `${text.context} Example: ${text.example}`,
+        texts: [{ key: text.key, value: text.value, context: text.context }],
       })
-    } else if (t.context) {
+    } else if (text.context) {
       // Tier 2: shared context
-      if (!tier2Map.has(t.context)) tier2Map.set(t.context, [])
-      tier2Map.get(t.context)!.push({ key: t.key, value: t.value, context: t.context })
+      if (!tier2Map.has(text.context)) tier2Map.set(text.context, [])
+      tier2Map.get(text.context)!.push({ key: text.key, value: text.value, context: text.context })
     } else {
       // Tier 3: no context
-      tier3.push({ key: t.key, value: t.value })
+      tier3.push({ key: text.key, value: text.value })
     }
   }
 

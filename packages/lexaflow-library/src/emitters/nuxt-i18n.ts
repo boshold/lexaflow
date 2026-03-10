@@ -1,5 +1,4 @@
-import type { TranslatedEntry } from '../types/entry.js'
-import type { TranslationEntry } from '../types/entry.js'
+import type { TranslatedEntry, TranslationEntry } from '../types/entry.js'
 import type { OutputEmitter, OutputInterpolationConfig } from '../types/emitter.js'
 import { VueI18nEmitter } from './vue-i18n.js'
 
@@ -7,6 +6,7 @@ interface NuxtI18nEmitterOptions {
   indent?: number
   namespaceMode?: 'merge' | 'separate'
   sortKeys?: boolean
+  flatKeys?: boolean
 }
 
 export class NuxtI18nEmitter implements OutputEmitter {
@@ -20,6 +20,7 @@ export class NuxtI18nEmitter implements OutputEmitter {
       indent: options.indent,
       namespaceMode: this.namespaceMode,
       sortKeys: options.sortKeys,
+      flatKeys: options.flatKeys,
     })
   }
 

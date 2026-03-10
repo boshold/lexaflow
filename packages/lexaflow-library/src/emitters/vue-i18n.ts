@@ -1,5 +1,4 @@
-import type { TranslatedEntry } from '../types/entry.js'
-import type { TranslationEntry, PluralForm } from '../types/entry.js'
+import type { TranslatedEntry, TranslationEntry, PluralForm } from '../types/entry.js'
 import type { OutputEmitter, OutputInterpolationConfig } from '../types/emitter.js'
 import { setNestedKey, sortObjectKeys, flattenObject } from './utils.js'
 
@@ -11,14 +10,6 @@ interface VueI18nEmitterOptions {
 }
 
 const PLURAL_ORDER: PluralForm[] = ['zero', 'one', 'two', 'few', 'many', 'other']
-
-function sortFlatKeys(obj: Record<string, unknown>): Record<string, unknown> {
-  const sorted: Record<string, unknown> = {}
-  for (const key of Object.keys(obj).sort()) {
-    sorted[key] = obj[key]
-  }
-  return sorted
-}
 
 export class VueI18nEmitter implements OutputEmitter {
   readonly name = 'vue-i18n'
@@ -88,7 +79,12 @@ export class VueI18nEmitter implements OutputEmitter {
       }
     }
 
-    const sorted = this.sortKeys && !this.flatKeys ? sortObjectKeys(obj) : this.sortKeys ? sortFlatKeys(obj) : obj
+    let sorted: Record<string, unknown> = obj
+    if (this.sortKeys) {
+      sorted = this.flatKeys
+        ? Object.fromEntries(Object.entries(obj).sort(([a], [b]) => a.localeCompare(b)))
+        : sortObjectKeys(obj)
+    }
     return JSON.stringify(sorted, null, this.indent) + '\n'
   }
 

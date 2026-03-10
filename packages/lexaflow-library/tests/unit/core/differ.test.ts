@@ -134,6 +134,20 @@ describe('diff', () => {
     expect(result.orphanedKeys).toEqual(['common::title'])
   })
 
+  it('new keys do NOT appear in missingPerLocale', () => {
+    const entries = [entry('title', 'Hello'), entry('newKey', 'New')]
+    const log = logWithEntries([
+      { key: 'title', namespace: 'common', value: 'Hello', targets: { de: 'Hallo' } },
+    ])
+
+    const result = diff(entries, log, ['de'])
+
+    expect(result.newKeys).toHaveLength(1)
+    expect(result.newKeys[0].key).toBe('newKey')
+    // newKey should NOT be in missingPerLocale since it has no log entry
+    expect(result.missingPerLocale.get('de')).toHaveLength(0)
+  })
+
   it('multiple namespaces', () => {
     const entries = [
       entry('title', 'Hello', 'common'),

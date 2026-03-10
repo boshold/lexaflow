@@ -64,7 +64,7 @@ export async function runPipeline(
   // 1-4. Resolve → Parse → Normalize → Resolve contexts
   const { entries: allEntries, parsedSources } = resolveAndParse(config, cwd)
   if (allEntries.length === 0) {
-    return { translated: 0, skipped: 0, failed: 0, errors: [], duration: Date.now() - start }
+    return { translated: 0, pending: 0, skipped: 0, failed: 0, errors: [], duration: Date.now() - start }
   }
 
   // 5. Validate
@@ -73,12 +73,13 @@ export async function runPipeline(
     logger.error('Validation failed:', validation.errors)
     return {
       translated: 0,
+      pending: 0,
       skipped: 0,
       failed: allEntries.length,
-      errors: validation.errors.map((e) => ({
-        key: e.key,
+      errors: validation.errors.map((validationError) => ({
+        key: validationError.key,
         locale: '*',
-        error: `[${e.rule}] ${e.message}`,
+        error: `[${validationError.rule}] ${validationError.message}`,
       })),
       duration: Date.now() - start,
     }
@@ -94,15 +95,16 @@ export async function runPipeline(
   // Apply key filter
   let toTranslate = [...diffResult.newKeys, ...diffResult.changedKeys]
   if (options.keys) {
-    const matchedKeys = new Set(matchKeys(toTranslate.map((e) => e.key), options.keys))
-    toTranslate = toTranslate.filter((e) => matchedKeys.has(e.key))
+    const matchedKeys = new Set(matchKeys(toTranslate.map((entry) => entry.key), options.keys))
+    toTranslate = toTranslate.filter((entry) => matchedKeys.has(entry.key))
   }
 
   // Dry run: report and return
   if (options.dry) {
     return {
       translated: 0,
-      skipped: diffResult.unchangedKeys.length,
+      pending: toTranslate.length,
+      skipped: allEntries.length - toTranslate.length,
       failed: 0,
       errors: [],
       duration: Date.now() - start,
@@ -118,26 +120,26 @@ export async function runPipeline(
 
     // Tokenize
     const tokenized = toTranslate.map((entry) => {
-      const t = tokenize(entry.value, config.interpolation)
-      return { entry, tokenized: t.tokenized }
+      const tokenResult = tokenize(entry.value, config.interpolation)
+      return { entry, tokenized: tokenResult.tokenized }
     })
 
     // Translate
     const batchResult = await adapter.translateBatch({
-      texts: tokenized.map((t) => ({
-        key: t.entry.key,
-        value: t.tokenized,
-        context: t.entry.context,
+      texts: tokenized.map((item) => ({
+        key: item.entry.key,
+        value: item.tokenized,
+        context: item.entry.context,
       })),
       sourceLocale: config.sourceLocale,
       targetLocale: locale,
     })
 
     // Process results
-    for (let i = 0; i < batchResult.translations.length; i++) {
-      const t = batchResult.translations[i]!
-      const detokenized = detokenize(t.translatedValue, emitterInterp)
-      const sourceEntry = toTranslate[i]!
+    const sourceByKey = new Map(toTranslate.map(entry => [entry.key, entry]))
+    for (const translation of batchResult.translations) {
+      const sourceEntry = sourceByKey.get(translation.key)!
+      const detokenized = detokenize(translation.translatedValue, emitterInterp)
       allTranslated.push({
         ...sourceEntry,
         translatedValue: detokenized,
@@ -179,12 +181,12 @@ export async function runPipeline(
   })
 
   // 11-12. Emit + Write per locale per namespace
-  const namespaces = [...new Set(allEntries.map((e) => e.namespace))]
+  const namespaces = [...new Set(allEntries.map((entry) => entry.namespace))]
 
   for (const locale of targetLocales) {
     for (const ns of namespaces) {
       const localeEntries = merged.filter(
-        (e) => e.targetLocale === locale && e.namespace === ns,
+        (entry) => entry.targetLocale === locale && entry.namespace === ns,
       )
       if (localeEntries.length === 0) continue
 
@@ -197,10 +199,10 @@ export async function runPipeline(
 
   // Source locale generation
   for (const ns of namespaces) {
-    const nsEntries = allEntries.filter((e) => e.namespace === ns)
-    const sourceTranslated: TranslatedEntry[] = nsEntries.map((e) => ({
-      ...e,
-      translatedValue: e.value,
+    const nsEntries = allEntries.filter((entry) => entry.namespace === ns)
+    const sourceTranslated: TranslatedEntry[] = nsEntries.map((entry) => ({
+      ...entry,
+      translatedValue: entry.value,
       targetLocale: config.sourceLocale,
     }))
     const output = emitter.emit(sourceTranslated, config.sourceLocale, ns)
@@ -232,6 +234,7 @@ export async function runPipeline(
 
   return {
     translated,
+    pending: 0,
     skipped,
     failed,
     errors,

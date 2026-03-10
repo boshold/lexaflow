@@ -19,6 +19,7 @@ export interface TranslateOptions {
 
 export interface TranslateResult {
   translated: number
+  pending: number
   skipped: number
   failed: number
   errors: Array<{ key: string; locale: string; error: string }>

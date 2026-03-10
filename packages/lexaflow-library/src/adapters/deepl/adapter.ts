@@ -35,28 +35,35 @@ export class DeepLAdapter implements TranslationAdapter {
     const errors: Array<{ key: string; error: string }> = []
     let billedCharacters = 0
 
+    // Collect all batches across groups
+    const allBatches: Array<{ texts: Array<{ key: string; value: string }>; context?: string }> = []
     for (const group of groups) {
-      const batches = createBatches(group.texts, group.context)
+      for (const batch of createBatches(group.texts, group.context)) {
+        allBatches.push({ texts: batch.texts, context: batch.context })
+      }
+    }
 
-      for (const batch of batches) {
-        try {
-          const results = await this.translateTexts(
-            batch.texts,
-            request.sourceLocale,
-            request.targetLocale,
-            batch.context,
-          )
-          translations.push(...results.translations)
-          billedCharacters += results.billedCharacters
-        } catch (err) {
+    // Execute with concurrency limit
+    const limit = this.translationConfig.concurrency
+    for (let i = 0; i < allBatches.length; i += limit) {
+      const chunk = allBatches.slice(i, i + limit)
+      const settled = await Promise.allSettled(
+        chunk.map(b => this.translateTexts(b.texts, request.sourceLocale, request.targetLocale, b.context)),
+      )
+
+      for (let j = 0; j < settled.length; j++) {
+        const result = settled[j]!
+        if (result.status === 'fulfilled') {
+          translations.push(...result.value.translations)
+          billedCharacters += result.value.billedCharacters
+        } else {
           if (this.translationConfig.failureMode === 'abort') {
-            throw err
+            throw result.reason
           }
-          // Continue mode: collect errors
-          for (const t of batch.texts) {
+          for (const text of chunk[j]!.texts) {
             errors.push({
-              key: t.key,
-              error: err instanceof Error ? err.message : String(err),
+              key: text.key,
+              error: result.reason instanceof Error ? result.reason.message : String(result.reason),
             })
           }
         }
@@ -87,7 +94,7 @@ export class DeepLAdapter implements TranslationAdapter {
 
     const formality = this.getFormality(targetLocale)
     const glossaryId = this.config.glossaryIds[targetLocale]
-    const fullContext = this.buildContextString(context, texts.map((t) => t.key))
+    const fullContext = this.buildContextString(context, texts.map((text) => text.key))
 
     const options: deepl.TranslateTextOptions = {
       tagHandling: 'xml',
@@ -104,26 +111,41 @@ export class DeepLAdapter implements TranslationAdapter {
       }),
     }
 
-    const results = await this.translator.translateText(
-      texts.map((t) => t.value),
+    const results = await this.withRetries(() => this.translator.translateText(
+      texts.map((text) => text.value),
       sourceLang,
       targetLang,
       options,
-    )
+    ))
 
     const resultArray = Array.isArray(results) ? results : [results]
     let billed = 0
-    for (const r of resultArray) {
-      billed += r.billedCharacters
+    for (const result of resultArray) {
+      billed += result.billedCharacters
     }
 
     return {
-      translations: texts.map((t, i) => ({
-        key: t.key,
+      translations: texts.map((text, i) => ({
+        key: text.key,
         translatedValue: resultArray[i]!.text,
       })),
       billedCharacters: billed,
     }
+  }
+
+  private async withRetries<T>(fn: () => Promise<T>): Promise<T> {
+    let lastError: unknown
+    for (let attempt = 0; attempt <= this.translationConfig.retries; attempt++) {
+      try {
+        return await fn()
+      } catch (err) {
+        lastError = err
+        if (attempt < this.translationConfig.retries) {
+          await new Promise(resolve => setTimeout(resolve, 1000 * 2 ** attempt))
+        }
+      }
+    }
+    throw lastError
   }
 
   private getFormality(targetLocale: string): string {

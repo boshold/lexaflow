@@ -47,31 +47,16 @@ export function detectLinkedMessages(value: string): LinkedMessage[] {
 
   // i18next: $t(key.path)
   const i18nextPattern = /\$t\(([^)]+)\)/g
-  let match: RegExpExecArray | null
-  match = i18nextPattern.exec(value)
-  while (match !== null) {
-    messages.push({
-      type: 'i18next',
-      raw: match[0],
-      key: match[1]!,
-    })
-    match = i18nextPattern.exec(value)
+  for (const match of value.matchAll(i18nextPattern)) {
+    messages.push({ type: 'i18next', raw: match[0], key: match[1]! })
   }
 
   // vue-i18n: @.modifier:key.path or @:key.path
   const vuePattern = /@(?:\.(\w+))?:([\w.]+)/g
-  match = vuePattern.exec(value)
-  while (match !== null) {
-    const msg: LinkedMessage = {
-      type: 'vue-i18n',
-      raw: match[0],
-      key: match[2]!,
-    }
-    if (match[1]) {
-      msg.modifier = match[1]
-    }
+  for (const match of value.matchAll(vuePattern)) {
+    const msg: LinkedMessage = { type: 'vue-i18n', raw: match[0], key: match[2]! }
+    if (match[1]) msg.modifier = match[1]
     messages.push(msg)
-    match = vuePattern.exec(value)
   }
 
   return messages

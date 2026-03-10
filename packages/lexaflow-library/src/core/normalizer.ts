@@ -132,37 +132,37 @@ function processNode(
     })
   }
 
-  for (const p of plurals) {
+  for (const plural of plurals) {
     entries.push({
       key: fullKey,
       namespace,
-      value: p.value,
-      pluralForm: p.form,
+      value: plural.value,
+      pluralForm: plural.form,
       baseKey: fullKey,
       ...(entryContext && { context: entryContext }),
       ...(example && { example }),
     })
   }
 
-  for (const v of variants) {
+  for (const variant of variants) {
     entries.push({
       key: fullKey,
       namespace,
-      value: v.value,
-      contextVariant: v.variant,
+      value: variant.value,
+      contextVariant: variant.variant,
       baseKey: fullKey,
       ...(entryContext && { context: entryContext }),
       ...(example && { example }),
     })
   }
 
-  for (const c of combos) {
+  for (const combo of combos) {
     entries.push({
       key: fullKey,
       namespace,
-      value: c.value,
-      pluralForm: c.plural,
-      contextVariant: c.variant,
+      value: combo.value,
+      pluralForm: combo.plural,
+      contextVariant: combo.variant,
       baseKey: fullKey,
       ...(entryContext && { context: entryContext }),
       ...(example && { example }),
@@ -186,11 +186,6 @@ function processNode(
   }
 
   return entries
-}
-
-export interface NormalizeResult {
-  entries: TranslationEntry[]
-  errors: string[]
 }
 
 export function normalizeSource(

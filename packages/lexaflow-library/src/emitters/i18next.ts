@@ -1,5 +1,4 @@
-import type { TranslatedEntry } from '../types/entry.js'
-import type { TranslationEntry, PluralForm, ContextVariant } from '../types/entry.js'
+import type { TranslatedEntry, TranslationEntry, PluralForm, ContextVariant } from '../types/entry.js'
 import type { OutputEmitter, OutputInterpolationConfig } from '../types/emitter.js'
 import { setNestedKey, sortObjectKeys, flattenObject } from './utils.js'
 

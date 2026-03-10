@@ -77,6 +77,20 @@ describe('NuxtI18nEmitter', () => {
     expect(keys).toEqual(['greeting', 'nav.home'])
     expect(parsed.find(e => e.key === 'nav.home')!.value).toBe('Startseite')
   })
+
+  it('flatKeys: true produces flat output', () => {
+    const flatEmitter = new NuxtI18nEmitter({ flatKeys: true })
+    const entries: TranslatedEntry[] = [
+      translated({ baseKey: 'nav.home', translatedValue: 'Startseite' }),
+      translated({ baseKey: 'nav.about', translatedValue: 'Über uns' }),
+    ]
+
+    const output = flatEmitter.emit(entries, 'de', 'common')
+    expect(JSON.parse(output)).toEqual({
+      'nav.about': 'Über uns',
+      'nav.home': 'Startseite',
+    })
+  })
 })
 
 describe('resolveEmitter', () => {
