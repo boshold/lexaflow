@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import type { LexaflowEngine, ValidationResult } from '@bosdev/lexaflow-library'
+import type { LexaflowConfig, LexaflowEngine, ValidationResult } from '@bosdev/lexaflow-library'
 
 vi.mock('lexaflow-library', () => ({
   createEngine: vi.fn(),
@@ -31,7 +31,7 @@ function mockEngine(validateResult: ValidationResult): LexaflowEngine {
 describe('validateHandler', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mockLoadConfig.mockResolvedValue({} as any)
+    mockLoadConfig.mockResolvedValue({} as LexaflowConfig)
   })
 
   it('calls engine.validate and returns 0 when valid', async () => {

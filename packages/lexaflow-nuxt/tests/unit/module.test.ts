@@ -16,10 +16,13 @@ vi.mock('lexaflow-library', () => ({
 }))
 
 // Mock @nuxt/kit
-let capturedSetup: ((options: any, nuxt: any) => Promise<void>) | undefined
+import type { NuxtLexaflowOptions } from '../../src/module.js'
+
+type MockNuxt = ReturnType<typeof createMockNuxt>
+let capturedSetup: ((options: NuxtLexaflowOptions, nuxt: MockNuxt) => Promise<void>) | undefined
 
 vi.mock('@nuxt/kit', () => ({
-  defineNuxtModule: vi.fn((definition: any) => {
+  defineNuxtModule: vi.fn((definition: { setup: typeof capturedSetup }) => {
     capturedSetup = definition.setup
     return definition
   }),

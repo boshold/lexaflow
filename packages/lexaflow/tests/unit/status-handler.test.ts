@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import type { LexaflowEngine, StatusResult } from '@bosdev/lexaflow-library'
+import type { LexaflowConfig, LexaflowEngine, StatusResult } from '@bosdev/lexaflow-library'
 
 vi.mock('lexaflow-library', () => ({
   createEngine: vi.fn(),
@@ -39,7 +39,7 @@ const sampleStatus: StatusResult = {
 describe('statusHandler', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mockLoadConfig.mockResolvedValue({} as any)
+    mockLoadConfig.mockResolvedValue({} as LexaflowConfig)
   })
 
   it('calls engine.status and returns 0', async () => {

@@ -26,7 +26,9 @@ export async function translateHandler(opts: TranslateCliOptions): Promise<numbe
       }
     }
 
-    logger.info(`Done: ${result.translated} translated, ${result.skipped} skipped, ${result.failed} failed (${result.duration}ms)`)
+    const parts = [`${result.translated} translated`, `${result.skipped} skipped`, `${result.failed} failed`]
+    if (result.pending > 0) parts.splice(1, 0, `${result.pending} pending`)
+    logger.info(`Done: ${parts.join(', ')} (${result.duration}ms)`)
 
     if (result.failed > 0) return 3
     if (opts.ci && result.errors.length > 0) return 1

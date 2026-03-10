@@ -37,7 +37,7 @@ export async function loadLexaflowConfig(options: LoadConfigOptions = {}): Promi
   // Validate with Zod
   const result = LexaflowConfigSchema.safeParse(resolved)
   if (!result.success) {
-    const issues = result.error.issues.map((i) => `  - ${i.path.join('.')}: ${i.message}`).join('\n')
+    const issues = result.error.issues.map((issue) => `  - ${issue.path.join('.')}: ${issue.message}`).join('\n')
     throw new Error(`Invalid lexaflow config:\n${issues}`)
   }
 

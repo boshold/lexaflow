@@ -24,7 +24,7 @@ function mockAdapter(): TranslationAdapter {
   return {
     name: 'mock',
     translateBatch: vi.fn(async (req) => ({
-      translations: req.texts.map((t: any) => ({
+      translations: req.texts.map((t) => ({
         key: t.key,
         translatedValue: `[DE] ${t.value}`,
       })),

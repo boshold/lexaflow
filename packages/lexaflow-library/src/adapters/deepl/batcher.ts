@@ -8,18 +8,6 @@ export interface Batch {
   context?: string
 }
 
-function estimateSize(texts: GroupedText[], context?: string): number {
-  let size = 0
-  for (const text of texts) {
-    // Estimate: key + value + XML overhead + JSON overhead
-    size += text.key.length + text.value.length + 50
-  }
-  if (context) size += context.length + 20
-  // Base request overhead (parameters, headers estimate)
-  size += 200
-  return size
-}
-
 /**
  * Split texts into batches respecting:
  * - Max 50 texts per batch

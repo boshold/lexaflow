@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import type { LexaflowEngine, TranslateResult } from '@bosdev/lexaflow-library'
+import type { LexaflowConfig, LexaflowEngine, TranslateResult } from '@bosdev/lexaflow-library'
 
 vi.mock('lexaflow-library', () => ({
   createEngine: vi.fn(),
@@ -45,7 +45,7 @@ function mockEngine(overrides?: Partial<LexaflowEngine>): LexaflowEngine {
 describe('translateHandler', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mockLoadConfig.mockResolvedValue({} as any)
+    mockLoadConfig.mockResolvedValue({} as LexaflowConfig)
   })
 
   it('calls engine.translate with correct options', async () => {

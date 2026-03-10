@@ -4,7 +4,7 @@ import { resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 
 vi.mock('lexaflow-library', () => ({
-  defineConfig: vi.fn((c: any) => c),
+  defineConfig: vi.fn((c: LexaflowConfig) => c),
   detectFramework: vi.fn(() => 'vue-i18n'),
   createLogger: vi.fn(() => ({
     info: vi.fn(),
@@ -14,6 +14,7 @@ vi.mock('lexaflow-library', () => ({
   })),
 }))
 
+import type { LexaflowConfig } from '@bosdev/lexaflow-library'
 import { detectFramework } from '@bosdev/lexaflow-library'
 import { initHandler } from '../../src/cli/commands/init.js'
 

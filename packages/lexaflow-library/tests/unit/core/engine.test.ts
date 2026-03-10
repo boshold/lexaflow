@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { hash } from '../../../src/log/hasher.js'
 import { runPipeline } from '../../../src/core/engine.js'
 import type { EngineContext } from '../../../src/core/engine.js'
-import type { TranslationAdapter, TranslateBatchResult } from '../../../src/types/adapter.js'
+import type { TranslationAdapter, TranslateBatchRequest, TranslateBatchResult } from '../../../src/types/adapter.js'
 import type { OutputEmitter, OutputInterpolationConfig } from '../../../src/types/emitter.js'
 import type { LexaflowConfig } from '../../../src/types/config.js'
 import type { TranslatedEntry, TranslationEntry } from '../../../src/types/entry.js'
@@ -24,13 +24,13 @@ function writeSourceFile(dir: string, name: string, content: Record<string, unkn
   writeFileSync(join(dir, 'src', name), JSON.stringify(content, null, 2))
 }
 
-function createMockAdapter(translateFn?: (texts: any[]) => TranslateBatchResult): TranslationAdapter {
+function createMockAdapter(translateFn?: (texts: TranslateBatchRequest['texts']) => TranslateBatchResult): TranslationAdapter {
   return {
     name: 'mock',
     translateBatch: vi.fn(async (request) => {
       if (translateFn) return translateFn(request.texts)
       return {
-        translations: request.texts.map((t: any) => ({
+        translations: request.texts.map((t) => ({
           key: t.key,
           translatedValue: `[DE] ${t.value}`,
         })),
@@ -164,7 +164,7 @@ describe('engine (runPipeline)', () => {
     const ctx = createCtx(testDir, adapter, undefined, { targetLocales: ['de', 'fr', 'es'] })
     const result = await runPipeline(ctx, { locales: ['fr'] })
 
-    const call = (adapter.translateBatch as any).mock.calls[0][0]
+    const call = vi.mocked(adapter.translateBatch).mock.calls[0][0]
     expect(call.targetLocale).toBe('fr')
   })
 
@@ -179,8 +179,8 @@ describe('engine (runPipeline)', () => {
     const ctx = createCtx(testDir, adapter)
     const result = await runPipeline(ctx, { keys: 'nav.*' })
 
-    const call = (adapter.translateBatch as any).mock.calls[0][0]
-    const translatedKeys = call.texts.map((t: any) => t.key)
+    const call = vi.mocked(adapter.translateBatch).mock.calls[0][0]
+    const translatedKeys = call.texts.map((t) => t.key)
     expect(translatedKeys).toContain('nav.home')
     expect(translatedKeys).toContain('nav.about')
     expect(translatedKeys).not.toContain('dashboard.title')
@@ -206,8 +206,8 @@ describe('engine (runPipeline)', () => {
     await runPipeline(ctx)
 
     // emitter.emit should be called for source locale too
-    const emitCalls = (emitter.emit as any).mock.calls
-    const sourceCall = emitCalls.find((c: any) => c[1] === 'en')
+    const emitCalls = vi.mocked(emitter.emit).mock.calls
+    const sourceCall = emitCalls.find((c) => c[1] === 'en')
     expect(sourceCall).toBeDefined()
   })
 
@@ -245,7 +245,7 @@ describe('engine (runPipeline)', () => {
     writeSourceFile(testDir, 'common.json', { 'a': 'Alpha', 'b': 'Beta' })
 
     const adapter = createMockAdapter((texts) => ({
-      translations: [...texts].reverse().map((t: any) => ({
+      translations: [...texts].reverse().map((t) => ({
         key: t.key,
         translatedValue: `[DE] ${t.value}`,
       })),
@@ -256,11 +256,11 @@ describe('engine (runPipeline)', () => {
     const result = await runPipeline(ctx)
 
     expect(result.translated).toBe(2)
-    const emitCalls = (emitter.emit as any).mock.calls
-    const deCall = emitCalls.find((c: any) => c[1] === 'de')
-    const entries = deCall[0] as TranslatedEntry[]
-    const aEntry = entries.find((e: any) => e.key === 'a')
-    const bEntry = entries.find((e: any) => e.key === 'b')
+    const emitCalls = vi.mocked(emitter.emit).mock.calls
+    const deCall = emitCalls.find((c) => c[1] === 'de')
+    const entries = deCall![0] as TranslatedEntry[]
+    const aEntry = entries.find((e) => e.key === 'a')
+    const bEntry = entries.find((e) => e.key === 'b')
     expect(aEntry!.translatedValue).toBe('[DE] Alpha')
     expect(bEntry!.translatedValue).toBe('[DE] Beta')
   })
@@ -290,8 +290,8 @@ describe('engine (runPipeline)', () => {
 
     // Both files processed
     expect(result.translated).toBe(2)
-    const call = (adapter.translateBatch as any).mock.calls[0][0]
-    const keys = call.texts.map((t: any) => t.key)
+    const call = vi.mocked(adapter.translateBatch).mock.calls[0][0]
+    const keys = call.texts.map((t) => t.key)
     // a-file sorted before b-file
     expect(keys.indexOf('a.key')).toBeLessThan(keys.indexOf('b.key'))
   })
