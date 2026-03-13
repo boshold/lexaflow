@@ -2,7 +2,7 @@ import type { LexaflowConfig, InterpolationConfig, OutputConfig, TranslationConf
 
 export const DEFAULT_SOURCE_LOCALE = 'en'
 export const DEFAULT_OUTPUT_DIR = 'locales'
-export const DEFAULT_LOG_FILE = '.lexaflow-log.json'
+export const DEFAULT_LOCK_FILE = '.lexaflow-lock.json'
 export const DEFAULT_CONTEXT_SEPARATOR = ' > '
 
 export const DEFAULT_INTERPOLATION: InterpolationConfig = {
@@ -22,7 +22,7 @@ export const DEFAULT_WATCH: WatchConfig = {
 }
 
 export const DEFAULT_TRANSLATION: TranslationConfig = {
-  concurrency: 3,
+  concurrency: 1,
   retries: 3,
   failureMode: 'continue',
 }
@@ -43,7 +43,7 @@ export function buildDefaultConfig(): LexaflowConfig {
     sourceFiles: [],
     outputFormat: 'vue-i18n',
     outputDir: DEFAULT_OUTPUT_DIR,
-    logFile: DEFAULT_LOG_FILE,
+    lockFile: DEFAULT_LOCK_FILE,
     interpolation: { ...DEFAULT_INTERPOLATION },
     contextSeparator: DEFAULT_CONTEXT_SEPARATOR,
     output: { ...DEFAULT_OUTPUT },

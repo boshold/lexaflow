@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mkdirSync, writeFileSync, rmSync, existsSync, readFileSync } from 'node:fs'
 import { resolve, join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { hash } from '../../../src/log/hasher.js'
+import { hash } from '../../../src/lock/hasher.js'
 import { runPipeline } from '../../../src/core/engine.js'
 import type { EngineContext } from '../../../src/core/engine.js'
 import type { TranslationAdapter, TranslateBatchRequest, TranslateBatchResult } from '../../../src/types/adapter.js'
@@ -50,7 +50,19 @@ function createMockEmitter(): OutputEmitter {
       for (const entry of entries) obj[entry.key] = entry.translatedValue
       return JSON.stringify(obj, null, 2)
     }),
-    parse: vi.fn(() => []),
+    parse: vi.fn((content: string) => {
+      try {
+        const obj = JSON.parse(content) as Record<string, string>
+        return Object.entries(obj).map(([key, value]) => ({
+          key,
+          value,
+          namespace: '',
+          baseKey: key,
+        }))
+      } catch {
+        return []
+      }
+    }),
     getOutputPath: vi.fn((outputDir: string, locale: string, ns: string) =>
       join(outputDir, locale, `${ns}.json`),
     ),
@@ -68,7 +80,7 @@ function createConfig(dir: string, overrides?: Partial<LexaflowConfig>): Lexaflo
     sourceFiles: ['src/**/*.json'],
     outputFormat: 'vue-i18n',
     outputDir: join(dir, 'output'),
-    logFile: join(dir, '.lexaflow-log.json'),
+    lockFile: join(dir, '.lexaflow-lock.json'),
     interpolation: { prefix: '{{', suffix: '}}' },
     contextSeparator: ' > ',
     output: { namespaceMode: 'merge', indent: 2, sortKeys: true, flatKeys: false },
@@ -135,19 +147,23 @@ describe('engine (runPipeline)', () => {
   it('force mode: all keys translated', async () => {
     writeSourceFile(testDir, 'common.json', { 'nav.home': 'Home' })
 
-    // Pre-populate log so key would normally be unchanged
-    const logContent = {
-      version: 1,
+    // Pre-populate lock so key would normally be unchanged
+    const lockContent = {
+      version: 2,
       generatedAt: new Date().toISOString(),
       entries: {
         'common::nav.home': {
           sourceHash: hash('Home'),
           translatedAt: new Date().toISOString(),
-          targets: { de: { hash: 'x', value: '[DE] Home' } },
+          targets: { de: hash('[DE] Home') },
         },
       },
     }
-    writeFileSync(join(testDir, '.lexaflow-log.json'), JSON.stringify(logContent))
+    writeFileSync(join(testDir, '.lexaflow-lock.json'), JSON.stringify(lockContent))
+
+    // Write existing output so unchanged keys can be read
+    mkdirSync(join(testDir, 'output', 'de'), { recursive: true })
+    writeFileSync(join(testDir, 'output', 'de', 'common.json'), JSON.stringify({ 'nav.home': '[DE] Home' }))
 
     const adapter = createMockAdapter()
     const ctx = createCtx(testDir, adapter)
@@ -283,19 +299,23 @@ describe('engine (runPipeline)', () => {
   it('missingPerLocale: translates locale-specific missing entries', async () => {
     writeSourceFile(testDir, 'common.json', { 'nav.home': 'Home' })
 
-    // Log has translation for de but not fr
-    const logContent = {
-      version: 1,
+    // Lock has translation for de but not fr
+    const lockContent = {
+      version: 2,
       generatedAt: new Date().toISOString(),
       entries: {
         'common::nav.home': {
           sourceHash: hash('Home'),
           translatedAt: new Date().toISOString(),
-          targets: { de: { hash: 'x', value: '[DE] Home' } },
+          targets: { de: hash('[DE] Home') },
         },
       },
     }
-    writeFileSync(join(testDir, '.lexaflow-log.json'), JSON.stringify(logContent))
+    writeFileSync(join(testDir, '.lexaflow-lock.json'), JSON.stringify(lockContent))
+
+    // Write existing output for de so unchanged keys can be read
+    mkdirSync(join(testDir, 'output', 'de'), { recursive: true })
+    writeFileSync(join(testDir, 'output', 'de', 'common.json'), JSON.stringify({ 'nav.home': '[DE] Home' }))
 
     const adapter = createMockAdapter()
     const ctx = createCtx(testDir, adapter, undefined, { targetLocales: ['de', 'fr'] })
@@ -313,34 +333,122 @@ describe('engine (runPipeline)', () => {
     expect(deCall).toBeUndefined()
   })
 
-  it('prune: removes orphaned keys from log', async () => {
+  it('prune: removes orphaned keys from lock', async () => {
     writeSourceFile(testDir, 'common.json', { 'nav.home': 'Home' })
 
-    // Log has an orphaned key
-    const logContent = {
-      version: 1,
+    // Lock has an orphaned key
+    const lockContent = {
+      version: 2,
       generatedAt: new Date().toISOString(),
       entries: {
         'common::nav.home': {
           sourceHash: hash('Home'),
           translatedAt: new Date().toISOString(),
-          targets: { de: { hash: 'x', value: '[DE] Home' } },
+          targets: { de: hash('[DE] Home') },
         },
         'common::nav.old': {
           sourceHash: hash('Old'),
           translatedAt: new Date().toISOString(),
-          targets: { de: { hash: 'y', value: '[DE] Old' } },
+          targets: { de: hash('[DE] Old') },
         },
       },
     }
-    writeFileSync(join(testDir, '.lexaflow-log.json'), JSON.stringify(logContent))
+    writeFileSync(join(testDir, '.lexaflow-lock.json'), JSON.stringify(lockContent))
+
+    // Write existing output so unchanged keys can be read
+    mkdirSync(join(testDir, 'output', 'de'), { recursive: true })
+    writeFileSync(join(testDir, 'output', 'de', 'common.json'), JSON.stringify({ 'nav.home': '[DE] Home', 'nav.old': '[DE] Old' }))
 
     const ctx = createCtx(testDir)
     await runPipeline(ctx, { prune: true })
 
-    const logAfter = JSON.parse(readFileSync(join(testDir, '.lexaflow-log.json'), 'utf-8'))
-    expect(logAfter.entries['common::nav.home']).toBeDefined()
-    expect(logAfter.entries['common::nav.old']).toBeUndefined()
+    const lockAfter = JSON.parse(readFileSync(join(testDir, '.lexaflow-lock.json'), 'utf-8'))
+    expect(lockAfter.entries['common::nav.home']).toBeDefined()
+    expect(lockAfter.entries['common::nav.old']).toBeUndefined()
+  })
+
+  it('--keys preserves non-matching keys in output', async () => {
+    writeSourceFile(testDir, 'common.json', {
+      'nav.home': 'Home',
+      'nav.about': 'About',
+      'dashboard.title': 'Dashboard',
+    })
+
+    // First run: translate everything
+    const adapter = createMockAdapter()
+    const emitter = createMockEmitter()
+    const ctx = createCtx(testDir, adapter, emitter)
+    await runPipeline(ctx)
+
+    // Second run: only re-translate nav.* keys
+    const adapter2 = createMockAdapter()
+    const emitter2 = createMockEmitter()
+    const ctx2 = createCtx(testDir, adapter2, emitter2)
+    await runPipeline(ctx2, { force: true, keys: 'nav.*' })
+
+    // Output should contain all 3 keys, not just the 2 nav keys
+    const emitCalls = vi.mocked(emitter2.emit).mock.calls
+    const deCall = emitCalls.find((c) => c[1] === 'de')
+    expect(deCall).toBeDefined()
+    const entries = deCall![0] as TranslatedEntry[]
+    const keys = entries.map(e => e.key)
+    expect(keys).toContain('nav.home')
+    expect(keys).toContain('nav.about')
+    expect(keys).toContain('dashboard.title')
+  })
+
+  it('--keys without --force preserves non-matching keys', async () => {
+    writeSourceFile(testDir, 'common.json', {
+      'nav.home': 'Home',
+      'nav.about': 'About Changed',
+      'dashboard.title': 'Dashboard Changed',
+    })
+
+    // Pre-populate lock and output with old translations
+    const lockContent = {
+      version: 2,
+      generatedAt: new Date().toISOString(),
+      entries: {
+        'common::nav.home': {
+          sourceHash: hash('Home'),
+          translatedAt: new Date().toISOString(),
+          targets: { de: hash('[DE] Home') },
+        },
+        'common::nav.about': {
+          sourceHash: hash('About'),
+          translatedAt: new Date().toISOString(),
+          targets: { de: hash('[DE] About') },
+        },
+        'common::dashboard.title': {
+          sourceHash: hash('Dashboard'),
+          translatedAt: new Date().toISOString(),
+          targets: { de: hash('[DE] Dashboard') },
+        },
+      },
+    }
+    writeFileSync(join(testDir, '.lexaflow-lock.json'), JSON.stringify(lockContent))
+    mkdirSync(join(testDir, 'output', 'de'), { recursive: true })
+    writeFileSync(join(testDir, 'output', 'de', 'common.json'), JSON.stringify({
+      'nav.home': '[DE] Home',
+      'nav.about': '[DE] About',
+      'dashboard.title': '[DE] Dashboard',
+    }))
+
+    // Only translate nav.about (changed + matches filter)
+    const adapter = createMockAdapter()
+    const emitter = createMockEmitter()
+    const ctx = createCtx(testDir, adapter, emitter)
+    await runPipeline(ctx, { keys: 'nav.*' })
+
+    const emitCalls = vi.mocked(emitter.emit).mock.calls
+    const deCall = emitCalls.find((c) => c[1] === 'de')
+    expect(deCall).toBeDefined()
+    const entries = deCall![0] as TranslatedEntry[]
+    const keys = entries.map(e => e.key)
+    // All keys preserved, not just the filtered ones
+    expect(keys).toContain('nav.home')
+    expect(keys).toContain('nav.about')
+    expect(keys).toContain('dashboard.title')
   })
 
   it('multiple source files: processed alphabetically', async () => {
@@ -357,5 +465,35 @@ describe('engine (runPipeline)', () => {
     const keys = call.texts.map((t) => t.key)
     // a-file sorted before b-file
     expect(keys.indexOf('a.key')).toBeLessThan(keys.indexOf('b.key'))
+  })
+
+  it('drifted output: re-translates when output hash differs from lock', async () => {
+    writeSourceFile(testDir, 'common.json', { 'nav.home': 'Home' })
+
+    // Lock says source unchanged, target hash is for '[DE] Home'
+    const lockContent = {
+      version: 2,
+      generatedAt: new Date().toISOString(),
+      entries: {
+        'common::nav.home': {
+          sourceHash: hash('Home'),
+          translatedAt: new Date().toISOString(),
+          targets: { de: hash('[DE] Home') },
+        },
+      },
+    }
+    writeFileSync(join(testDir, '.lexaflow-lock.json'), JSON.stringify(lockContent))
+
+    // Write drifted output (manually edited)
+    mkdirSync(join(testDir, 'output', 'de'), { recursive: true })
+    writeFileSync(join(testDir, 'output', 'de', 'common.json'), JSON.stringify({ 'nav.home': 'Manually edited' }))
+
+    const adapter = createMockAdapter()
+    const ctx = createCtx(testDir, adapter)
+    const result = await runPipeline(ctx)
+
+    // Should re-translate the drifted key
+    expect(adapter.translateBatch).toHaveBeenCalled()
+    expect(result.translated).toBe(1)
   })
 })

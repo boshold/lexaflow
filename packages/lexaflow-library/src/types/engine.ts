@@ -36,5 +36,6 @@ export interface LocaleStatus {
   translated: number
   missing: number
   outdated: number
+  drifted: number
   coverage: number
 }

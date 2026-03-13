@@ -5,7 +5,7 @@ import type { OutputEmitter } from '../../../src/types/emitter.js'
 import {
   DEFAULT_SOURCE_LOCALE,
   DEFAULT_OUTPUT_DIR,
-  DEFAULT_LOG_FILE,
+  DEFAULT_LOCK_FILE,
   DEFAULT_CONTEXT_SEPARATOR,
   DEFAULT_INTERPOLATION,
   DEFAULT_OUTPUT,
@@ -49,7 +49,7 @@ function mockConfig(overrides?: Partial<LexaflowConfig>): LexaflowConfig {
     sourceFiles: ['src/**/*.json'],
     outputFormat: 'vue-i18n',
     outputDir: DEFAULT_OUTPUT_DIR,
-    logFile: DEFAULT_LOG_FILE,
+    lockFile: DEFAULT_LOCK_FILE,
     interpolation: { ...DEFAULT_INTERPOLATION },
     contextSeparator: DEFAULT_CONTEXT_SEPARATOR,
     output: { ...DEFAULT_OUTPUT },

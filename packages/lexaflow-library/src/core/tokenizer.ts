@@ -17,6 +17,10 @@ function escapeRegex(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
+function escapeXml(str: string): string {
+  return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+
 export function tokenize(value: string, config: InterpolationConfig): TokenizedValue {
   const tokens = new Map<number, string>()
   const linkedMessages = detectLinkedMessages(value)
@@ -25,21 +29,54 @@ export function tokenize(value: string, config: InterpolationConfig): TokenizedV
   const suffix = escapeRegex(config.suffix)
   const pattern = new RegExp(`${prefix}\\s*(\\w+)\\s*${suffix}`, 'g')
 
+  // Split by interpolation tokens, XML-escape text segments, then reassemble with <x> tags
+  const parts: string[] = []
+  let lastIndex = 0
   let id = 1
-  const tokenized = value.replace(pattern, (_match, varName: string) => {
+  for (const match of value.matchAll(pattern)) {
+    if (match.index > lastIndex) {
+      parts.push(escapeXml(value.slice(lastIndex, match.index)))
+    }
+    const varName = match[1]!
     tokens.set(id, varName)
-    const tag = `<x id="${id}">${varName}</x>`
+    parts.push(`<x id="${id}">${varName}</x>`)
     id++
-    return tag
-  })
+    lastIndex = match.index + match[0].length
+  }
+  if (lastIndex < value.length) {
+    parts.push(escapeXml(value.slice(lastIndex)))
+  }
 
-  return { tokenized, tokens, linkedMessages }
+  return { tokenized: parts.join(''), tokens, linkedMessages }
 }
 
-export function detokenize(tokenized: string, targetConfig: InterpolationConfig): string {
-  return tokenized.replace(/<x id="\d+">([\w]+)<\/x>/g, (_match, varName: string) => {
-    return `${targetConfig.prefix}${varName}${targetConfig.suffix}`
+function unescapeXml(str: string): string {
+  return str.replace(/&gt;/g, '>').replace(/&lt;/g, '<').replace(/&amp;/g, '&')
+}
+
+export function detokenize(tokenized: string, targetConfig: InterpolationConfig & { escapeLiteral?: (text: string) => string }): string {
+  // Step 1: Replace XML tokens with unique placeholders
+  const placeholders = new Map<string, string>()
+  let result = tokenized.replace(/<x id="(\d+)">([\w]+)<\/x>/g, (_match, id: string, varName: string) => {
+    const placeholder = `__LEXAFLOW_${id}__`
+    placeholders.set(placeholder, `${targetConfig.prefix}${varName}${targetConfig.suffix}`)
+    return placeholder
   })
+
+  // Step 2: Unescape XML entities
+  result = unescapeXml(result)
+
+  // Step 3: Escape literal braces (before restoring interpolation tokens)
+  if (targetConfig.escapeLiteral) {
+    result = targetConfig.escapeLiteral(result)
+  }
+
+  // Step 4: Restore interpolation tokens
+  for (const [placeholder, interpolation] of placeholders) {
+    result = result.replace(placeholder, interpolation)
+  }
+
+  return result
 }
 
 export function detectLinkedMessages(value: string): LinkedMessage[] {

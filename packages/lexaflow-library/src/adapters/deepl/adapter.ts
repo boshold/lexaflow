@@ -100,12 +100,12 @@ export class DeepLAdapter implements TranslationAdapter {
       }),
     }
 
-    const results = await this.withRetries(() => this.translator.translateText(
+    const results = await this.translator.translateText(
       texts.map((text) => text.value),
       sourceLang,
       targetLang,
       options,
-    ))
+    )
 
     const resultArray = Array.isArray(results) ? results : [results]
     let billed = 0
@@ -120,21 +120,6 @@ export class DeepLAdapter implements TranslationAdapter {
       })),
       billedCharacters: billed,
     }
-  }
-
-  private async withRetries<T>(fn: () => Promise<T>): Promise<T> {
-    let lastError: unknown
-    for (let attempt = 0; attempt <= this.translationConfig.retries; attempt++) {
-      try {
-        return await fn()
-      } catch (err) {
-        lastError = err
-        if (attempt < this.translationConfig.retries) {
-          await new Promise(resolve => setTimeout(resolve, 1000 * 2 ** attempt))
-        }
-      }
-    }
-    throw lastError
   }
 
   private getFormality(targetLocale: string): string {

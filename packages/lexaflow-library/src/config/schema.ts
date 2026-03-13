@@ -20,7 +20,7 @@ export const LexaflowConfigSchema = z.object({
   sourceFiles: z.array(z.string()),
   outputFormat: z.enum(['vue-i18n', 'i18next', 'nuxt-i18n']),
   outputDir: z.string().default('locales'),
-  logFile: z.string().default('.lexaflow-log.json'),
+  lockFile: z.string().default('.lexaflow-lock.json'),
   interpolation: z.object({
     prefix: z.string().default('{{'),
     suffix: z.string().default('}}'),
@@ -36,7 +36,7 @@ export const LexaflowConfigSchema = z.object({
     debounce: z.number().min(100).default(500),
   }).default({}),
   translation: z.object({
-    concurrency: z.number().min(1).max(10).default(3),
+    concurrency: z.number().min(1).max(10).default(1),
     retries: z.number().min(0).default(3),
     failureMode: z.enum(['continue', 'abort']).default('continue'),
   }).default({}),
@@ -59,7 +59,7 @@ export const ReservedDollarKeys = z.enum([
   '$note', '$maxLength',
 ])
 
-export const TranslationLogSchema = z.object({
+export const TranslationLockV1Schema = z.object({
   version: z.literal(1),
   generatedAt: z.string().datetime(),
   entries: z.record(z.string(), z.object({
@@ -69,5 +69,15 @@ export const TranslationLogSchema = z.object({
       hash: z.string(),
       value: z.string(),
     })),
+  })),
+})
+
+export const TranslationLockSchema = z.object({
+  version: z.literal(2),
+  generatedAt: z.string().datetime(),
+  entries: z.record(z.string(), z.object({
+    sourceHash: z.string(),
+    translatedAt: z.string().datetime(),
+    targets: z.record(z.string(), z.string()),
   })),
 })

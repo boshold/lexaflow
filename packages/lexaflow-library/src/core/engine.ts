@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { readFileSync, existsSync } from 'node:fs'
 import { writeFile, rename, unlink, mkdir } from 'node:fs/promises'
 import { basename, dirname, extname } from 'node:path'
 import type { LexaflowConfig } from '../types/config.js'
@@ -9,16 +9,16 @@ import type {
 import type { TranslationEntry, TranslatedEntry } from '../types/entry.js'
 import type { TranslationAdapter } from '../types/adapter.js'
 import type { OutputEmitter } from '../types/emitter.js'
-import type { TranslationLog } from '../log/manager.js'
+import type { TranslationLock } from '../lock/manager.js'
 import { parseSourceFile } from '../parsers/detect.js'
 import { normalizeSource } from './normalizer.js'
 import { resolveContexts } from './context-resolver.js'
 import { validate } from './validator.js'
-import { diff } from './differ.js'
+import { diff, detectDrift } from './differ.js'
 import { tokenize, detokenize } from './tokenizer.js'
 import { merge } from './merger.js'
-import { LogManager } from '../log/manager.js'
-import { hash } from '../log/hasher.js'
+import { LockManager } from '../lock/manager.js'
+import { hash } from '../lock/hasher.js'
 import { compositeKey } from '../utils/composite-key.js'
 import { resolveSourceFiles, matchKeys } from '../utils/glob.js'
 import { createLogger } from '../utils/logger.js'
@@ -51,6 +51,27 @@ export function resolveAndParse(
   return { entries: allEntries, parsedSources }
 }
 
+export function readExistingOutput(
+  emitter: OutputEmitter,
+  outputDir: string,
+  locale: string,
+  namespace: string,
+): Map<string, string> {
+  const outputPath = emitter.getOutputPath(outputDir, locale, namespace)
+  const map = new Map<string, string>()
+  if (!existsSync(outputPath)) return map
+  try {
+    const content = readFileSync(outputPath, 'utf-8')
+    const entries = emitter.parse(content, locale)
+    for (const entry of entries) {
+      map.set(entry.key, entry.value)
+    }
+  } catch {
+    // If parse fails, return empty — will re-translate
+  }
+  return map
+}
+
 export async function runPipeline(
   ctx: EngineContext,
   options: TranslateOptions = {},
@@ -65,18 +86,21 @@ export async function runPipeline(
   // 1-4. Resolve → Parse → Normalize → Resolve contexts
   const { entries: allEntries, parsedSources } = resolveAndParse(config, cwd)
   if (allEntries.length === 0) {
+    logger.info('No source keys found')
     return { translated: 0, pending: 0, skipped: 0, failed: 0, errors: [], duration: Date.now() - start }
   }
+  logger.info(`Loaded ${allEntries.length} keys from ${parsedSources.size} source file(s)`)
 
-  // 5. Read log + diff (moved before validation so logKeys are available)
-  const logManager = new LogManager(config.logFile)
-  const log = await logManager.read()
+  // 5. Read lock + diff
+  const lockManager = new LockManager(config.lockFile)
+  const lock = await lockManager.read()
 
   const targetLocales = options.locales ?? config.targetLocales
-  const diffResult = diff(allEntries, log, targetLocales, { force: options.force })
+  const diffResult = diff(allEntries, lock, targetLocales, { force: options.force })
+  logger.info(`${diffResult.newKeys.length} new, ${diffResult.changedKeys.length} changed, ${diffResult.unchangedKeys.length} unchanged for ${targetLocales.length} locale(s)`)
 
-  // 6. Validate (with log keys for orphaned key detection)
-  const validation = validate(allEntries, config.validation, Object.keys(log.entries))
+  // 6. Validate
+  const validation = validate(allEntries, config.validation, Object.keys(lock.entries))
   if (!validation.isValid) {
     logger.error('Validation failed:', validation.errors)
     return {
@@ -112,9 +136,9 @@ export async function runPipeline(
     }
   }
 
-  // 7-9. Tokenize → Translate → Detokenize per locale
+  // 7-9. Tokenize → Translate → Detokenize → Write per locale
   const emitterInterp = emitter.getInterpolationConfig()
-  const allTranslated: TranslatedEntry[] = []
+  const namespaces = [...new Set(allEntries.map((entry) => entry.namespace))]
 
   // Build lookup for toTranslate keys to avoid duplicating with missingPerLocale
   const toTranslateKeySet = new Set(toTranslate.map(e => compositeKey(e.namespace, e.key)))
@@ -127,86 +151,127 @@ export async function runPipeline(
       const matchedKeys = new Set(matchKeys(filteredMissing.map((entry) => entry.key), options.keys))
       filteredMissing = filteredMissing.filter((entry) => matchedKeys.has(entry.key))
     }
-    const localeToTranslate = [...toTranslate, ...filteredMissing]
-    if (localeToTranslate.length === 0) continue
+    // Detect drifted output files for this locale
+    const localeOutputs = new Map<string, string>()
+    for (const ns of namespaces) {
+      const existing = readExistingOutput(emitter, config.outputDir, locale, ns)
+      for (const [key, value] of existing) {
+        localeOutputs.set(key, value)
+      }
+    }
+    const driftOutputsByLocale = new Map([[locale, localeOutputs]])
+    const driftResult = detectDrift(allEntries, lock, [locale], driftOutputsByLocale)
+    const driftedForLocale = (driftResult.get(locale) ?? [])
+      .filter(e => !toTranslateKeySet.has(compositeKey(e.namespace, e.key)))
+    const localeToTranslate = [...toTranslate, ...filteredMissing, ...driftedForLocale]
 
-    // Tokenize
-    const tokenized = localeToTranslate.map((entry) => {
-      const tokenResult = tokenize(entry.value, config.interpolation)
-      return { entry, tokenized: tokenResult.tokenized }
-    })
+    // Check if this locale needs any work
+    const needsPrune = options.prune && diffResult.orphanedKeys.length > 0
+    if (localeToTranslate.length === 0 && !needsPrune) {
+      skipped += diffResult.unchangedKeys.length
+      continue
+    }
 
-    // Translate
-    const batchResult = await adapter.translateBatch({
-      texts: tokenized.map((item) => ({
-        key: item.entry.key,
-        value: item.tokenized,
-        context: item.entry.context,
-        example: item.entry.example,
-      })),
-      sourceLocale: config.sourceLocale,
-      targetLocale: locale,
-    })
+    // Translate new/changed keys (skip API call if nothing to translate)
+    const localeTranslated: TranslatedEntry[] = []
+    if (localeToTranslate.length > 0) {
+      logger.info(`Translating ${localeToTranslate.length} keys → ${locale}`)
 
-    // Process results
-    const sourceByKey = new Map(localeToTranslate.map(entry => [entry.key, entry]))
-    for (const translation of batchResult.translations) {
-      const sourceEntry = sourceByKey.get(translation.key)!
-      const detokenized = detokenize(translation.translatedValue, emitterInterp)
-      allTranslated.push({
-        ...sourceEntry,
-        translatedValue: detokenized,
+      // Tokenize
+      const tokenized = localeToTranslate.map((entry) => {
+        const tokenResult = tokenize(entry.value, config.interpolation)
+        return { entry, tokenized: tokenResult.tokenized }
+      })
+
+      // Translate
+      const batchResult = await adapter.translateBatch({
+        texts: tokenized.map((item) => ({
+          key: item.entry.key,
+          value: item.tokenized,
+          context: item.entry.context,
+          example: item.entry.example,
+        })),
+        sourceLocale: config.sourceLocale,
         targetLocale: locale,
       })
-      translated++
-    }
 
-    // Collect errors
-    if (batchResult.errors) {
-      for (const err of batchResult.errors) {
-        errors.push({ key: err.key, locale, error: err.error })
-        failed++
-      }
-    }
-  }
-
-  // Build unchanged entries for each locale from log
-  const unchangedTranslated: TranslatedEntry[] = []
-  for (const locale of targetLocales) {
-    for (const entry of diffResult.unchangedKeys) {
-      const logEntry = log.entries[compositeKey(entry.namespace, entry.key)]
-      const target = logEntry?.targets[locale]
-      if (target) {
-        unchangedTranslated.push({
-          ...entry,
-          translatedValue: target.value,
+      // Process results
+      const sourceByKey = new Map(localeToTranslate.map(entry => [entry.key, entry]))
+      for (const translation of batchResult.translations) {
+        const sourceEntry = sourceByKey.get(translation.key)!
+        const detokenized = detokenize(translation.translatedValue, emitterInterp)
+        localeTranslated.push({
+          ...sourceEntry,
+          translatedValue: detokenized,
           targetLocale: locale,
         })
-        skipped++
+        translated++
+      }
+
+      // Collect errors
+      if (batchResult.errors) {
+        for (const err of batchResult.errors) {
+          errors.push({ key: err.key, locale, error: err.error })
+          failed++
+        }
+      }
+
+      const localeFailed = batchResult.errors?.length ?? 0
+      logger.info(`${locale}: ${batchResult.translations.length} translated${localeFailed > 0 ? `, ${localeFailed} failed` : ''}`)
+    }
+
+    // Build unchanged entries from existing output files
+    // Use all entries not being translated (not just diffResult.unchangedKeys)
+    // so that --keys filtering and --force mode preserve non-matching keys
+    const localeToTranslateKeySet = new Set(localeToTranslate.map(e => compositeKey(e.namespace, e.key)))
+    const notTranslating = allEntries.filter(e => !localeToTranslateKeySet.has(compositeKey(e.namespace, e.key)))
+    const localeUnchanged: TranslatedEntry[] = []
+    for (const ns of namespaces) {
+      const existing = readExistingOutput(emitter, config.outputDir, locale, ns)
+      for (const entry of notTranslating) {
+        if (entry.namespace !== ns) continue
+        const existingValue = existing.get(entry.key)
+        if (existingValue) {
+          localeUnchanged.push({
+            ...entry,
+            translatedValue: existingValue,
+            targetLocale: locale,
+          })
+          skipped++
+        }
       }
     }
-  }
 
-  // 10. Merge
-  const merged = merge(allTranslated, unchangedTranslated, {
-    prune: options.prune ?? false,
-    orphanedKeys: diffResult.orphanedKeys,
-  })
+    // Merge + Write for this locale
+    const localeMerged = merge(localeTranslated, localeUnchanged, {
+      prune: options.prune ?? false,
+      orphanedKeys: diffResult.orphanedKeys,
+    })
 
-  // 11-12. Emit + Write per locale per namespace
-  const namespaces = [...new Set(allEntries.map((entry) => entry.namespace))]
-
-  for (const locale of targetLocales) {
     for (const ns of namespaces) {
-      const localeEntries = merged.filter(
-        (entry) => entry.targetLocale === locale && entry.namespace === ns,
-      )
+      const localeEntries = localeMerged.filter((entry) => entry.namespace === ns)
       if (localeEntries.length === 0) continue
 
       const output = emitter.emit(localeEntries, locale, ns)
       const outputPath = emitter.getOutputPath(config.outputDir, locale, ns)
-
       await atomicWrite(outputPath, output)
+    }
+
+    // Update lock for this locale
+    if (localeTranslated.length > 0) {
+      for (const entry of localeTranslated) {
+        const ck = compositeKey(entry.namespace, entry.key)
+        const lockEntry = lock.entries[ck] ?? {
+          sourceHash: '',
+          translatedAt: new Date().toISOString(),
+          targets: {},
+        }
+        lockEntry.sourceHash = hash(entry.value)
+        lockEntry.targets[entry.targetLocale] = hash(entry.translatedValue)
+        lockEntry.translatedAt = new Date().toISOString()
+        lock.entries[ck] = lockEntry
+      }
+      await lockManager.write(lock)
     }
   }
 
@@ -223,31 +288,13 @@ export async function runPipeline(
     await atomicWrite(outputPath, output)
   }
 
-  // 13. Update log
-  for (const entry of allTranslated) {
-    const ck = compositeKey(entry.namespace, entry.key)
-    const logEntry = log.entries[ck] ?? {
-      sourceHash: '',
-      translatedAt: new Date().toISOString(),
-      targets: {},
-    }
-    logEntry.sourceHash = hash(entry.value)
-    logEntry.targets[entry.targetLocale] = {
-      hash: hash(entry.translatedValue),
-      value: entry.translatedValue,
-    }
-    logEntry.translatedAt = new Date().toISOString()
-    log.entries[ck] = logEntry
-  }
-
-  // Prune orphaned keys from log
+  // Prune orphaned keys from lock
   if (options.prune) {
     for (const orphanedKey of diffResult.orphanedKeys) {
-      delete log.entries[orphanedKey]
+      delete lock.entries[orphanedKey]
     }
+    await lockManager.write(lock)
   }
-
-  await logManager.write(log)
 
   if (options.ci && (translated > 0 || failed > 0)) {
     throw new Error(`CI mode: ${translated} translations needed, ${failed} failed`)

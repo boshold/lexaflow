@@ -3,7 +3,7 @@ import { LexaflowConfigSchema, DeepLConfigSchema } from '../../src/config/schema
 import {
   DEFAULT_SOURCE_LOCALE,
   DEFAULT_OUTPUT_DIR,
-  DEFAULT_LOG_FILE,
+  DEFAULT_LOCK_FILE,
   DEFAULT_CONTEXT_SEPARATOR,
   DEFAULT_INTERPOLATION,
   DEFAULT_OUTPUT,
@@ -30,9 +30,9 @@ describe('schema defaults match config/defaults.ts constants', () => {
     expect(parsed.outputDir).toBe(DEFAULT_OUTPUT_DIR)
   })
 
-  it('logFile default matches DEFAULT_LOG_FILE', () => {
+  it('lockFile default matches DEFAULT_LOCK_FILE', () => {
     const parsed = LexaflowConfigSchema.parse(minimalConfig)
-    expect(parsed.logFile).toBe(DEFAULT_LOG_FILE)
+    expect(parsed.lockFile).toBe(DEFAULT_LOCK_FILE)
   })
 
   it('contextSeparator default matches DEFAULT_CONTEXT_SEPARATOR', () => {
@@ -90,12 +90,12 @@ describe('full config roundtrip from concept docs §4', () => {
       sourceFiles: ['translations/**/*.json'],
       outputFormat: 'vue-i18n' as const,
       outputDir: 'locales',
-      logFile: '.lexaflow-log.json',
+      lockFile: '.lexaflow-lock.json',
       interpolation: { prefix: '{{', suffix: '}}' },
       contextSeparator: ' > ',
       output: { namespaceMode: 'merge' as const, indent: 2, sortKeys: true },
       watch: { debounce: 500 },
-      translation: { concurrency: 3, retries: 3, failureMode: 'continue' as const },
+      translation: { concurrency: 1, retries: 3, failureMode: 'continue' as const },
       validation: {
         keyCollisions: true,
         crossFileCollisions: true,
@@ -133,7 +133,7 @@ describe('public exports from index.ts', () => {
     const index = await import('../../src/index.js')
     expect(index.LexaflowConfigSchema).toBeDefined()
     expect(index.DeepLConfigSchema).toBeDefined()
-    expect(index.TranslationLogSchema).toBeDefined()
+    expect(index.TranslationLockSchema).toBeDefined()
     expect(index.ReservedDollarKeys).toBeDefined()
   })
 
@@ -151,7 +151,7 @@ describe('public exports from index.ts', () => {
     const index = await import('../../src/index.js')
     expect(index.DEFAULT_SOURCE_LOCALE).toBe('en')
     expect(index.DEFAULT_OUTPUT_DIR).toBe('locales')
-    expect(index.DEFAULT_LOG_FILE).toBe('.lexaflow-log.json')
+    expect(index.DEFAULT_LOCK_FILE).toBe('.lexaflow-lock.json')
     expect(index.DEFAULT_CONTEXT_SEPARATOR).toBe(' > ')
     expect(index.DEFAULT_INTERPOLATION).toBeDefined()
     expect(index.DEFAULT_OUTPUT).toBeDefined()

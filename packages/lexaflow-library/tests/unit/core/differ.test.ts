@@ -1,33 +1,27 @@
 import { describe, it, expect } from 'vitest'
-import { diff } from '../../../src/core/differ.js'
-import { hash } from '../../../src/log/hasher.js'
+import { diff, detectDrift } from '../../../src/core/differ.js'
+import { hash } from '../../../src/lock/hasher.js'
 import type { TranslationEntry } from '../../../src/types/entry.js'
-import type { TranslationLog } from '../../../src/log/manager.js'
+import type { TranslationLock } from '../../../src/lock/manager.js'
 
 function entry(key: string, value: string, namespace = 'common'): TranslationEntry {
   return { key, value, namespace, baseKey: key }
 }
 
-function emptyLog(): TranslationLog {
-  return { version: 1, generatedAt: '2025-01-01T00:00:00Z', entries: {} }
+function emptyLock(): TranslationLock {
+  return { version: 2, generatedAt: '2025-01-01T00:00:00Z', entries: {} }
 }
 
 function logWithEntries(
   items: Array<{ key: string; namespace: string; value: string; targets?: Record<string, string> }>,
-): TranslationLog {
-  const log = emptyLog()
+): TranslationLock {
+  const log = emptyLock()
   for (const item of items) {
     const ck = `${item.namespace}::${item.key}`
-    const targets: Record<string, { hash: string; value: string }> = {}
-    if (item.targets) {
-      for (const [locale, val] of Object.entries(item.targets)) {
-        targets[locale] = { hash: hash(val), value: val }
-      }
-    }
     log.entries[ck] = {
       sourceHash: hash(item.value),
       translatedAt: '2025-01-01T00:00:00Z',
-      targets,
+      targets: item.targets ?? {},
     }
   }
   return log
@@ -36,7 +30,7 @@ function logWithEntries(
 describe('diff', () => {
   it('all new keys with empty log', () => {
     const entries = [entry('title', 'Hello'), entry('subtitle', 'World')]
-    const result = diff(entries, emptyLog(), ['de', 'fr'])
+    const result = diff(entries, emptyLock(), ['de', 'fr'])
 
     expect(result.newKeys).toHaveLength(2)
     expect(result.changedKeys).toHaveLength(0)
@@ -47,8 +41,8 @@ describe('diff', () => {
   it('all unchanged with matching hashes', () => {
     const entries = [entry('title', 'Hello'), entry('subtitle', 'World')]
     const log = logWithEntries([
-      { key: 'title', namespace: 'common', value: 'Hello', targets: { de: 'Hallo', fr: 'Bonjour' } },
-      { key: 'subtitle', namespace: 'common', value: 'World', targets: { de: 'Welt', fr: 'Monde' } },
+      { key: 'title', namespace: 'common', value: 'Hello', targets: { de: 'h1', fr: 'h2' } },
+      { key: 'subtitle', namespace: 'common', value: 'World', targets: { de: 'h1', fr: 'h2' } },
     ])
 
     const result = diff(entries, log, ['de', 'fr'])
@@ -66,8 +60,8 @@ describe('diff', () => {
       entry('footer', 'Footer'),       // new
     ]
     const log = logWithEntries([
-      { key: 'title', namespace: 'common', value: 'Hello', targets: { de: 'Hallo' } },
-      { key: 'subtitle', namespace: 'common', value: 'World', targets: { de: 'Welt' } },
+      { key: 'title', namespace: 'common', value: 'Hello', targets: { de: 'h1' } },
+      { key: 'subtitle', namespace: 'common', value: 'World', targets: { de: 'h1' } },
     ])
 
     const result = diff(entries, log, ['de'])
@@ -83,8 +77,8 @@ describe('diff', () => {
   it('orphaned key detection', () => {
     const entries = [entry('title', 'Hello')]
     const log = logWithEntries([
-      { key: 'title', namespace: 'common', value: 'Hello', targets: { de: 'Hallo' } },
-      { key: 'removed', namespace: 'common', value: 'Gone', targets: { de: 'Weg' } },
+      { key: 'title', namespace: 'common', value: 'Hello', targets: { de: 'h1' } },
+      { key: 'removed', namespace: 'common', value: 'Gone', targets: { de: 'h1' } },
     ])
 
     const result = diff(entries, log, ['de'])
@@ -95,8 +89,8 @@ describe('diff', () => {
   it('per-locale missing: locale present → not missing; locale absent → missing', () => {
     const entries = [entry('title', 'Hello'), entry('subtitle', 'World')]
     const log = logWithEntries([
-      { key: 'title', namespace: 'common', value: 'Hello', targets: { de: 'Hallo' } },
-      { key: 'subtitle', namespace: 'common', value: 'World', targets: { de: 'Welt', fr: 'Monde' } },
+      { key: 'title', namespace: 'common', value: 'Hello', targets: { de: 'h1' } },
+      { key: 'subtitle', namespace: 'common', value: 'World', targets: { de: 'h1', fr: 'h2' } },
     ])
 
     const result = diff(entries, log, ['de', 'fr'])
@@ -110,8 +104,8 @@ describe('diff', () => {
   it('force mode: all entries in changedKeys', () => {
     const entries = [entry('title', 'Hello'), entry('subtitle', 'World')]
     const log = logWithEntries([
-      { key: 'title', namespace: 'common', value: 'Hello', targets: { de: 'Hallo' } },
-      { key: 'subtitle', namespace: 'common', value: 'World', targets: { de: 'Welt' } },
+      { key: 'title', namespace: 'common', value: 'Hello', targets: { de: 'h1' } },
+      { key: 'subtitle', namespace: 'common', value: 'World', targets: { de: 'h1' } },
     ])
 
     const result = diff(entries, log, ['de'], { force: true })
@@ -123,7 +117,7 @@ describe('diff', () => {
 
   it('empty source entries', () => {
     const log = logWithEntries([
-      { key: 'title', namespace: 'common', value: 'Hello', targets: { de: 'Hallo' } },
+      { key: 'title', namespace: 'common', value: 'Hello', targets: { de: 'h1' } },
     ])
 
     const result = diff([], log, ['de'])
@@ -137,7 +131,7 @@ describe('diff', () => {
   it('new keys do NOT appear in missingPerLocale', () => {
     const entries = [entry('title', 'Hello'), entry('newKey', 'New')]
     const log = logWithEntries([
-      { key: 'title', namespace: 'common', value: 'Hello', targets: { de: 'Hallo' } },
+      { key: 'title', namespace: 'common', value: 'Hello', targets: { de: 'h1' } },
     ])
 
     const result = diff(entries, log, ['de'])
@@ -154,7 +148,7 @@ describe('diff', () => {
       entry('title', 'Dashboard', 'admin'),
     ]
     const log = logWithEntries([
-      { key: 'title', namespace: 'common', value: 'Hello', targets: { de: 'Hallo' } },
+      { key: 'title', namespace: 'common', value: 'Hello', targets: { de: 'h1' } },
     ])
 
     const result = diff(entries, log, ['de'])
@@ -163,5 +157,56 @@ describe('diff', () => {
     expect(result.unchangedKeys[0].namespace).toBe('common')
     expect(result.newKeys).toHaveLength(1)
     expect(result.newKeys[0].namespace).toBe('admin')
+  })
+})
+
+describe('detectDrift', () => {
+  it('no drift when output matches lock hash', () => {
+
+    const entries = [entry('title', 'Hello')]
+    const log = logWithEntries([
+      { key: 'title', namespace: 'common', value: 'Hello', targets: { de: hash('Hallo') } },
+    ])
+    const outputs = new Map([['de', new Map([['title', 'Hallo']])]])
+
+    const result = detectDrift(entries, log, ['de'], outputs)
+    expect(result.get('de')).toHaveLength(0)
+  })
+
+  it('detects drift when output differs from lock hash', () => {
+
+    const entries = [entry('title', 'Hello')]
+    const log = logWithEntries([
+      { key: 'title', namespace: 'common', value: 'Hello', targets: { de: hash('Hallo') } },
+    ])
+    const outputs = new Map([['de', new Map([['title', 'Manually edited']])]])
+
+    const result = detectDrift(entries, log, ['de'], outputs)
+    expect(result.get('de')).toHaveLength(1)
+    expect(result.get('de')![0].key).toBe('title')
+  })
+
+  it('detects drift when output file is missing', () => {
+
+    const entries = [entry('title', 'Hello')]
+    const log = logWithEntries([
+      { key: 'title', namespace: 'common', value: 'Hello', targets: { de: hash('Hallo') } },
+    ])
+    const outputs = new Map([['de', new Map<string, string>()]])
+
+    const result = detectDrift(entries, log, ['de'], outputs)
+    expect(result.get('de')).toHaveLength(1)
+  })
+
+  it('skips entries with changed source hash', () => {
+
+    const entries = [entry('title', 'Hello Changed')]
+    const log = logWithEntries([
+      { key: 'title', namespace: 'common', value: 'Hello', targets: { de: hash('Hallo') } },
+    ])
+    const outputs = new Map([['de', new Map([['title', 'Manually edited']])]])
+
+    const result = detectDrift(entries, log, ['de'], outputs)
+    expect(result.get('de')).toHaveLength(0)
   })
 })

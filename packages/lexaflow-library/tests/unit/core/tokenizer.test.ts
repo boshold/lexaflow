@@ -56,6 +56,30 @@ describe('tokenize', () => {
     expect(result.tokens.size).toBe(0)
     expect(result.linkedMessages).toHaveLength(0)
   })
+
+  it('XML-escapes special characters in text', () => {
+    const result = tokenize('Language & Region', DEFAULT_CONFIG)
+    expect(result.tokenized).toBe('Language &amp; Region')
+
+    const restored = detokenize(result.tokenized, DEFAULT_CONFIG)
+    expect(restored).toBe('Language & Region')
+  })
+
+  it('XML-escapes angle brackets', () => {
+    const result = tokenize('Use < and > carefully', DEFAULT_CONFIG)
+    expect(result.tokenized).toBe('Use &lt; and &gt; carefully')
+
+    const restored = detokenize(result.tokenized, DEFAULT_CONFIG)
+    expect(restored).toBe('Use < and > carefully')
+  })
+
+  it('XML-escapes around interpolation tokens', () => {
+    const result = tokenize('{{name}} & {{count}} items', DEFAULT_CONFIG)
+    expect(result.tokenized).toBe('<x id="1">name</x> &amp; <x id="2">count</x> items')
+
+    const restored = detokenize(result.tokenized, DEFAULT_CONFIG)
+    expect(restored).toBe('{{name}} & {{count}} items')
+  })
 })
 
 describe('detectLinkedMessages', () => {
@@ -126,6 +150,9 @@ describe('property-based', () => {
       'start {{mid}} end',
       '{{one}}{{two}}{{three}}',
       'mixed {{var}} text with more {{stuff}} here',
+      'Language & Region',
+      '{{name}} & {{count}} items > 0',
+      'a < b & c > d',
     ]
 
     for (const original of testStrings) {
@@ -133,5 +160,23 @@ describe('property-based', () => {
       const restored = detokenize(tokenized.tokenized, DEFAULT_CONFIG)
       expect(restored).toBe(original)
     }
+  })
+
+  it('escapeLiteral: escapes literal braces, preserves interpolation tokens', () => {
+    const vueInterp = {
+      prefix: '{',
+      suffix: '}',
+      escapeLiteral: (text: string) => text.replace(/[{}]/g, (ch: string) => ch === '{' ? "{'{'}" : "{'}'}"),
+    }
+    // Simulate DeepL returning literal braces alongside an interpolation token
+    const input = 'Hallo <x id="1">name</x>, verwende { und }'
+    const result = detokenize(input, vueInterp)
+    expect(result).toBe("Hallo {name}, verwende {'{'} und {'}'}")
+  })
+
+  it('no escapeLiteral: literal braces pass through unchanged', () => {
+    const input = 'Use {{ and }} for <x id="1">name</x>'
+    const result = detokenize(input, DEFAULT_CONFIG)
+    expect(result).toBe('Use {{ and }} for {{name}}')
   })
 })

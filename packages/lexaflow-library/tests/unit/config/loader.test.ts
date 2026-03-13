@@ -120,9 +120,9 @@ describe('loadLexaflowConfig', () => {
 
     expect(config.sourceLocale).toBe('en')
     expect(config.outputDir).toBe('locales')
-    expect(config.logFile).toBe('.lexaflow-log.json')
+    expect(config.lockFile).toBe('.lexaflow-lock.json')
     expect(config.watch.debounce).toBe(500)
-    expect(config.translation.concurrency).toBe(3)
+    expect(config.translation.concurrency).toBe(1)
   })
 
   it('overrides file config with programmatic overrides', async () => {

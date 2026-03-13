@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { ZodError } from 'zod'
-import { LexaflowConfigSchema, DeepLConfigSchema, TranslationLogSchema, ReservedDollarKeys } from '../../../src/config/schema.js'
+import { LexaflowConfigSchema, DeepLConfigSchema, TranslationLockSchema, ReservedDollarKeys } from '../../../src/config/schema.js'
 
 const minimalConfig = {
   targetLocales: ['de'],
@@ -242,10 +242,10 @@ describe('DeepLConfigSchema — edge cases', () => {
   })
 })
 
-describe('TranslationLogSchema — edge cases', () => {
+describe('TranslationLockSchema — edge cases', () => {
   it('accepts empty entries object', () => {
-    const result = TranslationLogSchema.parse({
-      version: 1,
+    const result = TranslationLockSchema.parse({
+      version: 2,
       generatedAt: '2025-01-01T00:00:00Z',
       entries: {},
     })
@@ -253,8 +253,8 @@ describe('TranslationLogSchema — edge cases', () => {
   })
 
   it('accepts entry with empty targets', () => {
-    const result = TranslationLogSchema.parse({
-      version: 1,
+    const result = TranslationLockSchema.parse({
+      version: 2,
       generatedAt: '2025-01-01T00:00:00Z',
       entries: {
         'ns::key': {
@@ -268,8 +268,8 @@ describe('TranslationLogSchema — edge cases', () => {
   })
 
   it('rejects entry missing sourceHash', () => {
-    const result = TranslationLogSchema.safeParse({
-      version: 1,
+    const result = TranslationLockSchema.safeParse({
+      version: 2,
       generatedAt: '2025-01-01T00:00:00Z',
       entries: {
         'ns::key': {
@@ -281,17 +281,15 @@ describe('TranslationLogSchema — edge cases', () => {
     expect(result.success).toBe(false)
   })
 
-  it('rejects target missing value field', () => {
-    const result = TranslationLogSchema.safeParse({
-      version: 1,
+  it('rejects targets with non-string values', () => {
+    const result = TranslationLockSchema.safeParse({
+      version: 2,
       generatedAt: '2025-01-01T00:00:00Z',
       entries: {
         'ns::key': {
           sourceHash: 'abc',
           translatedAt: '2025-01-01T00:00:00Z',
-          targets: {
-            de: { hash: 'def' },
-          },
+          targets: { de: { hash: 'def', value: 'val' } },
         },
       },
     })
@@ -299,7 +297,7 @@ describe('TranslationLogSchema — edge cases', () => {
   })
 
   it('rejects version 0', () => {
-    const result = TranslationLogSchema.safeParse({
+    const result = TranslationLockSchema.safeParse({
       version: 0,
       generatedAt: '2025-01-01T00:00:00Z',
       entries: {},
@@ -308,8 +306,8 @@ describe('TranslationLogSchema — edge cases', () => {
   })
 
   it('rejects missing entries field', () => {
-    const result = TranslationLogSchema.safeParse({
-      version: 1,
+    const result = TranslationLockSchema.safeParse({
+      version: 2,
       generatedAt: '2025-01-01T00:00:00Z',
     })
     expect(result.success).toBe(false)

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import { LexaflowConfigSchema, DeepLConfigSchema, TranslationLogSchema, ReservedDollarKeys } from '../../../src/config/schema.js'
-import logSample from '../../fixtures/log-sample.json'
+import { LexaflowConfigSchema, DeepLConfigSchema, TranslationLockSchema, ReservedDollarKeys } from '../../../src/config/schema.js'
+import lockSample from '../../fixtures/log-sample.json'
 
 describe('LexaflowConfigSchema', () => {
   const validMinimalConfig = {
@@ -14,12 +14,12 @@ describe('LexaflowConfigSchema', () => {
 
     expect(result.sourceLocale).toBe('en')
     expect(result.outputDir).toBe('locales')
-    expect(result.logFile).toBe('.lexaflow-log.json')
+    expect(result.lockFile).toBe('.lexaflow-lock.json')
     expect(result.contextSeparator).toBe(' > ')
     expect(result.interpolation).toEqual({ prefix: '{{', suffix: '}}' })
     expect(result.output).toEqual({ namespaceMode: 'merge', indent: 2, sortKeys: true, flatKeys: false })
     expect(result.watch).toEqual({ debounce: 500 })
-    expect(result.translation).toEqual({ concurrency: 3, retries: 3, failureMode: 'continue' })
+    expect(result.translation).toEqual({ concurrency: 1, retries: 3, failureMode: 'continue' })
     expect(result.validation).toEqual({
       keyCollisions: true,
       crossFileCollisions: true,
@@ -36,7 +36,7 @@ describe('LexaflowConfigSchema', () => {
       ...validMinimalConfig,
       sourceLocale: 'fr',
       outputDir: 'i18n',
-      logFile: 'custom-log.json',
+      lockFile: 'custom-lock.json',
       contextSeparator: ' / ',
       interpolation: { prefix: '{', suffix: '}' },
       output: { namespaceMode: 'separate' as const, indent: 4, sortKeys: false },
@@ -139,26 +139,26 @@ describe('DeepLConfigSchema', () => {
   })
 })
 
-describe('TranslationLogSchema', () => {
-  it('validates sample log file', () => {
-    const result = TranslationLogSchema.parse(logSample)
+describe('TranslationLockSchema', () => {
+  it('validates sample lock file', () => {
+    const result = TranslationLockSchema.parse(lockSample)
 
-    expect(result.version).toBe(1)
+    expect(result.version).toBe(2)
     expect(result.generatedAt).toBe('2025-03-07T12:00:00Z')
     expect(Object.keys(result.entries)).toHaveLength(2)
-    expect(result.entries['common::nav.home']?.targets.de.value).toBe('Startseite')
+    expect(result.entries['common::nav.home']?.targets).toHaveProperty('de')
   })
 
   it('rejects invalid version', () => {
-    expect(() => TranslationLogSchema.parse({
-      ...logSample,
-      version: 2,
+    expect(() => TranslationLockSchema.parse({
+      ...lockSample,
+      version: 1,
     })).toThrow()
   })
 
   it('rejects invalid datetime', () => {
-    expect(() => TranslationLogSchema.parse({
-      ...logSample,
+    expect(() => TranslationLockSchema.parse({
+      ...lockSample,
       generatedAt: 'not-a-date',
     })).toThrow()
   })

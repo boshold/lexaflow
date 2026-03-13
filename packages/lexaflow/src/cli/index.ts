@@ -50,7 +50,7 @@ program
   .option('--watch', 'Watch mode')
   .action(async (opts: TranslateCliOptions) => {
     const code = await translateHandler(opts)
-    process.exitCode = code
+    if (!opts.watch) process.exit(code)
   })
 
 program
@@ -59,7 +59,7 @@ program
   .option('--config <path>', 'Config file path override')
   .action(async (opts: GlobalOptions) => {
     const code = await validateHandler(opts)
-    process.exitCode = code
+    process.exit(code)
   })
 
 program
@@ -69,7 +69,7 @@ program
   .option('--json', 'Machine-readable JSON output')
   .action(async (opts: StatusCliOptions) => {
     const code = await statusHandler(opts)
-    process.exitCode = code
+    process.exit(code)
   })
 
 program
@@ -78,7 +78,7 @@ program
   .option('--ci', 'CI mode (not supported for init)')
   .action(async (opts: GlobalOptions) => {
     const code = await initHandler(opts)
-    process.exitCode = code
+    process.exit(code)
   })
 
 program
@@ -91,7 +91,7 @@ program
   .option('--locale <locale>', 'Override locale detection')
   .action(async (opts: ImportCliOptions) => {
     const code = await importHandler(opts)
-    process.exitCode = code
+    process.exit(code)
   })
 
 export { program }

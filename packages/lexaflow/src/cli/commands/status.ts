@@ -29,7 +29,7 @@ export async function statusHandler(opts: StatusCliOptions): Promise<number> {
       return 0
     }
 
-    const header = 'Locale     Translated  Missing  Outdated  Coverage'
+    const header = 'Locale     Translated  Missing  Outdated  Drifted  Coverage'
     const separator = '─'.repeat(header.length)
     logger.info(header)
     logger.info(separator)
@@ -40,6 +40,7 @@ export async function statusHandler(opts: StatusCliOptions): Promise<number> {
         String(loc.translated).padStart(10),
         String(loc.missing).padStart(8),
         String(loc.outdated).padStart(9),
+        String(loc.drifted).padStart(8),
         `${loc.coverage}%`.padStart(9),
       ].join(' ')
       logger.info(line)

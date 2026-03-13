@@ -42,4 +42,13 @@ describe('toDeepLTarget', () => {
     expect(toDeepLTarget('fr')).toBe('FR')
     expect(toDeepLTarget('ja')).toBe('JA')
   })
+
+  it('strips region for unmapped BCP47 locales', () => {
+    expect(toDeepLTarget('de-DE')).toBe('DE')
+    expect(toDeepLTarget('fr-FR')).toBe('FR')
+    expect(toDeepLTarget('bg-BG')).toBe('BG')
+    expect(toDeepLTarget('cs-CZ')).toBe('CS')
+    expect(toDeepLTarget('da-DK')).toBe('DA')
+    expect(toDeepLTarget('es-ES')).toBe('ES')
+  })
 })

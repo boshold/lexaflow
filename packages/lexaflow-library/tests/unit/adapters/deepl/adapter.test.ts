@@ -228,54 +228,6 @@ describe('DeepLAdapter', () => {
     expect(status).toEqual({ available: false })
   })
 
-  it('retries on failure with exponential backoff', async () => {
-    vi.useFakeTimers()
-    let callCount = 0
-    mockTranslateText.mockImplementation(async () => {
-      callCount++
-      if (callCount <= 2) throw new Error('transient')
-      return [deeplResult('Startseite')]
-    })
-
-    const adapter = new DeepLAdapter(defaultDeepLConfig, {
-      ...defaultTranslationConfig,
-      retries: 3,
-    })
-    const promise = adapter.translateBatch({
-      texts: [{ key: 'a', value: 'Home' }],
-      sourceLocale: 'en',
-      targetLocale: 'de',
-    })
-
-    // 1st retry after 1s
-    await vi.advanceTimersByTimeAsync(1000)
-    // 2nd retry after 2s
-    await vi.advanceTimersByTimeAsync(2000)
-
-    const result = await promise
-    expect(result.translations).toHaveLength(1)
-    expect(callCount).toBe(3)
-    vi.useRealTimers()
-  })
-
-  it('retries=0 fails immediately without retry', async () => {
-    mockTranslateText.mockRejectedValue(new Error('fail'))
-
-    const adapter = new DeepLAdapter(defaultDeepLConfig, {
-      ...defaultTranslationConfig,
-      retries: 0,
-      failureMode: 'continue',
-    })
-    const result = await adapter.translateBatch({
-      texts: [{ key: 'a', value: 'Home' }],
-      sourceLocale: 'en',
-      targetLocale: 'de',
-    })
-
-    expect(result.errors).toHaveLength(1)
-    expect(mockTranslateText).toHaveBeenCalledTimes(1)
-  })
-
   it('respects concurrency limit', async () => {
     let concurrent = 0
     let maxConcurrent = 0

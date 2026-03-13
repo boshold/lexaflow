@@ -40,6 +40,10 @@ export class NuxtI18nEmitter implements OutputEmitter {
   }
 
   getInterpolationConfig(): OutputInterpolationConfig {
-    return { prefix: '{', suffix: '}' }
+    return {
+      prefix: '{',
+      suffix: '}',
+      escapeLiteral: (text) => text.replace(/[{}]/g, (ch) => ch === '{' ? "{'{'}" : "{'}'}"),
+    }
   }
 }

@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { resolve, join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { hash } from '../../../src/log/hasher.js'
+import { hash } from '../../../src/lock/hasher.js'
 import { createEngine } from '../../../src/api/engine.js'
 import type { LexaflowConfig } from '../../../src/types/config.js'
 import type { TranslationAdapter } from '../../../src/types/adapter.js'
@@ -41,7 +41,7 @@ function baseConfig(dir: string, adapter?: TranslationAdapter): Partial<Lexaflow
     sourceFiles: ['src/**/*.json'],
     outputFormat: 'vue-i18n',
     outputDir: join(dir, 'output'),
-    logFile: join(dir, '.lexaflow-log.json'),
+    lockFile: join(dir, '.lexaflow-lock.json'),
     adapter: adapter ?? mockAdapter(),
   }
 }
@@ -86,27 +86,27 @@ describe('createEngine', () => {
     expect(result.errors).toHaveLength(0)
   })
 
-  it('validate detects orphaned keys from log', async () => {
+  it('validate detects orphaned keys from lock', async () => {
     writeSource(testDir, 'common.json', { 'nav.home': 'Home' })
 
-    // Log has an orphaned key
-    const log = {
-      version: 1,
+    // Lock has an orphaned key
+    const lock = {
+      version: 2,
       generatedAt: new Date().toISOString(),
       entries: {
         'common::nav.home': {
           sourceHash: hash('Home'),
           translatedAt: new Date().toISOString(),
-          targets: { de: { hash: 'x', value: '[DE] Home' } },
+          targets: { de: 'h1' },
         },
         'common::nav.old': {
           sourceHash: hash('Old'),
           translatedAt: new Date().toISOString(),
-          targets: { de: { hash: 'y', value: '[DE] Old' } },
+          targets: { de: 'h1' },
         },
       },
     }
-    writeFileSync(join(testDir, '.lexaflow-log.json'), JSON.stringify(log))
+    writeFileSync(join(testDir, '.lexaflow-lock.json'), JSON.stringify(lock))
 
     const engine = createEngine({
       ...baseConfig(testDir),
@@ -129,19 +129,23 @@ describe('createEngine', () => {
   it('status computes coverage stats', async () => {
     writeSource(testDir, 'common.json', { 'nav.home': 'Home', 'nav.about': 'About' })
 
-    // Pre-populate log with one translated key
-    const log = {
-      version: 1,
+    // Pre-populate lock with one translated key
+    const lock = {
+      version: 2,
       generatedAt: new Date().toISOString(),
       entries: {
         'common::nav.home': {
           sourceHash: hash('Home'),
           translatedAt: new Date().toISOString(),
-          targets: { de: { hash: hash('[DE] Home'), value: '[DE] Home' } },
+          targets: { de: hash('Startseite') },
         },
       },
     }
-    writeFileSync(join(testDir, '.lexaflow-log.json'), JSON.stringify(log))
+    writeFileSync(join(testDir, '.lexaflow-lock.json'), JSON.stringify(lock))
+
+    // Write matching output file (vue-i18n merge mode: output/<locale>.json)
+    mkdirSync(join(testDir, 'output'), { recursive: true })
+    writeFileSync(join(testDir, 'output', 'de.json'), JSON.stringify({ nav: { home: 'Startseite' } }))
 
     const engine = createEngine(baseConfig(testDir))
     const result = await engine.status()
@@ -151,7 +155,35 @@ describe('createEngine', () => {
     expect(result.locales[0]!.locale).toBe('de')
     expect(result.locales[0]!.translated).toBe(1)
     expect(result.locales[0]!.missing).toBe(1)
+    expect(result.locales[0]!.drifted).toBe(0)
     expect(result.locales[0]!.coverage).toBe(50)
+  })
+
+  it('status detects drifted output', async () => {
+    writeSource(testDir, 'common.json', { 'nav.home': 'Home' })
+
+    const lock = {
+      version: 2,
+      generatedAt: new Date().toISOString(),
+      entries: {
+        'common::nav.home': {
+          sourceHash: hash('Home'),
+          translatedAt: new Date().toISOString(),
+          targets: { de: hash('Startseite') },
+        },
+      },
+    }
+    writeFileSync(join(testDir, '.lexaflow-lock.json'), JSON.stringify(lock))
+
+    // Write drifted output (manually edited)
+    mkdirSync(join(testDir, 'output'), { recursive: true })
+    writeFileSync(join(testDir, 'output', 'de.json'), JSON.stringify({ nav: { home: 'Manually edited' } }))
+
+    const engine = createEngine(baseConfig(testDir))
+    const result = await engine.status()
+
+    expect(result.locales[0]!.drifted).toBe(1)
+    expect(result.locales[0]!.translated).toBe(0)
   })
 
   it('config overrides applied', () => {

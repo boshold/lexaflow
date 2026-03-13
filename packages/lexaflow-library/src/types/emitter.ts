@@ -11,4 +11,5 @@ export interface OutputEmitter {
 export interface OutputInterpolationConfig {
   prefix: string
   suffix: string
+  escapeLiteral?: (text: string) => string
 }

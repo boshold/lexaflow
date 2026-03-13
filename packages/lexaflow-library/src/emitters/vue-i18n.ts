@@ -107,6 +107,10 @@ export class VueI18nEmitter implements OutputEmitter {
   }
 
   getInterpolationConfig(): OutputInterpolationConfig {
-    return { prefix: '{', suffix: '}' }
+    return {
+      prefix: '{',
+      suffix: '}',
+      escapeLiteral: (text) => text.replace(/[{}]/g, (ch) => ch === '{' ? "{'{'}" : "{'}'}"),
+    }
   }
 }

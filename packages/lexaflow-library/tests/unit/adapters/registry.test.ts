@@ -18,7 +18,7 @@ const minimalConfig = {
   sourceFiles: ['en.json'],
   outputFormat: 'vue-i18n',
   outputDir: 'locales',
-  logFile: '.lexaflow-log.json',
+  lockFile: '.lexaflow-lock.json',
   interpolation: { prefix: '{{', suffix: '}}' },
   contextSeparator: ' > ',
   output: { namespaceMode: 'merge', indent: 2, sortKeys: true },

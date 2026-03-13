@@ -6,7 +6,7 @@ export interface LexaflowConfig {
   sourceFiles: string[]
   outputFormat: 'vue-i18n' | 'i18next' | 'nuxt-i18n'
   outputDir: string
-  logFile: string
+  lockFile: string
   interpolation: InterpolationConfig
   contextSeparator: string
   output: OutputConfig

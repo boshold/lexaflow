@@ -31,7 +31,7 @@ export type {
 export {
   LexaflowConfigSchema,
   DeepLConfigSchema,
-  TranslationLogSchema,
+  TranslationLockSchema,
   ReservedDollarKeys,
 } from './config/schema.js'
 
@@ -39,7 +39,7 @@ export {
 export {
   DEFAULT_SOURCE_LOCALE,
   DEFAULT_OUTPUT_DIR,
-  DEFAULT_LOG_FILE,
+  DEFAULT_LOCK_FILE,
   DEFAULT_CONTEXT_SEPARATOR,
   DEFAULT_INTERPOLATION,
   DEFAULT_OUTPUT,
@@ -72,9 +72,9 @@ export { DeepLAdapter, groupByContext, createBatches, resolveAdapter } from './a
 // Emitters
 export { VueI18nEmitter, I18nextEmitter, NuxtI18nEmitter, resolveEmitter } from './emitters/index.js'
 
-// Log
-export { hash, LogManager } from './log/index.js'
-export type { TranslationLog } from './log/index.js'
+// Lock
+export { hash, LockManager } from './lock/index.js'
+export type { TranslationLock } from './lock/index.js'
 
 // Config loader
 export { loadLexaflowConfig, detectFramework } from './config/loader.js'

@@ -13,5 +13,5 @@ export function toDeepLSource(locale: string): deepl.SourceLanguageCode {
 export function toDeepLTarget(locale: string): deepl.TargetLanguageCode {
   const mapped = TARGET_LOCALE_MAP.get(locale.toLowerCase())
   if (mapped) return mapped as deepl.TargetLanguageCode
-  return locale.toUpperCase() as deepl.TargetLanguageCode
+  return locale.split('-')[0]!.toUpperCase() as deepl.TargetLanguageCode
 }
