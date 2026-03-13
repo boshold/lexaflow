@@ -333,7 +333,7 @@ describe('ReservedDollarKeys — edge cases', () => {
     expect(() => ReservedDollarKeys.parse('value')).toThrow()
   })
 
-  it('options array contains exactly 15 reserved keys', () => {
-    expect(ReservedDollarKeys.options).toHaveLength(15)
+  it('options array contains exactly 16 reserved keys', () => {
+    expect(ReservedDollarKeys.options).toHaveLength(16)
   })
 })

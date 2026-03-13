@@ -53,7 +53,7 @@ export const LexaflowConfigSchema = z.object({
 })
 
 export const ReservedDollarKeys = z.enum([
-  '$value', '$context', '$contextOverride', '$example',
+  '$value', '$context', '$contextOverride', '$example', '$raw',
   '$one', '$other', '$zero', '$two', '$few', '$many',
   '$male', '$female', '$neutral',
   '$note', '$maxLength',

@@ -250,6 +250,79 @@ describe('normalizeSource', () => {
     })
   })
 
+  describe('$raw flag', () => {
+    it('sets isRaw on $value entry', () => {
+      const parsed = {
+        brand: {
+          $raw: true,
+          $value: 'LexaFlow',
+        },
+      }
+      const entries = normalizeSource(parsed, 'test')
+      expect(entries).toHaveLength(1)
+      expect(entries[0]).toMatchObject({
+        key: 'brand',
+        value: 'LexaFlow',
+        isRaw: true,
+      })
+    })
+
+    it('sets isRaw on plural entries', () => {
+      const parsed = {
+        unit: {
+          $raw: true,
+          $one: 'kg',
+          $other: 'kg',
+        },
+      }
+      const entries = normalizeSource(parsed, 'test')
+      expect(entries).toHaveLength(2)
+      for (const entry of entries) {
+        expect(entry.isRaw).toBe(true)
+      }
+    })
+
+    it('sets isRaw on variant entries', () => {
+      const parsed = {
+        title: {
+          $raw: true,
+          $male: 'Mr.',
+          $female: 'Ms.',
+        },
+      }
+      const entries = normalizeSource(parsed, 'test')
+      expect(entries).toHaveLength(2)
+      for (const entry of entries) {
+        expect(entry.isRaw).toBe(true)
+      }
+    })
+
+    it('sets isRaw via flat $-suffix', () => {
+      const parsed = {
+        'brand.name': 'LexaFlow',
+        'brand.name.$raw': true,
+      }
+      const entries = normalizeSource(parsed, 'test')
+      expect(entries).toHaveLength(1)
+      expect(entries[0]).toMatchObject({
+        key: 'brand.name',
+        value: 'LexaFlow',
+        isRaw: true,
+      })
+    })
+
+    it('does not set isRaw when $raw is absent', () => {
+      const parsed = {
+        greeting: {
+          $value: 'Hello',
+          $context: 'Greeting',
+        },
+      }
+      const entries = normalizeSource(parsed, 'test')
+      expect(entries[0]!.isRaw).toBeUndefined()
+    })
+  })
+
   describe('empty objects', () => {
     it('returns empty array for empty input', () => {
       expect(normalizeSource({}, 'test')).toEqual([])

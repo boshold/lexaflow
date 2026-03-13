@@ -175,49 +175,67 @@ export async function runPipeline(
     // Translate new/changed keys (skip API call if nothing to translate)
     const localeTranslated: TranslatedEntry[] = []
     if (localeToTranslate.length > 0) {
-      logger.info(`Translating ${localeToTranslate.length} keys → ${locale}`)
+      // Partition raw entries (bypass adapter) from normal entries
+      const rawEntries = localeToTranslate.filter(e => e.isRaw)
+      const normalEntries = localeToTranslate.filter(e => !e.isRaw)
 
-      // Tokenize
-      const tokenized = localeToTranslate.map((entry) => {
-        const tokenResult = tokenize(entry.value, config.interpolation)
-        return { entry, tokenized: tokenResult.tokenized }
-      })
-
-      // Translate
-      const batchResult = await adapter.translateBatch({
-        texts: tokenized.map((item) => ({
-          key: item.entry.key,
-          value: item.tokenized,
-          context: item.entry.context,
-          example: item.entry.example,
-        })),
-        sourceLocale: config.sourceLocale,
-        targetLocale: locale,
-      })
-
-      // Process results
-      const sourceByKey = new Map(localeToTranslate.map(entry => [entry.key, entry]))
-      for (const translation of batchResult.translations) {
-        const sourceEntry = sourceByKey.get(translation.key)!
-        const detokenized = detokenize(translation.translatedValue, emitterInterp)
+      // Raw entries: copy source value directly
+      for (const entry of rawEntries) {
         localeTranslated.push({
-          ...sourceEntry,
-          translatedValue: detokenized,
+          ...entry,
+          translatedValue: entry.value,
           targetLocale: locale,
         })
         translated++
       }
 
-      // Collect errors
-      if (batchResult.errors) {
-        for (const err of batchResult.errors) {
-          errors.push({ key: err.key, locale, error: err.error })
-          failed++
-        }
-      }
+      if (normalEntries.length > 0) {
+        logger.info(`Translating ${normalEntries.length} keys → ${locale}${rawEntries.length > 0 ? ` (${rawEntries.length} raw)` : ''}`)
 
-      const localeFailed = batchResult.errors?.length ?? 0
-      logger.info(`${locale}: ${batchResult.translations.length} translated${localeFailed > 0 ? `, ${localeFailed} failed` : ''}`)
+        // Tokenize
+        const tokenized = normalEntries.map((entry) => {
+          const tokenResult = tokenize(entry.value, config.interpolation)
+          return { entry, tokenized: tokenResult.tokenized }
+        })
+
+        // Translate
+        const batchResult = await adapter.translateBatch({
+          texts: tokenized.map((item) => ({
+            key: item.entry.key,
+            value: item.tokenized,
+            context: item.entry.context,
+            example: item.entry.example,
+          })),
+          sourceLocale: config.sourceLocale,
+          targetLocale: locale,
+        })
+
+        // Process results
+        const sourceByKey = new Map(normalEntries.map(entry => [entry.key, entry]))
+        for (const translation of batchResult.translations) {
+          const sourceEntry = sourceByKey.get(translation.key)!
+          const detokenized = detokenize(translation.translatedValue, emitterInterp)
+          localeTranslated.push({
+            ...sourceEntry,
+            translatedValue: detokenized,
+            targetLocale: locale,
+          })
+          translated++
+        }
+
+        // Collect errors
+        if (batchResult.errors) {
+          for (const err of batchResult.errors) {
+            errors.push({ key: err.key, locale, error: err.error })
+            failed++
+          }
+        }
+
+        const localeFailed = batchResult.errors?.length ?? 0
+        logger.info(`${locale}: ${batchResult.translations.length} translated${localeFailed > 0 ? `, ${localeFailed} failed` : ''}`)
+      } else if (rawEntries.length > 0) {
+        logger.info(`${locale}: ${rawEntries.length} raw (no translation needed)`)
+      }
     }
 
     // Build unchanged entries from existing output files

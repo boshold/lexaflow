@@ -467,6 +467,48 @@ describe('engine (runPipeline)', () => {
     expect(keys.indexOf('a.key')).toBeLessThan(keys.indexOf('b.key'))
   })
 
+  it('$raw entries bypass adapter and copy source value', async () => {
+    writeSourceFile(testDir, 'common.json', {
+      'brand.name': { $raw: true, $value: 'LexaFlow' },
+      'nav.home': 'Home',
+    })
+
+    const adapter = createMockAdapter()
+    const emitter = createMockEmitter()
+    const ctx = createCtx(testDir, adapter, emitter)
+    const result = await runPipeline(ctx)
+
+    // Both keys counted as translated
+    expect(result.translated).toBe(2)
+
+    // Adapter should only receive the non-raw key
+    const call = vi.mocked(adapter.translateBatch).mock.calls[0][0]
+    const adapterKeys = call.texts.map((t) => t.key)
+    expect(adapterKeys).toContain('nav.home')
+    expect(adapterKeys).not.toContain('brand.name')
+
+    // Output should contain both keys with correct values
+    const emitCalls = vi.mocked(emitter.emit).mock.calls
+    const deCall = emitCalls.find((c) => c[1] === 'de')
+    const entries = deCall![0] as TranslatedEntry[]
+    const brandEntry = entries.find((e) => e.key === 'brand.name')
+    expect(brandEntry!.translatedValue).toBe('LexaFlow')
+  })
+
+  it('$raw only source: no adapter calls', async () => {
+    writeSourceFile(testDir, 'common.json', {
+      'brand.name': { $raw: true, $value: 'LexaFlow' },
+      'api.url': { $raw: true, $value: '/api/v1' },
+    })
+
+    const adapter = createMockAdapter()
+    const ctx = createCtx(testDir, adapter)
+    const result = await runPipeline(ctx)
+
+    expect(result.translated).toBe(2)
+    expect(adapter.translateBatch).not.toHaveBeenCalled()
+  })
+
   it('drifted output: re-translates when output hash differs from lock', async () => {
     writeSourceFile(testDir, 'common.json', { 'nav.home': 'Home' })
 

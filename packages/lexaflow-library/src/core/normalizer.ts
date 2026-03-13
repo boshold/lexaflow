@@ -2,7 +2,7 @@ import type { ContextVariant, PluralForm, TranslationEntry } from '../types/entr
 
 const PLURAL_FORMS = new Set<string>(['$zero', '$one', '$two', '$few', '$many', '$other'])
 const VARIANT_FORMS = new Set<string>(['$male', '$female', '$neutral'])
-const METADATA_KEYS = new Set<string>(['$value', '$context', '$contextOverride', '$example'])
+const METADATA_KEYS = new Set<string>(['$value', '$context', '$contextOverride', '$example', '$raw'])
 
 function isKnownDollarKey(key: string): boolean {
   if (METADATA_KEYS.has(key) || PLURAL_FORMS.has(key) || VARIANT_FORMS.has(key)) return true
@@ -82,6 +82,7 @@ function processNode(
   const contextOverride =
     typeof node.$contextOverride === 'string' ? node.$contextOverride : undefined
   const example = typeof node.$example === 'string' ? node.$example : undefined
+  const isRaw = node.$raw === true
   const hasValue = '$value' in node
   const valueStr = typeof node.$value === 'string' ? node.$value : undefined
 
@@ -129,6 +130,7 @@ function processNode(
       baseKey: fullKey,
       ...(entryContext && { context: entryContext }),
       ...(example && { example }),
+      ...(isRaw && { isRaw: true }),
     })
   }
 
@@ -141,6 +143,7 @@ function processNode(
       baseKey: fullKey,
       ...(entryContext && { context: entryContext }),
       ...(example && { example }),
+      ...(isRaw && { isRaw: true }),
     })
   }
 
@@ -153,6 +156,7 @@ function processNode(
       baseKey: fullKey,
       ...(entryContext && { context: entryContext }),
       ...(example && { example }),
+      ...(isRaw && { isRaw: true }),
     })
   }
 
@@ -166,6 +170,7 @@ function processNode(
       baseKey: fullKey,
       ...(entryContext && { context: entryContext }),
       ...(example && { example }),
+      ...(isRaw && { isRaw: true }),
     })
   }
 

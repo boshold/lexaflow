@@ -10,6 +10,7 @@ export interface TranslationEntry {
   pluralForm?: PluralForm
   contextVariant?: ContextVariant
   baseKey: string
+  isRaw?: boolean
 }
 
 export interface TranslatedEntry extends TranslationEntry {
