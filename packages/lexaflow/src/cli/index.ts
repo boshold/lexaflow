@@ -1,0 +1,101 @@
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { dirname, resolve } from 'node:path'
+import { Command } from 'commander'
+import { translateHandler } from './commands/translate.js'
+import { validateHandler } from './commands/validate.js'
+import { statusHandler } from './commands/status.js'
+import type { StatusCliOptions } from './commands/status.js'
+import { initHandler } from './commands/init.js'
+import { importHandler } from './commands/import.js'
+import type { ImportCliOptions } from './commands/import.js'
+import type { TranslateCliOptions } from '../options.js'
+import type { GlobalOptions } from '../options.js'
+
+function loadVersion(): string {
+  try {
+    const dir = dirname(fileURLToPath(import.meta.url))
+    // Walk up until we find package.json
+    for (let d = dir; d !== dirname(d); d = dirname(d)) {
+      try {
+        const pkg = JSON.parse(readFileSync(resolve(d, 'package.json'), 'utf-8'))
+        if (pkg.name === 'lexaflow') return pkg.version
+      } catch { /* keep walking */ }
+    }
+  } catch { /* fallback */ }
+  return '0.0.0-dev'
+}
+const version = loadVersion()
+
+const program = new Command()
+
+program
+  .name('lexaflow')
+  .description('Translation pipeline CLI for i18n projects')
+  .version(version)
+
+program
+  .command('translate', { isDefault: true })
+  .description('Run the translation pipeline')
+  .option('--config <path>', 'Config file path override')
+  .option('--ci', 'CI mode (strict, no prompts)')
+  .option('--dry', 'Dry run (no writes, no API calls)')
+  .option('--provider <name>', 'Adapter override')
+  .option('--verbose', 'Verbose output')
+  .option('--quiet', 'Minimal output')
+  .option('--locales <locales>', 'Comma-separated locale filter')
+  .option('--keys <pattern>', 'Key glob filter')
+  .option('--force', 'Re-translate everything')
+  .option('--prune', 'Remove orphaned keys')
+  .option('--watch', 'Watch mode')
+  .action(async (opts: TranslateCliOptions) => {
+    const code = await translateHandler(opts)
+    if (!opts.watch) process.exit(code)
+  })
+
+program
+  .command('validate')
+  .description('Validate source translation files')
+  .option('--config <path>', 'Config file path override')
+  .action(async (opts: GlobalOptions) => {
+    const code = await validateHandler(opts)
+    process.exit(code)
+  })
+
+program
+  .command('status')
+  .description('Show translation coverage status')
+  .option('--config <path>', 'Config file path override')
+  .option('--json', 'Machine-readable JSON output')
+  .action(async (opts: StatusCliOptions) => {
+    const code = await statusHandler(opts)
+    process.exit(code)
+  })
+
+program
+  .command('init')
+  .description('Initialize lexaflow config and example files')
+  .option('--ci', 'CI mode (not supported for init)')
+  .action(async (opts: GlobalOptions) => {
+    const code = await initHandler(opts)
+    process.exit(code)
+  })
+
+program
+  .command('import')
+  .description('Import existing translation files')
+  .requiredOption('--format <format>', 'Source format (vue-i18n, i18next, nuxt-i18n)')
+  .requiredOption('--input <path>', 'Input file path')
+  .requiredOption('--output <path>', 'Output file path')
+  .option('--config <path>', 'Config file path override')
+  .option('--locale <locale>', 'Override locale detection')
+  .action(async (opts: ImportCliOptions) => {
+    const code = await importHandler(opts)
+    process.exit(code)
+  })
+
+export { program }
+
+export function run(): void {
+  program.parse()
+}

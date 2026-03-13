@@ -1,0 +1,219 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { mkdirSync, writeFileSync, rmSync } from 'node:fs'
+import { resolve, join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { hash } from '../../../src/lock/hasher.js'
+import { createEngine } from '../../../src/api/engine.js'
+import type { LexaflowConfig } from '../../../src/types/config.js'
+import type { TranslationAdapter } from '../../../src/types/adapter.js'
+
+let testDir: string
+
+function setup(): string {
+  const dir = resolve(tmpdir(), `lexaflow-api-test-${Date.now()}-${Math.random().toString(36).slice(2)}`)
+  mkdirSync(join(dir, 'src'), { recursive: true })
+  mkdirSync(join(dir, 'output'), { recursive: true })
+  return dir
+}
+
+function writeSource(dir: string, name: string, content: Record<string, unknown>) {
+  writeFileSync(join(dir, 'src', name), JSON.stringify(content, null, 2))
+}
+
+function mockAdapter(): TranslationAdapter {
+  return {
+    name: 'mock',
+    translateBatch: vi.fn(async (req) => ({
+      translations: req.texts.map((t) => ({
+        key: t.key,
+        translatedValue: `[DE] ${t.value}`,
+      })),
+    })),
+    checkStatus: vi.fn(async () => ({ available: true })),
+    validateConfig: vi.fn(),
+  }
+}
+
+function baseConfig(dir: string, adapter?: TranslationAdapter): Partial<LexaflowConfig> {
+  return {
+    sourceLocale: 'en',
+    targetLocales: ['de'],
+    sourceFiles: ['src/**/*.json'],
+    outputFormat: 'vue-i18n',
+    outputDir: join(dir, 'output'),
+    lockFile: join(dir, '.lexaflow-lock.json'),
+    adapter: adapter ?? mockAdapter(),
+  }
+}
+
+describe('createEngine', () => {
+  beforeEach(() => {
+    testDir = setup()
+    vi.spyOn(process, 'cwd').mockReturnValue(testDir)
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    rmSync(testDir, { recursive: true, force: true })
+  })
+
+  it('returns engine with all methods', () => {
+    const engine = createEngine(baseConfig(testDir))
+    expect(engine.translate).toBeTypeOf('function')
+    expect(engine.validate).toBeTypeOf('function')
+    expect(engine.status).toBeTypeOf('function')
+    expect(engine.watch).toBeTypeOf('function')
+    expect(engine.stopWatch).toBeTypeOf('function')
+  })
+
+  it('translate delegates to orchestrator', async () => {
+    writeSource(testDir, 'common.json', { 'nav.home': 'Home' })
+    const adapter = mockAdapter()
+    const engine = createEngine(baseConfig(testDir, adapter))
+    const result = await engine.translate()
+
+    expect(result.translated).toBe(1)
+    expect(result.errors).toHaveLength(0)
+    expect(adapter.translateBatch).toHaveBeenCalled()
+  })
+
+  it('validate returns ValidationResult', async () => {
+    writeSource(testDir, 'common.json', { 'nav.home': 'Home', 'nav.about': 'About' })
+    const engine = createEngine(baseConfig(testDir))
+    const result = await engine.validate()
+
+    expect(result.isValid).toBe(true)
+    expect(result.errors).toHaveLength(0)
+  })
+
+  it('validate detects orphaned keys from lock', async () => {
+    writeSource(testDir, 'common.json', { 'nav.home': 'Home' })
+
+    // Lock has an orphaned key
+    const lock = {
+      version: 2,
+      generatedAt: new Date().toISOString(),
+      entries: {
+        'common::nav.home': {
+          sourceHash: hash('Home'),
+          translatedAt: new Date().toISOString(),
+          targets: { de: 'h1' },
+        },
+        'common::nav.old': {
+          sourceHash: hash('Old'),
+          translatedAt: new Date().toISOString(),
+          targets: { de: 'h1' },
+        },
+      },
+    }
+    writeFileSync(join(testDir, '.lexaflow-lock.json'), JSON.stringify(lock))
+
+    const engine = createEngine({
+      ...baseConfig(testDir),
+      validation: {
+        keyCollisions: true,
+        crossFileCollisions: true,
+        requiredSuffixes: [],
+        orphanedKeys: 'warn',
+        dollarCheck: true,
+        consistentInterpolation: true,
+      },
+    })
+    const result = await engine.validate()
+
+    expect(result.warnings).toContainEqual(
+      expect.objectContaining({ rule: 'orphanedKeys', key: 'common::nav.old' }),
+    )
+  })
+
+  it('status computes coverage stats', async () => {
+    writeSource(testDir, 'common.json', { 'nav.home': 'Home', 'nav.about': 'About' })
+
+    // Pre-populate lock with one translated key
+    const lock = {
+      version: 2,
+      generatedAt: new Date().toISOString(),
+      entries: {
+        'common::nav.home': {
+          sourceHash: hash('Home'),
+          translatedAt: new Date().toISOString(),
+          targets: { de: hash('Startseite') },
+        },
+      },
+    }
+    writeFileSync(join(testDir, '.lexaflow-lock.json'), JSON.stringify(lock))
+
+    // Write matching output file (vue-i18n merge mode: output/<locale>.json)
+    mkdirSync(join(testDir, 'output'), { recursive: true })
+    writeFileSync(join(testDir, 'output', 'de.json'), JSON.stringify({ nav: { home: 'Startseite' } }))
+
+    const engine = createEngine(baseConfig(testDir))
+    const result = await engine.status()
+
+    expect(result.totalKeys).toBe(2)
+    expect(result.locales).toHaveLength(1)
+    expect(result.locales[0]!.locale).toBe('de')
+    expect(result.locales[0]!.translated).toBe(1)
+    expect(result.locales[0]!.missing).toBe(1)
+    expect(result.locales[0]!.drifted).toBe(0)
+    expect(result.locales[0]!.coverage).toBe(50)
+  })
+
+  it('status detects drifted output', async () => {
+    writeSource(testDir, 'common.json', { 'nav.home': 'Home' })
+
+    const lock = {
+      version: 2,
+      generatedAt: new Date().toISOString(),
+      entries: {
+        'common::nav.home': {
+          sourceHash: hash('Home'),
+          translatedAt: new Date().toISOString(),
+          targets: { de: hash('Startseite') },
+        },
+      },
+    }
+    writeFileSync(join(testDir, '.lexaflow-lock.json'), JSON.stringify(lock))
+
+    // Write drifted output (manually edited)
+    mkdirSync(join(testDir, 'output'), { recursive: true })
+    writeFileSync(join(testDir, 'output', 'de.json'), JSON.stringify({ nav: { home: 'Manually edited' } }))
+
+    const engine = createEngine(baseConfig(testDir))
+    const result = await engine.status()
+
+    expect(result.locales[0]!.drifted).toBe(1)
+    expect(result.locales[0]!.translated).toBe(0)
+  })
+
+  it('config overrides applied', () => {
+    const engine = createEngine({
+      ...baseConfig(testDir),
+      sourceLocale: 'fr',
+      targetLocales: ['en', 'de'],
+    })
+    // Engine created without error — config merged
+    expect(engine).toBeDefined()
+  })
+
+  it('watch starts and stopWatch stops it', async () => {
+    const engine = createEngine(baseConfig(testDir))
+    const watchPromise = engine.watch()
+    // stopWatch should resolve the watch promise
+    engine.stopWatch()
+    await expect(watchPromise).resolves.toBeUndefined()
+  })
+
+  it('stopWatch is safe to call when not watching', () => {
+    const engine = createEngine(baseConfig(testDir))
+    expect(() => engine.stopWatch()).not.toThrow()
+  })
+})
+
+describe('public exports', () => {
+  it('createEngine accessible from package index', async () => {
+    const mod = await import('../../../src/index.js')
+    expect(mod.createEngine).toBeTypeOf('function')
+    expect(mod.defineConfig).toBeTypeOf('function')
+  })
+})

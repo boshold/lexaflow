@@ -1,0 +1,186 @@
+import { describe, it, expect } from 'vitest'
+import { LexaflowConfigSchema, DeepLConfigSchema, TranslationLockSchema, ReservedDollarKeys } from '../../../src/config/schema.js'
+import lockSample from '../../fixtures/log-sample.json'
+
+describe('LexaflowConfigSchema', () => {
+  const validMinimalConfig = {
+    targetLocales: ['de', 'fr'],
+    sourceFiles: ['translations/**/*.json'],
+    outputFormat: 'vue-i18n' as const,
+  }
+
+  it('parses valid minimal config with defaults applied', () => {
+    const result = LexaflowConfigSchema.parse(validMinimalConfig)
+
+    expect(result.sourceLocale).toBe('en')
+    expect(result.outputDir).toBe('locales')
+    expect(result.lockFile).toBe('.lexaflow-lock.json')
+    expect(result.contextSeparator).toBe(' > ')
+    expect(result.interpolation).toEqual({ prefix: '{{', suffix: '}}' })
+    expect(result.output).toEqual({ namespaceMode: 'merge', indent: 2, sortKeys: true, flatKeys: false })
+    expect(result.watch).toEqual({ debounce: 500 })
+    expect(result.translation).toEqual({ concurrency: 1, retries: 3, failureMode: 'continue' })
+    expect(result.validation).toEqual({
+      keyCollisions: true,
+      crossFileCollisions: true,
+      requiredSuffixes: [],
+      orphanedKeys: 'warn',
+      dollarCheck: true,
+      consistentInterpolation: true,
+    })
+    expect(result.adapter).toBe('deepl')
+  })
+
+  it('parses full config with overrides', () => {
+    const fullConfig = {
+      ...validMinimalConfig,
+      sourceLocale: 'fr',
+      outputDir: 'i18n',
+      lockFile: 'custom-lock.json',
+      contextSeparator: ' / ',
+      interpolation: { prefix: '{', suffix: '}' },
+      output: { namespaceMode: 'separate' as const, indent: 4, sortKeys: false },
+      watch: { debounce: 1000 },
+      translation: { concurrency: 5, retries: 1, failureMode: 'abort' as const },
+      validation: {
+        keyCollisions: false,
+        crossFileCollisions: false,
+        requiredSuffixes: ['.label', '.title'],
+        orphanedKeys: 'error' as const,
+        dollarCheck: false,
+        consistentInterpolation: false,
+      },
+      adapter: 'deepl',
+    }
+
+    const result = LexaflowConfigSchema.parse(fullConfig)
+
+    expect(result.sourceLocale).toBe('fr')
+    expect(result.outputDir).toBe('i18n')
+    expect(result.output.indent).toBe(4)
+    expect(result.translation.failureMode).toBe('abort')
+    expect(result.validation.orphanedKeys).toBe('error')
+  })
+
+  it('rejects missing required fields', () => {
+    expect(() => LexaflowConfigSchema.parse({})).toThrow()
+    expect(() => LexaflowConfigSchema.parse({ targetLocales: ['de'] })).toThrow()
+    expect(() => LexaflowConfigSchema.parse({
+      targetLocales: ['de'],
+      sourceFiles: ['*.json'],
+    })).toThrow()
+  })
+
+  it('rejects invalid outputFormat', () => {
+    expect(() => LexaflowConfigSchema.parse({
+      ...validMinimalConfig,
+      outputFormat: 'invalid',
+    })).toThrow()
+  })
+
+  it('rejects invalid watch debounce below minimum', () => {
+    expect(() => LexaflowConfigSchema.parse({
+      ...validMinimalConfig,
+      watch: { debounce: 50 },
+    })).toThrow()
+  })
+
+  it('rejects invalid translation concurrency', () => {
+    expect(() => LexaflowConfigSchema.parse({
+      ...validMinimalConfig,
+      translation: { concurrency: 0 },
+    })).toThrow()
+
+    expect(() => LexaflowConfigSchema.parse({
+      ...validMinimalConfig,
+      translation: { concurrency: 11 },
+    })).toThrow()
+  })
+
+  it('accepts adapter as custom object', () => {
+    const customAdapter = {
+      name: 'custom',
+      translateBatch: async () => ({ translations: [] }),
+      checkStatus: async () => ({ available: true }),
+      validateConfig: () => {},
+    }
+
+    const result = LexaflowConfigSchema.parse({
+      ...validMinimalConfig,
+      adapter: customAdapter,
+    })
+
+    expect(result.adapter).toBe(customAdapter)
+  })
+})
+
+describe('DeepLConfigSchema', () => {
+  it('parses valid config with defaults', () => {
+    const result = DeepLConfigSchema.parse({ apiKey: 'test-key' })
+
+    expect(result.apiKey).toBe('test-key')
+    expect(result.freeApi).toBe(false)
+    expect(result.modelType).toBe('quality_optimized')
+    expect(result.formality).toBe('prefer_more')
+    expect(result.splitSentences).toBe('0')
+    expect(result.batchSize).toBe(50)
+    expect(result.glossaryIds).toEqual({})
+    expect(result.customInstructions).toEqual([])
+    expect(result.formalityPerLocale).toEqual({})
+  })
+
+  it('rejects missing apiKey', () => {
+    expect(() => DeepLConfigSchema.parse({})).toThrow()
+  })
+
+  it('rejects invalid batchSize', () => {
+    expect(() => DeepLConfigSchema.parse({ apiKey: 'key', batchSize: 0 })).toThrow()
+    expect(() => DeepLConfigSchema.parse({ apiKey: 'key', batchSize: 51 })).toThrow()
+  })
+})
+
+describe('TranslationLockSchema', () => {
+  it('validates sample lock file', () => {
+    const result = TranslationLockSchema.parse(lockSample)
+
+    expect(result.version).toBe(2)
+    expect(result.generatedAt).toBe('2025-03-07T12:00:00Z')
+    expect(Object.keys(result.entries)).toHaveLength(2)
+    expect(result.entries['common::nav.home']?.targets).toHaveProperty('de')
+  })
+
+  it('rejects invalid version', () => {
+    expect(() => TranslationLockSchema.parse({
+      ...lockSample,
+      version: 1,
+    })).toThrow()
+  })
+
+  it('rejects invalid datetime', () => {
+    expect(() => TranslationLockSchema.parse({
+      ...lockSample,
+      generatedAt: 'not-a-date',
+    })).toThrow()
+  })
+})
+
+describe('ReservedDollarKeys', () => {
+  it('accepts all known reserved keys', () => {
+    const knownKeys = [
+      '$value', '$context', '$contextOverride', '$example',
+      '$one', '$other', '$zero', '$two', '$few', '$many',
+      '$male', '$female', '$neutral',
+      '$note', '$maxLength',
+    ]
+
+    for (const key of knownKeys) {
+      expect(ReservedDollarKeys.parse(key)).toBe(key)
+    }
+  })
+
+  it('rejects unknown dollar keys', () => {
+    expect(() => ReservedDollarKeys.parse('$unknown')).toThrow()
+    expect(() => ReservedDollarKeys.parse('$custom')).toThrow()
+    expect(() => ReservedDollarKeys.parse('value')).toThrow()
+  })
+})

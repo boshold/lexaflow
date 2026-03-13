@@ -1,0 +1,100 @@
+import type { InterpolationConfig } from '../types/config.js'
+
+export interface LinkedMessage {
+  type: 'i18next' | 'vue-i18n'
+  raw: string
+  key: string
+  modifier?: string
+}
+
+export interface TokenizedValue {
+  tokenized: string
+  tokens: Map<number, string>
+  linkedMessages: LinkedMessage[]
+}
+
+function escapeRegex(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function escapeXml(str: string): string {
+  return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+
+export function tokenize(value: string, config: InterpolationConfig): TokenizedValue {
+  const tokens = new Map<number, string>()
+  const linkedMessages = detectLinkedMessages(value)
+
+  const prefix = escapeRegex(config.prefix)
+  const suffix = escapeRegex(config.suffix)
+  const pattern = new RegExp(`${prefix}\\s*(\\w+)\\s*${suffix}`, 'g')
+
+  // Split by interpolation tokens, XML-escape text segments, then reassemble with <x> tags
+  const parts: string[] = []
+  let lastIndex = 0
+  let id = 1
+  for (const match of value.matchAll(pattern)) {
+    if (match.index > lastIndex) {
+      parts.push(escapeXml(value.slice(lastIndex, match.index)))
+    }
+    const varName = match[1]!
+    tokens.set(id, varName)
+    parts.push(`<x id="${id}">${varName}</x>`)
+    id++
+    lastIndex = match.index + match[0].length
+  }
+  if (lastIndex < value.length) {
+    parts.push(escapeXml(value.slice(lastIndex)))
+  }
+
+  return { tokenized: parts.join(''), tokens, linkedMessages }
+}
+
+function unescapeXml(str: string): string {
+  return str.replace(/&gt;/g, '>').replace(/&lt;/g, '<').replace(/&amp;/g, '&')
+}
+
+export function detokenize(tokenized: string, targetConfig: InterpolationConfig & { escapeLiteral?: (text: string) => string }): string {
+  // Step 1: Replace XML tokens with unique placeholders
+  const placeholders = new Map<string, string>()
+  let result = tokenized.replace(/<x id="(\d+)">([\w]+)<\/x>/g, (_match, id: string, varName: string) => {
+    const placeholder = `__LEXAFLOW_${id}__`
+    placeholders.set(placeholder, `${targetConfig.prefix}${varName}${targetConfig.suffix}`)
+    return placeholder
+  })
+
+  // Step 2: Unescape XML entities
+  result = unescapeXml(result)
+
+  // Step 3: Escape literal braces (before restoring interpolation tokens)
+  if (targetConfig.escapeLiteral) {
+    result = targetConfig.escapeLiteral(result)
+  }
+
+  // Step 4: Restore interpolation tokens
+  for (const [placeholder, interpolation] of placeholders) {
+    result = result.replace(placeholder, interpolation)
+  }
+
+  return result
+}
+
+export function detectLinkedMessages(value: string): LinkedMessage[] {
+  const messages: LinkedMessage[] = []
+
+  // i18next: $t(key.path)
+  const i18nextPattern = /\$t\(([^)]+)\)/g
+  for (const match of value.matchAll(i18nextPattern)) {
+    messages.push({ type: 'i18next', raw: match[0], key: match[1]! })
+  }
+
+  // vue-i18n: @.modifier:key.path or @:key.path
+  const vuePattern = /@(?:\.(\w+))?:([\w.]+)/g
+  for (const match of value.matchAll(vuePattern)) {
+    const msg: LinkedMessage = { type: 'vue-i18n', raw: match[0], key: match[2]! }
+    if (match[1]) msg.modifier = match[1]
+    messages.push(msg)
+  }
+
+  return messages
+}

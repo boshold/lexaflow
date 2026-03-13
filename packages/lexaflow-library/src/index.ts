@@ -1,0 +1,90 @@
+// Types
+export type {
+  TranslationEntry,
+  TranslatedEntry,
+  PluralForm,
+  ContextVariant,
+  LexaflowConfig,
+  DeepLConfig,
+  ValidationConfig,
+  InterpolationConfig,
+  OutputConfig,
+  WatchConfig,
+  TranslationConfig,
+  TranslationAdapter,
+  TranslateBatchRequest,
+  TranslateBatchResult,
+  AdapterStatus,
+  OutputEmitter,
+  OutputInterpolationConfig,
+  LexaflowEngine,
+  TranslateOptions,
+  TranslateResult,
+  StatusResult,
+  LocaleStatus,
+  DiffResult,
+  ValidationResult,
+  ValidationIssue,
+} from './types/index.js'
+
+// Schemas
+export {
+  LexaflowConfigSchema,
+  DeepLConfigSchema,
+  TranslationLockSchema,
+  ReservedDollarKeys,
+} from './config/schema.js'
+
+// Config defaults
+export {
+  DEFAULT_SOURCE_LOCALE,
+  DEFAULT_OUTPUT_DIR,
+  DEFAULT_LOCK_FILE,
+  DEFAULT_CONTEXT_SEPARATOR,
+  DEFAULT_INTERPOLATION,
+  DEFAULT_OUTPUT,
+  DEFAULT_WATCH,
+  DEFAULT_TRANSLATION,
+  DEFAULT_VALIDATION,
+} from './config/defaults.js'
+
+// API
+export { defineConfig } from './api/define-config.js'
+export { createEngine } from './api/engine.js'
+
+// Parsers
+export { parseJson, parseJson5, parseYaml, parseSourceFile } from './parsers/index.js'
+
+// Core
+export { normalizeSource } from './core/normalizer.js'
+export { resolveContexts } from './core/context-resolver.js'
+export { diff } from './core/differ.js'
+export { validate } from './core/validator.js'
+export { tokenize, detokenize, detectLinkedMessages } from './core/tokenizer.js'
+export type { TokenizedValue, LinkedMessage } from './core/tokenizer.js'
+export { merge } from './core/merger.js'
+export { runPipeline } from './core/engine.js'
+export type { EngineContext } from './core/engine.js'
+
+// Adapters
+export { DeepLAdapter, groupByContext, createBatches, resolveAdapter } from './adapters/index.js'
+
+// Emitters
+export { VueI18nEmitter, I18nextEmitter, NuxtI18nEmitter, resolveEmitter } from './emitters/index.js'
+
+// Lock
+export { hash, LockManager } from './lock/index.js'
+export type { TranslationLock } from './lock/index.js'
+
+// Config loader
+export { loadLexaflowConfig, detectFramework } from './config/loader.js'
+export type { LoadConfigOptions } from './config/loader.js'
+
+// Watch
+export { createWatcher, createDebounce } from './watch/index.js'
+export type { WatcherOptions } from './watch/index.js'
+
+// Utils
+export { createLogger } from './utils/logger.js'
+export { resolveSourceFiles, matchKeys } from './utils/glob.js'
+export { resolveEnvVars } from './utils/env.js'

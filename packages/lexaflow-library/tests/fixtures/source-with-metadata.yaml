@@ -1,0 +1,24 @@
+dashboard:
+  $context: |
+    Admin dashboard for managing users and settings.
+    Contains tables, forms, and status indicators.
+  title: Dashboard
+  users:
+    $context: User management
+    form:
+      $contextOverride: User edit form
+      name:
+        $value: Full Name
+        $context: Name input field
+        $example: John Doe
+      email:
+        $value: Email Address
+        $example: user@example.com
+    count:
+      $zero: No users
+      $one: "{{count}} user"
+      $other: "{{count}} users"
+friend:
+  $male: boyfriend
+  $female: girlfriend
+  $value: friend

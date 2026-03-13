@@ -1,0 +1,13 @@
+{
+  "nav.home": "Home",
+  "nav.about": {
+    "$value": "About",
+    "$context": "Footer"
+  },
+  "dashboard.title": "Dashboard",
+  "dashboard.users": {
+    "$value": "Users",
+    "$context": "Admin section",
+    "$example": "List of users"
+  }
+}

@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.lexaflow-log.json
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
