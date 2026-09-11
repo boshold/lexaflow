@@ -40,7 +40,11 @@ const systemClock: RateLimitClock = {
   sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
 }
 
-export function createRateLimiter(limits: RateLimits, clock: RateLimitClock = systemClock): TrackedRateLimiter {
+export function createRateLimiter(
+  limits: RateLimits,
+  clock: RateLimitClock = systemClock,
+  onWait?: (waitMs: number) => void,
+): TrackedRateLimiter {
   const entries: Entry[] = []
   let blockedUntil = 0
   let requestCount = 0
@@ -84,7 +88,9 @@ export function createRateLimiter(limits: RateLimits, clock: RateLimitClock = sy
       }
 
       if (readyAt > now) {
-        await clock.sleep(readyAt - now)
+        const waitMs = readyAt - now
+        onWait?.(waitMs)
+        await clock.sleep(waitMs)
         continue
       }
 

@@ -21,6 +21,19 @@ describe('createRateLimiter', () => {
     expect(acquired).toBe(true)
   })
 
+  it('reports each client-side wait duration', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(0)
+    const onWait = vi.fn()
+    const limiter = createRateLimiter({ rpm: 1, tpm: 100 }, undefined, onWait)
+    await limiter.acquire(1)
+    const second = limiter.acquire(1)
+
+    await vi.advanceTimersByTimeAsync(60_000)
+    await second
+    expect(onWait).toHaveBeenCalledExactlyOnceWith(60_000)
+  })
+
   it('waits for a TPM slot using recorded usage', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(0)

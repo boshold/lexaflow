@@ -89,8 +89,12 @@ export function renderStop(result: TranslateResult): string {
   if (stopped.reason === 'budget') {
     return `Stopped: ${stopped.message}. ${counts}. Raise translation.maxCost or rerun later.`
   }
-  const action = stopped.message.toLowerCase().includes('mistral')
+  const monthlyCapHint = '; if your monthly token cap is reached, access resumes next month'
+  const message = stopped.message.toLowerCase().endsWith(monthlyCapHint)
+    ? stopped.message.slice(0, -monthlyCapHint.length)
+    : stopped.message
+  const action = message.toLowerCase().startsWith('mistral rate limit')
     ? 'If your monthly token cap is reached, access resumes next month.'
     : 'Run again later to continue.'
-  return `Stopped: ${stopped.message}. ${counts}. ${action}`
+  return `Stopped: ${message}. ${counts}. ${action}`
 }

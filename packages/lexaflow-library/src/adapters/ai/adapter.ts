@@ -90,6 +90,10 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+function formatWait(waitMs: number): string {
+  return waitMs < 1_000 ? `${waitMs}ms` : `${(waitMs / 1_000).toFixed(1)}s`
+}
+
 export class AiAdapter implements TranslationAdapter {
   readonly name = 'ai'
   readonly capabilities = { pluralGeneration: true, usage: true }
@@ -128,11 +132,14 @@ export class AiAdapter implements TranslationAdapter {
     const translationLimits = this.resolveLimits(this.modelName)
     const reviewModelName = this.config.reviewModel ?? this.modelName
     const reviewLimits = this.resolveLimits(reviewModelName)
-    this.translationLimiter = createRateLimiter(translationLimits, this.clock)
+    const logLimiterWait = (waitMs: number): void => {
+      logger.debug(`Rate limiter waiting ${formatWait(waitMs)}`)
+    }
+    this.translationLimiter = createRateLimiter(translationLimits, this.clock, logLimiterWait)
     this.reviewLimiter = reviewModelName === this.modelName
       && JSON.stringify(reviewLimits) === JSON.stringify(translationLimits)
       ? this.translationLimiter
-      : createRateLimiter(reviewLimits, this.clock)
+      : createRateLimiter(reviewLimits, this.clock, logLimiterWait)
     this.usage = new UsageMeter(this.config.provider, this.modelName, this.config.tier, this.priceLookup)
   }
 
@@ -279,7 +286,10 @@ export class AiAdapter implements TranslationAdapter {
           shouldRetry: error => this.shouldRetryProvider(error),
           waitFor: error => this.rateLimitWait(error),
           maxWaitFor: error => this.isRateLimitError(error) ? 120_000 : undefined,
-          onRetry: (error, _attempt, waitMs) => {
+          onRetry: (error, attempt, waitMs) => {
+            logger.debug(
+              `Retrying translation request in ${formatWait(waitMs)} (${attempt}/${this.translationConfig.retries})`,
+            )
             if (this.isRateLimitError(error)) this.translationLimiter.onRateLimited(waitMs)
           },
         },
@@ -557,7 +567,7 @@ export class AiAdapter implements TranslationAdapter {
         ? '; if your monthly token cap is reached, access resumes next month'
         : ''
       return new QuotaExhaustedError(
-        `rate limit persisted after ${this.translationConfig.retries} retries (${detail})${hint}`,
+        `${this.config.provider} rate limit persisted after ${this.translationConfig.retries} retries (${detail})${hint}`,
         'rate-limit',
       )
     }

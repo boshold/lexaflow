@@ -8,6 +8,15 @@ import type { TranslateBatchRequest } from '../../../../src/types/adapter.js'
 import type { AiConfig, TranslationConfig } from '../../../../src/types/config.js'
 import { scriptedModel } from './mock-model.js'
 
+const loggerMocks = vi.hoisted(() => ({
+  debug: vi.fn(),
+  warn: vi.fn(),
+}))
+
+vi.mock('../../../../src/utils/logger.js', () => ({
+  createLogger: () => loggerMocks,
+}))
+
 const translation: TranslationConfig = { concurrency: 2, retries: 2, failureMode: 'continue' }
 
 function config(provider: 'google' | 'mistral', overrides: Record<string, unknown> = {}): AiConfig {
@@ -56,7 +65,10 @@ function rateLimitError(options: {
   })
 }
 
-afterEach(() => vi.useRealTimers())
+afterEach(() => {
+  vi.useRealTimers()
+  vi.clearAllMocks()
+})
 
 describe('AiAdapter', () => {
   it.each(['google', 'mistral'] as const)('translates through a %s model instance', async (provider) => {
@@ -276,6 +288,7 @@ describe('AiAdapter', () => {
     await vi.advanceTimersByTimeAsync(1)
     await expect(pending).resolves.toMatchObject({ translations: [{ translatedValue: 'Hallo' }] })
     expect(model.doGenerateCalls).toHaveLength(2)
+    expect(loggerMocks.debug).toHaveBeenCalledWith('Retrying translation request in 120.0s (1/2)')
   })
 
   it('shares rate-limit overrides across concurrent batches', async () => {
@@ -296,6 +309,7 @@ describe('AiAdapter', () => {
     await vi.advanceTimersByTimeAsync(1)
     await expect(pending).resolves.toMatchObject({ translations: expect.any(Array) })
     expect(model.doGenerateCalls).toHaveLength(2)
+    expect(loggerMocks.debug).toHaveBeenCalledWith('Rate limiter waiting 60.0s')
   })
 
   it('resolves separate translation and review-model limits', () => {
@@ -484,7 +498,7 @@ describe('AiAdapter', () => {
     await expect(pending).resolves.toMatchObject({
       aborted: {
         reason: 'quota',
-        message: expect.stringMatching(/rate limit persisted after 2 retries.*monthly token cap/),
+        message: expect.stringMatching(/^mistral rate limit persisted after 2 retries.*monthly token cap/),
       },
     })
     expect(model.doGenerateCalls).toHaveLength(3)

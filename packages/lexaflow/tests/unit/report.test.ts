@@ -84,6 +84,13 @@ describe('CLI reports', () => {
       '"Stopped: Gemini daily quota exhausted (resets ~00:00 PT). 312 translated, 2 failed, 188 pending. Run again later to continue."',
     )
     expect(renderStop(result({
+      reason: 'quota',
+      message: 'mistral rate limit persisted after 3 retries; if your monthly token cap is reached, access resumes next month',
+      pending: 188,
+    }))).toMatchInlineSnapshot(
+      '"Stopped: mistral rate limit persisted after 3 retries. 312 translated, 2 failed, 188 pending. If your monthly token cap is reached, access resumes next month."',
+    )
+    expect(renderStop(result({
       reason: 'budget',
       message: 'budget $2.00 reached at list price ($2.01; billed $0.00 on free tier)',
       pending: 188,
