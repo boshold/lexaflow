@@ -24,7 +24,7 @@
     "lint": "echo \"no linter configured\""
   },
   "dependencies": {
-    "commander": "^13.1.0",
+    "commander": "^15.0.0",
     "@bosdev/lexaflow-library": "workspace:*"
   },
   "devDependencies": {

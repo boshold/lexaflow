@@ -27,13 +27,13 @@
     "lint": "echo \"no linter configured\""
   },
   "dependencies": {
-    "c12": "^2.0.0",
-    "chokidar": "^4.0.0",
-    "consola": "^3.4.0",
-    "deepl-node": "^1.24.0",
-    "json5": "^2.2.0",
-    "micromatch": "^4.0.0",
-    "yaml": "^2.7.0",
+    "c12": "^3.3.4",
+    "chokidar": "^5.0.0",
+    "consola": "^3.4.2",
+    "deepl-node": "^1.28.0",
+    "json5": "^2.2.3",
+    "micromatch": "^4.0.8",
+    "yaml": "^2.9.0",
     "zod": "^4.6.2"
   },
   "devDependencies": {
