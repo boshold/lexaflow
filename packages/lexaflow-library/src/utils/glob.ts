@@ -1,5 +1,5 @@
 import { readdirSync } from 'node:fs'
-import { resolve, relative } from 'node:path'
+import { resolve, relative, sep } from 'node:path'
 import mm from 'micromatch'
 
 /**
@@ -10,6 +10,22 @@ export function resolveSourceFiles(patterns: string[], cwd: string): string[] {
   const relativePaths = allFiles.map((f) => relative(cwd, f))
   const matched = mm(relativePaths, patterns)
   return matched.sort().map((f) => resolve(cwd, f))
+}
+
+/**
+ * Static base paths of source globs, for watchers without glob support.
+ */
+export function resolveWatchRoots(patterns: string[], cwd: string): string[] {
+  const roots = patterns.map((p) => resolve(cwd, mm.scan(p).base || '.'))
+  return [...new Set(roots)]
+}
+
+export function isSourceFile(relativePath: string, patterns: string[]): boolean {
+  return mm.isMatch(relativePath, patterns)
+}
+
+export function isExcludedPath(path: string, cwd: string): boolean {
+  return relative(cwd, path).split(sep).some((segment) => EXCLUDED_DIRS.has(segment))
 }
 
 const EXCLUDED_DIRS = new Set(['node_modules', '.git', 'dist', '.output', '.nuxt', '.next'])
