@@ -122,7 +122,7 @@ describe('createEngine', () => {
     const result = await engine.validate()
 
     expect(result.warnings).toContainEqual(
-      expect.objectContaining({ rule: 'orphanedKeys', key: 'common::nav.old' }),
+      expect.objectContaining({ rule: 'orphanedKeys', key: 'common::nav.old::::' }),
     )
   })
 

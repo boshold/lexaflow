@@ -72,8 +72,18 @@ export const TranslationLockV1Schema = z.object({
   })),
 })
 
-export const TranslationLockSchema = z.object({
+export const TranslationLockV2Schema = z.object({
   version: z.literal(2),
+  generatedAt: z.iso.datetime(),
+  entries: z.record(z.string(), z.object({
+    sourceHash: z.string(),
+    translatedAt: z.iso.datetime(),
+    targets: z.record(z.string(), z.string()),
+  })),
+})
+
+export const TranslationLockSchema = z.object({
+  version: z.literal(3),
   generatedAt: z.iso.datetime(),
   entries: z.record(z.string(), z.object({
     sourceHash: z.string(),

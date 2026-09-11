@@ -370,8 +370,9 @@ describe('engine (runPipeline)', () => {
     await runPipeline(ctx, { prune: true })
 
     const lockAfter = JSON.parse(readFileSync(join(testDir, '.lexaflow-lock.json'), 'utf-8'))
-    expect(lockAfter.entries['common::nav.home']).toBeDefined()
-    expect(lockAfter.entries['common::nav.old']).toBeUndefined()
+    expect(lockAfter.version).toBe(3)
+    expect(lockAfter.entries['common::nav.home::::']).toBeDefined()
+    expect(lockAfter.entries['common::nav.old::::']).toBeUndefined()
   })
 
   it('--keys preserves non-matching keys in output', async () => {
@@ -551,6 +552,18 @@ describe('engine (runPipeline)', () => {
       'cart.items': { $one: 'one item', $other: '{{count}} items' },
     })
 
+    writeFileSync(join(testDir, '.lexaflow-lock.json'), JSON.stringify({
+      version: 2,
+      generatedAt: new Date().toISOString(),
+      entries: {
+        'common::cart.items': {
+          sourceHash: hash('{{count}} items'),
+          translatedAt: new Date().toISOString(),
+          targets: { de: hash('[DE] {{count}} items') },
+        },
+      },
+    }))
+
     // Adapter joins by id and prefixes each form distinctly
     const adapter = createMockAdapter((texts) => ({
       translations: texts.map((t) => ({ id: t.id, translatedValue: `[DE] ${t.value}` })),
@@ -574,6 +587,14 @@ describe('engine (runPipeline)', () => {
     expect(one!.translatedValue).toBe('[DE] one item')
     expect(other!.translatedValue).toContain('items')
     expect(one!.translatedValue).not.toBe(other!.translatedValue)
+
+    const lock = JSON.parse(
+      readFileSync(join(testDir, '.lexaflow-lock.json'), 'utf-8'),
+    ) as { version: number; entries: Record<string, unknown> }
+    expect(lock.version).toBe(3)
+    expect(lock.entries['common::cart.items::one::']).toBeDefined()
+    expect(lock.entries['common::cart.items::other::']).toBeDefined()
+    expect(lock.entries['common::cart.items::::']).toBeUndefined()
   })
 
   it('assertUniqueEntryIds throws on colliding ids before the adapter is called', () => {

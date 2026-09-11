@@ -32,6 +32,8 @@ export {
   LexaflowConfigSchema,
   DeepLConfigSchema,
   TranslationLockSchema,
+  TranslationLockV1Schema,
+  TranslationLockV2Schema,
   ReservedDollarKeys,
 } from './config/schema.js'
 

@@ -1,7 +1,6 @@
 import { readFile, writeFile, rename, unlink } from 'node:fs/promises'
 import type { z } from 'zod'
-import { TranslationLockSchema, TranslationLockV1Schema } from './schema.js'
-import { compositeKey } from '../utils/composite-key.js'
+import { TranslationLockSchema, TranslationLockV1Schema, TranslationLockV2Schema } from './schema.js'
 import { hash } from './hasher.js'
 import { createLogger } from '../utils/logger.js'
 
@@ -12,14 +11,14 @@ const logger = createLogger('lock-manager')
 
 function emptyLock(): TranslationLock {
   return {
-    version: 2,
+    version: 3,
     generatedAt: new Date().toISOString(),
     entries: {},
   }
 }
 
-function migrateV1(v1: z.infer<typeof TranslationLockV1Schema>): TranslationLock {
-  const entries: TranslationLock['entries'] = {}
+function migrateV1(v1: z.infer<typeof TranslationLockV1Schema>): z.infer<typeof TranslationLockV2Schema> {
+  const entries: z.infer<typeof TranslationLockV2Schema>['entries'] = {}
   for (const [key, entry] of Object.entries(v1.entries)) {
     const targets: Record<string, string> = {}
     for (const [locale, target] of Object.entries(entry.targets)) {
@@ -32,6 +31,16 @@ function migrateV1(v1: z.infer<typeof TranslationLockV1Schema>): TranslationLock
     }
   }
   return { version: 2, generatedAt: v1.generatedAt, entries }
+}
+
+function migrateV2(v2: z.infer<typeof TranslationLockV2Schema>): TranslationLock {
+  return {
+    version: 3,
+    generatedAt: v2.generatedAt,
+    entries: Object.fromEntries(
+      Object.entries(v2.entries).map(([key, entry]) => [`${key}::::`, entry]),
+    ),
+  }
 }
 
 export class LockManager {
@@ -54,22 +63,27 @@ export class LockManager {
     try {
       const parsed: unknown = JSON.parse(raw)
 
-      // Try v2 first
-      const v2Result = TranslationLockSchema.safeParse(parsed)
-      if (v2Result.success) {
-        this.lock = v2Result.data
+      const v3Result = TranslationLockSchema.safeParse(parsed)
+      if (v3Result.success) {
+        this.lock = v3Result.data
         return this.lock
       }
 
-      // Try v1 and migrate
+      const v2Result = TranslationLockV2Schema.safeParse(parsed)
+      if (v2Result.success) {
+        logger.info('Migrating lock file from v2 to v3')
+        this.lock = migrateV2(v2Result.data)
+        return this.lock
+      }
+
       const v1Result = TranslationLockV1Schema.safeParse(parsed)
       if (v1Result.success) {
-        logger.info('Migrating lock file from v1 to v2')
-        this.lock = migrateV1(v1Result.data)
+        logger.info('Migrating lock file from v1 to v3')
+        this.lock = migrateV2(migrateV1(v1Result.data))
         return this.lock
       }
 
-      throw v2Result.error
+      throw v3Result.error
     } catch (error) {
       logger.warn('Invalid translation lock, treating as empty:', error)
       this.lock = emptyLock()
@@ -80,6 +94,7 @@ export class LockManager {
   async write(lock: TranslationLock): Promise<void> {
     const updated: TranslationLock = {
       ...lock,
+      version: 3,
       generatedAt: new Date().toISOString(),
     }
     const tmpPath = `${this.lockFilePath}.tmp`
@@ -101,23 +116,21 @@ export class LockManager {
   }
 
   async update(
-    key: string,
-    namespace: string,
+    id: string,
     sourceHash: string,
     translations: Record<string, string>,
   ): Promise<void> {
     if (!this.lock) {
       await this.read()
     }
-    const ck = compositeKey(namespace, key)
-    const existing = this.lock!.entries[ck]
+    const existing = this.lock!.entries[id]
     const existingTargets = existing?.targets ?? {}
     const merged: Record<string, string> = { ...existingTargets }
     for (const [locale, value] of Object.entries(translations)) {
       merged[locale] = hash(value)
     }
 
-    this.lock!.entries[ck] = {
+    this.lock!.entries[id] = {
       sourceHash,
       translatedAt: new Date().toISOString(),
       targets: merged,
@@ -126,13 +139,13 @@ export class LockManager {
     await this.write(this.lock!)
   }
 
-  getEntry(key: string, namespace: string): LockEntry | undefined {
+  getEntry(id: string): LockEntry | undefined {
     if (!this.lock) return undefined
-    return this.lock.entries[compositeKey(namespace, key)]
+    return this.lock.entries[id]
   }
 
-  hasChanged(key: string, namespace: string, currentHash: string): boolean {
-    const entry = this.getEntry(key, namespace)
+  hasChanged(id: string, currentHash: string): boolean {
+    const entry = this.getEntry(id)
     if (!entry) return true
     return entry.sourceHash !== currentHash
   }

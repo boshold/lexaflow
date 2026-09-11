@@ -100,7 +100,7 @@ function checkOrphanedKeys(
 ): ValidationIssue[] {
   if (mode === 'ignore' || logKeys.length === 0) return []
   const issues: ValidationIssue[] = []
-  const sourceKeys = new Set(entries.map((e) => compositeKey(e.namespace, e.key)))
+  const sourceKeys = new Set(entries.map(entryId))
 
   for (const logKey of logKeys) {
     if (!sourceKeys.has(logKey)) {

@@ -19,7 +19,7 @@ import { tokenize, detokenize } from './tokenizer.js'
 import { merge } from './merger.js'
 import { LockManager } from '../lock/manager.js'
 import { hash } from '../lock/hasher.js'
-import { compositeKey, entryId } from '../utils/composite-key.js'
+import { entryId } from '../utils/composite-key.js'
 import { resolveSourceFiles, matchKeys } from '../utils/glob.js'
 import { createLogger } from '../utils/logger.js'
 
@@ -111,6 +111,12 @@ export async function runPipeline(
   const lockManager = new LockManager(config.lockFile)
   const lock = await lockManager.read()
 
+  for (const entry of allEntries) {
+    if (entry.pluralForm || entry.contextVariant) {
+      delete lock.entries[entryId({ namespace: entry.namespace, key: entry.key })]
+    }
+  }
+
   const targetLocales = options.locales ?? config.targetLocales
   const diffResult = diff(allEntries, lock, targetLocales, { force: options.force })
   logger.info(`${diffResult.newKeys.length} new, ${diffResult.changedKeys.length} changed, ${diffResult.unchangedKeys.length} unchanged for ${targetLocales.length} locale(s)`)
@@ -157,12 +163,12 @@ export async function runPipeline(
   const namespaces = [...new Set(allEntries.map((entry) => entry.namespace))]
 
   // Build lookup for toTranslate keys to avoid duplicating with missingPerLocale
-  const toTranslateKeySet = new Set(toTranslate.map(e => compositeKey(e.namespace, e.key)))
+  const toTranslateKeySet = new Set(toTranslate.map(entryId))
 
   for (const locale of targetLocales) {
     // Merge missing-per-locale entries that aren't already in toTranslate
     const missingForLocale = diffResult.missingPerLocale.get(locale) ?? []
-    let filteredMissing = missingForLocale.filter(e => !toTranslateKeySet.has(compositeKey(e.namespace, e.key)))
+    let filteredMissing = missingForLocale.filter(e => !toTranslateKeySet.has(entryId(e)))
     if (options.keys) {
       const matchedKeys = new Set(matchKeys(filteredMissing.map((entry) => entry.key), options.keys))
       filteredMissing = filteredMissing.filter((entry) => matchedKeys.has(entry.key))
@@ -178,7 +184,7 @@ export async function runPipeline(
     const driftOutputsByLocale = new Map([[locale, localeOutputs]])
     const driftResult = detectDrift(allEntries, lock, [locale], driftOutputsByLocale)
     const driftedForLocale = (driftResult.get(locale) ?? [])
-      .filter(e => !toTranslateKeySet.has(compositeKey(e.namespace, e.key)))
+      .filter(e => !toTranslateKeySet.has(entryId(e)))
     const localeToTranslate = [...toTranslate, ...filteredMissing, ...driftedForLocale]
 
     // Check if this locale needs any work
@@ -281,8 +287,8 @@ export async function runPipeline(
     // Build unchanged entries from existing output files
     // Use all entries not being translated (not just diffResult.unchangedKeys)
     // so that --keys filtering and --force mode preserve non-matching keys
-    const localeToTranslateKeySet = new Set(localeToTranslate.map(e => compositeKey(e.namespace, e.key)))
-    const notTranslating = allEntries.filter(e => !localeToTranslateKeySet.has(compositeKey(e.namespace, e.key)))
+    const localeToTranslateKeySet = new Set(localeToTranslate.map(entryId))
+    const notTranslating = allEntries.filter(e => !localeToTranslateKeySet.has(entryId(e)))
     const localeUnchanged: TranslatedEntry[] = []
     for (const ns of namespaces) {
       const existing = readExistingOutput(emitter, config.outputDir, locale, ns)
@@ -318,8 +324,8 @@ export async function runPipeline(
     // Update lock for this locale
     if (localeTranslated.length > 0) {
       for (const entry of localeTranslated) {
-        const ck = compositeKey(entry.namespace, entry.key)
-        const lockEntry = lock.entries[ck] ?? {
+        const id = entryId(entry)
+        const lockEntry = lock.entries[id] ?? {
           sourceHash: '',
           translatedAt: new Date().toISOString(),
           targets: {},
@@ -327,7 +333,7 @@ export async function runPipeline(
         lockEntry.sourceHash = hash(entry.value)
         lockEntry.targets[entry.targetLocale] = hash(entry.translatedValue)
         lockEntry.translatedAt = new Date().toISOString()
-        lock.entries[ck] = lockEntry
+        lock.entries[id] = lockEntry
       }
       await lockManager.write(lock)
     }

@@ -114,24 +114,24 @@ describe('validate', () => {
   describe('orphaned keys', () => {
     it('warns when composite key in log not in source (mode=warn)', () => {
       const entries = [entry({ key: 'nav.home', value: 'Home' })]
-      const result = validate(entries, { ...defaultConfig, orphanedKeys: 'warn' }, ['common::nav.old'])
+      const result = validate(entries, { ...defaultConfig, orphanedKeys: 'warn' }, ['common::nav.old::::'])
       expect(result.warnings).toContainEqual(
-        expect.objectContaining({ rule: 'orphanedKeys', key: 'common::nav.old' }),
+        expect.objectContaining({ rule: 'orphanedKeys', key: 'common::nav.old::::' }),
       )
     })
 
     it('errors when composite key in log not in source (mode=error)', () => {
       const entries = [entry({ key: 'nav.home', value: 'Home' })]
-      const result = validate(entries, { ...defaultConfig, orphanedKeys: 'error' }, ['common::nav.old'])
+      const result = validate(entries, { ...defaultConfig, orphanedKeys: 'error' }, ['common::nav.old::::'])
       expect(result.errors).toContainEqual(
-        expect.objectContaining({ rule: 'orphanedKeys', key: 'common::nav.old' }),
+        expect.objectContaining({ rule: 'orphanedKeys', key: 'common::nav.old::::' }),
       )
       expect(result.isValid).toBe(false)
     })
 
     it('ignores orphaned keys when mode=ignore', () => {
       const entries = [entry({ key: 'nav.home', value: 'Home' })]
-      const result = validate(entries, { ...defaultConfig, orphanedKeys: 'ignore' }, ['common::nav.old'])
+      const result = validate(entries, { ...defaultConfig, orphanedKeys: 'ignore' }, ['common::nav.old::::'])
       const orphanIssues = [...result.errors, ...result.warnings].filter(
         (i) => i.rule === 'orphanedKeys',
       )
@@ -140,7 +140,7 @@ describe('validate', () => {
 
     it('does not flag source key as orphaned when log uses composite format', () => {
       const entries = [entry({ key: 'nav.home', value: 'Home' })]
-      const result = validate(entries, { ...defaultConfig, orphanedKeys: 'warn' }, ['common::nav.home'])
+      const result = validate(entries, { ...defaultConfig, orphanedKeys: 'warn' }, ['common::nav.home::::'])
       const orphanIssues = [...result.errors, ...result.warnings].filter(
         (i) => i.rule === 'orphanedKeys',
       )

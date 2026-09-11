@@ -143,10 +143,10 @@ describe('TranslationLockSchema', () => {
   it('validates sample lock file', () => {
     const result = TranslationLockSchema.parse(lockSample)
 
-    expect(result.version).toBe(2)
+    expect(result.version).toBe(3)
     expect(result.generatedAt).toBe('2025-03-07T12:00:00Z')
     expect(Object.keys(result.entries)).toHaveLength(2)
-    expect(result.entries['common::nav.home']?.targets).toHaveProperty('de')
+    expect(result.entries['common::nav.home::::']?.targets).toHaveProperty('de')
   })
 
   it('rejects invalid version', () => {
