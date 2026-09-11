@@ -2,6 +2,9 @@
   "name": "@bosdev/lexaflow",
   "version": "0.0.0",
   "type": "module",
+  "engines": {
+    "node": "^22.18.0 || ^24.11.0 || >=26.0.0"
+  },
   "bin": {
     "lexaflow": "dist/bin/lexaflow.js"
   },
@@ -25,7 +28,7 @@
     "@bosdev/lexaflow-library": "workspace:*"
   },
   "devDependencies": {
-    "@types/node": "^25.3.5"
+    "@types/node": "^26.5.1"
   },
   "publishConfig": {
     "registry": "https://registry.npmjs.org",

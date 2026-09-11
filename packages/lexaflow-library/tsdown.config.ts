@@ -5,4 +5,5 @@ export default defineConfig({
   format: ['esm', 'cjs'],
   dts: true,
   hash: false,
+  fixedExtension: false,
 })
