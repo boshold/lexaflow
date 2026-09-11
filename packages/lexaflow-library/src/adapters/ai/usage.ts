@@ -24,6 +24,7 @@ type UsageSource = unknown
 
 export class UsageMeter {
   private usage: AdapterUsage
+  private currentModelId: string
 
   constructor(
     private readonly providerId: string,
@@ -31,6 +32,7 @@ export class UsageMeter {
     private readonly tier: AiTier,
     private readonly lookup: PriceLookup = priceLookup,
   ) {
+    this.currentModelId = configuredModelId
     this.usage = this.empty()
   }
 
@@ -51,7 +53,12 @@ export class UsageMeter {
     this.usage.costUsd = this.tier === 'free'
       ? 0
       : firstRequest ? price : this.addPrice(this.usage.costUsd, price)
+    this.currentModelId = datedModelId
     this.usage.model = `${this.providerId}/${datedModelId}`
+  }
+
+  get modelId(): string {
+    return this.currentModelId
   }
 
   snapshot(): AdapterUsage {

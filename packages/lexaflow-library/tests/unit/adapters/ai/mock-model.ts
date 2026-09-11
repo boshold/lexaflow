@@ -9,6 +9,7 @@ export type ScriptedResponse =
 function result(
   json: unknown,
   finishReason: GenerateResult['finishReason']['unified'] = 'stop',
+  modelId = 'mock-model',
 ): GenerateResult {
   return {
     content: [{ type: 'text', text: JSON.stringify(json) }],
@@ -17,7 +18,7 @@ function result(
       inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
       outputTokens: { total: 5, text: 5, reasoning: 0 },
     },
-    response: { modelId: 'mock-model' },
+    response: { modelId },
     warnings: [],
   }
 }
@@ -34,7 +35,7 @@ export function scriptedModel(
       const response = responses[index++]
       if (!response) throw new Error(`No scripted response for request ${index}`)
       if (response instanceof Error) throw response
-      return result(response.json, response.finishReason)
+      return result(response.json, response.finishReason, options.modelId)
     },
   })
 }

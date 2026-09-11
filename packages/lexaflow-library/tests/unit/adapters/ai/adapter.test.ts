@@ -351,6 +351,55 @@ describe('AiAdapter', () => {
     expect(model.doGenerateCalls).toHaveLength(1)
   })
 
+  it('prices later budget reservations with the dated response model', async () => {
+    const model = scriptedModel([output('Erste'), output('Zweite')], { modelId: 'mistral-small-2603' })
+    const priceByModel = (
+      { inputTokens, outputTokens }: { inputTokens: number; outputTokens: number },
+      modelId: string,
+    ) => {
+      if (inputTokens + outputTokens === 0) return 0
+      return modelId === 'mistral-small-2603' ? 0.7 : 0.4
+    }
+    const adapter = new AiAdapter(
+      config('mistral', { model: 'mistral-small-latest', batchSize: 1 }),
+      { ...translation, concurrency: 1 },
+      { model, priceLookup: priceByModel },
+    )
+
+    await expect(adapter.translateBatch({
+      ...request(['First', 'Second']),
+      budget: { maxCostUsd: 1.2, spentUsd: 0 },
+    })).resolves.toMatchObject({
+      translations: [{ id: 'app::key0', translatedValue: 'Erste' }],
+      usage: { requests: 1, paidEquivalentUsd: 0.7, model: 'mistral/mistral-small-2603' },
+      aborted: { reason: 'budget', message: expect.stringContaining('list price ($1.40') },
+    })
+    expect(model.doGenerateCalls).toHaveLength(1)
+  })
+
+  it('reserves budget before concurrent requests start', async () => {
+    const model = scriptedModel([output('Erste'), output('Zweite')])
+    const fixedPrice = ({ inputTokens, outputTokens }: { inputTokens: number; outputTokens: number }) =>
+      inputTokens + outputTokens === 0 ? 0 : 0.6
+    const adapter = new AiAdapter(
+      config('google', { batchSize: 1 }),
+      { ...translation, concurrency: 2 },
+      { model, priceLookup: fixedPrice },
+    )
+
+    const result = await adapter.translateBatch({
+      ...request(['First', 'Second']),
+      budget: { maxCostUsd: 1.1, spentUsd: 0 },
+    })
+
+    expect(result.translations).toHaveLength(1)
+    expect(result).toMatchObject({
+      usage: { requests: 1, paidEquivalentUsd: 0.6 },
+      aborted: { reason: 'budget' },
+    })
+    expect(model.doGenerateCalls).toHaveLength(1)
+  })
+
   it('stops before the first request when budget pricing is unknown', async () => {
     const model = scriptedModel([output('Unused')])
     const adapter = new AiAdapter(config('google', { model: 'unknown' }), translation, {

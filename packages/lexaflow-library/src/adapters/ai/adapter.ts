@@ -458,7 +458,7 @@ export class AiAdapter implements TranslationAdapter {
     const estimatedPrice = this.usage.priceOf({
       inputTokens: estimatedInputTokens,
       outputTokens: estimatedOutputTokens,
-    }, this.modelName)
+    }, this.usage.modelId)
     const usage = this.usage.snapshot()
     if (budget && (estimatedPrice === null || (usage.requests > 0 && usage.paidEquivalentUsd === null))) {
       throw new BudgetExhaustedError(
