@@ -116,14 +116,24 @@ describe('Google error classifiers', () => {
       details: [quotaFailure],
     })
     expect(meta.isDailyQuotaError(error)).toBe(true)
+    expect(meta.dailyQuota(error, Date.parse('2026-09-12T06:59:00Z'))).toEqual({
+      message: 'Gemini daily quota exhausted (quotaId GenerateRequestsPerDayPerProjectPerModel-FreeTier); resets at midnight Pacific time',
+      exhaustedUntil: Date.parse('2026-09-12T07:00:00Z'),
+    })
     expect(meta.retryAfterMs(error)).toBeUndefined()
   })
 
   it('rejects near-matches for daily quota', () => {
     const meta = resolveProvider(config('google')).meta
-    expect(meta.isDailyQuotaError(googleError({ statusCode: 429, status: 'RESOURCE_EXHAUSTED' }))).toBe(false)
-    expect(meta.isDailyQuotaError(googleError({ statusCode: 400, status: 'RESOURCE_EXHAUSTED', details: [quotaFailure] }))).toBe(false)
-    expect(meta.isDailyQuotaError(googleError({ statusCode: 429, status: 'INVALID_ARGUMENT', details: [quotaFailure] }))).toBe(false)
+    expect(meta.dailyQuota(googleError({ statusCode: 429, status: 'RESOURCE_EXHAUSTED' }), 0)).toBeUndefined()
+    expect(meta.dailyQuota(googleError({ statusCode: 400, status: 'RESOURCE_EXHAUSTED', details: [quotaFailure] }), 0)).toBeUndefined()
+    expect(meta.dailyQuota(googleError({ statusCode: 429, status: 'INVALID_ARGUMENT', details: [quotaFailure] }), 0)).toBeUndefined()
+  })
+
+  it('formats persistent rate-limit messages without Mistral guidance', () => {
+    expect(resolveProvider(config('google')).meta.persistentRateLimitMessage(2, 'Too many requests')).toBe(
+      'google rate limit persisted after 2 retries (Too many requests)',
+    )
   })
 
   it('parses retry-after seconds before RetryInfo', () => {
@@ -178,6 +188,13 @@ describe('Mistral error classifiers', () => {
 
   it('never labels an error as daily quota', () => {
     expect(meta.isDailyQuotaError(callError({ statusCode: 429 }))).toBe(false)
+    expect(meta.dailyQuota(callError({ statusCode: 429 }), 0)).toBeUndefined()
+  })
+
+  it('formats persistent rate-limit messages with monthly-cap guidance', () => {
+    expect(meta.persistentRateLimitMessage(2, 'Requests rate limit exceeded')).toBe(
+      'mistral rate limit persisted after 2 retries (Requests rate limit exceeded); if your monthly token cap is reached, access resumes next month',
+    )
   })
 
   it('parses bodies when APICallError.data is absent', () => {

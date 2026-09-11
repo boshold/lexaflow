@@ -112,8 +112,7 @@ export class AiAdapter implements TranslationAdapter {
   private readonly translationLimiter: TrackedRateLimiter
   private readonly reviewLimiter: TrackedRateLimiter
   private readonly priceLookup?: PriceLookup
-  private exhaustedUntil?: number
-  private exhaustedMessage?: string
+  private quotaPause?: { until: number; message: string }
   private usage: UsageMeter
   private reservedBudgetUsd = 0
   private translationPricingModelId: string
@@ -158,15 +157,14 @@ export class AiAdapter implements TranslationAdapter {
     this.reservedBudgetUsd = 0
     this.translationPricingModelId = this.modelName
     this.reviewPricingModelId = this.config.reviewModel ?? this.modelName
-    if (this.exhaustedUntil !== undefined && this.clock.now() < this.exhaustedUntil) {
+    if (this.quotaPause !== undefined && this.clock.now() < this.quotaPause.until) {
       return {
         translations: [],
         usage: this.usage.snapshot(),
-        aborted: { reason: 'quota', message: this.exhaustedMessage ?? 'Gemini daily quota exhausted' },
+        aborted: { reason: 'quota', message: this.quotaPause.message },
       }
     }
-    this.exhaustedUntil = undefined
-    this.exhaustedMessage = undefined
+    this.quotaPause = undefined
     const batches = await buildBatches(request.texts, {
       batchSize: this.config.batchSize,
       maxTokens: Number.MAX_SAFE_INTEGER,
@@ -700,20 +698,17 @@ export class AiAdapter implements TranslationAdapter {
 
   private quotaError(error: unknown): Error {
     if (error instanceof QuotaExhaustedError) return error
-    if (this.meta.isDailyQuotaError(error)) {
-      const quotaId = this.meta.dailyQuotaId?.(error) ?? 'unknown'
-      const message = `Gemini daily quota exhausted (quotaId ${quotaId}); resets at midnight Pacific time`
-      this.exhaustedUntil = nextMidnightPacific(this.clock.now())
-      this.exhaustedMessage = message
-      return new QuotaExhaustedError(message, 'daily')
+    const dailyQuota = this.meta.dailyQuota(error, this.clock.now())
+    if (dailyQuota) {
+      if (dailyQuota.exhaustedUntil !== undefined) {
+        this.quotaPause = { until: dailyQuota.exhaustedUntil, message: dailyQuota.message }
+      }
+      return new QuotaExhaustedError(dailyQuota.message, 'daily')
     }
     if (this.isRateLimitError(error)) {
       const detail = this.meta.parseErrorBody(error).message ?? errorMessage(error)
-      const hint = this.config.provider === 'mistral'
-        ? '; if your monthly token cap is reached, access resumes next month'
-        : ''
       return new QuotaExhaustedError(
-        `${this.config.provider} rate limit persisted after ${this.translationConfig.retries} retries (${detail})${hint}`,
+        this.meta.persistentRateLimitMessage(this.translationConfig.retries, detail),
         'rate-limit',
       )
     }
@@ -752,36 +747,4 @@ export class AiAdapter implements TranslationAdapter {
     const parsed = AiConfigSchema.safeParse(config)
     if (!parsed.success) throw new ConfigError(`Invalid AI config: ${parsed.error.message}`)
   }
-}
-
-function nextMidnightPacific(now: number): number {
-  const formatter = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'America/Los_Angeles',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hourCycle: 'h23',
-  })
-  const parts = Object.fromEntries(formatter.formatToParts(new Date(now)).map(part => [part.type, part.value]))
-  if (!parts.year || !parts.month || !parts.day) throw new Error('Cannot resolve Pacific midnight')
-  const target = Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day) + 1)
-  let candidate = target
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const candidateParts = Object.fromEntries(
-      formatter.formatToParts(new Date(candidate)).map(part => [part.type, part.value]),
-    )
-    const represented = Date.UTC(
-      Number(candidateParts.year),
-      Number(candidateParts.month) - 1,
-      Number(candidateParts.day),
-      Number(candidateParts.hour),
-      Number(candidateParts.minute),
-      Number(candidateParts.second),
-    )
-    candidate += target - represented
-  }
-  return candidate
 }

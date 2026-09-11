@@ -12,6 +12,11 @@ export interface ProviderLimits {
 
 export type FatalProviderError = 'auth' | 'model'
 
+export interface DailyQuotaStop {
+  message: string
+  exhaustedUntil?: number
+}
+
 export interface ProviderMeta {
   defaultModel: string
   statusRequest(apiKey: string, model: string): { url: string; headers: Record<string, string> }
@@ -19,7 +24,8 @@ export interface ProviderMeta {
   minReasoning(model: string): ReasoningLevel
   providerOptions(context: { instructionsHash: string }): Record<string, Record<string, string | boolean>>
   isDailyQuotaError(error: unknown): boolean
-  dailyQuotaId?(error: unknown): string | undefined
+  dailyQuota(error: unknown, now: number): DailyQuotaStop | undefined
+  persistentRateLimitMessage(retries: number, detail: string): string
   retryAfterMs(error: unknown): number | undefined
   parseErrorBody(error: unknown): { message?: string }
   classifyFatal(error: unknown): FatalProviderError | undefined
@@ -100,6 +106,38 @@ function googleDailyQuotaId(error: unknown): string | undefined {
     .find(quotaId => quotaId !== undefined && /PerDay/.test(quotaId))
 }
 
+function nextMidnightPacific(now: number): number {
+  const formatter = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Los_Angeles',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  })
+  const parts = Object.fromEntries(formatter.formatToParts(new Date(now)).map(part => [part.type, part.value]))
+  if (!parts.year || !parts.month || !parts.day) throw new Error('Cannot resolve Pacific midnight')
+  const target = Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day) + 1)
+  let candidate = target
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const candidateParts = Object.fromEntries(
+      formatter.formatToParts(new Date(candidate)).map(part => [part.type, part.value]),
+    )
+    const represented = Date.UTC(
+      Number(candidateParts.year),
+      Number(candidateParts.month) - 1,
+      Number(candidateParts.day),
+      Number(candidateParts.hour),
+      Number(candidateParts.minute),
+      Number(candidateParts.second),
+    )
+    candidate += target - represented
+  }
+  return candidate
+}
+
 function googleRetryAfterMs(error: unknown): number | undefined {
   if (googleIsDailyQuotaError(error)) return undefined
   const callError = apiError(error)
@@ -163,7 +201,16 @@ const PROVIDERS: Record<AiProvider, ProviderDefinition> = {
       minReasoning: googleMinimumReasoning,
       providerOptions: () => ({}),
       isDailyQuotaError: googleIsDailyQuotaError,
-      dailyQuotaId: googleDailyQuotaId,
+      dailyQuota: (error, now) => {
+        if (!googleIsDailyQuotaError(error)) return undefined
+        const quotaId = googleDailyQuotaId(error) ?? 'unknown'
+        return {
+          message: `Gemini daily quota exhausted (quotaId ${quotaId}); resets at midnight Pacific time`,
+          exhaustedUntil: nextMidnightPacific(now),
+        }
+      },
+      persistentRateLimitMessage: (retries, detail) =>
+        `google rate limit persisted after ${retries} retries (${detail})`,
       retryAfterMs: googleRetryAfterMs,
       parseErrorBody,
       classifyFatal: googleClassifyFatal,
@@ -186,7 +233,9 @@ const PROVIDERS: Record<AiProvider, ProviderDefinition> = {
         mistral: { strictJsonSchema: true, promptCacheKey: instructionsHash },
       }),
       isDailyQuotaError: () => false,
-      dailyQuotaId: () => undefined,
+      dailyQuota: () => undefined,
+      persistentRateLimitMessage: (retries, detail) =>
+        `mistral rate limit persisted after ${retries} retries (${detail}); if your monthly token cap is reached, access resumes next month`,
       retryAfterMs: (error) => {
         const callError = apiError(error)
         return callError ? retryAfterHeader(callError) : undefined
