@@ -19,6 +19,7 @@ export interface ProviderMeta {
   minReasoning(model: string): ReasoningLevel
   providerOptions(context: { instructionsHash: string }): Record<string, Record<string, string | boolean>>
   isDailyQuotaError(error: unknown): boolean
+  dailyQuotaId?(error: unknown): string | undefined
   retryAfterMs(error: unknown): number | undefined
   parseErrorBody(error: unknown): { message?: string }
   classifyFatal(error: unknown): FatalProviderError | undefined
@@ -91,6 +92,14 @@ function googleIsDailyQuotaError(error: unknown): boolean {
     )
 }
 
+function googleDailyQuotaId(error: unknown): string | undefined {
+  return (googleData(error)?.error.details ?? [])
+    .filter(detail => detail['@type'] === 'type.googleapis.com/google.rpc.QuotaFailure')
+    .flatMap(detail => detail.violations ?? [])
+    .map(violation => violation.quotaId)
+    .find(quotaId => quotaId !== undefined && /PerDay/.test(quotaId))
+}
+
 function googleRetryAfterMs(error: unknown): number | undefined {
   if (googleIsDailyQuotaError(error)) return undefined
   const callError = apiError(error)
@@ -154,6 +163,7 @@ const PROVIDERS: Record<AiProvider, ProviderDefinition> = {
       minReasoning: googleMinimumReasoning,
       providerOptions: () => ({}),
       isDailyQuotaError: googleIsDailyQuotaError,
+      dailyQuotaId: googleDailyQuotaId,
       retryAfterMs: googleRetryAfterMs,
       parseErrorBody,
       classifyFatal: googleClassifyFatal,
@@ -176,6 +186,7 @@ const PROVIDERS: Record<AiProvider, ProviderDefinition> = {
         mistral: { strictJsonSchema: true, promptCacheKey: instructionsHash },
       }),
       isDailyQuotaError: () => false,
+      dailyQuotaId: () => undefined,
       retryAfterMs: (error) => {
         const callError = apiError(error)
         return callError ? retryAfterHeader(callError) : undefined

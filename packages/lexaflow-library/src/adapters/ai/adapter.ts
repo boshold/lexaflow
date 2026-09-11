@@ -1,4 +1,4 @@
-import { APICallError, NoObjectGeneratedError, NoOutputGeneratedError, Output, generateText } from 'ai'
+import { APICallError, NoObjectGeneratedError, NoOutputGeneratedError, Output, RetryError, generateText } from 'ai'
 import type { LanguageModel, LanguageModelUsage } from 'ai'
 import type {
   AdapterStatus,
@@ -13,11 +13,14 @@ import { hash } from '../../lock/hasher.js'
 import { mapConcurrent } from '../../utils/concurrency.js'
 import { createLogger } from '../../utils/logger.js'
 import { withRetry } from '../../utils/retry.js'
-import { buildBatches } from './batcher.js'
+import { buildBatches, countTokens } from './batcher.js'
 import type { AiBatch, AiBatchItem } from './batcher.js'
+import { QuotaExhaustedError } from './errors.js'
 import { buildInstructions, buildUserPayload } from './prompt.js'
 import { resolveProvider } from './providers.js'
 import type { ProviderMeta } from './providers.js'
+import { createRateLimiter } from './rate-limit.js'
+import type { RateLimitClock, RateLimiter } from './rate-limit.js'
 import { TranslationResponseSchema } from './response.js'
 import { AiConfigSchema } from './schema.js'
 import { verifyItem } from './verify.js'
@@ -29,6 +32,7 @@ interface AiAdapterModels {
   reviewModel?: LanguageModel
   meta?: ProviderMeta
   interpolation?: InterpolationConfig
+  clock?: RateLimitClock
 }
 
 interface BatchResult {
@@ -90,6 +94,11 @@ export class AiAdapter implements TranslationAdapter {
   private readonly modelName: string
   private readonly instructions: string
   private readonly interpolation: InterpolationConfig
+  private readonly clock: RateLimitClock
+  private readonly translationLimiter: RateLimiter
+  private readonly reviewLimiter: RateLimiter
+  private exhaustedUntil?: number
+  private exhaustedMessage?: string
   private usage: AdapterUsage
 
   constructor(config: AiConfig, translationConfig: TranslationConfig, models?: AiAdapterModels) {
@@ -103,19 +112,49 @@ export class AiAdapter implements TranslationAdapter {
     this.modelName = this.config.model ?? this.meta.defaultModel
     this.instructions = buildInstructions(this.config)
     this.interpolation = models?.interpolation ?? { prefix: '{{', suffix: '}}' }
+    this.clock = models?.clock ?? {
+      now: () => Date.now(),
+      sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
+    }
+    const translationLimits = this.resolveLimits(this.modelName)
+    const reviewModelName = this.config.reviewModel ?? this.modelName
+    const reviewLimits = this.resolveLimits(reviewModelName)
+    this.translationLimiter = createRateLimiter(translationLimits, this.clock)
+    this.reviewLimiter = reviewModelName === this.modelName
+      && JSON.stringify(reviewLimits) === JSON.stringify(translationLimits)
+      ? this.translationLimiter
+      : createRateLimiter(reviewLimits, this.clock)
     this.usage = this.emptyUsage()
   }
 
   async translateBatch(request: TranslateBatchRequest): Promise<TranslateBatchResult> {
     this.usage = this.emptyUsage()
+    if (this.exhaustedUntil !== undefined && this.clock.now() < this.exhaustedUntil) {
+      return {
+        translations: [],
+        usage: { ...this.usage },
+        aborted: { reason: 'quota', message: this.exhaustedMessage ?? 'Gemini daily quota exhausted' },
+      }
+    }
+    this.exhaustedUntil = undefined
+    this.exhaustedMessage = undefined
     const batches = buildBatches(request.texts, {
       batchSize: this.config.batchSize,
       maxTokens: Number.MAX_SAFE_INTEGER,
     })
+    let quotaError: QuotaExhaustedError | undefined
     const settled = await mapConcurrent(
       batches,
       this.translationConfig.concurrency,
-      batch => this.runBatch(batch, request),
+      async (batch) => {
+        if (quotaError) throw quotaError
+        try {
+          return await this.runBatch(batch, request)
+        } catch (error) {
+          if (error instanceof QuotaExhaustedError) quotaError = error
+          throw error
+        }
+      },
       { stopOnError: this.translationConfig.failureMode === 'abort' },
     )
     const translations: BatchResult['translations'] = []
@@ -128,6 +167,7 @@ export class AiAdapter implements TranslationAdapter {
         errors.push(...result.value.errors)
         continue
       }
+      if (result.reason instanceof QuotaExhaustedError) continue
       if (result.reason instanceof FatalAiError) throw result.reason
       if (this.translationConfig.failureMode === 'abort') throw result.reason
       for (const requestIds of batches[index]!.idMap.values()) {
@@ -139,6 +179,7 @@ export class AiAdapter implements TranslationAdapter {
       translations,
       ...(errors.length > 0 && { errors }),
       usage: { ...this.usage },
+      ...(quotaError && { aborted: { reason: 'quota' as const, message: quotaError.message } }),
     }
   }
 
@@ -183,23 +224,32 @@ export class AiAdapter implements TranslationAdapter {
     })
     const prompt = context ? retryPayload(basePrompt, context) : basePrompt
     logger.debug(`Request ${request.sourceLocale} → ${request.targetLocale}: ${batch.items.length} item(s)`)
-    const result = await withRetry(
-      () => this.send('translation', () => generateText({
-        model: this.model,
-        instructions: this.instructions,
-        prompt,
-        temperature: this.config.temperature,
-        reasoning: clampReasoning(this.config.reasoning, this.meta.minReasoning(this.modelName)),
-        maxRetries: 0,
-        output: Output.object({ schema: TranslationResponseSchema }),
-        providerOptions: this.meta.providerOptions({ instructionsHash: hash(this.instructions) }),
-      })),
-      {
-        retries: this.translationConfig.retries,
-        shouldRetry: error => this.shouldRetryProvider(error),
-        waitFor: () => undefined,
-      },
-    )
+    let result: Awaited<ReturnType<typeof generateText>>
+    try {
+      result = await withRetry(
+        () => this.send('translation', countTokens(this.instructions) + countTokens(prompt), () => generateText({
+          model: this.model,
+          instructions: this.instructions,
+          prompt,
+          temperature: this.config.temperature,
+          reasoning: clampReasoning(this.config.reasoning, this.meta.minReasoning(this.modelName)),
+          maxRetries: 0,
+          output: Output.object({ schema: TranslationResponseSchema }),
+          providerOptions: this.meta.providerOptions({ instructionsHash: hash(this.instructions) }),
+        })),
+        {
+          retries: this.translationConfig.retries,
+          shouldRetry: error => this.shouldRetryProvider(error),
+          waitFor: error => this.rateLimitWait(error),
+          maxWaitFor: error => this.isRateLimitError(error) ? 120_000 : undefined,
+          onRetry: (error, _attempt, waitMs) => {
+            if (this.isRateLimitError(error)) this.translationLimiter.onRateLimited(waitMs)
+          },
+        },
+      )
+    } catch (error) {
+      throw this.quotaError(error)
+    }
     this.recordUsage(result.usage)
     logger.debug(`Response ${request.sourceLocale} → ${request.targetLocale}: ${batch.items.length} item(s), ${Date.now() - start}ms`)
     if (result.finishReason === 'length') throw new NoOutputGeneratedError()
@@ -338,16 +388,82 @@ export class AiAdapter implements TranslationAdapter {
     return { translations: [], errors: ids.map(id => ({ id, error })) }
   }
 
-  private async send<T>(_kind: 'translation' | 'review', request: () => Promise<T>): Promise<T> {
-    return request()
+  private async send<T extends { usage?: LanguageModelUsage }>(
+    kind: 'translation' | 'review',
+    estimatedTokens: number,
+    request: () => Promise<T>,
+  ): Promise<T> {
+    const limiter = kind === 'review' ? this.reviewLimiter : this.translationLimiter
+    await limiter.acquire(estimatedTokens)
+    try {
+      const result = await request()
+      limiter.record(result.usage === undefined
+        ? estimatedTokens
+        : (result.usage.inputTokens ?? 0) + (result.usage.outputTokens ?? 0))
+      return result
+    } catch (error) {
+      const usage = NoObjectGeneratedError.isInstance(error) ? error.usage : undefined
+      limiter.record(usage === undefined
+        ? estimatedTokens
+        : (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0))
+      throw error
+    }
   }
 
   private shouldRetryProvider(error: unknown): boolean {
     if (this.meta.classifyFatal(error)) return false
-    if (APICallError.isInstance(error)) {
-      return error.statusCode === undefined ? error.isRetryable : error.statusCode >= 500
+    if (this.meta.isDailyQuotaError(error)) return false
+    const callError = this.apiCallError(error)
+    if (callError) {
+      return callError.statusCode === 429
+        || (callError.statusCode === undefined ? callError.isRetryable : callError.statusCode >= 500)
     }
     return isNetworkError(error)
+  }
+
+  private apiCallError(error: unknown): APICallError | undefined {
+    const unwrapped = RetryError.isInstance(error) ? error.lastError : error
+    return APICallError.isInstance(unwrapped) ? unwrapped : undefined
+  }
+
+  private isRateLimitError(error: unknown): boolean {
+    return this.apiCallError(error)?.statusCode === 429 && !this.meta.isDailyQuotaError(error)
+  }
+
+  private rateLimitWait(error: unknown): number | undefined {
+    if (!this.isRateLimitError(error)) return undefined
+    return Math.min(120_000, this.meta.retryAfterMs(error) ?? 30_000)
+  }
+
+  private quotaError(error: unknown): Error {
+    if (error instanceof QuotaExhaustedError) return error
+    if (this.meta.isDailyQuotaError(error)) {
+      const quotaId = this.meta.dailyQuotaId?.(error) ?? 'unknown'
+      const message = `Gemini daily quota exhausted (quotaId ${quotaId}); resets at midnight Pacific time`
+      this.exhaustedUntil = nextMidnightPacific(this.clock.now())
+      this.exhaustedMessage = message
+      return new QuotaExhaustedError(message, 'daily')
+    }
+    if (this.isRateLimitError(error)) {
+      const detail = this.meta.parseErrorBody(error).message ?? errorMessage(error)
+      const hint = this.config.provider === 'mistral'
+        ? '; if your monthly token cap is reached, access resumes next month'
+        : ''
+      return new QuotaExhaustedError(
+        `rate limit persisted after ${this.translationConfig.retries} retries (${detail})${hint}`,
+        'rate-limit',
+      )
+    }
+    return error instanceof Error ? error : new Error(errorMessage(error))
+  }
+
+  private resolveLimits(model: string): { rpm: number; tpm: number; rpd?: number } {
+    const defaults = this.meta.limits(this.config.tier, model)
+    return {
+      rpm: this.config.rateLimit?.rpm ?? defaults.rpm,
+      tpm: this.config.rateLimit?.tpm ?? defaults.tpm,
+      ...(this.config.rateLimit?.rpd !== undefined && { rpd: this.config.rateLimit.rpd }),
+    }
   }
 
   private providerError(error: unknown): Error {
@@ -393,4 +509,36 @@ export class AiAdapter implements TranslationAdapter {
     const parsed = AiConfigSchema.safeParse(config)
     if (!parsed.success) throw new ConfigError(`Invalid AI config: ${parsed.error.message}`)
   }
+}
+
+function nextMidnightPacific(now: number): number {
+  const formatter = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Los_Angeles',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  })
+  const parts = Object.fromEntries(formatter.formatToParts(new Date(now)).map(part => [part.type, part.value]))
+  if (!parts.year || !parts.month || !parts.day) throw new Error('Cannot resolve Pacific midnight')
+  const target = Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day) + 1)
+  let candidate = target
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const candidateParts = Object.fromEntries(
+      formatter.formatToParts(new Date(candidate)).map(part => [part.type, part.value]),
+    )
+    const represented = Date.UTC(
+      Number(candidateParts.year),
+      Number(candidateParts.month) - 1,
+      Number(candidateParts.day),
+      Number(candidateParts.hour),
+      Number(candidateParts.minute),
+      Number(candidateParts.second),
+    )
+    candidate += target - represented
+  }
+  return candidate
 }

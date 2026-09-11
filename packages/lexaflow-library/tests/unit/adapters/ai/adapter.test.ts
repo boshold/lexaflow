@@ -1,6 +1,7 @@
 import { APICallError } from 'ai'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AiAdapter } from '../../../../src/adapters/ai/adapter.js'
+import { resolveProvider } from '../../../../src/adapters/ai/providers.js'
 import { AiConfigSchema } from '../../../../src/adapters/ai/schema.js'
 import { ConfigError } from '../../../../src/core/errors.js'
 import type { TranslateBatchRequest } from '../../../../src/types/adapter.js'
@@ -24,6 +25,38 @@ function request(values: string[] = ['Hello']): TranslateBatchRequest {
 function output(...texts: string[]): { json: unknown } {
   return { json: { items: texts.map((text, index) => ({ id: String(index + 1), text })) } }
 }
+
+function rateLimitError(options: {
+  provider?: 'google' | 'mistral'
+  retryAfter?: string
+  daily?: boolean
+  message?: string
+} = {}): APICallError {
+  const message = options.message ?? 'Requests rate limit exceeded'
+  return new APICallError({
+    message,
+    url: 'https://provider.test',
+    requestBodyValues: {},
+    statusCode: 429,
+    responseHeaders: options.retryAfter === undefined ? undefined : { 'retry-after': options.retryAfter },
+    data: options.daily
+      ? {
+          error: {
+            status: 'RESOURCE_EXHAUSTED',
+            message,
+            details: [{
+              '@type': 'type.googleapis.com/google.rpc.QuotaFailure',
+              violations: [{ quotaId: 'GenerateRequestsPerDayPerProjectPerModel-FreeTier' }],
+            }],
+          },
+        }
+      : options.provider === 'mistral'
+        ? { message, code: 1300 }
+        : { error: { message } },
+  })
+}
+
+afterEach(() => vi.useRealTimers())
 
 describe('AiAdapter', () => {
   it.each(['google', 'mistral'] as const)('translates through a %s model instance', async (provider) => {
@@ -229,6 +262,124 @@ describe('AiAdapter', () => {
     })
     expect(model.doGenerateCalls).toHaveLength(2)
     vi.useRealTimers()
+  })
+
+  it('respects and caps a server-provided 429 wait', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(0)
+    const model = scriptedModel([rateLimitError({ retryAfter: '999' }), output('Hallo')])
+    const adapter = new AiAdapter(config('google'), translation, { model })
+    const pending = adapter.translateBatch(request())
+    await vi.advanceTimersByTimeAsync(119_999)
+    expect(model.doGenerateCalls).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1)
+    await expect(pending).resolves.toMatchObject({ translations: [{ translatedValue: 'Hallo' }] })
+    expect(model.doGenerateCalls).toHaveLength(2)
+  })
+
+  it('shares rate-limit overrides across concurrent batches', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(0)
+    const model = scriptedModel([output('Erste'), output('Zweite')])
+    const adapter = new AiAdapter(
+      config('google', { batchSize: 1, rateLimit: { rpm: 1 } }),
+      { ...translation, concurrency: 2 },
+      { model },
+    )
+    const pending = adapter.translateBatch(request(['First', 'Second']))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(model.doGenerateCalls).toHaveLength(1)
+
+    await vi.advanceTimersByTimeAsync(59_999)
+    expect(model.doGenerateCalls).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1)
+    await expect(pending).resolves.toMatchObject({ translations: expect.any(Array) })
+    expect(model.doGenerateCalls).toHaveLength(2)
+  })
+
+  it('resolves separate translation and review-model limits', () => {
+    const configured = config('google', { model: 'translate-model', reviewModel: 'review-model' })
+    const baseMeta = resolveProvider(configured).meta
+    const limits = vi.fn(baseMeta.limits)
+
+    new AiAdapter(configured, translation, {
+      model: scriptedModel([output('unused')]),
+      meta: { ...baseMeta, limits },
+    })
+
+    expect(limits).toHaveBeenCalledWith('free', 'translate-model')
+    expect(limits).toHaveBeenCalledWith('free', 'review-model')
+  })
+
+  it('returns partial translations when Google daily quota is exhausted', async () => {
+    const model = scriptedModel([output('Erste'), rateLimitError({ daily: true })])
+    const adapter = new AiAdapter(
+      config('google', { batchSize: 1 }),
+      { ...translation, concurrency: 1 },
+      { model },
+    )
+
+    await expect(adapter.translateBatch(request(['First', 'Second']))).resolves.toMatchObject({
+      translations: [{ id: 'app::key0', translatedValue: 'Erste' }],
+      aborted: {
+        reason: 'quota',
+        message: expect.stringContaining('GenerateRequestsPerDayPerProjectPerModel-FreeTier'),
+      },
+    })
+    expect(model.doGenerateCalls).toHaveLength(2)
+  })
+
+  it('skips requests until Google exhaustion expires at midnight Pacific', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-09-12T06:59:00Z'))
+    const model = scriptedModel([rateLimitError({ daily: true }), output('Hallo')])
+    const adapter = new AiAdapter(config('google'), translation, { model })
+
+    await expect(adapter.translateBatch(request())).resolves.toMatchObject({ aborted: { reason: 'quota' } })
+    await expect(adapter.translateBatch(request())).resolves.toMatchObject({ aborted: { reason: 'quota' } })
+    expect(model.doGenerateCalls).toHaveLength(1)
+
+    await vi.advanceTimersByTimeAsync(60_000)
+    await expect(adapter.translateBatch(request())).resolves.toMatchObject({
+      translations: [{ translatedValue: 'Hallo' }],
+    })
+    expect(model.doGenerateCalls).toHaveLength(2)
+  })
+
+  it('stops after persistent Mistral 429 responses with the monthly-cap hint', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(0)
+    const model = scriptedModel([
+      rateLimitError({ provider: 'mistral' }),
+      rateLimitError({ provider: 'mistral' }),
+      rateLimitError({ provider: 'mistral' }),
+    ])
+    const adapter = new AiAdapter(config('mistral'), translation, { model })
+    const pending = adapter.translateBatch(request())
+    await vi.runAllTimersAsync()
+
+    await expect(pending).resolves.toMatchObject({
+      aborted: {
+        reason: 'quota',
+        message: expect.stringMatching(/rate limit persisted after 2 retries.*monthly token cap/),
+      },
+    })
+    expect(model.doGenerateCalls).toHaveLength(3)
+  })
+
+  it('stops immediately at an explicit RPD limit', async () => {
+    const model = scriptedModel([output('Erste'), output('Should not run')])
+    const adapter = new AiAdapter(
+      config('google', { batchSize: 1, rateLimit: { rpd: 1 } }),
+      { ...translation, concurrency: 1 },
+      { model },
+    )
+
+    await expect(adapter.translateBatch(request(['First', 'Second']))).resolves.toMatchObject({
+      translations: [{ translatedValue: 'Erste' }],
+      aborted: { reason: 'quota', message: 'explicit daily request limit of 1 exhausted' },
+    })
+    expect(model.doGenerateCalls).toHaveLength(1)
   })
 
   it('stops before starting another batch after an exhausted item in abort mode', async () => {

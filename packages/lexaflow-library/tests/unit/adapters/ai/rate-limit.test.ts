@@ -1,0 +1,77 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { QuotaExhaustedError } from '../../../../src/adapters/ai/errors.js'
+import { createRateLimiter } from '../../../../src/adapters/ai/rate-limit.js'
+
+afterEach(() => vi.useRealTimers())
+
+describe('createRateLimiter', () => {
+  it('waits for an RPM slot', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(0)
+    const limiter = createRateLimiter({ rpm: 1, tpm: 100 })
+    await limiter.acquire(1)
+    const second = limiter.acquire(1)
+    let acquired = false
+    void second.then(() => { acquired = true })
+
+    await vi.advanceTimersByTimeAsync(59_999)
+    expect(acquired).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    await second
+    expect(acquired).toBe(true)
+  })
+
+  it('waits for a TPM slot using recorded usage', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(0)
+    const limiter = createRateLimiter({ rpm: 10, tpm: 10 })
+    await limiter.acquire(8)
+    limiter.record(8)
+    const second = limiter.acquire(3)
+    let acquired = false
+    void second.then(() => { acquired = true })
+
+    await vi.advanceTimersByTimeAsync(59_999)
+    expect(acquired).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    await second
+    expect(acquired).toBe(true)
+  })
+
+  it('blocks new requests for a server wait', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(0)
+    const limiter = createRateLimiter({ rpm: 10, tpm: 100 })
+    limiter.onRateLimited(5_000)
+    const pending = limiter.acquire(1)
+
+    await vi.advanceTimersByTimeAsync(4_999)
+    expect(limiter.requestsToday).toBe(0)
+    await vi.advanceTimersByTimeAsync(1)
+    await pending
+    expect(limiter.requestsToday).toBe(1)
+  })
+
+  it('throws instead of waiting when explicit RPD is exhausted', async () => {
+    const limiter = createRateLimiter({ rpm: 10, tpm: 100, rpd: 1 })
+    await limiter.acquire(1)
+    await expect(limiter.acquire(1)).rejects.toMatchObject<Partial<QuotaExhaustedError>>({
+      name: 'QuotaExhaustedError',
+      kind: 'rpd',
+    })
+    expect(limiter.requestsToday).toBe(1)
+  })
+
+  it('serializes concurrent acquisition against RPM', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(0)
+    const limiter = createRateLimiter({ rpm: 1, tpm: 100 })
+    const acquisitions = [limiter.acquire(1), limiter.acquire(1)]
+    await vi.advanceTimersByTimeAsync(0)
+    expect(limiter.requestsToday).toBe(1)
+
+    await vi.advanceTimersByTimeAsync(60_000)
+    await Promise.all(acquisitions)
+    expect(limiter.requestsToday).toBe(2)
+  })
+})
