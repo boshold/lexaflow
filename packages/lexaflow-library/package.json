@@ -24,6 +24,7 @@
     "typecheck": "tsc --noEmit",
     "build": "tsdown",
     "test": "vitest run",
+    "test:live": "vitest run --config vitest.live.config.ts",
     "lint": "echo \"no linter configured\""
   },
   "dependencies": {
