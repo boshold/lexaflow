@@ -162,7 +162,7 @@ describe('DeepLAdapter', () => {
       expect.anything(),
       expect.anything(),
       expect.anything(),
-      expect.objectContaining({ glossaryId: 'glossary-123' }),
+      expect.objectContaining({ glossary: 'glossary-123' }),
     )
   })
 
