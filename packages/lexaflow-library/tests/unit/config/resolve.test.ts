@@ -29,6 +29,13 @@ describe('resolveConfig', () => {
     expect(resolve).toThrowError(/Invalid lexaflow config:\n  - translation\.maxCost:/)
   })
 
+  it('requires deepl config when the default adapter is used', () => {
+    const { adapter: _adapter, ...withoutAdapter } = baseConfig
+    const resolve = () => resolveConfig(withoutAdapter)
+    expect(resolve).toThrowError(ConfigError)
+    expect(resolve).toThrowError(/  - deepl: Required when adapter is "deepl"/)
+  })
+
   it('reports missing environment variables with their config path', () => {
     delete process.env.TEST_DEEPL_KEY
     expect(() => resolveConfig({ ...baseConfig, deepl: { apiKey: '$TEST_DEEPL_KEY' } }))

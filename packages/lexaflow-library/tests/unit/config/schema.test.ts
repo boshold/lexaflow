@@ -7,6 +7,7 @@ describe('LexaflowConfigSchema', () => {
     targetLocales: ['de', 'fr'],
     sourceFiles: ['translations/**/*.json'],
     outputFormat: 'vue-i18n' as const,
+    deepl: { apiKey: 'test-key' },
   }
 
   it('parses valid minimal config with defaults applied', () => {
@@ -83,6 +84,7 @@ describe('LexaflowConfigSchema', () => {
     const result = LexaflowConfigSchema.safeParse({
       ...validMinimalConfig,
       adapter: 'deepl',
+      deepl: undefined,
     })
 
     expect(result.success).toBe(false)

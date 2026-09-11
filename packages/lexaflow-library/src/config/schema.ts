@@ -50,7 +50,7 @@ export const LexaflowConfigSchema = z.object({
     dollarCheck: z.boolean().default(true),
     consistentInterpolation: z.boolean().default(true),
   }).prefault({}),
-  adapter: z.union([z.string(), z.custom<TranslationAdapter>()]).optional(),
+  adapter: z.union([z.string(), z.custom<TranslationAdapter>()]).default('deepl'),
   deepl: DeepLConfigSchema.optional(),
 }).superRefine((config, ctx) => {
   if (config.adapter === 'deepl' && config.deepl === undefined) {
@@ -60,7 +60,7 @@ export const LexaflowConfigSchema = z.object({
       message: 'Required when adapter is "deepl"',
     })
   }
-}).transform(config => ({ ...config, adapter: config.adapter ?? 'deepl' }))
+})
 
 export const ReservedDollarKeys = z.enum([
   '$value', '$context', '$contextOverride', '$example', '$raw',

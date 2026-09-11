@@ -17,6 +17,7 @@ const minimalConfig = {
   targetLocales: ['de', 'fr'],
   sourceFiles: ['translations/**/*.json'],
   outputFormat: 'vue-i18n' as const,
+  deepl: { apiKey: 'test-key' },
 }
 
 describe('schema defaults match config/defaults.ts constants', () => {

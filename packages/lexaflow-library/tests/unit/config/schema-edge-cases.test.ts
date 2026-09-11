@@ -6,6 +6,7 @@ const minimalConfig = {
   targetLocales: ['de'],
   sourceFiles: ['translations/**/*.json'],
   outputFormat: 'vue-i18n' as const,
+  deepl: { apiKey: 'test-key' },
 }
 
 describe('LexaflowConfigSchema — edge cases', () => {

@@ -2,6 +2,17 @@ import { ConfigError } from '../core/errors.js'
 
 const ENV_REFERENCE = /^\$([A-Za-z_][A-Za-z0-9_]*)$/
 
+function isPlainObject(value: object): boolean {
+  const prototype = Object.getPrototypeOf(value)
+  return prototype === Object.prototype || prototype === null
+}
+
+function isCustomAdapter(value: object): boolean {
+  return typeof Reflect.get(value, 'translateBatch') === 'function'
+    && typeof Reflect.get(value, 'checkStatus') === 'function'
+    && typeof Reflect.get(value, 'validateConfig') === 'function'
+}
+
 export function resolveEnvVars<T>(obj: T, path: readonly (string | number)[] = []): T {
   if (typeof obj === 'string') {
     if (obj.startsWith('$$')) return obj.slice(1) as T
@@ -26,6 +37,8 @@ export function resolveEnvVars<T>(obj: T, path: readonly (string | number)[] = [
   }
 
   if (obj !== null && typeof obj === 'object') {
+    if (!isPlainObject(obj) || isCustomAdapter(obj)) return obj
+
     const result: Record<string, unknown> = {}
     for (const [key, value] of Object.entries(obj)) {
       result[key] = resolveEnvVars(value, [...path, key])

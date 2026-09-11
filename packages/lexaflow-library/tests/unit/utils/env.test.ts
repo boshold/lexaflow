@@ -93,4 +93,18 @@ describe('resolveEnvVars', () => {
       /instructions\.0: environment variable "MISSING_VAR" is not set/,
     )
   })
+
+  it('preserves class-based custom adapters', () => {
+    class ClassAdapter {
+      readonly name = 'class-adapter'
+      translateBatch() { return Promise.resolve({ translations: [] }) }
+      checkStatus() { return Promise.resolve({ available: true }) }
+      validateConfig() {}
+    }
+
+    const adapter = new ClassAdapter()
+    const result = resolveEnvVars({ adapter })
+    expect(result.adapter).toBe(adapter)
+    expect(result.adapter.translateBatch).toBeTypeOf('function')
+  })
 })
