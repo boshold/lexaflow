@@ -1,4 +1,5 @@
 import type { TranslatedEntry } from '../types/entry.js'
+import { entryId } from '../utils/composite-key.js'
 
 export interface MergeOptions {
   prune: boolean
@@ -45,5 +46,5 @@ export function merge(
 }
 
 function compositeId(entry: TranslatedEntry): string {
-  return `${entry.targetLocale}::${entry.namespace}::${entry.key}::${entry.pluralForm ?? ''}::${entry.contextVariant ?? ''}`
+  return `${entry.targetLocale}::${entryId(entry)}`
 }

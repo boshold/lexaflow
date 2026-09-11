@@ -1,5 +1,5 @@
 export { DeepLAdapter } from './deepl/adapter.js'
-export { groupByContext } from './deepl/context-grouper.js'
+export { groupByContext } from './shared/context-grouper.js'
 export { createBatches } from './deepl/batcher.js'
 export { DeepLConfigSchema } from './deepl/schema.js'
 export { resolveAdapter } from './registry.js'

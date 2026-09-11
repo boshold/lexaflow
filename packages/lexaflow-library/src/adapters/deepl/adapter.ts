@@ -25,10 +25,10 @@ export class DeepLAdapter implements TranslationAdapter {
 
   async translateBatch(request: TranslateBatchRequest): Promise<TranslateBatchResult> {
     const groups = groupByContext(request.texts)
-    const allBatches = groups.flatMap(g => createBatches(g.texts, g.context))
+    const allBatches = groups.flatMap(g => createBatches(g.texts, g.context, this.config.batchSize))
 
-    const translations: Array<{ key: string; translatedValue: string }> = []
-    const errors: Array<{ key: string; error: string }> = []
+    const translations: Array<{ id: string; translatedValue: string }> = []
+    const errors: Array<{ id: string; error: string }> = []
     let billedCharacters = 0
 
     // Execute with concurrency limit
@@ -50,7 +50,7 @@ export class DeepLAdapter implements TranslationAdapter {
           }
           for (const text of chunk[j]!.texts) {
             errors.push({
-              key: text.key,
+              id: text.id,
               error: result.reason instanceof Error ? result.reason.message : String(result.reason),
             })
           }
@@ -73,11 +73,11 @@ export class DeepLAdapter implements TranslationAdapter {
   }
 
   private async translateTexts(
-    texts: Array<{ key: string; value: string }>,
+    texts: Array<{ id: string; key: string; value: string }>,
     sourceLocale: string,
     targetLocale: string,
     context?: string,
-  ): Promise<{ translations: Array<{ key: string; translatedValue: string }>; billedCharacters: number }> {
+  ): Promise<{ translations: Array<{ id: string; translatedValue: string }>; billedCharacters: number }> {
     const sourceLang = toDeepLSource(sourceLocale)
     const targetLang = toDeepLTarget(targetLocale)
 
@@ -115,7 +115,7 @@ export class DeepLAdapter implements TranslationAdapter {
 
     return {
       translations: texts.map((text, i) => ({
-        key: text.key,
+        id: text.id,
         translatedValue: resultArray[i]!.text,
       })),
       billedCharacters: billed,

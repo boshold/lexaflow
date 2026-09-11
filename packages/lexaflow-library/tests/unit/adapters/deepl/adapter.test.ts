@@ -52,6 +52,10 @@ function deeplResult(text: string, billed = 10) {
   return { text, billedCharacters: billed }
 }
 
+function reqText(key: string, value: string, extra: { context?: string; example?: string } = {}) {
+  return { id: `common::${key}::::`, key, value, ...extra }
+}
+
 describe('DeepLAdapter', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -62,7 +66,7 @@ describe('DeepLAdapter', () => {
 
     const adapter = new DeepLAdapter(defaultDeepLConfig, defaultTranslationConfig)
     await adapter.translateBatch({
-      texts: [{ key: 'nav.home', value: 'Home' }],
+      texts: [reqText('nav.home', 'Home')],
       sourceLocale: 'en',
       targetLocale: 'de',
     })
@@ -86,7 +90,7 @@ describe('DeepLAdapter', () => {
 
     const adapter = new DeepLAdapter(defaultDeepLConfig, defaultTranslationConfig)
     await adapter.translateBatch({
-      texts: [{ key: 'nav.home', value: 'Home', context: 'Navigation' }],
+      texts: [reqText('nav.home', 'Home', { context: 'Navigation' })],
       sourceLocale: 'en',
       targetLocale: 'de',
     })
@@ -106,7 +110,7 @@ describe('DeepLAdapter', () => {
 
     const adapter = new DeepLAdapter(defaultDeepLConfig, defaultTranslationConfig)
     await adapter.translateBatch({
-      texts: [{ key: 'a', value: '<x id="1">name</x>' }],
+      texts: [reqText('a', '<x id="1">name</x>')],
       sourceLocale: 'en',
       targetLocale: 'de',
     })
@@ -131,7 +135,7 @@ describe('DeepLAdapter', () => {
     }
     const adapter = new DeepLAdapter(config, defaultTranslationConfig)
     await adapter.translateBatch({
-      texts: [{ key: 'a', value: 'Hello' }],
+      texts: [reqText('a', 'Hello')],
       sourceLocale: 'en',
       targetLocale: 'es',
     })
@@ -153,7 +157,7 @@ describe('DeepLAdapter', () => {
     }
     const adapter = new DeepLAdapter(config, defaultTranslationConfig)
     await adapter.translateBatch({
-      texts: [{ key: 'a', value: 'Hello' }],
+      texts: [reqText('a', 'Hello')],
       sourceLocale: 'en',
       targetLocale: 'de',
     })
@@ -175,7 +179,7 @@ describe('DeepLAdapter', () => {
       failureMode: 'continue',
     })
     const result = await adapter.translateBatch({
-      texts: [{ key: 'nav.about', value: 'About' }],
+      texts: [reqText('nav.about', 'About')],
       sourceLocale: 'en',
       targetLocale: 'de',
     })
@@ -184,7 +188,7 @@ describe('DeepLAdapter', () => {
     expect(result.errors!.length).toBeGreaterThan(0)
     expect(result.errors![0]!.error).toContain('quota exceeded')
     // Verify structure matches mockBatchResultWithErrors shape
-    expect(result.errors![0]).toHaveProperty('key')
+    expect(result.errors![0]).toHaveProperty('id')
     expect(result.errors![0]).toHaveProperty('error')
   })
 
@@ -199,7 +203,7 @@ describe('DeepLAdapter', () => {
 
     await expect(
       adapter.translateBatch({
-        texts: [{ key: 'a', value: 'Hello' }],
+        texts: [reqText('a', 'Hello')],
         sourceLocale: 'en',
         targetLocale: 'de',
       }),
@@ -250,10 +254,10 @@ describe('DeepLAdapter', () => {
     // 4 texts with different contexts to create multiple batches
     await adapter.translateBatch({
       texts: [
-        { key: 'a', value: 'A', context: 'ctx1' },
-        { key: 'b', value: 'B', context: 'ctx2' },
-        { key: 'c', value: 'C', context: 'ctx3' },
-        { key: 'd', value: 'D', context: 'ctx4' },
+        reqText('a', 'A', { context: 'ctx1' }),
+        reqText('b', 'B', { context: 'ctx2' }),
+        reqText('c', 'C', { context: 'ctx3' }),
+        reqText('d', 'D', { context: 'ctx4' }),
       ],
       sourceLocale: 'en',
       targetLocale: 'de',
@@ -263,7 +267,7 @@ describe('DeepLAdapter', () => {
     expect(mockTranslateText).toHaveBeenCalledTimes(4)
   })
 
-  it('returns translations matching mockBatchResult shape', async () => {
+  it('returns translations keyed by id matching mockBatchResult shape', async () => {
     mockTranslateText.mockResolvedValue(
       mockBatchResult.translations.map((t) =>
         deeplResult(t.translatedValue, Math.ceil(mockBatchResult.billedCharacters! / mockBatchResult.translations.length)),
@@ -272,18 +276,63 @@ describe('DeepLAdapter', () => {
 
     const adapter = new DeepLAdapter(defaultDeepLConfig, defaultTranslationConfig)
     const result = await adapter.translateBatch({
-      texts: mockBatchResult.translations.map((t) => ({
-        key: t.key,
-        value: 'source',
-      })),
+      texts: mockBatchResult.translations.map((t) => reqText(t.key!, 'source')),
       sourceLocale: 'en',
       targetLocale: 'de',
     })
 
     expect(result.translations).toHaveLength(mockBatchResult.translations.length)
     for (const translation of result.translations) {
-      expect(translation).toHaveProperty('key')
+      expect(translation).toHaveProperty('id')
       expect(translation).toHaveProperty('translatedValue')
     }
+  })
+
+  it('round trips the entry id from request to translation', async () => {
+    mockTranslateText.mockResolvedValue([deeplResult('Startseite'), deeplResult('Über uns')])
+
+    const adapter = new DeepLAdapter(defaultDeepLConfig, defaultTranslationConfig)
+    const result = await adapter.translateBatch({
+      texts: [reqText('nav.home', 'Home'), reqText('nav.about', 'About')],
+      sourceLocale: 'en',
+      targetLocale: 'de',
+    })
+
+    const byId = new Map(result.translations.map((t) => [t.id, t.translatedValue]))
+    expect(byId.get('common::nav.home::::')).toBe('Startseite')
+    expect(byId.get('common::nav.about::::')).toBe('Über uns')
+  })
+
+  it('errors carry the entry id', async () => {
+    mockTranslateText.mockRejectedValue(new Error('quota exceeded'))
+
+    const adapter = new DeepLAdapter(defaultDeepLConfig, {
+      ...defaultTranslationConfig,
+      retries: 0,
+      failureMode: 'continue',
+    })
+    const result = await adapter.translateBatch({
+      texts: [reqText('nav.about', 'About')],
+      sourceLocale: 'en',
+      targetLocale: 'de',
+    })
+
+    expect(result.errors![0]!.id).toBe('common::nav.about::::')
+  })
+
+  it('splits into batches using config.batchSize', async () => {
+    mockTranslateText.mockImplementation(async (texts: string[]) =>
+      texts.map(() => deeplResult('X')),
+    )
+
+    // batchSize 2, 5 context-free texts → 3 batches (2 + 2 + 1)
+    const adapter = new DeepLAdapter({ ...defaultDeepLConfig, batchSize: 2 }, defaultTranslationConfig)
+    await adapter.translateBatch({
+      texts: Array.from({ length: 5 }, (_, i) => reqText(`k${i}`, `V${i}`)),
+      sourceLocale: 'en',
+      targetLocale: 'de',
+    })
+
+    expect(mockTranslateText).toHaveBeenCalledTimes(3)
   })
 })

@@ -6,15 +6,29 @@ export interface TranslationAdapter {
 }
 
 export interface TranslateBatchRequest {
-  texts: Array<{ key: string; value: string; context?: string; example?: string }>
+  texts: Array<{
+    /** `entryId(entry)` = `namespace::key::plural::variant`; unique within the request */
+    id: string
+    /** full key path; used for `includeKeyContext` */
+    key: string
+    value: string
+    context?: string
+    example?: string
+  }>
   sourceLocale: string
   targetLocale: string
 }
 
 export interface TranslateBatchResult {
-  translations: Array<{ key: string; translatedValue: string }>
+  translations: Array<{
+    /** matches the request `id`; the field results are joined on */
+    id: string
+    translatedValue: string
+    /** @deprecated join by `id`; retained for legacy adapters that emit `key` only */
+    key?: string
+  }>
   billedCharacters?: number
-  errors?: Array<{ key: string; error: string }>
+  errors?: Array<{ id: string; error: string }>
 }
 
 export interface AdapterStatus {

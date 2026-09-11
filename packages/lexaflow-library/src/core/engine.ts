@@ -19,11 +19,26 @@ import { tokenize, detokenize } from './tokenizer.js'
 import { merge } from './merger.js'
 import { LockManager } from '../lock/manager.js'
 import { hash } from '../lock/hasher.js'
-import { compositeKey } from '../utils/composite-key.js'
+import { compositeKey, entryId } from '../utils/composite-key.js'
 import { resolveSourceFiles, matchKeys } from '../utils/glob.js'
 import { createLogger } from '../utils/logger.js'
 
 const logger = createLogger('engine')
+
+let legacyJoinWarned = false
+
+export function assertUniqueEntryIds(
+  entries: Array<Pick<TranslationEntry, 'namespace' | 'key' | 'pluralForm' | 'contextVariant'>>,
+): void {
+  const seen = new Set<string>()
+  for (const entry of entries) {
+    const id = entryId(entry)
+    if (seen.has(id)) {
+      throw new Error(`Duplicate entry id in translation request: "${id}"`)
+    }
+    seen.add(id)
+  }
+}
 
 export interface EngineContext {
   config: LexaflowConfig
@@ -77,6 +92,7 @@ export async function runPipeline(
   options: TranslateOptions = {},
 ): Promise<TranslateResult> {
   const start = Date.now()
+  legacyJoinWarned = false
   const { config, adapter, emitter, cwd } = ctx
   const errors: Array<{ key: string; locale: string; error: string }> = []
   let translated = 0
@@ -192,15 +208,28 @@ export async function runPipeline(
       if (normalEntries.length > 0) {
         logger.info(`Translating ${normalEntries.length} keys → ${locale}${rawEntries.length > 0 ? ` (${rawEntries.length} raw)` : ''}`)
 
-        // Tokenize
+        // Tokenize + assign a unique per-form id
         const tokenized = normalEntries.map((entry) => {
           const tokenResult = tokenize(entry.value, config.interpolation)
-          return { entry, tokenized: tokenResult.tokenized }
+          return { entry, id: entryId(entry), tokenized: tokenResult.tokenized }
         })
+
+        // Ids must be unique within a request, else results cannot be joined back
+        assertUniqueEntryIds(normalEntries)
+        const sourceById = new Map<string, TranslationEntry>(
+          tokenized.map((item) => [item.id, item.entry]),
+        )
+
+        // Legacy fallback lookup: key → id, null marks an ambiguous (non-unique) key
+        const idByKey = new Map<string, string | null>()
+        for (const item of tokenized) {
+          idByKey.set(item.entry.key, idByKey.has(item.entry.key) ? null : item.id)
+        }
 
         // Translate
         const batchResult = await adapter.translateBatch({
           texts: tokenized.map((item) => ({
+            id: item.id,
             key: item.entry.key,
             value: item.tokenized,
             context: item.entry.context,
@@ -210,10 +239,20 @@ export async function runPipeline(
           targetLocale: locale,
         })
 
-        // Process results
-        const sourceByKey = new Map(normalEntries.map(entry => [entry.key, entry]))
+        // Process results — join by id, fall back to a unique legacy key
         for (const translation of batchResult.translations) {
-          const sourceEntry = sourceByKey.get(translation.key)!
+          let sourceEntry = translation.id ? sourceById.get(translation.id) : undefined
+          if (!translation.id && translation.key) {
+            const fallbackId = idByKey.get(translation.key)
+            if (fallbackId) {
+              sourceEntry = sourceById.get(fallbackId)
+              if (!legacyJoinWarned) {
+                legacyJoinWarned = true
+                logger.warn('Adapter returned translations without `id`; joining by `key` is deprecated and will be removed')
+              }
+            }
+          }
+          if (!sourceEntry) continue
           const detokenized = detokenize(translation.translatedValue, emitterInterp)
           localeTranslated.push({
             ...sourceEntry,
@@ -223,10 +262,11 @@ export async function runPipeline(
           translated++
         }
 
-        // Collect errors
+        // Collect errors — map the adapter id back to the source key
         if (batchResult.errors) {
           for (const err of batchResult.errors) {
-            errors.push({ key: err.key, locale, error: err.error })
+            const sourceEntry = sourceById.get(err.id)
+            errors.push({ key: sourceEntry?.key ?? err.id, locale, error: err.error })
             failed++
           }
         }

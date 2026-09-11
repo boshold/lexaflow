@@ -3,7 +3,14 @@ import { mkdirSync, writeFileSync, rmSync, existsSync, readFileSync } from 'node
 import { resolve, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { hash } from '../../../src/lock/hasher.js'
-import { runPipeline } from '../../../src/core/engine.js'
+
+vi.mock('../../../src/utils/logger.js', () => {
+  const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
+  return { createLogger: () => logger }
+})
+
+import { runPipeline, assertUniqueEntryIds } from '../../../src/core/engine.js'
+import { createLogger } from '../../../src/utils/logger.js'
 import type { EngineContext } from '../../../src/core/engine.js'
 import type { TranslationAdapter, TranslateBatchRequest, TranslateBatchResult } from '../../../src/types/adapter.js'
 import type { OutputEmitter, OutputInterpolationConfig } from '../../../src/types/emitter.js'
@@ -31,7 +38,7 @@ function createMockAdapter(translateFn?: (texts: TranslateBatchRequest['texts'])
       if (translateFn) return translateFn(request.texts)
       return {
         translations: request.texts.map((t) => ({
-          key: t.key,
+          id: t.id,
           translatedValue: `[DE] ${t.value}`,
         })),
         billedCharacters: 10,
@@ -230,10 +237,10 @@ describe('engine (runPipeline)', () => {
   it('error aggregation: adapter errors collected', async () => {
     writeSourceFile(testDir, 'common.json', { 'nav.home': 'Home' })
 
-    const adapter = createMockAdapter(() => ({
+    const adapter = createMockAdapter((texts) => ({
       translations: [],
       billedCharacters: 0,
-      errors: [{ key: 'nav.home', error: 'API rate limit' }],
+      errors: [{ id: texts[0]!.id, error: 'API rate limit' }],
     }))
 
     const ctx = createCtx(testDir, adapter)
@@ -257,12 +264,12 @@ describe('engine (runPipeline)', () => {
     expect(emitter.emit).not.toHaveBeenCalled()
   })
 
-  it('key-based pairing: reversed adapter order still pairs correctly', async () => {
+  it('id-based pairing: reversed adapter order still pairs correctly', async () => {
     writeSourceFile(testDir, 'common.json', { 'a': 'Alpha', 'b': 'Beta' })
 
     const adapter = createMockAdapter((texts) => ({
       translations: [...texts].reverse().map((t) => ({
-        key: t.key,
+        id: t.id,
         translatedValue: `[DE] ${t.value}`,
       })),
       billedCharacters: 10,
@@ -537,5 +544,83 @@ describe('engine (runPipeline)', () => {
     // Should re-translate the drifted key
     expect(adapter.translateBatch).toHaveBeenCalled()
     expect(result.translated).toBe(1)
+  })
+
+  it('plural key round trip: each form gets its own value via id join', async () => {
+    writeSourceFile(testDir, 'common.json', {
+      'cart.items': { $one: 'one item', $other: '{{count}} items' },
+    })
+
+    // Adapter joins by id and prefixes each form distinctly
+    const adapter = createMockAdapter((texts) => ({
+      translations: texts.map((t) => ({ id: t.id, translatedValue: `[DE] ${t.value}` })),
+      billedCharacters: 10,
+    }))
+    const emitter = createMockEmitter()
+    const ctx = createCtx(testDir, adapter, emitter)
+    const result = await runPipeline(ctx)
+
+    expect(result.translated).toBe(2)
+
+    // Both plural forms must be present with the correct pluralForm and value
+    const call = vi.mocked(adapter.translateBatch).mock.calls.find((c) => c[0].targetLocale === 'de')!
+    const ids = call[0].texts.map((t) => t.id).sort()
+    expect(ids).toEqual(['common::cart.items::one::', 'common::cart.items::other::'])
+
+    const deCall = vi.mocked(emitter.emit).mock.calls.find((c) => c[1] === 'de')!
+    const entries = (deCall[0] as TranslatedEntry[]).filter((e) => e.key === 'cart.items')
+    const one = entries.find((e) => e.pluralForm === 'one')
+    const other = entries.find((e) => e.pluralForm === 'other')
+    expect(one!.translatedValue).toBe('[DE] one item')
+    expect(other!.translatedValue).toContain('items')
+    expect(one!.translatedValue).not.toBe(other!.translatedValue)
+  })
+
+  it('assertUniqueEntryIds throws on colliding ids before the adapter is called', () => {
+    const base = { namespace: 'common', value: 'x', baseKey: 'k' }
+    expect(() =>
+      assertUniqueEntryIds([
+        { ...base, key: 'k', pluralForm: 'one' },
+        { ...base, key: 'k', pluralForm: 'one' },
+      ]),
+    ).toThrow(/Duplicate entry id.*common::k::one::/)
+
+    expect(() =>
+      assertUniqueEntryIds([
+        { ...base, key: 'k', pluralForm: 'one' },
+        { ...base, key: 'k', pluralForm: 'other' },
+      ]),
+    ).not.toThrow()
+  })
+
+  it('legacy key fallback: translations without id join by unique key, one warning', async () => {
+    const mockLogger = createLogger('engine')
+    vi.mocked(mockLogger.warn).mockClear()
+
+    writeSourceFile(testDir, 'common.json', { 'a': 'Alpha', 'b': 'Beta' })
+
+    // Legacy adapter emits `key` only (no `id`)
+    const adapter = createMockAdapter((texts) =>
+      ({
+        translations: texts.map((t) => ({ key: t.key, translatedValue: `[DE] ${t.value}` })),
+        billedCharacters: 10,
+      }) as unknown as TranslateBatchResult,
+    )
+    const emitter = createMockEmitter()
+    const ctx = createCtx(testDir, adapter, emitter)
+    const result = await runPipeline(ctx)
+
+    // Fallback still joins both keys correctly
+    expect(result.translated).toBe(2)
+    const deCall = vi.mocked(emitter.emit).mock.calls.find((c) => c[1] === 'de')!
+    const entries = deCall[0] as TranslatedEntry[]
+    expect(entries.find((e) => e.key === 'a')!.translatedValue).toBe('[DE] Alpha')
+    expect(entries.find((e) => e.key === 'b')!.translatedValue).toBe('[DE] Beta')
+
+    // Exactly one deprecation warning for the whole run
+    const deprecationWarnings = vi.mocked(mockLogger.warn).mock.calls.filter((c) =>
+      String(c[0]).includes('joining by `key`'),
+    )
+    expect(deprecationWarnings).toHaveLength(1)
   })
 })

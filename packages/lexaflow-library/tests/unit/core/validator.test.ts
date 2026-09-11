@@ -195,6 +195,30 @@ describe('validate', () => {
     })
   })
 
+  describe('key separator', () => {
+    it('errors when a key contains "::"', () => {
+      const entries = [entry({ key: 'nav::home', value: 'Home' })]
+      const result = validate(entries, defaultConfig)
+      expect(result.errors).toContainEqual(
+        expect.objectContaining({ rule: 'keySeparator', key: 'nav::home' }),
+      )
+      expect(result.isValid).toBe(false)
+    })
+
+    it('does not flag a normal single colon', () => {
+      const entries = [entry({ key: 'nav:home', value: 'Home' })]
+      const result = validate(entries, defaultConfig)
+      const sepErrors = result.errors.filter((e) => e.rule === 'keySeparator')
+      expect(sepErrors).toHaveLength(0)
+    })
+
+    it('fires even when all toggleable rules are disabled', () => {
+      const entries = [entry({ key: 'a::b', value: 'x' })]
+      const result = validate(entries, disabledConfig)
+      expect(result.errors.some((e) => e.rule === 'keySeparator')).toBe(true)
+    })
+  })
+
   describe('empty values', () => {
     it('warns on empty string values', () => {
       const entries = [entry({ key: 'nav.home', value: '' })]
