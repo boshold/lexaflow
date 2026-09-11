@@ -111,9 +111,15 @@ export async function runPipeline(
   const lockManager = new LockManager(config.lockFile)
   const lock = await lockManager.read()
 
+  const plainEntryIds = new Set(
+    allEntries
+      .filter((entry) => !entry.pluralForm && !entry.contextVariant)
+      .map(entryId),
+  )
   for (const entry of allEntries) {
     if (entry.pluralForm || entry.contextVariant) {
-      delete lock.entries[entryId({ namespace: entry.namespace, key: entry.key })]
+      const plainId = entryId({ namespace: entry.namespace, key: entry.key })
+      if (!plainEntryIds.has(plainId)) delete lock.entries[plainId]
     }
   }
 

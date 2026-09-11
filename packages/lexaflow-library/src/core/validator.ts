@@ -2,7 +2,7 @@ import type { TranslationEntry } from '../types/entry.js'
 import type { ValidationConfig } from '../types/config.js'
 import type { ValidationResult, ValidationIssue } from '../types/validation.js'
 import { ReservedDollarKeys } from '../config/schema.js'
-import { compositeKey, entryId } from '../utils/composite-key.js'
+import { entryId } from '../utils/composite-key.js'
 
 const RESERVED_SET = new Set(ReservedDollarKeys.options)
 

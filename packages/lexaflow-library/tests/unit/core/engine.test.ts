@@ -597,6 +597,36 @@ describe('engine (runPipeline)', () => {
     expect(lock.entries['common::cart.items::::']).toBeUndefined()
   })
 
+  it('preserves a plain lock entry when the same key also has forms', async () => {
+    writeSourceFile(testDir, 'common.json', {
+      'cart.items': { $value: 'Items', $one: 'one item' },
+    })
+    writeFileSync(join(testDir, '.lexaflow-lock.json'), JSON.stringify({
+      version: 3,
+      generatedAt: new Date().toISOString(),
+      entries: {
+        'common::cart.items::::': {
+          sourceHash: hash('Items'),
+          translatedAt: new Date().toISOString(),
+          targets: { de: hash('[DE] Items') },
+        },
+      },
+    }))
+    mkdirSync(join(testDir, 'output', 'de'), { recursive: true })
+    writeFileSync(
+      join(testDir, 'output', 'de', 'common.json'),
+      JSON.stringify({ 'cart.items': '[DE] Items' }),
+    )
+
+    await runPipeline(createCtx(testDir))
+
+    const lock = JSON.parse(
+      readFileSync(join(testDir, '.lexaflow-lock.json'), 'utf-8'),
+    ) as { entries: Record<string, unknown> }
+    expect(lock.entries['common::cart.items::::']).toBeDefined()
+    expect(lock.entries['common::cart.items::one::']).toBeDefined()
+  })
+
   it('assertUniqueEntryIds throws on colliding ids before the adapter is called', () => {
     const base = { namespace: 'common', value: 'x', baseKey: 'k' }
     expect(() =>
