@@ -107,7 +107,7 @@ function aiConfig(testCase: ModelCase, apiKey: string): AiConfig {
       pl: { Workspace: 'Obszar roboczy', archive: 'archiwum' },
       ja: { Workspace: 'ワークスペース', archive: 'アーカイブ' },
     },
-    ...(testCase.provider === 'mistral' && { rateLimit: { rpm: 30, tpm: 10_000 } }),
+    ...(testCase.provider === 'mistral' && { rateLimit: { rpm: 60, tpm: 20_000 } }),
   })
 }
 
