@@ -80,3 +80,25 @@ export function buildUserPayload(batch: AiBatch, ctx: UserPayloadContext): strin
 
   return JSON.stringify(payload)
 }
+
+export function buildReviewPayload(
+  batch: AiBatch,
+  ctx: UserPayloadContext,
+  translations: ReadonlyMap<string, string>,
+): string {
+  return JSON.stringify({
+    sourceLanguage: language(ctx.sourceLocale),
+    targetLanguage: language(ctx.targetLocale),
+    formality: formalityFor(ctx.targetLocale, ctx.config),
+    glossary: filterGlossary(ctx.config.glossary, ctx.targetLocale, batch.items.map(item => item.value)),
+    context: batch.context ?? null,
+    items: batch.items.map(item => ({
+      id: item.id,
+      source: item.value,
+      translation: translations.get(item.id) ?? '',
+      ...(item.note !== undefined && { note: item.note }),
+      ...(item.maxLength !== undefined && { maxLength: item.maxLength }),
+      ...(item.pluralForm !== undefined && { plural: item.pluralForm }),
+    })),
+  })
+}

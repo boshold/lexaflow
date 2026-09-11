@@ -143,6 +143,34 @@ describe('translateHandler', () => {
     ))
   })
 
+  it('prints non-zero dry estimate and budget reports', async () => {
+    const estimate = {
+      requests: 2,
+      inputTokens: 324,
+      outputTokens: 5,
+      costUsd: 0,
+      paidEquivalentUsd: 0.000334,
+      model: 'google/gemini-test',
+    }
+    const engine = mockEngine({
+      translate: vi.fn(async () => successResult({
+        estimate: { perLocale: { de: estimate }, total: estimate },
+      })),
+    })
+    mockCreateEngine.mockReturnValue(engine)
+
+    expect(await translateHandler({ dry: true, maxCost: '1' })).toBe(0)
+    expect(loggerLog).toHaveBeenCalledWith(expect.stringContaining(
+      'Estimate (google/gemini-test, tier: free)\nLocale      Requests  Input tok  Output tok  Cost',
+    ))
+    expect(loggerLog).toHaveBeenCalledWith(expect.stringContaining(
+      'de                 2        324           5  $0.0000 (list $0.0003)',
+    ))
+    expect(loggerLog).toHaveBeenCalledWith(
+      'Budget: $1.00, estimate $0.00 at list price, fits',
+    )
+  })
+
   it('exit code 2 on validation error', async () => {
     mockLoadConfig.mockRejectedValue(configError('Invalid lexaflow config:\n  - adapter: Required'))
 

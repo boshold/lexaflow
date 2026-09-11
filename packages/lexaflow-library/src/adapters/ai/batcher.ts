@@ -1,5 +1,6 @@
 import type { TranslateBatchRequest } from '../../types/adapter.js'
 import { groupByContext } from '../shared/context-grouper.js'
+import { countTokens } from './tokens.js'
 
 export type AiRequestText = TranslateBatchRequest['texts'][number]
 
@@ -16,11 +17,7 @@ export interface AiBatch {
 export interface BatchOptions {
   batchSize: number
   maxTokens: number
-  countTokens?: (value: string) => number
-}
-
-export function countTokens(value: string): number {
-  return Math.ceil(value.length / 4)
+  countTokens?: (value: string) => number | Promise<number>
 }
 
 function dedupeKey(text: AiRequestText): string {
@@ -50,7 +47,7 @@ function itemForBatch(text: AiRequestText, id: string): AiBatchItem {
   }
 }
 
-export function buildBatches(texts: AiRequestText[], options: BatchOptions): AiBatch[] {
+export async function buildBatches(texts: AiRequestText[], options: BatchOptions): Promise<AiBatch[]> {
   if (texts.length === 0) return []
 
   const batchSize = Math.max(1, Math.floor(options.batchSize))
@@ -81,7 +78,8 @@ export function buildBatches(texts: AiRequestText[], options: BatchOptions): AiB
     })
 
     let current: Array<{ text: AiRequestText; requestIds: string[] }> = []
-    let currentTokens = measure(JSON.stringify({ context: group.context ?? null }))
+    const contextTokens = await measure(JSON.stringify({ context: group.context ?? null }))
+    let currentTokens = contextTokens
 
     const flush = (): void => {
       if (current.length === 0) return
@@ -89,17 +87,17 @@ export function buildBatches(texts: AiRequestText[], options: BatchOptions): AiB
       const idMap = new Map(items.map((item, index) => [item.id, current[index]!.requestIds]))
       batches.push({ items, idMap, ...(group.context !== undefined && { context: group.context }) })
       current = []
-      currentTokens = measure(JSON.stringify({ context: group.context ?? null }))
+      currentTokens = contextTokens
     }
 
     for (const entry of groupEntries) {
       const shortId = String(current.length + 1)
-      const itemTokens = measure(JSON.stringify(itemForBatch(entry.text, shortId)))
+      const itemTokens = await measure(JSON.stringify(itemForBatch(entry.text, shortId)))
       if (current.length > 0 && (current.length >= batchSize || currentTokens + itemTokens > maxTokens)) {
         flush()
       }
       current.push(entry)
-      currentTokens += measure(JSON.stringify(itemForBatch(entry.text, String(current.length))))
+      currentTokens += await measure(JSON.stringify(itemForBatch(entry.text, String(current.length))))
     }
     flush()
   }

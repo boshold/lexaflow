@@ -1,6 +1,7 @@
 import { APICallError, NoObjectGeneratedError, NoOutputGeneratedError, Output, RetryError, generateText } from 'ai'
 import type { LanguageModel } from 'ai'
 import type {
+  AdapterEstimate,
   AdapterStatus,
   TranslateBatchRequest,
   TranslateBatchResult,
@@ -12,8 +13,9 @@ import { hash } from '../../lock/hasher.js'
 import { mapConcurrent } from '../../utils/concurrency.js'
 import { createLogger } from '../../utils/logger.js'
 import { withRetry } from '../../utils/retry.js'
-import { buildBatches, countTokens } from './batcher.js'
+import { buildBatches } from './batcher.js'
 import type { AiBatch, AiBatchItem } from './batcher.js'
+import { estimateAiRequest } from './estimate.js'
 import { BudgetExhaustedError, QuotaExhaustedError } from './errors.js'
 import { buildInstructions, buildUserPayload } from './prompt.js'
 import { resolveProvider } from './providers.js'
@@ -22,6 +24,7 @@ import { createRateLimiter } from './rate-limit.js'
 import type { RateLimitClock, TrackedRateLimiter } from './rate-limit.js'
 import { TranslationResponseSchema } from './response.js'
 import { AiConfigSchema } from './schema.js'
+import { countTokens } from './tokens.js'
 import { UsageMeter } from './usage.js'
 import type { PriceLookup } from './usage.js'
 import { verifyItem } from './verify.js'
@@ -145,7 +148,7 @@ export class AiAdapter implements TranslationAdapter {
     }
     this.exhaustedUntil = undefined
     this.exhaustedMessage = undefined
-    const batches = buildBatches(request.texts, {
+    const batches = await buildBatches(request.texts, {
       batchSize: this.config.batchSize,
       maxTokens: Number.MAX_SAFE_INTEGER,
     })
@@ -198,6 +201,15 @@ export class AiAdapter implements TranslationAdapter {
     }
   }
 
+  async estimate(request: TranslateBatchRequest): Promise<AdapterEstimate> {
+    return estimateAiRequest(request, {
+      config: this.config,
+      model: this.modelName,
+      reviewModel: this.config.reviewModel,
+      priceLookup: this.priceLookup,
+    })
+  }
+
   private async runBatch(
     batch: AiBatch,
     request: TranslateBatchRequest,
@@ -240,11 +252,16 @@ export class AiAdapter implements TranslationAdapter {
     logger.debug(`Request ${request.sourceLocale} → ${request.targetLocale}: ${batch.items.length} item(s)`)
     let result: Awaited<ReturnType<typeof generateText>>
     try {
+      const [instructionTokens, promptTokens, itemTokens] = await Promise.all([
+        countTokens(this.instructions),
+        countTokens(prompt),
+        Promise.all(batch.items.map(item => countTokens(item.value))),
+      ])
       result = await withRetry(
         () => this.send(
           'translation',
-          countTokens(this.instructions) + countTokens(prompt),
-          Math.ceil(batch.items.reduce((total, item) => total + countTokens(item.value), 0) * 1.3),
+          instructionTokens + promptTokens,
+          Math.ceil(itemTokens.reduce((total, tokens) => total + tokens, 0) * 1.3),
           request.budget,
           () => generateText({
             model: this.model,

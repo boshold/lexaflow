@@ -54,6 +54,9 @@ importers:
       ai:
         specifier: ^7.0.98
         version: 7.0.99(zod@4.6.2)
+      ai-tokenizer:
+        specifier: 1.0.6
+        version: 1.0.6(ai@7.0.99(zod@4.6.2))
       c12:
         specifier: ^3.3.4
         version: 3.3.4
@@ -728,6 +731,14 @@ packages:
   agent-base@6.0.2:
     resolution: {integrity: sha512-RZNwNclF7+MS/8bDg70amg32dyeZGZxiDuQmZxKLAlQjr3jGyLx+4Kkk58UO7D2QdgFIQCovuSuZESne6RG6XQ==}
     engines: {node: '>= 6.0.0'}
+
+  ai-tokenizer@1.0.6:
+    resolution: {integrity: sha512-GaakQFxen0pRH/HIA4v68ZM40llCH27HUYUSBLK+gVuZ57e53pYJe1xFvSTj4sJJjbWU92m1X6NjPWyeWkFDow==}
+    peerDependencies:
+      ai: ^5.0.0
+    peerDependenciesMeta:
+      ai:
+        optional: true
 
   ai@7.0.99:
     resolution: {integrity: sha512-Ov+3j/nSajaVH5hO8C94wN9wisG5tAJ8HWsLV9d/+nlzrRGUh3oYO3Kp1fRyUNWjAWLSpGLHLPaHCdfxb307Vg==}
@@ -1815,6 +1826,10 @@ snapshots:
       debug: 4.4.3
     transitivePeerDependencies:
       - supports-color
+
+  ai-tokenizer@1.0.6(ai@7.0.99(zod@4.6.2)):
+    optionalDependencies:
+      ai: 7.0.99(zod@4.6.2)
 
   ai@7.0.99(zod@4.6.2):
     dependencies:
