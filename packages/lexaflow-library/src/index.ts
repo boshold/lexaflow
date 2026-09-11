@@ -81,7 +81,7 @@ export { sumUsage } from './core/usage.js'
 export type { EngineContext } from './core/engine.js'
 
 // Adapters
-export { DeepLAdapter, groupByContext, createBatches, resolveAdapter, resolveProvider } from './adapters/index.js'
+export { AiAdapter, DeepLAdapter, groupByContext, createBatches, resolveAdapter, resolveProvider } from './adapters/index.js'
 export type { ProviderMeta, ProviderLimits, FatalProviderError } from './adapters/index.js'
 
 // Emitters

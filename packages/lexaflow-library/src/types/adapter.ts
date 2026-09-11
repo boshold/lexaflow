@@ -70,6 +70,7 @@ export interface TranslateBatchResult {
 
 export interface AdapterStatus {
   available: boolean
+  error?: string
   characterCount?: number
   characterLimit?: number
 }

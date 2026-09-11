@@ -11,6 +11,7 @@ vi.mock('deepl-node', () => ({
 
 import { resolveAdapter } from '../../../src/adapters/registry.js'
 import { DeepLAdapter } from '../../../src/adapters/deepl/adapter.js'
+import { AiAdapter } from '../../../src/adapters/ai/adapter.js'
 import type { LexaflowConfig } from '../../../src/types/config.js'
 import type { TranslationAdapter } from '../../../src/types/adapter.js'
 
@@ -84,15 +85,17 @@ describe('resolveAdapter', () => {
     )
   })
 
-  it('validates AI config before the pending adapter implementation', () => {
+  it('validates AI config and resolves AiAdapter', () => {
     expect(() => resolveAdapter('ai', {
       ...minimalConfig,
       ai: { provider: 'google', apiKey: '' },
     } as LexaflowConfig)).toThrow()
 
-    expect(() => resolveAdapter('ai', {
+    const adapter = resolveAdapter('ai', {
       ...minimalConfig,
       ai: { provider: 'google', apiKey: 'secret' },
-    } as LexaflowConfig)).toThrow('AI adapter implementation is not available yet')
+    } as LexaflowConfig)
+    expect(adapter).toBeInstanceOf(AiAdapter)
+    expect(adapter.name).toBe('ai')
   })
 })

@@ -1,0 +1,229 @@
+import { APICallError } from 'ai'
+import { describe, expect, it, vi } from 'vitest'
+import { AiAdapter } from '../../../../src/adapters/ai/adapter.js'
+import { AiConfigSchema } from '../../../../src/adapters/ai/schema.js'
+import { ConfigError } from '../../../../src/core/errors.js'
+import type { TranslateBatchRequest } from '../../../../src/types/adapter.js'
+import type { AiConfig, TranslationConfig } from '../../../../src/types/config.js'
+import { scriptedModel } from './mock-model.js'
+
+const translation: TranslationConfig = { concurrency: 2, retries: 2, failureMode: 'continue' }
+
+function config(provider: 'google' | 'mistral', overrides: Record<string, unknown> = {}): AiConfig {
+  return AiConfigSchema.parse({ provider, apiKey: 'not-a-real-key', review: false, ...overrides })
+}
+
+function request(values: string[] = ['Hello']): TranslateBatchRequest {
+  return {
+    sourceLocale: 'en',
+    targetLocale: 'de',
+    texts: values.map((value, index) => ({ id: `app::key${index}`, key: `key${index}`, value })),
+  }
+}
+
+function output(...texts: string[]): { json: unknown } {
+  return { json: { items: texts.map((text, index) => ({ id: String(index + 1), text })) } }
+}
+
+describe('AiAdapter', () => {
+  it.each(['google', 'mistral'] as const)('translates through a %s model instance', async (provider) => {
+    const model = scriptedModel([output('Hallo')], { provider, modelId: 'test-model' })
+    const adapter = new AiAdapter(config(provider, { model: 'test-model' }), translation, { model })
+
+    await expect(adapter.translateBatch(request())).resolves.toMatchObject({
+      translations: [{ id: 'app::key0', translatedValue: 'Hallo' }],
+      usage: { requests: 1, inputTokens: 10, outputTokens: 5 },
+    })
+    expect(adapter.name).toBe('ai')
+    expect(adapter.capabilities).toEqual({ pluralGeneration: true, usage: true })
+  })
+
+  it('ignores unknown ids and retries missing ids', async () => {
+    const model = scriptedModel([
+      { json: { items: [{ id: 'unknown', text: 'Nein' }] } },
+      output('Hallo'),
+    ])
+    const adapter = new AiAdapter(config('google'), translation, { model })
+
+    await expect(adapter.translateBatch(request())).resolves.toMatchObject({
+      translations: [{ id: 'app::key0', translatedValue: 'Hallo' }],
+    })
+    expect(model.doGenerateCalls).toHaveLength(2)
+  })
+
+  it('retries placeholder damage then reports a verification error', async () => {
+    const model = scriptedModel([output('Hallo'), output('Noch falsch'), output('Falsch')])
+    const adapter = new AiAdapter(config('google'), translation, { model })
+
+    const result = await adapter.translateBatch(request(['Hello <x id="1">name</x>']))
+    expect(result.translations).toEqual([])
+    expect(result.errors?.[0]).toMatchObject({ id: 'app::key0' })
+    expect(result.errors?.[0]?.error).toMatch(/^verify: placeholder .* missing after 2 attempts$/)
+    expect(model.doGenerateCalls).toHaveLength(3)
+  })
+
+  it('repairs tag names locally and fans out duplicates', async () => {
+    const model = scriptedModel([output('Hallo <x id="1">Name</x>')])
+    const adapter = new AiAdapter(config('google'), translation, { model })
+    const input = request(['Hello <x id="1">name</x>', 'Hello <x id="1">name</x>'])
+
+    await expect(adapter.translateBatch(input)).resolves.toMatchObject({
+      translations: [
+        { id: 'app::key0', translatedValue: 'Hallo <x id="1">name</x>' },
+        { id: 'app::key1', translatedValue: 'Hallo <x id="1">name</x>' },
+      ],
+    })
+    expect(model.doGenerateCalls).toHaveLength(1)
+  })
+
+  it('resends invalid JSON once and then splits the batch', async () => {
+    const model = scriptedModel([
+      { json: 'invalid' },
+      { json: 'still invalid' },
+      { json: { items: [{ id: '1', text: 'Eins' }] } },
+      { json: { items: [{ id: '2', text: 'Zwei' }] } },
+    ])
+    const adapter = new AiAdapter(config('google', { batchSize: 10 }), translation, { model })
+
+    const result = await adapter.translateBatch(request(['One', 'Two']))
+    expect(result.translations).toHaveLength(2)
+    expect(model.doGenerateCalls).toHaveLength(4)
+    const secondPrompt = model.doGenerateCalls[1]!.prompt
+    expect(JSON.stringify(secondPrompt)).toContain('previous answer was not valid JSON')
+  })
+
+  it('splits immediately on a length finish reason', async () => {
+    const model = scriptedModel([
+      { json: { items: [] }, finishReason: 'length' },
+      { json: { items: [{ id: '1', text: 'Eins' }] } },
+      { json: { items: [{ id: '2', text: 'Zwei' }] } },
+    ])
+    const adapter = new AiAdapter(config('google'), translation, { model })
+
+    expect((await adapter.translateBatch(request(['One', 'Two']))).translations).toHaveLength(2)
+    expect(model.doGenerateCalls).toHaveLength(3)
+  })
+
+  it('passes clamped reasoning and provider options', async () => {
+    const model = scriptedModel([output('Hallo')])
+    const adapter = new AiAdapter(
+      config('mistral', { reasoning: 'medium', model: 'mistral-small-latest' }),
+      translation,
+      { model },
+    )
+    await adapter.translateBatch(request())
+
+    expect(model.doGenerateCalls[0]).toMatchObject({
+      reasoning: 'medium',
+      providerOptions: { mistral: { strictJsonSchema: true } },
+    })
+    expect(model.doGenerateCalls[0]!.providerOptions?.mistral?.promptCacheKey).toEqual(expect.any(String))
+  })
+
+  it('raises reasoning to the model minimum', async () => {
+    const model = scriptedModel([output('Hallo')])
+    const adapter = new AiAdapter(
+      config('google', { reasoning: 'none', model: 'gemini-2.5-pro' }),
+      translation,
+      { model },
+    )
+    await adapter.translateBatch(request())
+    expect(model.doGenerateCalls[0]!.reasoning).toBe('low')
+  })
+
+  it('reports a persistently missing id with the response prefix', async () => {
+    const model = scriptedModel([
+      { json: { items: [] } },
+      { json: { items: [] } },
+      { json: { items: [] } },
+    ])
+    const adapter = new AiAdapter(config('google'), translation, { model })
+    const result = await adapter.translateBatch(request())
+    expect(result.errors).toEqual([{
+      id: 'app::key0',
+      error: 'response: id missing from model output after 2 attempts',
+    }])
+  })
+
+  it('throws provider-prefixed fatal errors without exposing the key', async () => {
+    const auth = new APICallError({
+      message: 'rejected',
+      url: 'https://provider.test',
+      requestBodyValues: {},
+      statusCode: 403,
+      data: { error: { message: 'Permission denied' } },
+    })
+    const model = scriptedModel([auth])
+    const adapter = new AiAdapter(config('google'), translation, { model })
+
+    const error = await adapter.translateBatch(request()).catch((caught: unknown) => caught)
+    expect(error).toBeInstanceOf(Error)
+    if (!(error instanceof Error)) throw new Error('Expected adapter error')
+    expect(error.message).toMatch(/^google: Provider rejected API key/)
+    expect(error.message).not.toContain('not-a-real-key')
+  })
+
+  it('throws a provider-prefixed unknown-model error', async () => {
+    const missing = new APICallError({
+      message: 'not found',
+      url: 'https://provider.test',
+      requestBodyValues: {},
+      statusCode: 404,
+      data: { error: { message: 'Model not found' } },
+    })
+    const adapter = new AiAdapter(
+      config('google', { model: 'missing-model' }),
+      translation,
+      { model: scriptedModel([missing]) },
+    )
+    await expect(adapter.translateBatch(request())).rejects.toThrow(
+      'google: model "missing-model" not found',
+    )
+  })
+
+  it('retries server failures with shared exponential backoff', async () => {
+    vi.useFakeTimers()
+    const unavailable = () => new APICallError({
+      message: 'unavailable',
+      url: 'https://provider.test',
+      requestBodyValues: {},
+      statusCode: 503,
+    })
+    const model = scriptedModel([unavailable(), unavailable(), output('Hallo')])
+    const adapter = new AiAdapter(config('google'), translation, { model })
+    const pending = adapter.translateBatch(request())
+    await vi.runAllTimersAsync()
+    await expect(pending).resolves.toMatchObject({
+      translations: [{ translatedValue: 'Hallo' }],
+    })
+    expect(model.doGenerateCalls).toHaveLength(3)
+    vi.useRealTimers()
+  })
+
+  it('validates config with ConfigError', () => {
+    const model = scriptedModel([output('Hallo')])
+    const adapter = new AiAdapter(config('google'), translation, { model })
+    expect(() => adapter.validateConfig({ provider: 'google', apiKey: '' })).toThrow(ConfigError)
+  })
+
+  it.each([
+    ['google', 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash', 'x-goog-api-key'],
+    ['mistral', 'https://api.mistral.ai/v1/models', 'authorization'],
+  ] as const)('checks %s status with metadata fetch', async (provider, url, header) => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 200 }))
+    const adapter = new AiAdapter(config(provider), translation, { model: scriptedModel([output('unused')]) })
+
+    await expect(adapter.checkStatus()).resolves.toEqual({ available: true })
+    expect(fetchMock).toHaveBeenCalledWith(url, expect.objectContaining({ method: 'GET' }))
+    const init = fetchMock.mock.calls[0]![1]
+    expect(new Headers(init?.headers).has(header)).toBe(true)
+    fetchMock.mockRestore()
+  })
+
+  it('returns status errors without throwing', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 401 }))
+    const adapter = new AiAdapter(config('mistral'), translation, { model: scriptedModel([output('unused')]) })
+    await expect(adapter.checkStatus()).resolves.toEqual({ available: false, error: 'HTTP 401' })
+    fetchMock.mockRestore()
+  })
+})
