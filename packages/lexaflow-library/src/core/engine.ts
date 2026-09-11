@@ -133,7 +133,24 @@ export async function runPipeline(
     }
   }
 
-  const validation = validate(allEntries, config.validation, Object.keys(lock.entries))
+  const targetLocales = options.locales ?? config.targetLocales
+  const fillPluralForms = config.translation.fillPluralForms ?? config.outputFormat === 'i18next'
+  const expandPlurals = fillPluralForms && adapter.capabilities?.pluralGeneration === true
+  const expectedByLocale = new Map(
+    targetLocales.map(locale => [
+      locale,
+      expandPlurals ? expectedForms(allEntries, locale) : allEntries,
+    ]),
+  )
+  const lockExpectedLocales = new Set([...config.targetLocales, ...targetLocales])
+  const allExpectedById = new Map<string, TranslationEntry>()
+  for (const locale of lockExpectedLocales) {
+    const entries = expandPlurals ? expectedForms(allEntries, locale) : allEntries
+    for (const entry of entries) allExpectedById.set(entryId(entry), entry)
+  }
+
+  const allExpectedEntries = [...allExpectedById.values()]
+  const validation = validate(allExpectedEntries, config.validation, Object.keys(lock.entries))
   if (!validation.isValid) {
     logger.error('Validation failed:', validation.errors)
     return {
@@ -150,22 +167,7 @@ export async function runPipeline(
     }
   }
 
-  const targetLocales = options.locales ?? config.targetLocales
-  const fillPluralForms = config.translation.fillPluralForms ?? config.outputFormat === 'i18next'
-  const expandPlurals = fillPluralForms && adapter.capabilities?.pluralGeneration === true
-  const expectedByLocale = new Map(
-    targetLocales.map(locale => [
-      locale,
-      expandPlurals ? expectedForms(allEntries, locale) : allEntries,
-    ]),
-  )
-  const lockExpectedLocales = new Set([...config.targetLocales, ...targetLocales])
-  const allExpectedById = new Map<string, TranslationEntry>()
-  for (const locale of lockExpectedLocales) {
-    const entries = expandPlurals ? expectedForms(allEntries, locale) : allEntries
-    for (const entry of entries) allExpectedById.set(entryId(entry), entry)
-  }
-  const diffResult = diff([...allExpectedById.values()], lock, targetLocales, { force: options.force })
+  const diffResult = diff(allExpectedEntries, lock, targetLocales, { force: options.force })
   logger.info(`${diffResult.newKeys.length} new, ${diffResult.changedKeys.length} changed, ${diffResult.unchangedKeys.length} unchanged for ${targetLocales.length} locale(s)`)
 
   const emitterInterp = emitter.getInterpolationConfig()

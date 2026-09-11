@@ -108,6 +108,7 @@ describe('target plural generation', () => {
     const requests: TranslateBatchRequest[] = []
     const adapter = createAdapter(translatedIds, requests, true)
     const config = createConfig(dir, 'i18next', 'pl')
+    config.validation.orphanedKeys = 'error'
     const ctx = { config, adapter, emitter: new I18nextEmitter({ namespaceMode: 'merge' }), cwd: dir }
 
     const first = await runPipeline(ctx)
@@ -137,7 +138,8 @@ describe('target plural generation', () => {
     })
 
     translatedIds.length = 0
-    expect((await runPipeline(ctx)).translated).toBe(0)
+    const second = await runPipeline(ctx)
+    expect(second).toMatchObject({ translated: 0, failed: 0, errors: [] })
     expect(translatedIds).toEqual([])
 
     expect((await runPipeline(ctx, { prune: true })).translated).toBe(0)
