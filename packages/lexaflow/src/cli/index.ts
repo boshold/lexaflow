@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, resolve } from 'node:path'
 import { Command } from 'commander'
+import { setLogLevel } from '@bosdev/lexaflow-library'
 import { translateHandler } from './commands/translate.js'
 import { validateHandler } from './commands/validate.js'
 import { statusHandler } from './commands/status.js'
@@ -11,6 +12,7 @@ import { importHandler } from './commands/import.js'
 import type { ImportCliOptions } from './commands/import.js'
 import type { TranslateCliOptions } from '../options.js'
 import type { GlobalOptions } from '../options.js'
+import { toLogLevel } from '../options.js'
 
 function loadVersion(): string {
   try {
@@ -40,6 +42,7 @@ program
   .option('--config <path>', 'Config file path override')
   .option('--ci', 'CI mode (strict, no prompts)')
   .option('--dry', 'Dry run (no writes, no API calls)')
+  .option('--max-cost <usd>', 'Maximum run cost in USD')
   .option('--provider <name>', 'Adapter override')
   .option('--verbose', 'Verbose output')
   .option('--quiet', 'Minimal output')
@@ -49,6 +52,7 @@ program
   .option('--prune', 'Remove orphaned keys')
   .option('--watch', 'Watch mode')
   .action(async (opts: TranslateCliOptions) => {
+    setLogLevel(toLogLevel(opts))
     const code = await translateHandler(opts)
     if (!opts.watch) process.exit(code)
   })

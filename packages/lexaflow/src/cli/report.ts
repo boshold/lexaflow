@@ -1,0 +1,96 @@
+import type { AdapterEstimate, TranslateResult } from '@bosdev/lexaflow-library'
+
+type UsageReport = NonNullable<TranslateResult['usage']>
+type EstimateReport = NonNullable<TranslateResult['estimate']>
+
+export interface ReportContext {
+  provider: string
+  tier: string
+}
+
+interface ReportRow {
+  requests: number
+  inputTokens: number
+  outputTokens: number
+  costUsd: number | null
+  paidEquivalentUsd: number | null
+  model: string
+}
+
+function formatNumber(value: number): string {
+  return value.toLocaleString('en-US')
+}
+
+function formatCost(row: ReportRow): string {
+  if (row.costUsd === null || row.paidEquivalentUsd === null) return 'n/a'
+  return `$${row.costUsd.toFixed(4)} (list $${row.paidEquivalentUsd.toFixed(4)})`
+}
+
+function renderTable(
+  label: 'Usage' | 'Estimate',
+  perLocale: Record<string, ReportRow>,
+  total: ReportRow,
+  context: ReportContext,
+): string {
+  const model = total.model.includes('/') ? total.model : `${context.provider}/${total.model}`
+  const lines = [`${label} (${model}, tier: ${context.tier})`]
+  if (total.costUsd === null || total.paidEquivalentUsd === null) {
+    lines.push(`Cost unknown: no price data for ${model}`)
+  }
+  lines.push('Locale      Requests  Input tok  Output tok  Cost')
+  for (const [locale, row] of Object.entries(perLocale)) {
+    lines.push(renderRow(locale, row))
+  }
+  lines.push(renderRow('Total', total))
+  return lines.join('\n')
+}
+
+function renderRow(label: string, row: ReportRow): string {
+  return [
+    label.padEnd(10),
+    String(row.requests).padStart(8),
+    formatNumber(row.inputTokens).padStart(9),
+    formatNumber(row.outputTokens).padStart(10),
+    formatCost(row),
+  ].join('  ')
+}
+
+export function renderUsage(report: UsageReport, context: ReportContext): string {
+  return renderTable('Usage', report.perLocale, report.total, context)
+}
+
+export function renderEstimate(report: EstimateReport, context: ReportContext): string {
+  return renderTable('Estimate', report.perLocale, report.total, context)
+}
+
+export function renderBudgetLine(maxCost: number, estimate: AdapterEstimate): string {
+  const estimatedCost = estimate.paidEquivalentUsd
+  const status = estimatedCost !== null && estimatedCost <= maxCost ? 'fits' : 'exceeds budget'
+  const cost = estimatedCost === null ? 'n/a' : `$${estimatedCost.toFixed(2)}`
+  return `Budget: $${maxCost.toFixed(2)}, estimate ${cost} at list price, ${status}`
+}
+
+export function renderStop(result: TranslateResult): string {
+  const stopped = result.stopped
+  if (!stopped) return ''
+
+  if (stopped.message.startsWith('Estimate ')) {
+    return `${stopped.message}. Raise --max-cost or narrow with --locales/--keys.`
+  }
+  if (stopped.message.startsWith('Cannot enforce maxCost:')) {
+    return `${stopped.message}. Remove maxCost or choose a listed model.`
+  }
+
+  const counts = [
+    `${result.translated} translated`,
+    ...(result.failed > 0 ? [`${result.failed} failed`] : []),
+    `${result.pending} pending`,
+  ].join(', ')
+  if (stopped.reason === 'budget') {
+    return `Stopped: ${stopped.message}. ${counts}. Raise translation.maxCost or rerun later.`
+  }
+  const action = stopped.message.toLowerCase().includes('mistral')
+    ? 'If your monthly token cap is reached, access resumes next month.'
+    : 'Run again later to continue.'
+  return `Stopped: ${stopped.message}. ${counts}. ${action}`
+}

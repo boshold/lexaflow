@@ -93,6 +93,6 @@ export { createWatcher, createDebounce } from './watch/index.js'
 export type { WatcherOptions } from './watch/index.js'
 
 // Utils
-export { createLogger } from './utils/logger.js'
+export { createLogger, setLogLevel } from './utils/logger.js'
 export { resolveSourceFiles, matchKeys } from './utils/glob.js'
 export { resolveEnvVars } from './utils/env.js'

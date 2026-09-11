@@ -9,6 +9,7 @@ vi.mock('lexaflow-library', () => ({
     warn: vi.fn(),
     error: vi.fn(),
     debug: vi.fn(),
+    log: vi.fn(),
   })),
 }))
 
@@ -166,5 +167,53 @@ describe('translateHandler', () => {
 
     const code = await translateHandler({})
     expect(code).toBe(3)
+  })
+
+  it('passes a valid --max-cost to the engine', async () => {
+    const engine = mockEngine()
+    mockCreateEngine.mockReturnValue(engine)
+
+    await translateHandler({ maxCost: '2.5' })
+
+    expect(engine.translate).toHaveBeenCalledWith(expect.objectContaining({ maxCost: 2.5 }))
+  })
+
+  it.each(['abc', '0', '-1', 'Infinity'])('returns exit code 2 for invalid --max-cost %s', async (maxCost) => {
+    const code = await translateHandler({ maxCost })
+
+    expect(code).toBe(2)
+    expect(mockLoadConfig).not.toHaveBeenCalled()
+  })
+
+  it('gives a stopped result precedence over failures and CI errors', async () => {
+    const engine = mockEngine({
+      translate: vi.fn(async () => successResult({
+        failed: 2,
+        errors: [{ key: 'nav.home', locale: 'de', error: 'failed' }],
+        stopped: { reason: 'quota', message: 'Quota exhausted', pending: 3 },
+      })),
+    })
+    mockCreateEngine.mockReturnValue(engine)
+
+    expect(await translateHandler({ ci: true })).toBe(4)
+  })
+
+  it('returns exit code 4 for a thrown RunStoppedError', async () => {
+    const error = new Error('CI mode: run stopped')
+    error.name = 'RunStoppedError'
+    Reflect.set(error, 'result', successResult({
+      stopped: { reason: 'budget', message: 'Budget reached', pending: 3 },
+    }))
+    const engine = mockEngine({ translate: vi.fn(async () => { throw error }) })
+    mockCreateEngine.mockReturnValue(engine)
+
+    expect(await translateHandler({ ci: true })).toBe(4)
+  })
+
+  it('returns exit code 3 for another thrown error', async () => {
+    const engine = mockEngine({ translate: vi.fn(async () => { throw new Error('provider failed') }) })
+    mockCreateEngine.mockReturnValue(engine)
+
+    expect(await translateHandler({})).toBe(3)
   })
 })
