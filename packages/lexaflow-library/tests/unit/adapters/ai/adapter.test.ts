@@ -35,6 +35,14 @@ function output(...texts: string[]): { json: unknown } {
   return { json: { items: texts.map((text, index) => ({ id: String(index + 1), text })) } }
 }
 
+function corrections(...texts: string[]): { json: unknown } {
+  return {
+    json: {
+      corrections: texts.map((text, index) => ({ id: String(index + 1), text, reason: 'Improved' })),
+    },
+  }
+}
+
 function rateLimitError(options: {
   provider?: 'google' | 'mistral'
   retryAfter?: string
@@ -175,6 +183,89 @@ describe('AiAdapter', () => {
     )
     await adapter.translateBatch(request())
     expect(model.doGenerateCalls[0]!.reasoning).toBe('low')
+  })
+
+  it('applies review-model corrections with clamped review reasoning', async () => {
+    const model = scriptedModel([output('Sichern')], { modelId: 'translation-dated' })
+    const reviewModel = scriptedModel([corrections('Speichern')], { modelId: 'review-dated' })
+    const adapter = new AiAdapter(config('google', {
+      review: true,
+      reviewModel: 'gemini-2.5-pro',
+      reviewReasoning: 'none',
+    }), translation, { model, reviewModel })
+
+    await expect(adapter.translateBatch(request())).resolves.toMatchObject({
+      translations: [{ id: 'app::key0', translatedValue: 'Speichern' }],
+      usage: { requests: 2, inputTokens: 20, outputTokens: 10, model: 'google/review-dated' },
+    })
+    expect(reviewModel.doGenerateCalls[0]).toMatchObject({
+      reasoning: 'low',
+      maxOutputTokens: undefined,
+    })
+    expect(JSON.stringify(reviewModel.doGenerateCalls[0]!.prompt)).toContain('\\"translation\\":\\"Sichern\\"')
+  })
+
+  it('reviews canonical duplicates once and fans corrections out', async () => {
+    const model = scriptedModel([output('Hallo')])
+    const reviewModel = scriptedModel([corrections('Guten Tag')])
+    const adapter = new AiAdapter(config('google', { review: true }), translation, { model, reviewModel })
+
+    await expect(adapter.translateBatch(request(['Hello', 'Hello']))).resolves.toMatchObject({
+      translations: [
+        { id: 'app::key0', translatedValue: 'Guten Tag' },
+        { id: 'app::key1', translatedValue: 'Guten Tag' },
+      ],
+      usage: { requests: 2 },
+    })
+    const prompt = JSON.stringify(reviewModel.doGenerateCalls[0]!.prompt)
+    expect(prompt.match(/\\"source\\":\\"Hello\\"/g)).toHaveLength(1)
+  })
+
+  it('skips a review after retried 5xx failures', async () => {
+    vi.useFakeTimers()
+    const unavailable = () => new APICallError({
+      message: 'unavailable', url: 'https://provider.test', requestBodyValues: {}, statusCode: 503,
+    })
+    const model = scriptedModel([output('Hallo')])
+    const reviewModel = scriptedModel([unavailable(), unavailable(), unavailable()])
+    const adapter = new AiAdapter(config('google', { review: true }), translation, { model, reviewModel })
+    const pending = adapter.translateBatch(request())
+    await vi.runAllTimersAsync()
+
+    await expect(pending).resolves.toMatchObject({
+      translations: [{ translatedValue: 'Hallo' }],
+      usage: { requests: 1 },
+    })
+    expect(reviewModel.doGenerateCalls).toHaveLength(3)
+    expect(loggerMocks.warn).toHaveBeenCalledWith('de: review skipped for batch 1/1 (unavailable)')
+  })
+
+  it('stops after a review budget check and keeps first-pass translations', async () => {
+    const fixedPrice = ({ inputTokens, outputTokens }: { inputTokens: number; outputTokens: number }) =>
+      inputTokens + outputTokens === 0 ? 0 : 0.6
+    const model = scriptedModel([output('Hallo')])
+    const reviewModel = scriptedModel([corrections('Guten Tag')])
+    const adapter = new AiAdapter(config('google', { review: true }), translation, {
+      model, reviewModel, priceLookup: fixedPrice,
+    })
+
+    await expect(adapter.translateBatch({
+      ...request(), budget: { maxCostUsd: 1.1, spentUsd: 0 },
+    })).resolves.toMatchObject({
+      translations: [{ translatedValue: 'Hallo' }],
+      usage: { requests: 1 },
+      aborted: { reason: 'budget' },
+    })
+    expect(reviewModel.doGenerateCalls).toHaveLength(0)
+  })
+
+  it('does not send a review request when review is disabled', async () => {
+    const model = scriptedModel([output('Hallo')])
+    const reviewModel = scriptedModel([corrections('Unused')])
+    const adapter = new AiAdapter(config('google', { review: false }), translation, { model, reviewModel })
+
+    await adapter.translateBatch(request())
+    expect(reviewModel.doGenerateCalls).toHaveLength(0)
   })
 
   it('reports a persistently missing id with the response prefix', async () => {

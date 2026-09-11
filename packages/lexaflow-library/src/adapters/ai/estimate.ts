@@ -8,8 +8,8 @@ import { UsageMeter } from './usage.js'
 import type { PriceLookup, UsageTokens } from './usage.js'
 
 const TRANSLATION_OUTPUT_FACTOR = 1.3
-const REVIEW_OUTPUT_FACTOR = 0.1
-const REVIEW_THINKING_ALLOWANCE = 256
+export const REVIEW_OUTPUT_FACTOR = 0.1
+export const REVIEW_THINKING_ALLOWANCE = 256
 
 export interface EstimateOptions {
   config: AiConfig

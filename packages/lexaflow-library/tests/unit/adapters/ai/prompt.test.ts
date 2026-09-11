@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { AiConfigSchema } from '../../../../src/adapters/ai/schema.js'
-import { buildInstructions, buildUserPayload, formalityFor } from '../../../../src/adapters/ai/prompt.js'
+import {
+  buildInstructions,
+  buildReviewInstructions,
+  buildReviewPayload,
+  buildUserPayload,
+  formalityFor,
+} from '../../../../src/adapters/ai/prompt.js'
 import type { AiConfig } from '../../../../src/types/config.js'
 import type { AiBatch } from '../../../../src/adapters/ai/batcher.js'
 
@@ -17,6 +23,12 @@ describe('AI prompt builder', () => {
     expect(buildInstructions(config({
       formality: 'more',
       customInstructions: ['Use concise verbs.', 'Translate “workspace” as “Arbeitsbereich”.'],
+    }))).toMatchSnapshot()
+  })
+
+  it('snapshots review instructions', () => {
+    expect(buildReviewInstructions(config({
+      customInstructions: ['Use concise verbs.'],
     }))).toMatchSnapshot()
   })
 
@@ -82,5 +94,18 @@ describe('AI prompt builder', () => {
 
     expect(payload).not.toHaveProperty('pluralForms')
     expect(payload.items).toEqual([{ id: '1', text: 'Save' }])
+  })
+
+  it('builds the corrections-only review payload', () => {
+    const batch: AiBatch = {
+      context: 'Checkout button',
+      items: [{ id: '1', key: 'save', value: 'Save', note: 'Action', maxLength: 12 }],
+      idMap: new Map([['1', ['common::save::::']]]),
+    }
+    expect(buildReviewPayload(batch, {
+      sourceLocale: 'en',
+      targetLocale: 'de',
+      config: config({ glossary: { de: { Save: 'Speichern' } } }),
+    }, new Map([['1', 'Sichern']]))).toMatchSnapshot()
   })
 })

@@ -15,14 +15,16 @@ import { createLogger } from '../../utils/logger.js'
 import { withRetry } from '../../utils/retry.js'
 import { buildBatches } from './batcher.js'
 import type { AiBatch, AiBatchItem } from './batcher.js'
-import { estimateAiRequest } from './estimate.js'
+import { estimateAiRequest, REVIEW_OUTPUT_FACTOR, REVIEW_THINKING_ALLOWANCE } from './estimate.js'
 import { BudgetExhaustedError, QuotaExhaustedError } from './errors.js'
-import { buildInstructions, buildUserPayload } from './prompt.js'
+import { buildInstructions, buildReviewInstructions, buildReviewPayload, buildUserPayload } from './prompt.js'
 import { resolveProvider } from './providers.js'
 import type { ProviderMeta } from './providers.js'
 import { createRateLimiter } from './rate-limit.js'
 import type { RateLimitClock, TrackedRateLimiter } from './rate-limit.js'
-import { TranslationResponseSchema } from './response.js'
+import { reviewBatch } from './review.js'
+import type { ReviewItem } from './review.js'
+import { ReviewResponseSchema, TranslationResponseSchema } from './response.js'
 import { AiConfigSchema } from './schema.js'
 import { countTokens } from './tokens.js'
 import { UsageMeter } from './usage.js'
@@ -100,9 +102,11 @@ export class AiAdapter implements TranslationAdapter {
   private readonly config: AiConfig
   private readonly translationConfig: TranslationConfig
   private readonly model: LanguageModel
+  private readonly reviewModel: LanguageModel
   private readonly meta: ProviderMeta
   private readonly modelName: string
   private readonly instructions: string
+  private readonly reviewInstructions: string
   private readonly interpolation: InterpolationConfig
   private readonly clock: RateLimitClock
   private readonly translationLimiter: TrackedRateLimiter
@@ -112,6 +116,8 @@ export class AiAdapter implements TranslationAdapter {
   private exhaustedMessage?: string
   private usage: UsageMeter
   private reservedBudgetUsd = 0
+  private translationPricingModelId: string
+  private reviewPricingModelId: string
 
   constructor(config: AiConfig, translationConfig: TranslationConfig, models?: AiAdapterModels) {
     const parsed = AiConfigSchema.safeParse(config)
@@ -120,9 +126,11 @@ export class AiAdapter implements TranslationAdapter {
     this.translationConfig = translationConfig
     const resolved = resolveProvider(this.config)
     this.model = models?.model ?? resolved.model
+    this.reviewModel = models?.reviewModel ?? resolved.reviewModel
     this.meta = models?.meta ?? resolved.meta
     this.modelName = this.config.model ?? this.meta.defaultModel
     this.instructions = buildInstructions(this.config)
+    this.reviewInstructions = buildReviewInstructions(this.config)
     this.interpolation = models?.interpolation ?? { prefix: '{{', suffix: '}}' }
     this.clock = models?.clock ?? {
       now: () => Date.now(),
@@ -131,6 +139,8 @@ export class AiAdapter implements TranslationAdapter {
     this.priceLookup = models?.priceLookup
     const translationLimits = this.resolveLimits(this.modelName)
     const reviewModelName = this.config.reviewModel ?? this.modelName
+    this.translationPricingModelId = this.modelName
+    this.reviewPricingModelId = reviewModelName
     const reviewLimits = this.resolveLimits(reviewModelName)
     const logLimiterWait = (waitMs: number): void => {
       logger.debug(`Rate limiter waiting ${formatWait(waitMs)}`)
@@ -146,6 +156,8 @@ export class AiAdapter implements TranslationAdapter {
   async translateBatch(request: TranslateBatchRequest): Promise<TranslateBatchResult> {
     this.usage = new UsageMeter(this.config.provider, this.modelName, this.config.tier, this.priceLookup)
     this.reservedBudgetUsd = 0
+    this.translationPricingModelId = this.modelName
+    this.reviewPricingModelId = this.config.reviewModel ?? this.modelName
     if (this.exhaustedUntil !== undefined && this.clock.now() < this.exhaustedUntil) {
       return {
         translations: [],
@@ -163,10 +175,10 @@ export class AiAdapter implements TranslationAdapter {
     const settled = await mapConcurrent(
       batches,
       this.translationConfig.concurrency,
-      async (batch) => {
+      async (batch, index) => {
         if (abortError) throw abortError
         try {
-          const result = await this.runBatch(batch, request)
+          const result = await this.runBatch(batch, request, false, undefined, index + 1, batches.length)
           if (result.aborted) abortError = result.aborted
           return result
         } catch (error) {
@@ -222,25 +234,30 @@ export class AiAdapter implements TranslationAdapter {
     request: TranslateBatchRequest,
     invalidJsonRetried = false,
     retryContext?: RetryContext,
+    batchIndex = 1,
+    batchCount = 1,
   ): Promise<BatchResult> {
+    let collected: BatchResult
     try {
       const response = await this.requestBatch(batch, request, retryContext)
-      return this.collect(batch, request, response.items)
+      collected = await this.collect(batch, request, response.items)
     } catch (error) {
       if (NoObjectGeneratedError.isInstance(error)) {
         if (!invalidJsonRetried) {
           return this.runBatch(batch, request, true, {
             ...(error.text !== undefined && { previousAttempt: error.text }),
             problem: 'previous answer was not valid JSON',
-          })
+          }, batchIndex, batchCount)
         }
-        return this.splitBatch(batch, request, 'response: model returned invalid structured output')
+        return this.splitBatch(batch, request, 'response: model returned invalid structured output', batchIndex, batchCount)
       }
       if (NoOutputGeneratedError.isInstance(error)) {
-        return this.splitBatch(batch, request, 'response: model produced no output')
+        return this.splitBatch(batch, request, 'response: model produced no output', batchIndex, batchCount)
       }
       throw this.providerError(error)
     }
+    if (!this.config.review || collected.aborted) return collected
+    return this.applyReview(batch, request, collected, batchIndex, batchCount)
   }
 
   private async requestBatch(
@@ -267,6 +284,7 @@ export class AiAdapter implements TranslationAdapter {
       result = await withRetry(
         () => this.send(
           'translation',
+          this.modelName,
           instructionTokens + promptTokens,
           Math.ceil(itemTokens.reduce((total, tokens) => total + tokens, 0) * 1.3),
           request.budget,
@@ -350,6 +368,8 @@ export class AiAdapter implements TranslationAdapter {
     batch: AiBatch,
     request: TranslateBatchRequest,
     singletonError: string,
+    batchIndex: number,
+    batchCount: number,
   ): Promise<BatchResult> {
     if (batch.items.length === 1) {
       return this.fail(batch.idMap.get(batch.items[0]!.id) ?? [], singletonError)
@@ -365,7 +385,7 @@ export class AiAdapter implements TranslationAdapter {
     if (this.translationConfig.failureMode === 'abort') {
       for (const half of halves) {
         try {
-          const result = await this.runBatch(half, request)
+          const result = await this.runBatch(half, request, false, undefined, batchIndex, batchCount)
           results.push(result)
           if (result.aborted) return this.mergeResults(results, result.aborted)
         } catch (error) {
@@ -376,7 +396,9 @@ export class AiAdapter implements TranslationAdapter {
         }
       }
     } else {
-      return this.mergeSettled(await Promise.allSettled(halves.map(half => this.runBatch(half, request))))
+      return this.mergeSettled(await Promise.allSettled(
+        halves.map(half => this.runBatch(half, request, false, undefined, batchIndex, batchCount)),
+      ))
     }
     return this.mergeResults(results)
   }
@@ -475,17 +497,130 @@ export class AiAdapter implements TranslationAdapter {
     return { translations: [], errors: ids.map(id => ({ id, error })) }
   }
 
+  private async applyReview(
+    batch: AiBatch,
+    request: TranslateBatchRequest,
+    result: BatchResult,
+    batchIndex: number,
+    batchCount: number,
+  ): Promise<BatchResult> {
+    const translatedById = new Map(result.translations.map(item => [item.id, item.translatedValue]))
+    const items: ReviewItem[] = batch.items.flatMap((item) => {
+      const translation = (batch.idMap.get(item.id) ?? [])
+        .map(id => translatedById.get(id))
+        .find(value => value !== undefined)
+      return translation === undefined ? [] : [{ item, translation }]
+    })
+    try {
+      const reviewed = await reviewBatch({
+        locale: request.targetLocale,
+        batchIndex,
+        batchCount,
+        interpolation: this.interpolation,
+        request: reviewItems => this.requestReview(batch, request, reviewItems),
+        isStopError: error => error instanceof QuotaExhaustedError || error instanceof BudgetExhaustedError,
+      }, items)
+      if (reviewed.corrections.size === 0) return result
+      const canonicalByRequestId = new Map<string, string>()
+      for (const [canonicalId, requestIds] of batch.idMap) {
+        for (const requestId of requestIds) canonicalByRequestId.set(requestId, canonicalId)
+      }
+      return {
+        ...result,
+        translations: result.translations.map((translation) => {
+          const canonicalId = canonicalByRequestId.get(translation.id)
+          const correction = canonicalId === undefined ? undefined : reviewed.corrections.get(canonicalId)
+          return correction === undefined ? translation : { ...translation, translatedValue: correction }
+        }),
+      }
+    } catch (error) {
+      if (error instanceof QuotaExhaustedError || error instanceof BudgetExhaustedError) {
+        return { ...result, aborted: error }
+      }
+      throw error
+    }
+  }
+
+  private async requestReview(
+    batch: AiBatch,
+    request: TranslateBatchRequest,
+    items: ReviewItem[],
+  ): Promise<{ corrections: Array<{ id: string; text: string; reason: string }> }> {
+    const reviewModelName = this.config.reviewModel ?? this.modelName
+    const reviewBatchValue: AiBatch = {
+      ...batch,
+      items: items.map(item => item.item),
+      idMap: new Map(items.map(item => [item.item.id, batch.idMap.get(item.item.id) ?? []])),
+    }
+    const prompt = buildReviewPayload(reviewBatchValue, {
+      sourceLocale: request.sourceLocale,
+      targetLocale: request.targetLocale,
+      targetPluralForms: request.targetPluralForms,
+      config: this.config,
+    }, new Map(items.map(item => [item.item.id, item.translation])))
+    const [instructionTokens, promptTokens, itemTokens] = await Promise.all([
+      countTokens(this.reviewInstructions),
+      countTokens(prompt),
+      Promise.all(items.map(item => countTokens(item.item.value))),
+    ])
+    const estimatedOutputTokens = Math.ceil(
+      itemTokens.reduce((total, tokens) => total + tokens, 0) * REVIEW_OUTPUT_FACTOR,
+    ) + (this.config.reviewReasoning === 'none' ? 0 : REVIEW_THINKING_ALLOWANCE)
+    try {
+      const result = await withRetry(
+        () => this.send(
+          'review',
+          reviewModelName,
+          instructionTokens + promptTokens,
+          estimatedOutputTokens,
+          request.budget,
+          () => generateText({
+            model: this.reviewModel,
+            instructions: this.reviewInstructions,
+            prompt,
+            temperature: this.config.temperature,
+            reasoning: clampReasoning(
+              this.config.reviewReasoning,
+              this.meta.minReasoning(reviewModelName),
+            ),
+            maxRetries: 0,
+            output: Output.object({ schema: ReviewResponseSchema }),
+            providerOptions: this.meta.providerOptions({ instructionsHash: hash(this.reviewInstructions) }),
+          }),
+        ),
+        {
+          retries: this.translationConfig.retries,
+          shouldRetry: error => this.shouldRetryProvider(error),
+          waitFor: error => this.rateLimitWait(error),
+          maxWaitFor: error => this.isRateLimitError(error) ? 120_000 : undefined,
+          onRetry: (error, attempt, waitMs) => {
+            logger.debug(
+              `Retrying review request in ${formatWait(waitMs)} (${attempt}/${this.translationConfig.retries})`,
+            )
+            if (this.isRateLimitError(error)) this.reviewLimiter.onRateLimited(waitMs)
+          },
+        },
+      )
+      if (result.finishReason === 'length') throw new NoOutputGeneratedError()
+      return result.output
+    } catch (error) {
+      throw this.quotaError(error)
+    }
+  }
+
   private async send<T extends { usage?: import('ai').LanguageModelUsage; response?: { modelId: string } }>(
     kind: 'translation' | 'review',
+    modelName: string,
     estimatedInputTokens: number,
     estimatedOutputTokens: number,
     budget: TranslateBatchRequest['budget'],
     request: () => Promise<T>,
   ): Promise<T> {
+    const pricingModelId = kind === 'review' ? this.reviewPricingModelId : this.translationPricingModelId
     const estimatedPrice = this.usage.priceOf({
       inputTokens: estimatedInputTokens,
       outputTokens: estimatedOutputTokens,
-    }, this.usage.modelId)
+    }, pricingModelId)
     const usage = this.usage.snapshot()
     if (budget && (estimatedPrice === null || (usage.requests > 0 && usage.paidEquivalentUsd === null))) {
       throw new BudgetExhaustedError(
@@ -513,14 +648,19 @@ export class AiAdapter implements TranslationAdapter {
       limiter.record(result.usage === undefined
         ? estimatedTokens
         : (result.usage.inputTokens ?? 0) + (result.usage.outputTokens ?? 0), reservation)
-      this.usage.add(result, this.modelName)
+      this.usage.add(result, modelName)
+      const responseModelId = result.response?.modelId
+      if (responseModelId !== undefined) {
+        if (kind === 'review') this.reviewPricingModelId = responseModelId
+        else this.translationPricingModelId = responseModelId
+      }
       return result
     } catch (error) {
       const usage = NoObjectGeneratedError.isInstance(error) ? error.usage : undefined
       limiter.record(usage === undefined
         ? estimatedTokens
         : (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0), reservation)
-      if (NoObjectGeneratedError.isInstance(error)) this.usage.add(error, this.modelName)
+      if (NoObjectGeneratedError.isInstance(error)) this.usage.add(error, modelName)
       throw error
     } finally {
       this.reservedBudgetUsd -= estimatedPrice ?? 0
