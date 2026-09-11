@@ -71,15 +71,16 @@ export function readExistingOutput(
   outputDir: string,
   locale: string,
   namespace: string,
+  sourceEntries: TranslationEntry[] = [],
 ): Map<string, string> {
   const outputPath = emitter.getOutputPath(outputDir, locale, namespace)
   const map = new Map<string, string>()
   if (!existsSync(outputPath)) return map
   try {
     const content = readFileSync(outputPath, 'utf-8')
-    const entries = emitter.parse(content, locale)
+    const entries = emitter.parse(content, locale, sourceEntries)
     for (const entry of entries) {
-      map.set(entry.key, entry.value)
+      map.set(entryId({ ...entry, namespace, key: entry.baseKey }), entry.value)
     }
   } catch {
     // If parse fails, return empty — will re-translate
@@ -182,7 +183,8 @@ export async function runPipeline(
     // Detect drifted output files for this locale
     const localeOutputs = new Map<string, string>()
     for (const ns of namespaces) {
-      const existing = readExistingOutput(emitter, config.outputDir, locale, ns)
+      const sourceEntries = allEntries.filter((entry) => entry.namespace === ns)
+      const existing = readExistingOutput(emitter, config.outputDir, locale, ns, sourceEntries)
       for (const [key, value] of existing) {
         localeOutputs.set(key, value)
       }
@@ -297,11 +299,12 @@ export async function runPipeline(
     const notTranslating = allEntries.filter(e => !localeToTranslateKeySet.has(entryId(e)))
     const localeUnchanged: TranslatedEntry[] = []
     for (const ns of namespaces) {
-      const existing = readExistingOutput(emitter, config.outputDir, locale, ns)
+      const sourceEntries = allEntries.filter((entry) => entry.namespace === ns)
+      const existing = readExistingOutput(emitter, config.outputDir, locale, ns, sourceEntries)
       for (const entry of notTranslating) {
         if (entry.namespace !== ns) continue
-        const existingValue = existing.get(entry.key)
-        if (existingValue) {
+        const existingValue = existing.get(entryId(entry))
+        if (existingValue !== undefined) {
           localeUnchanged.push({
             ...entry,
             translatedValue: existingValue,

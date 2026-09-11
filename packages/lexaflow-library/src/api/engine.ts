@@ -53,7 +53,14 @@ export function createEngine(configOverrides?: Partial<LexaflowConfig>): Lexaflo
         const outputsByLocale = new Map<string, Map<string, string>>()
         const localeOutputs = new Map<string, string>()
         for (const ns of namespaces) {
-          const existing = readExistingOutput(emitter, config.outputDir, locale, ns)
+          const sourceEntries = entries.filter((entry) => entry.namespace === ns)
+          const existing = readExistingOutput(
+            emitter,
+            config.outputDir,
+            locale,
+            ns,
+            sourceEntries,
+          )
           for (const [key, value] of existing) {
             localeOutputs.set(key, value)
           }

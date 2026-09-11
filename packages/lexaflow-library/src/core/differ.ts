@@ -92,7 +92,7 @@ export function detectDrift(
       const outputs = outputsByLocale.get(locale)
       const actualValue = outputs?.get(id) ?? outputs?.get(entry.key)
 
-      if (!actualValue || hash(actualValue) !== expectedHash) {
+      if (actualValue === undefined || hash(actualValue) !== expectedHash) {
         driftedPerLocale.get(locale)!.push(entry)
       }
     }
