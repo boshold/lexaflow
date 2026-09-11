@@ -203,6 +203,13 @@ describe('AiAdapter', () => {
       maxOutputTokens: undefined,
     })
     expect(JSON.stringify(reviewModel.doGenerateCalls[0]!.prompt)).toContain('\\"translation\\":\\"Sichern\\"')
+    expect(loggerMocks.debug).toHaveBeenCalledWith('Review request en → de: 1 item(s)')
+    expect(loggerMocks.debug).toHaveBeenCalledWith(
+      expect.stringMatching(/^Review response en → de: 1 correction\(s\), \d+ms$/),
+    )
+    const logs = loggerMocks.debug.mock.calls.flat().join('\n')
+    expect(logs).not.toContain('not-a-real-key')
+    expect(logs).not.toContain('Sichern')
   })
 
   it('reviews canonical duplicates once and fans corrections out', async () => {
@@ -266,6 +273,7 @@ describe('AiAdapter', () => {
 
     await adapter.translateBatch(request())
     expect(reviewModel.doGenerateCalls).toHaveLength(0)
+    expect(loggerMocks.debug).not.toHaveBeenCalledWith(expect.stringMatching(/^Review (?:request|response)/))
   })
 
   it('reports a persistently missing id with the response prefix', async () => {

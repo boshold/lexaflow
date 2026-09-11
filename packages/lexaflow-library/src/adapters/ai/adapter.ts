@@ -546,6 +546,7 @@ export class AiAdapter implements TranslationAdapter {
     request: TranslateBatchRequest,
     items: ReviewItem[],
   ): Promise<{ corrections: Array<{ id: string; text: string; reason: string }> }> {
+    const start = Date.now()
     const reviewModelName = this.config.reviewModel ?? this.modelName
     const reviewBatchValue: AiBatch = {
       ...batch,
@@ -566,6 +567,7 @@ export class AiAdapter implements TranslationAdapter {
     const estimatedOutputTokens = Math.ceil(
       itemTokens.reduce((total, tokens) => total + tokens, 0) * REVIEW_OUTPUT_FACTOR,
     ) + (this.config.reviewReasoning === 'none' ? 0 : REVIEW_THINKING_ALLOWANCE)
+    logger.debug(`Review request ${request.sourceLocale} → ${request.targetLocale}: ${items.length} item(s)`)
     try {
       const result = await withRetry(
         () => this.send(
@@ -602,7 +604,11 @@ export class AiAdapter implements TranslationAdapter {
         },
       )
       if (result.finishReason === 'length') throw new NoOutputGeneratedError()
-      return result.output
+      const output = result.output
+      logger.debug(
+        `Review response ${request.sourceLocale} → ${request.targetLocale}: ${output.corrections.length} correction(s), ${Date.now() - start}ms`,
+      )
+      return output
     } catch (error) {
       throw this.quotaError(error)
     }
