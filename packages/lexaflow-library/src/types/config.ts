@@ -37,6 +37,8 @@ export interface TranslationConfig {
   concurrency: number
   retries: number
   failureMode: 'continue' | 'abort'
+  maxCost?: number
+  fillPluralForms?: boolean
 }
 
 export interface ValidationConfig {

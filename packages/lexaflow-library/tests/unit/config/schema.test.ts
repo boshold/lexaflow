@@ -51,6 +51,7 @@ describe('LexaflowConfigSchema', () => {
         consistentInterpolation: false,
       },
       adapter: 'deepl',
+      deepl: { apiKey: 'test-key' },
     }
 
     const result = LexaflowConfigSchema.parse(fullConfig)
@@ -76,6 +77,16 @@ describe('LexaflowConfigSchema', () => {
       ...validMinimalConfig,
       outputFormat: 'invalid',
     })).toThrow()
+  })
+
+  it('requires deepl config when deepl adapter is selected', () => {
+    const result = LexaflowConfigSchema.safeParse({
+      ...validMinimalConfig,
+      adapter: 'deepl',
+    })
+
+    expect(result.success).toBe(false)
+    if (!result.success) expect(result.error.issues[0]?.path).toEqual(['deepl'])
   })
 
   it('rejects invalid watch debounce below minimum', () => {

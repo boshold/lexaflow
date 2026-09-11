@@ -2,9 +2,8 @@ import { loadConfig } from 'c12'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import type { LexaflowConfig } from '../types/config.js'
-import { LexaflowConfigSchema } from './schema.js'
-import { resolveEnvVars } from '../utils/env.js'
 import { buildDefaultConfig } from './defaults.js'
+import { resolveConfig } from './resolve.js'
 import { createLogger } from '../utils/logger.js'
 
 const logger = createLogger('config')
@@ -31,17 +30,7 @@ export async function loadLexaflowConfig(options: LoadConfigOptions = {}): Promi
     ...options.overrides,
   }
 
-  // Resolve $ENV_VAR references
-  const resolved = resolveEnvVars(merged)
-
-  // Validate with Zod
-  const result = LexaflowConfigSchema.safeParse(resolved)
-  if (!result.success) {
-    const issues = result.error.issues.map((issue) => `  - ${issue.path.join('.')}: ${issue.message}`).join('\n')
-    throw new Error(`Invalid lexaflow config:\n${issues}`)
-  }
-
-  return result.data as LexaflowConfig
+  return resolveConfig(merged)
 }
 
 /**

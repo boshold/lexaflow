@@ -53,6 +53,8 @@ export {
 // API
 export { defineConfig } from './api/define-config.js'
 export { createEngine } from './api/engine.js'
+export { ConfigError } from './core/errors.js'
+export { resolveConfig } from './config/resolve.js'
 
 // Parsers
 export { parseJson, parseJson5, parseYaml, parseSourceFile } from './parsers/index.js'

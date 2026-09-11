@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { resolve, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { detectFramework, loadLexaflowConfig } from '../../../src/config/loader.js'
+import { createEngine } from '../../../src/api/engine.js'
 
 function makeTmpDir(): string {
   const dir = resolve(tmpdir(), `lexaflow-config-test-${Date.now()}-${Math.random().toString(36).slice(2)}`)
@@ -99,6 +100,7 @@ describe('loadLexaflowConfig', () => {
       targetLocales: ['de', 'fr'],
       sourceFiles: ['src/**/*.json'],
       outputFormat: 'vue-i18n',
+      deepl: { apiKey: 'test-key' },
     }))
 
     const config = await loadLexaflowConfig({ cwd: tmpDir })
@@ -114,6 +116,7 @@ describe('loadLexaflowConfig', () => {
       targetLocales: ['de'],
       sourceFiles: ['src/**/*.json'],
       outputFormat: 'i18next',
+      deepl: { apiKey: 'test-key' },
     }))
 
     const config = await loadLexaflowConfig({ cwd: tmpDir })
@@ -131,6 +134,7 @@ describe('loadLexaflowConfig', () => {
       sourceFiles: ['src/**/*.json'],
       outputFormat: 'vue-i18n',
       sourceLocale: 'en',
+      deepl: { apiKey: 'test-key' },
     }))
 
     const config = await loadLexaflowConfig({
@@ -149,11 +153,26 @@ describe('loadLexaflowConfig', () => {
       sourceFiles: ['src/**/*.json'],
       outputFormat: 'vue-i18n',
       adapter: '$TEST_ADAPTER',
+      deepl: { apiKey: 'test-key' },
     }))
 
     const config = await loadLexaflowConfig({ cwd: tmpDir })
 
     expect(config.adapter).toBe('deepl')
+  })
+
+  it('preserves escaped dollar values when passed to createEngine', async () => {
+    process.env.literal = 'secret'
+    writeFileSync(join(tmpDir, 'lexaflow.config.json'), JSON.stringify({
+      targetLocales: ['de'],
+      sourceFiles: ['src/**/*.json'],
+      outputFormat: 'vue-i18n',
+      deepl: { apiKey: '$$literal' },
+    }))
+
+    const config = await loadLexaflowConfig({ cwd: tmpDir })
+    expect(config.deepl?.apiKey).toBe('$literal')
+    expect(() => createEngine(config)).not.toThrow()
   })
 
   it('throws on missing env var reference', async () => {
@@ -162,11 +181,12 @@ describe('loadLexaflowConfig', () => {
       targetLocales: ['de'],
       sourceFiles: ['src/**/*.json'],
       outputFormat: 'vue-i18n',
+      deepl: { apiKey: 'test-key' },
       adapter: '$NONEXISTENT_VAR',
     }))
 
     await expect(loadLexaflowConfig({ cwd: tmpDir })).rejects.toThrow(
-      /Environment variable "NONEXISTENT_VAR" is not set/,
+      /environment variable "NONEXISTENT_VAR" is not set/,
     )
   })
 
@@ -199,6 +219,7 @@ describe('loadLexaflowConfig', () => {
       targetLocales: ['de'],
       sourceFiles: ['src/**/*.json'],
       outputFormat: 'vue-i18n',
+      deepl: { apiKey: 'test-key' },
     }))
 
     const config = await loadLexaflowConfig({ cwd: tmpDir })
@@ -216,6 +237,7 @@ describe('loadLexaflowConfig', () => {
         targetLocales: ['de'],
         sourceFiles: ['src/**/*.json'],
         outputFormat: 'vue-i18n',
+        deepl: { apiKey: 'test-key' },
       },
     })
 

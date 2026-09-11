@@ -11,11 +11,12 @@ import { resolveEmitter } from '../emitters/registry.js'
 import { createWatcher } from '../watch/watcher.js'
 import { createLogger } from '../utils/logger.js'
 import { buildDefaultConfig } from '../config/defaults.js'
+import { resolveConfig } from '../config/resolve.js'
 
 const logger = createLogger('api')
 
 function buildConfig(overrides?: Partial<LexaflowConfig>): LexaflowConfig {
-  return { ...buildDefaultConfig(), ...overrides }
+  return resolveConfig({ ...buildDefaultConfig(), ...overrides })
 }
 
 export function createEngine(configOverrides?: Partial<LexaflowConfig>): LexaflowEngine {

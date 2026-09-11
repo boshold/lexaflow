@@ -42,6 +42,12 @@ function mockEngine(overrides?: Partial<LexaflowEngine>): LexaflowEngine {
   }
 }
 
+function configError(message: string): Error {
+  const error = new Error(message)
+  error.name = 'ConfigError'
+  return error
+}
+
 describe('translateHandler', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -109,7 +115,7 @@ describe('translateHandler', () => {
   })
 
   it('exit code 2 on validation error', async () => {
-    mockLoadConfig.mockRejectedValue(new Error('Invalid lexaflow config:\n  - adapter: Required'))
+    mockLoadConfig.mockRejectedValue(configError('Invalid lexaflow config:\n  - adapter: Required'))
 
     const code = await translateHandler({})
     expect(code).toBe(2)

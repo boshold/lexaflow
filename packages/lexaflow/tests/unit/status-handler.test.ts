@@ -36,6 +36,12 @@ const sampleStatus: StatusResult = {
   ],
 }
 
+function configError(message: string): Error {
+  const error = new Error(message)
+  error.name = 'ConfigError'
+  return error
+}
+
 describe('statusHandler', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -65,7 +71,7 @@ describe('statusHandler', () => {
   })
 
   it('returns exit code 2 on config error', async () => {
-    mockLoadConfig.mockRejectedValue(new Error('Invalid lexaflow config:\n  - adapter: Required'))
+    mockLoadConfig.mockRejectedValue(configError('Invalid lexaflow config:\n  - adapter: Required'))
 
     const code = await statusHandler({})
     expect(code).toBe(2)

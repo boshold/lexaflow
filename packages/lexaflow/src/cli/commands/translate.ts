@@ -35,7 +35,7 @@ export async function translateHandler(opts: TranslateCliOptions): Promise<numbe
     if (opts.ci && result.errors.length > 0) return 1
     return 0
   } catch (error) {
-    if (error instanceof Error && error.message.includes('Invalid lexaflow config')) {
+    if (error instanceof Error && error.name === 'ConfigError') {
       logger.error(error.message)
       return 2
     }
