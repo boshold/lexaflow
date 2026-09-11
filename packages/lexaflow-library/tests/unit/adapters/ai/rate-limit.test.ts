@@ -74,4 +74,25 @@ describe('createRateLimiter', () => {
     await Promise.all(acquisitions)
     expect(limiter.requestsToday).toBe(2)
   })
+
+  it('records out-of-order responses against their acquisition timestamps', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(0)
+    const limiter = createRateLimiter({ rpm: 10, tpm: 100 })
+    const first = await limiter.acquireTracked(40)
+    await vi.advanceTimersByTimeAsync(1_000)
+    const second = await limiter.acquireTracked(40)
+    limiter.record(80, second)
+    limiter.record(10, first)
+
+    await vi.advanceTimersByTimeAsync(59_000)
+    const third = limiter.acquireTracked(21)
+    let acquired = false
+    void third.then(() => { acquired = true })
+    await vi.advanceTimersByTimeAsync(999)
+    expect(acquired).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    await third
+    expect(acquired).toBe(true)
+  })
 })

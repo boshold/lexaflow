@@ -13,12 +13,21 @@ export interface RateLimitClock {
 
 export interface RateLimiter {
   acquire(estimatedTokens: number): Promise<void>
-  record(actualTokens: number): void
+  record(actualTokens: number, reservation?: RateLimitReservation): void
   onRateLimited(waitMs: number): void
   readonly requestsToday: number
 }
 
+export interface RateLimitReservation {
+  readonly id: number
+}
+
+export interface TrackedRateLimiter extends RateLimiter {
+  acquireTracked(estimatedTokens: number): Promise<RateLimitReservation>
+}
+
 interface Entry {
+  id: number
   at: number
   tokens: number
   pending: boolean
@@ -31,12 +40,13 @@ const systemClock: RateLimitClock = {
   sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
 }
 
-export function createRateLimiter(limits: RateLimits, clock: RateLimitClock = systemClock): RateLimiter {
+export function createRateLimiter(limits: RateLimits, clock: RateLimitClock = systemClock): TrackedRateLimiter {
   const entries: Entry[] = []
   let blockedUntil = 0
   let requestCount = 0
   let day = dayKey(clock.now())
   let serial = Promise.resolve()
+  let nextId = 1
 
   function refreshDay(): void {
     const currentDay = dayKey(clock.now())
@@ -49,7 +59,7 @@ export function createRateLimiter(limits: RateLimits, clock: RateLimitClock = sy
     while (entries[0] && entries[0].at <= now - WINDOW_MS) entries.shift()
   }
 
-  async function acquireSlot(estimatedTokens: number): Promise<void> {
+  async function acquireSlot(estimatedTokens: number): Promise<RateLimitReservation> {
     const tokens = Math.min(limits.tpm, Math.max(0, Math.ceil(estimatedTokens)))
     while (true) {
       refreshDay()
@@ -78,20 +88,30 @@ export function createRateLimiter(limits: RateLimits, clock: RateLimitClock = sy
         continue
       }
 
-      entries.push({ at: now, tokens, pending: true })
+      const reservation = { id: nextId++ }
+      entries.push({ ...reservation, at: now, tokens, pending: true })
       requestCount++
-      return
+      return reservation
     }
+  }
+
+  function enqueue(estimatedTokens: number): Promise<RateLimitReservation> {
+    const acquired = serial.then(() => acquireSlot(estimatedTokens))
+    serial = acquired.then(() => undefined, () => undefined)
+    return acquired
   }
 
   return {
     acquire(estimatedTokens) {
-      const acquired = serial.then(() => acquireSlot(estimatedTokens))
-      serial = acquired.catch(() => undefined)
-      return acquired
+      return enqueue(estimatedTokens).then(() => undefined)
     },
-    record(actualTokens) {
-      const entry = entries.find(candidate => candidate.pending)
+    acquireTracked(estimatedTokens) {
+      return enqueue(estimatedTokens)
+    },
+    record(actualTokens, reservation) {
+      const entry = reservation === undefined
+        ? entries.find(candidate => candidate.pending)
+        : entries.find(candidate => candidate.id === reservation.id && candidate.pending)
       if (!entry) return
       entry.tokens = Math.max(0, Math.ceil(actualTokens))
       entry.pending = false

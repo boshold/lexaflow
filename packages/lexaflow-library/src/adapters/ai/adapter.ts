@@ -20,7 +20,7 @@ import { buildInstructions, buildUserPayload } from './prompt.js'
 import { resolveProvider } from './providers.js'
 import type { ProviderMeta } from './providers.js'
 import { createRateLimiter } from './rate-limit.js'
-import type { RateLimitClock, RateLimiter } from './rate-limit.js'
+import type { RateLimitClock, TrackedRateLimiter } from './rate-limit.js'
 import { TranslationResponseSchema } from './response.js'
 import { AiConfigSchema } from './schema.js'
 import { verifyItem } from './verify.js'
@@ -38,6 +38,7 @@ interface AiAdapterModels {
 interface BatchResult {
   translations: Array<{ id: string; translatedValue: string }>
   errors: Array<{ id: string; error: string }>
+  aborted?: QuotaExhaustedError
 }
 
 interface RetryContext {
@@ -95,8 +96,8 @@ export class AiAdapter implements TranslationAdapter {
   private readonly instructions: string
   private readonly interpolation: InterpolationConfig
   private readonly clock: RateLimitClock
-  private readonly translationLimiter: RateLimiter
-  private readonly reviewLimiter: RateLimiter
+  private readonly translationLimiter: TrackedRateLimiter
+  private readonly reviewLimiter: TrackedRateLimiter
   private exhaustedUntil?: number
   private exhaustedMessage?: string
   private usage: AdapterUsage
@@ -149,7 +150,9 @@ export class AiAdapter implements TranslationAdapter {
       async (batch) => {
         if (quotaError) throw quotaError
         try {
-          return await this.runBatch(batch, request)
+          const result = await this.runBatch(batch, request)
+          if (result.aborted) quotaError = result.aborted
+          return result
         } catch (error) {
           if (error instanceof QuotaExhaustedError) quotaError = error
           throw error
@@ -165,6 +168,7 @@ export class AiAdapter implements TranslationAdapter {
       if (result.status === 'fulfilled') {
         translations.push(...result.value.translations)
         errors.push(...result.value.errors)
+        if (result.value.aborted) quotaError = result.value.aborted
         continue
       }
       if (result.reason instanceof QuotaExhaustedError) continue
@@ -318,14 +322,20 @@ export class AiAdapter implements TranslationAdapter {
       }))
     const results: BatchResult[] = []
     if (this.translationConfig.failureMode === 'abort') {
-      for (const half of halves) results.push(await this.runBatch(half, request))
+      for (const half of halves) {
+        try {
+          const result = await this.runBatch(half, request)
+          results.push(result)
+          if (result.aborted) return this.mergeResults(results, result.aborted)
+        } catch (error) {
+          if (error instanceof QuotaExhaustedError) return this.mergeResults(results, error)
+          throw error
+        }
+      }
     } else {
-      results.push(...await Promise.all(halves.map(half => this.runBatch(half, request))))
+      return this.mergeSettled(await Promise.allSettled(halves.map(half => this.runBatch(half, request))))
     }
-    return {
-      translations: results.flatMap(result => result.translations),
-      errors: results.flatMap(result => result.errors),
-    }
+    return this.mergeResults(results)
   }
 
   private async collect(
@@ -342,13 +352,45 @@ export class AiAdapter implements TranslationAdapter {
       this.collectItem(item, batch.idMap.get(item.id) ?? [], request, byId.get(item.id))
     const results: BatchResult[] = []
     if (this.translationConfig.failureMode === 'abort') {
-      for (const item of batch.items) results.push(await process(item))
+      for (const item of batch.items) {
+        try {
+          const result = await process(item)
+          results.push(result)
+          if (result.aborted) return this.mergeResults(results, result.aborted)
+        } catch (error) {
+          if (error instanceof QuotaExhaustedError) return this.mergeResults(results, error)
+          throw error
+        }
+      }
     } else {
-      results.push(...await Promise.all(batch.items.map(process)))
+      return this.mergeSettled(await Promise.allSettled(batch.items.map(process)))
     }
+    return this.mergeResults(results)
+  }
+
+  private mergeSettled(settled: PromiseSettledResult<BatchResult>[]): BatchResult {
+    const results: BatchResult[] = []
+    let aborted: QuotaExhaustedError | undefined
+    let failure: unknown
+    for (const result of settled) {
+      if (result.status === 'fulfilled') {
+        results.push(result.value)
+        aborted ??= result.value.aborted
+      } else if (result.reason instanceof QuotaExhaustedError) {
+        aborted ??= result.reason
+      } else {
+        failure ??= result.reason
+      }
+    }
+    if (!aborted && failure !== undefined) throw failure
+    return this.mergeResults(results, aborted)
+  }
+
+  private mergeResults(results: BatchResult[], aborted?: QuotaExhaustedError): BatchResult {
     return {
       translations: results.flatMap(result => result.translations),
       errors: results.flatMap(result => result.errors),
+      ...(aborted && { aborted }),
     }
   }
 
@@ -394,18 +436,18 @@ export class AiAdapter implements TranslationAdapter {
     request: () => Promise<T>,
   ): Promise<T> {
     const limiter = kind === 'review' ? this.reviewLimiter : this.translationLimiter
-    await limiter.acquire(estimatedTokens)
+    const reservation = await limiter.acquireTracked(estimatedTokens)
     try {
       const result = await request()
       limiter.record(result.usage === undefined
         ? estimatedTokens
-        : (result.usage.inputTokens ?? 0) + (result.usage.outputTokens ?? 0))
+        : (result.usage.inputTokens ?? 0) + (result.usage.outputTokens ?? 0), reservation)
       return result
     } catch (error) {
       const usage = NoObjectGeneratedError.isInstance(error) ? error.usage : undefined
       limiter.record(usage === undefined
         ? estimatedTokens
-        : (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0))
+        : (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0), reservation)
       throw error
     }
   }

@@ -329,6 +329,37 @@ describe('AiAdapter', () => {
     expect(model.doGenerateCalls).toHaveLength(2)
   })
 
+  it('keeps a valid same-batch item when a missing sibling hits daily quota', async () => {
+    const model = scriptedModel([output('Erste'), rateLimitError({ daily: true })])
+    const adapter = new AiAdapter(
+      config('google', { batchSize: 2 }),
+      { ...translation, concurrency: 2 },
+      { model },
+    )
+
+    await expect(adapter.translateBatch(request(['First', 'Second']))).resolves.toMatchObject({
+      translations: [{ id: 'app::key0', translatedValue: 'Erste' }],
+      aborted: { reason: 'quota' },
+    })
+    expect(model.doGenerateCalls).toHaveLength(2)
+  })
+
+  it('keeps a successful split half when its sibling hits daily quota', async () => {
+    const model = scriptedModel([
+      { json: 'invalid' },
+      { json: 'still invalid' },
+      output('Erste'),
+      rateLimitError({ daily: true }),
+    ])
+    const adapter = new AiAdapter(config('google', { batchSize: 2 }), translation, { model })
+
+    await expect(adapter.translateBatch(request(['First', 'Second']))).resolves.toMatchObject({
+      translations: [{ id: 'app::key0', translatedValue: 'Erste' }],
+      aborted: { reason: 'quota' },
+    })
+    expect(model.doGenerateCalls).toHaveLength(4)
+  })
+
   it('skips requests until Google exhaustion expires at midnight Pacific', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-09-12T06:59:00Z'))
