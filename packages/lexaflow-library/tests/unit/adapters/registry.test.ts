@@ -12,6 +12,7 @@ vi.mock('deepl-node', () => ({
 import { resolveAdapter } from '../../../src/adapters/registry.js'
 import { DeepLAdapter } from '../../../src/adapters/deepl/adapter.js'
 import { AiAdapter } from '../../../src/adapters/ai/adapter.js'
+import { ConfigError } from '../../../src/core/errors.js'
 import type { LexaflowConfig } from '../../../src/types/config.js'
 import type { TranslationAdapter } from '../../../src/types/adapter.js'
 
@@ -89,13 +90,16 @@ describe('resolveAdapter', () => {
     expect(() => resolveAdapter('ai', {
       ...minimalConfig,
       ai: { provider: 'google', apiKey: '' },
-    } as LexaflowConfig)).toThrow()
+    } as LexaflowConfig)).toThrow(ConfigError)
 
+    const validateConfig = vi.spyOn(AiAdapter.prototype, 'validateConfig')
+    const aiConfig = { provider: 'google' as const, apiKey: 'secret' }
     const adapter = resolveAdapter('ai', {
       ...minimalConfig,
-      ai: { provider: 'google', apiKey: 'secret' },
+      ai: aiConfig,
     } as LexaflowConfig)
     expect(adapter).toBeInstanceOf(AiAdapter)
     expect(adapter.name).toBe('ai')
+    expect(validateConfig).toHaveBeenCalledWith(aiConfig)
   })
 })

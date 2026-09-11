@@ -1,6 +1,6 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
-exports[`AI prompt builder > snapshots a complete stable user payload 1`] = `"{"sourceLanguage":{"code":"en","name":"English"},"targetLanguage":{"code":"de","name":"German"},"formality":"informal","glossary":{"Dashboard":"Übersicht","items":"Elemente"},"pluralForms":["one","few","other"],"context":"Checkout button","items":[{"id":"1","key":"cart.items_female","text":"<x id=\\"1\\">count</x> Dashboard items","note":"Shown after payment","maxLength":32,"plural":"few","variant":"female","generateFrom":"other"}]}"`;
+exports[`AI prompt builder > snapshots a complete stable user payload 1`] = `"{"sourceLanguage":{"code":"en","name":"English"},"targetLanguage":{"code":"de","name":"German"},"formality":"informal","glossary":{"Dashboard":"Übersicht","items":"Elemente"},"pluralForms":["one","few","other"],"context":"Checkout button","items":[{"id":"1","key":"cart.items_female","text":"<x id=\\"1\\">count</x> Dashboard items","example":"3 Dashboard items","note":"Shown after payment","maxLength":32,"plural":"few","variant":"female","generateFrom":"other"}]}"`;
 
 exports[`AI prompt builder > snapshots default instructions 1`] = `
 "1. Role

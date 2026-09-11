@@ -46,6 +46,7 @@ describe('AI prompt builder', () => {
         id: '1',
         key: 'cart.items_female',
         value: '<x id="1">count</x> Dashboard items',
+        example: '3 Dashboard items',
         note: 'Shown after payment',
         maxLength: 32,
         pluralForm: 'few',

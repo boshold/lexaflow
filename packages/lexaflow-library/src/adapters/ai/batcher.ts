@@ -27,6 +27,7 @@ function dedupeKey(text: AiRequestText): string {
   return JSON.stringify([
     text.value,
     text.context,
+    text.example,
     text.note,
     text.maxLength,
     text.pluralForm,

@@ -69,6 +69,7 @@ export function buildUserPayload(batch: AiBatch, ctx: UserPayloadContext): strin
       id: item.id,
       ...(ctx.config.includeKeyContext && { key: item.key }),
       text: item.value,
+      ...(item.example !== undefined && { example: item.example }),
       ...(item.note !== undefined && { note: item.note }),
       ...(item.maxLength !== undefined && { maxLength: item.maxLength }),
       ...(item.pluralForm !== undefined && { plural: item.pluralForm }),

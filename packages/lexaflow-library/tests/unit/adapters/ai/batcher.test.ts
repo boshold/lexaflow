@@ -10,12 +10,23 @@ describe('buildBatches', () => {
   it('deduplicates identical content and fans results out', () => {
     const batches = buildBatches([
       text('request-a', { key: 'first', value: 'Save', context: 'Button', example: 'Primary action', note: 'Action' }),
-      text('request-b', { key: 'second', value: 'Save', context: 'Button', example: 'Secondary action', note: 'Action' }),
+      text('request-b', { key: 'second', value: 'Save', context: 'Button', example: 'Primary action', note: 'Action' }),
     ], { batchSize: 10, maxTokens: 1_000 })
 
     expect(batches).toHaveLength(1)
     expect(batches[0]!.items).toEqual([expect.objectContaining({ id: '1', key: 'first', value: 'Save' })])
     expect(batches[0]!.idMap.get('1')).toEqual(['request-a', 'request-b'])
+  })
+
+  it('does not deduplicate differing examples', () => {
+    const batches = buildBatches([
+      text('request-a', { value: 'Save', context: 'Button', example: 'Primary action' }),
+      text('request-b', { value: 'Save', context: 'Button', example: 'Secondary action' }),
+    ], { batchSize: 10, maxTokens: 1_000 })
+
+    expect(batches).toHaveLength(2)
+    expect(batches.flatMap(batch => batch.items.map(item => item.example)))
+      .toEqual(['Primary action', 'Secondary action'])
   })
 
   it('does not deduplicate when identity metadata differs', () => {
