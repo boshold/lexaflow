@@ -369,6 +369,10 @@ export async function runPipeline(
     await lockManager.write(lock)
   }
 
+  if (lockManager.hasPendingMigration()) {
+    await lockManager.write(lock)
+  }
+
   if (options.ci && (translated > 0 || failed > 0)) {
     throw new Error(`CI mode: ${translated} translations needed, ${failed} failed`)
   }

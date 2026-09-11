@@ -45,6 +45,7 @@ function migrateV2(v2: z.infer<typeof TranslationLockV2Schema>): TranslationLock
 
 export class LockManager {
   private lock: TranslationLock | undefined
+  private migrationPending = false
   private readonly lockFilePath: string
 
   constructor(lockFilePath: string) {
@@ -52,6 +53,7 @@ export class LockManager {
   }
 
   async read(): Promise<TranslationLock> {
+    this.migrationPending = false
     let raw: string
     try {
       raw = await readFile(this.lockFilePath, 'utf-8')
@@ -73,6 +75,7 @@ export class LockManager {
       if (v2Result.success) {
         logger.info('Migrating lock file from v2 to v3')
         this.lock = migrateV2(v2Result.data)
+        this.migrationPending = true
         return this.lock
       }
 
@@ -80,6 +83,7 @@ export class LockManager {
       if (v1Result.success) {
         logger.info('Migrating lock file from v1 to v3')
         this.lock = migrateV2(migrateV1(v1Result.data))
+        this.migrationPending = true
         return this.lock
       }
 
@@ -113,6 +117,11 @@ export class LockManager {
     }
 
     this.lock = updated
+    this.migrationPending = false
+  }
+
+  hasPendingMigration(): boolean {
+    return this.migrationPending
   }
 
   async update(

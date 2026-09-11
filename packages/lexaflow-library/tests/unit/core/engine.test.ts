@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync, rmSync, existsSync, readFileSync } from 'node
 import { resolve, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { hash } from '../../../src/lock/hasher.js'
+import { TranslationLockSchema } from '../../../src/lock/schema.js'
 
 vi.mock('../../../src/utils/logger.js', () => {
   const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
@@ -338,6 +339,38 @@ describe('engine (runPipeline)', () => {
     // de should not be called (already translated, hash unchanged)
     const deCall = calls.find(c => c[0].targetLocale === 'de')
     expect(deCall).toBeUndefined()
+  })
+
+  it('persists a migrated lock when plain entries need no translation', async () => {
+    writeSourceFile(testDir, 'common.json', { 'nav.home': 'Home' })
+    writeFileSync(join(testDir, '.lexaflow-lock.json'), JSON.stringify({
+      version: 2,
+      generatedAt: new Date().toISOString(),
+      entries: {
+        'common::nav.home': {
+          sourceHash: hash('Home'),
+          translatedAt: new Date().toISOString(),
+          targets: { de: hash('[DE] Home') },
+        },
+      },
+    }))
+    mkdirSync(join(testDir, 'output', 'de'), { recursive: true })
+    writeFileSync(
+      join(testDir, 'output', 'de', 'common.json'),
+      JSON.stringify({ 'nav.home': '[DE] Home' }),
+    )
+
+    const adapter = createMockAdapter()
+    const result = await runPipeline(createCtx(testDir, adapter))
+
+    expect(result.translated).toBe(0)
+    expect(adapter.translateBatch).not.toHaveBeenCalled()
+    const written = TranslationLockSchema.parse(
+      JSON.parse(readFileSync(join(testDir, '.lexaflow-lock.json'), 'utf-8')),
+    )
+    expect(written.version).toBe(3)
+    expect(written.entries['common::nav.home::::']).toBeDefined()
+    expect(written.entries['common::nav.home']).toBeUndefined()
   })
 
   it('prune: removes orphaned keys from lock', async () => {
