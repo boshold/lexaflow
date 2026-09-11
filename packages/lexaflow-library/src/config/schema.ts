@@ -24,22 +24,22 @@ export const LexaflowConfigSchema = z.object({
   interpolation: z.object({
     prefix: z.string().default('{{'),
     suffix: z.string().default('}}'),
-  }).default({}),
+  }).prefault({}),
   contextSeparator: z.string().default(' > '),
   output: z.object({
     namespaceMode: z.enum(['merge', 'separate']).default('merge'),
     indent: z.number().min(0).default(2),
     sortKeys: z.boolean().default(true),
     flatKeys: z.boolean().default(false),
-  }).default({}),
+  }).prefault({}),
   watch: z.object({
     debounce: z.number().min(100).default(500),
-  }).default({}),
+  }).prefault({}),
   translation: z.object({
     concurrency: z.number().min(1).max(10).default(1),
     retries: z.number().min(0).default(3),
     failureMode: z.enum(['continue', 'abort']).default('continue'),
-  }).default({}),
+  }).prefault({}),
   validation: z.object({
     keyCollisions: z.boolean().default(true),
     crossFileCollisions: z.boolean().default(true),
@@ -47,7 +47,7 @@ export const LexaflowConfigSchema = z.object({
     orphanedKeys: z.enum(['warn', 'error', 'ignore']).default('warn'),
     dollarCheck: z.boolean().default(true),
     consistentInterpolation: z.boolean().default(true),
-  }).default({}),
+  }).prefault({}),
   adapter: z.union([z.string(), z.custom<TranslationAdapter>()]).default('deepl'),
   deepl: DeepLConfigSchema.optional(),
 })
@@ -61,10 +61,10 @@ export const ReservedDollarKeys = z.enum([
 
 export const TranslationLockV1Schema = z.object({
   version: z.literal(1),
-  generatedAt: z.string().datetime(),
+  generatedAt: z.iso.datetime(),
   entries: z.record(z.string(), z.object({
     sourceHash: z.string(),
-    translatedAt: z.string().datetime(),
+    translatedAt: z.iso.datetime(),
     targets: z.record(z.string(), z.object({
       hash: z.string(),
       value: z.string(),
@@ -74,10 +74,10 @@ export const TranslationLockV1Schema = z.object({
 
 export const TranslationLockSchema = z.object({
   version: z.literal(2),
-  generatedAt: z.string().datetime(),
+  generatedAt: z.iso.datetime(),
   entries: z.record(z.string(), z.object({
     sourceHash: z.string(),
-    translatedAt: z.string().datetime(),
+    translatedAt: z.iso.datetime(),
     targets: z.record(z.string(), z.string()),
   })),
 })
