@@ -46,6 +46,18 @@ describe('initHandler', () => {
     expect(existsSync(resolve(testDir, 'locales/source/common.json'))).toBe(true)
   })
 
+  it('includes commented AI provider config', async () => {
+    await initHandler({})
+
+    const { readFileSync } = await import('node:fs')
+    const config = readFileSync(resolve(testDir, 'lexaflow.config.ts'), 'utf-8')
+    expect(config).toContain("change adapter above to 'ai'")
+    expect(config).toContain("//   provider: 'google'")
+    expect(config).toContain("//   apiKey: '$GOOGLE_AI_TOKEN'")
+    expect(config).toContain("apiKey: '$MISTRAL_AI_TOKEN'")
+    expect(existsSync(resolve(testDir, '.env.example'))).toBe(false)
+  })
+
   it('auto-detects framework', async () => {
     vi.mocked(detectFramework).mockReturnValue('i18next')
 
