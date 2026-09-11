@@ -119,8 +119,14 @@ export class VueI18nEmitter implements OutputEmitter {
       const pluralEntries = expectedPlurals.get(key)
       if (pluralEntries) {
         const parts = value.split(' | ')
-        if (parts.length !== pluralEntries.length) continue
-        entries.push(...pluralEntries.map((entry, index) => ({ ...entry, value: parts[index]! })))
+        const sourceEntries = pluralEntries.filter(entry => !entry.generated)
+        const matchedEntries = parts.length === pluralEntries.length
+          ? pluralEntries
+          : sourceEntries.length < pluralEntries.length && parts.length === sourceEntries.length
+            ? sourceEntries
+            : undefined
+        if (!matchedEntries) continue
+        entries.push(...matchedEntries.map((entry, index) => ({ ...entry, value: parts[index]! })))
         continue
       }
 

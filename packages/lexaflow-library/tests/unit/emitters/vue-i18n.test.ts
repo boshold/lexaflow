@@ -161,6 +161,22 @@ describe('VueI18nEmitter', () => {
     ])
   })
 
+  it('parse() maps legacy source parts when generated forms are expected', () => {
+    const expected: TranslationEntry[] = [
+      { key: 'items', baseKey: 'items', namespace: 'common', value: 'one', pluralForm: 'one' },
+      { key: 'items', baseKey: 'items', namespace: 'common', value: 'other', pluralForm: 'other' },
+      { key: 'items', baseKey: 'items', namespace: 'common', value: 'other', pluralForm: 'few', generated: true },
+      { key: 'items', baseKey: 'items', namespace: 'common', value: 'other', pluralForm: 'many', generated: true },
+    ]
+
+    const parsed = emitter.parse('{"items":"ein Artikel | viele Artikel"}', 'pl', expected)
+
+    expect(parsed.map(entry => [entry.pluralForm, entry.value])).toEqual([
+      ['one', 'ein Artikel'],
+      ['other', 'viele Artikel'],
+    ])
+  })
+
   it('parse() omits a plural key when its part count mismatches', () => {
     const expected: TranslationEntry[] = [
       { key: 'items', baseKey: 'items', namespace: 'common', value: 'one', pluralForm: 'one' },

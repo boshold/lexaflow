@@ -207,6 +207,41 @@ describe('target plural generation', () => {
     expect(readCartItems(dir, 'pl').split(' | ')).toHaveLength(4)
   })
 
+  it('adds only generated forms to existing Vue v3 output', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'lexaflow-plural-vue-v3-'))
+    testDirs.push(dir)
+    writeFileSync(join(dir, 'common.json'), JSON.stringify({
+      cart: { items: { $one: 'One item', $other: '{{count}} items' } },
+    }))
+    const translatedIds: string[] = []
+    const adapter = createAdapter(translatedIds, undefined, true)
+    const config = createConfig(dir, 'vue-i18n', 'pl')
+    const ctx = {
+      config,
+      adapter,
+      emitter: new VueI18nEmitter({ namespaceMode: 'merge' }),
+      cwd: dir,
+    }
+
+    await runPipeline(ctx)
+    expect(readCartItems(dir, 'pl').split(' | ')).toHaveLength(2)
+
+    translatedIds.length = 0
+    config.translation.fillPluralForms = true
+    const expanded = await runPipeline(ctx)
+    expect(expanded).toMatchObject({ translated: 2, skipped: 2, failed: 0, errors: [] })
+    expect(translatedIds).toEqual([
+      'common::cart.items::few::',
+      'common::cart.items::many::',
+    ])
+    expect(readCartItems(dir, 'pl').split(' | ')).toHaveLength(4)
+
+    translatedIds.length = 0
+    const stable = await runPipeline(ctx)
+    expect(stable).toMatchObject({ translated: 0, skipped: 4, failed: 0, errors: [] })
+    expect(translatedIds).toEqual([])
+  })
+
   it('does not expand for adapters without the capability', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'lexaflow-plural-deepl-'))
     testDirs.push(dir)
