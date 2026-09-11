@@ -92,7 +92,7 @@ export class DeepLAdapter implements TranslationAdapter {
       formality: formality as deepl.Formality,
       modelType: this.config.modelType as deepl.ModelType,
       ...(fullContext && { context: fullContext }),
-      ...(glossaryId && { glossaryId }),
+      ...(glossaryId && { glossary: glossaryId }),
       ...(this.config.customInstructions.length > 0 && {
         extraRequestParameters: {
           custom_instructions: this.config.customInstructions.join('\n'),

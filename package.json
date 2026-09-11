@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "engines": {
-    "node": ">=20"
+    "node": "^22.18.0 || ^24.11.0 || >=26.0.0"
   },
   "packageManager": "pnpm@10.29.2",
   "scripts": {
@@ -14,9 +14,10 @@
   },
   "devDependencies": {
     "@types/micromatch": "^4.0.10",
-    "@types/node": "^25.3.5",
-    "tsdown": "^0.12.5",
-    "typescript": "^5.8.2",
-    "vitest": "^3.1.4"
+    "@types/node": "^26.5.1",
+    "tsdown": "^0.23.0",
+    "typescript": "~7.0.2",
+    "vite": "^8.0.0",
+    "vitest": "^5.0.0"
   }
 }

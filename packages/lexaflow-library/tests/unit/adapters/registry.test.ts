@@ -1,10 +1,12 @@
 import { describe, it, expect, vi } from 'vitest'
 
 vi.mock('deepl-node', () => ({
-  Translator: vi.fn().mockImplementation(() => ({
-    translateText: vi.fn(),
-    getUsage: vi.fn(),
-  })),
+  Translator: vi.fn(function () {
+    return {
+      translateText: vi.fn(),
+      getUsage: vi.fn(),
+    }
+  }),
 }))
 
 import { resolveAdapter } from '../../../src/adapters/registry.js'

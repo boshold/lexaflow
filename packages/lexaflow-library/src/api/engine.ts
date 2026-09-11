@@ -74,10 +74,10 @@ export function createEngine(configOverrides?: Partial<LexaflowConfig>): Lexaflo
       return { locales, totalKeys }
     },
 
-    async watch(): Promise<void> {
+    async watch(options?: TranslateOptions): Promise<void> {
       const adapter = resolveAdapter(config.adapter, config)
       const emitter = resolveEmitter(config.outputFormat, config.output)
-      watcher = createWatcher({ config, adapter, emitter, cwd })
+      watcher = createWatcher({ config, adapter, emitter, cwd, translateOptions: options })
       return watcher.start()
     },
 

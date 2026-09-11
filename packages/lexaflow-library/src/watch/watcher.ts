@@ -1,11 +1,12 @@
 import { watch as chokidarWatch, type FSWatcher } from 'chokidar'
-import { resolve } from 'node:path'
 import type { LexaflowConfig } from '../types/config.js'
 import type { TranslationAdapter } from '../types/adapter.js'
 import type { OutputEmitter } from '../types/emitter.js'
+import type { TranslateOptions } from '../types/engine.js'
 import { runPipeline, type EngineContext } from '../core/engine.js'
 import { createDebounce } from './debounce.js'
 import { createLogger } from '../utils/logger.js'
+import { isExcludedPath, isSourceFile, resolveWatchRoots } from '../utils/glob.js'
 
 const logger = createLogger('watch')
 
@@ -14,10 +15,11 @@ export interface WatcherOptions {
   adapter: TranslationAdapter
   emitter: OutputEmitter
   cwd: string
+  translateOptions?: TranslateOptions
 }
 
 export function createWatcher(options: WatcherOptions): { start: () => Promise<void>; stop: () => void } {
-  const { config, adapter, emitter, cwd } = options
+  const { config, adapter, emitter, cwd, translateOptions } = options
   let fsWatcher: FSWatcher | undefined
   let resolveStop: (() => void) | undefined
 
@@ -27,12 +29,19 @@ export function createWatcher(options: WatcherOptions): { start: () => Promise<v
     debounce(async () => {
       try {
         const ctx: EngineContext = { config, adapter, emitter, cwd }
-        const result = await runPipeline(ctx)
+        const result = await runPipeline(ctx, translateOptions)
         logger.info(`Translated ${result.translated}, skipped ${result.skipped}, failed ${result.failed}`)
       } catch (error) {
         logger.error('Pipeline error during watch:', error)
       }
     })
+  }
+
+  // chokidar emits paths relative to `cwd`
+  function handleFileEvent(action: string, path: string): void {
+    if (!isSourceFile(path, config.sourceFiles)) return
+    logger.info(`File ${action}: ${path}`)
+    handleChange()
   }
 
   function stop(): void {
@@ -54,24 +63,16 @@ export function createWatcher(options: WatcherOptions): { start: () => Promise<v
 
   return {
     async start(): Promise<void> {
-      const patterns = config.sourceFiles.map((p) => resolve(cwd, p))
-      fsWatcher = chokidarWatch(patterns, {
+      // chokidar 4+ has no glob support, so watch the glob bases and filter events
+      fsWatcher = chokidarWatch(resolveWatchRoots(config.sourceFiles, cwd), {
         ignoreInitial: true,
         cwd,
+        ignored: (path) => isExcludedPath(path, cwd),
       })
 
-      fsWatcher.on('change', (path) => {
-        logger.info(`File changed: ${path}`)
-        handleChange()
-      })
-      fsWatcher.on('add', (path) => {
-        logger.info(`File added: ${path}`)
-        handleChange()
-      })
-      fsWatcher.on('unlink', (path) => {
-        logger.info(`File removed: ${path}`)
-        handleChange()
-      })
+      fsWatcher.on('change', (path) => handleFileEvent('changed', path))
+      fsWatcher.on('add', (path) => handleFileEvent('added', path))
+      fsWatcher.on('unlink', (path) => handleFileEvent('removed', path))
       fsWatcher.on('error', (error) => {
         logger.error('Watcher error:', error)
       })

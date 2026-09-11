@@ -37,6 +37,7 @@ vi.mock('../../../src/core/engine.js', () => ({
 }))
 
 const { createWatcher } = await import('../../../src/watch/watcher.js')
+const { watch: chokidarWatch } = await import('chokidar')
 
 function emitChokidar(event: string, ...args: unknown[]) {
   for (const handler of chokidarHandlers[event] ?? []) handler(...args)
@@ -155,6 +156,67 @@ describe('createWatcher', () => {
 
     await vi.advanceTimersByTimeAsync(600)
     expect(mockRunPipeline).toHaveBeenCalledOnce()
+
+    watcher.stop()
+    await startPromise
+  })
+
+  it('watches glob base directories instead of glob patterns', async () => {
+    const watcher = makeWatcher({ sourceFiles: ['src/**/*.json', 'src/*.yaml', 'extra/en.json'] })
+    const startPromise = watcher.start()
+
+    expect(vi.mocked(chokidarWatch)).toHaveBeenCalledWith(
+      ['/tmp/test/src', '/tmp/test/extra/en.json'],
+      expect.objectContaining({ cwd: '/tmp/test', ignoreInitial: true }),
+    )
+
+    watcher.stop()
+    await startPromise
+  })
+
+  it('ignores events for files not matching sourceFiles', async () => {
+    const watcher = makeWatcher()
+    const startPromise = watcher.start()
+
+    emitChokidar('change', 'src/readme.md')
+    emitChokidar('add', 'other/test.json')
+    await vi.advanceTimersByTimeAsync(600)
+    expect(mockRunPipeline).not.toHaveBeenCalled()
+
+    emitChokidar('change', 'src/nested/test.json')
+    await vi.advanceTimersByTimeAsync(600)
+    expect(mockRunPipeline).toHaveBeenCalledOnce()
+
+    watcher.stop()
+    await startPromise
+  })
+
+  it('forwards translate options to the pipeline', async () => {
+    const watcher = createWatcher({
+      config: mockConfig(),
+      adapter: mockAdapter(),
+      emitter: mockEmitter(),
+      cwd: '/tmp/test',
+      translateOptions: { dry: true, locales: ['de'] },
+    })
+    const startPromise = watcher.start()
+
+    emitChokidar('change', 'src/test.json')
+    await vi.advanceTimersByTimeAsync(600)
+    expect(mockRunPipeline).toHaveBeenCalledWith(expect.anything(), { dry: true, locales: ['de'] })
+
+    watcher.stop()
+    await startPromise
+  })
+
+  it('skips excluded directories', async () => {
+    const watcher = makeWatcher()
+    const startPromise = watcher.start()
+
+    const ignored = vi.mocked(chokidarWatch).mock.lastCall?.[1]?.ignored
+    if (typeof ignored !== 'function') throw new Error('expected ignored to be a function')
+    expect(ignored('/tmp/test/src/node_modules/pkg/en.json')).toBe(true)
+    expect(ignored('/tmp/test/src/en.json')).toBe(false)
 
     watcher.stop()
     await startPromise

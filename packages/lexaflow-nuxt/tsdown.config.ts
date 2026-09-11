@@ -5,4 +5,8 @@ export default defineConfig({
   format: ['esm'],
   dts: true,
   hash: false,
+  fixedExtension: false,
+  deps: {
+    neverBundle: ['@nuxt/schema'],
+  },
 })

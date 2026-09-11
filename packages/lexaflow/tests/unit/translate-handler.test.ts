@@ -115,13 +115,13 @@ describe('translateHandler', () => {
     expect(code).toBe(2)
   })
 
-  it('--watch calls engine.watch', async () => {
+  it('--watch calls engine.watch with translate options', async () => {
     const engine = mockEngine()
     mockCreateEngine.mockReturnValue(engine)
 
-    const code = await translateHandler({ watch: true })
+    const code = await translateHandler({ watch: true, dry: true })
 
-    expect(engine.watch).toHaveBeenCalled()
+    expect(engine.watch).toHaveBeenCalledWith(expect.objectContaining({ dry: true }))
     expect(engine.translate).not.toHaveBeenCalled()
     expect(code).toBe(0)
   })

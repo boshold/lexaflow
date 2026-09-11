@@ -12,10 +12,12 @@ vi.mock('deepl-node', () => {
   const mockGetUsage = vi.fn()
 
   return {
-    Translator: vi.fn().mockImplementation(() => ({
-      translateText: mockTranslateText,
-      getUsage: mockGetUsage,
-    })),
+    Translator: vi.fn(function () {
+      return {
+        translateText: mockTranslateText,
+        getUsage: mockGetUsage,
+      }
+    }),
     __mockTranslateText: mockTranslateText,
     __mockGetUsage: mockGetUsage,
   }
@@ -160,7 +162,7 @@ describe('DeepLAdapter', () => {
       expect.anything(),
       expect.anything(),
       expect.anything(),
-      expect.objectContaining({ glossaryId: 'glossary-123' }),
+      expect.objectContaining({ glossary: 'glossary-123' }),
     )
   })
 

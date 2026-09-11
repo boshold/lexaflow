@@ -12,13 +12,14 @@ export async function translateHandler(opts: TranslateCliOptions): Promise<numbe
     })
 
     const engine = createEngine(config)
+    const translateOptions = toTranslateOptions(opts)
 
     if (opts.watch) {
-      await engine.watch()
+      await engine.watch(translateOptions)
       return 0
     }
 
-    const result = await engine.translate(toTranslateOptions(opts))
+    const result = await engine.translate(translateOptions)
 
     if (result.errors.length > 0) {
       for (const err of result.errors) {
