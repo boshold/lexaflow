@@ -212,6 +212,25 @@ describe('AiAdapter', () => {
     vi.useRealTimers()
   })
 
+  it('retries 5xx API failures', async () => {
+    vi.useFakeTimers()
+    const unavailable = new APICallError({
+      message: 'unavailable',
+      url: 'https://provider.test',
+      requestBodyValues: {},
+      statusCode: 503,
+    })
+    const model = scriptedModel([unavailable, output('Hallo')])
+    const adapter = new AiAdapter(config('google'), translation, { model })
+    const pending = adapter.translateBatch(request())
+    await vi.runAllTimersAsync()
+    await expect(pending).resolves.toMatchObject({
+      translations: [{ translatedValue: 'Hallo' }],
+    })
+    expect(model.doGenerateCalls).toHaveLength(2)
+    vi.useRealTimers()
+  })
+
   it('stops before starting another batch after an exhausted item in abort mode', async () => {
     const model = scriptedModel([
       output('Broken'),
@@ -230,6 +249,49 @@ describe('AiAdapter', () => {
       'Second batch',
     ]))).rejects.toThrow(/^google: verify:/)
     expect(model.doGenerateCalls).toHaveLength(3)
+  })
+
+  it('does not retry later failed items in the same batch in abort mode', async () => {
+    const model = scriptedModel([
+      output('Broken first', 'Broken second'),
+      output('Still broken'),
+      output('Broken again'),
+      output('Should not retry second item'),
+    ])
+    const adapter = new AiAdapter(
+      config('google', { batchSize: 2 }),
+      { concurrency: 1, retries: 2, failureMode: 'abort' },
+      { model },
+    )
+
+    await expect(adapter.translateBatch(request([
+      'First <x id="1">name</x>',
+      'Second <x id="2">count</x>',
+    ]))).rejects.toThrow(/^google: verify:/)
+    expect(model.doGenerateCalls).toHaveLength(3)
+    const retryPrompts = model.doGenerateCalls.slice(1).map(call => JSON.stringify(call.prompt))
+    expect(retryPrompts.every(prompt => prompt.includes('key0'))).toBe(true)
+    expect(retryPrompts.every(prompt => !prompt.includes('key1'))).toBe(true)
+  })
+
+  it('does not request the second split half after the first fails in abort mode', async () => {
+    const model = scriptedModel([
+      { json: 'invalid batch' },
+      { json: 'invalid batch again' },
+      { json: 'invalid first half' },
+      { json: 'invalid first half again' },
+      output('Should not request second half'),
+    ])
+    const adapter = new AiAdapter(
+      config('google', { batchSize: 2 }),
+      { concurrency: 1, retries: 2, failureMode: 'abort' },
+      { model },
+    )
+
+    await expect(adapter.translateBatch(request(['First', 'Second']))).rejects.toThrow(
+      /^google: response:/,
+    )
+    expect(model.doGenerateCalls).toHaveLength(4)
   })
 
   it('validates config with ConfigError', () => {

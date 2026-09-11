@@ -266,7 +266,12 @@ export class AiAdapter implements TranslationAdapter {
         idMap: new Map(items.map(item => [item.id, batch.idMap.get(item.id) ?? []])),
         ...(batch.context !== undefined && { context: batch.context }),
       }))
-    const results = await Promise.all(halves.map(half => this.runBatch(half, request)))
+    const results: BatchResult[] = []
+    if (this.translationConfig.failureMode === 'abort') {
+      for (const half of halves) results.push(await this.runBatch(half, request))
+    } else {
+      results.push(...await Promise.all(halves.map(half => this.runBatch(half, request))))
+    }
     return {
       translations: results.flatMap(result => result.translations),
       errors: results.flatMap(result => result.errors),
@@ -283,31 +288,43 @@ export class AiAdapter implements TranslationAdapter {
       logger.warn('Ignored model output with an unknown id')
     }
     const byId = new Map(output.filter(item => known.has(item.id)).map(item => [item.id, item.text]))
-    const results = await Promise.all(batch.items.map(async (item): Promise<BatchResult> => {
-      const requestIds = batch.idMap.get(item.id) ?? []
-      const translated = byId.get(item.id)
-      if (translated === undefined) {
-        return this.retryItem(item, requestIds, request, undefined, 'id missing from model output')
-      }
-      const verified = verifyItem({
-        source: item.value,
-        translation: translated,
-        maxLength: item.maxLength,
-        interpolation: this.interpolation,
-      })
-      if (verified.ok) return this.fanOut(requestIds, verified.text)
-      return this.retryItem(
-        item,
-        requestIds,
-        request,
-        translated,
-        verified.failures.map(failure => failure.reason).join('; '),
-      )
-    }))
+    const process = (item: AiBatchItem): Promise<BatchResult> =>
+      this.collectItem(item, batch.idMap.get(item.id) ?? [], request, byId.get(item.id))
+    const results: BatchResult[] = []
+    if (this.translationConfig.failureMode === 'abort') {
+      for (const item of batch.items) results.push(await process(item))
+    } else {
+      results.push(...await Promise.all(batch.items.map(process)))
+    }
     return {
       translations: results.flatMap(result => result.translations),
       errors: results.flatMap(result => result.errors),
     }
+  }
+
+  private async collectItem(
+    item: AiBatchItem,
+    requestIds: string[],
+    request: TranslateBatchRequest,
+    translated: string | undefined,
+  ): Promise<BatchResult> {
+    if (translated === undefined) {
+      return this.retryItem(item, requestIds, request, undefined, 'id missing from model output')
+    }
+    const verified = verifyItem({
+      source: item.value,
+      translation: translated,
+      maxLength: item.maxLength,
+      interpolation: this.interpolation,
+    })
+    if (verified.ok) return this.fanOut(requestIds, verified.text)
+    return this.retryItem(
+      item,
+      requestIds,
+      request,
+      translated,
+      verified.failures.map(failure => failure.reason).join('; '),
+    )
   }
 
   private fanOut(ids: string[], translatedValue: string): BatchResult {
