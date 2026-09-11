@@ -111,7 +111,8 @@ function googleMinimumReasoning(model: string): ReasoningLevel {
   if (!flashVersion) return 'none'
   const major = Number(flashVersion[1])
   const minor = Number(flashVersion[2] ?? 0)
-  return major > 3 || (major === 3 && minor >= 7) ? 'low' : 'none'
+  if (major < 3) return 'none'
+  return major > 3 || minor >= 7 ? 'low' : 'minimal'
 }
 
 function googleClassifyFatal(error: unknown): FatalProviderError | undefined {
@@ -138,7 +139,7 @@ const PROVIDERS: Record<AiProvider, ProviderDefinition> = {
   google: {
     createModel: (apiKey, model) => createGoogle({ apiKey })(model),
     meta: {
-      defaultModel: 'gemini-2.5-flash',
+      defaultModel: 'gemini-3.6-flash',
       statusRequest: (apiKey, model) => ({
         url: `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}`,
         headers: { 'x-goog-api-key': apiKey },

@@ -301,7 +301,7 @@ describe('AiAdapter', () => {
   })
 
   it.each([
-    ['google', 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash', 'x-goog-api-key'],
+    ['google', 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash', 'x-goog-api-key'],
     ['mistral', 'https://api.mistral.ai/v1/models', 'authorization'],
   ] as const)('checks %s status with metadata fetch', async (provider, url, header) => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 200 }))

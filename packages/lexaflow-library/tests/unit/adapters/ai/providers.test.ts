@@ -44,8 +44,8 @@ function config(provider: 'google' | 'mistral', overrides: Record<string, unknow
 describe('resolveProvider', () => {
   it('resolves provider and review defaults', () => {
     const google = resolveProvider(config('google'))
-    expect(google.model.modelId).toBe('gemini-2.5-flash')
-    expect(google.reviewModel.modelId).toBe('gemini-2.5-flash')
+    expect(google.model.modelId).toBe('gemini-3.6-flash')
+    expect(google.reviewModel.modelId).toBe('gemini-3.6-flash')
 
     const mistral = resolveProvider(config('mistral', {
       model: 'mistral-large-latest',
@@ -57,6 +57,8 @@ describe('resolveProvider', () => {
 
   it('returns documented rate-limit defaults', () => {
     const google = resolveProvider(config('google')).meta
+    expect(google.limits('free', 'gemini-3.6-flash')).toEqual({ rpm: 5, tpm: 250_000 })
+    expect(google.limits('paid', 'gemini-3.6-flash')).toEqual({ rpm: 150, tpm: 1_000_000 })
     expect(google.limits('free', 'gemini-2.5-flash')).toEqual({ rpm: 10, tpm: 250_000 })
     expect(google.limits('paid', 'gemini-2.5-flash')).toEqual({ rpm: 1_000, tpm: 1_000_000 })
     expect(google.limits('free', 'gemini-2.5-pro')).toEqual({ rpm: 5, tpm: 250_000 })
@@ -73,7 +75,7 @@ describe('resolveProvider', () => {
     expect(google.minReasoning('gemini-2.5-pro-preview')).toBe('low')
     expect(google.minReasoning('gemini-3.7-flash')).toBe('low')
     expect(google.minReasoning('gemini-3.8-flash')).toBe('low')
-    expect(google.minReasoning('gemini-3.6-flash')).toBe('none')
+    expect(google.minReasoning('gemini-3.6-flash')).toBe('minimal')
     expect(google.minReasoning('gemini-2.5-flash')).toBe('none')
     expect(resolveProvider(config('mistral')).meta.minReasoning('mistral-small-latest')).toBe('none')
   })
