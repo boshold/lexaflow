@@ -4,7 +4,7 @@ export interface LexaflowEngine {
   translate(options?: TranslateOptions): Promise<TranslateResult>
   validate(): Promise<ValidationResult>
   status(): Promise<StatusResult>
-  watch(): Promise<void>
+  watch(options?: TranslateOptions): Promise<void>
   stopWatch(): void
 }
 

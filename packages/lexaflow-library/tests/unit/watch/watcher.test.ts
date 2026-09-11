@@ -191,6 +191,24 @@ describe('createWatcher', () => {
     await startPromise
   })
 
+  it('forwards translate options to the pipeline', async () => {
+    const watcher = createWatcher({
+      config: mockConfig(),
+      adapter: mockAdapter(),
+      emitter: mockEmitter(),
+      cwd: '/tmp/test',
+      translateOptions: { dry: true, locales: ['de'] },
+    })
+    const startPromise = watcher.start()
+
+    emitChokidar('change', 'src/test.json')
+    await vi.advanceTimersByTimeAsync(600)
+    expect(mockRunPipeline).toHaveBeenCalledWith(expect.anything(), { dry: true, locales: ['de'] })
+
+    watcher.stop()
+    await startPromise
+  })
+
   it('skips excluded directories', async () => {
     const watcher = makeWatcher()
     const startPromise = watcher.start()
