@@ -219,6 +219,13 @@ export async function runPipeline(
     }
   })
 
+  for (const work of localeWork) {
+    logger.debug(
+      `Prepared ${work.locale}: ${work.entries.length} work item(s), ${work.request.texts.length} request item(s), ${work.rawEntries.length} raw`,
+    )
+  }
+  logger.debug(`Prepared ${localeWork.length} locale(s) in ${Date.now() - start}ms`)
+
   const maxCost = options.maxCost ?? config.translation.maxCost
   const estimatePerLocale: Record<string, AdapterEstimate> = {}
   let totalEstimate: AdapterEstimate | undefined
@@ -273,6 +280,7 @@ export async function runPipeline(
   }
 
   if (options.dry) {
+    logger.debug(`Dry run completed in ${Date.now() - start}ms`)
     return {
       translated: 0,
       pending,
@@ -479,6 +487,8 @@ export async function runPipeline(
     ...(totalUsage ? { usage: { perLocale: usagePerLocale, total: totalUsage } } : {}),
     ...(stopped ? { stopped } : {}),
   }
+
+  logger.debug(`Pipeline completed in ${result.duration}ms`)
 
   if (options.ci && stopped) {
     throw new RunStoppedError(result)

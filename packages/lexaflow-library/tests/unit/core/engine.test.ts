@@ -6,7 +6,7 @@ import { hash } from '../../../src/lock/hasher.js'
 import { TranslationLockSchema } from '../../../src/lock/schema.js'
 
 vi.mock('../../../src/utils/logger.js', () => {
-  const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
+  const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }
   return { createLogger: () => logger }
 })
 
@@ -151,6 +151,11 @@ describe('engine (runPipeline)', () => {
     expect(adapter.translateBatch).not.toHaveBeenCalled()
     expect(emitter.emit).not.toHaveBeenCalled()
     expect(result.translated).toBe(0)
+    const logger = createLogger('test')
+    expect(logger.debug).toHaveBeenCalledWith(
+      'Prepared de: 1 work item(s), 1 request item(s), 0 raw',
+    )
+    expect(logger.debug).toHaveBeenCalledWith(expect.stringMatching(/^Dry run completed in \d+ms$/))
   })
 
   it('force mode: all keys translated', async () => {

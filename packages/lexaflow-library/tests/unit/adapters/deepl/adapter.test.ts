@@ -11,6 +11,10 @@ const deeplMocks = vi.hoisted(() => ({
   getUsage: vi.fn(),
 }))
 
+const loggerMocks = vi.hoisted(() => ({
+  debug: vi.fn(),
+}))
+
 vi.mock('deepl-node', () => {
   return {
     Translator: vi.fn(function () {
@@ -25,6 +29,10 @@ vi.mock('deepl-node', () => {
     QuotaExceededError: class QuotaExceededError extends Error {},
   }
 })
+
+vi.mock('../../../../src/utils/logger.js', () => ({
+  createLogger: () => loggerMocks,
+}))
 
 import { DeepLAdapter } from '../../../../src/adapters/deepl/adapter.js'
 import * as deeplMock from 'deepl-node'
@@ -91,6 +99,12 @@ describe('DeepLAdapter', () => {
       }),
     )
     expect(deeplMock.Translator).toHaveBeenCalledWith('test-key', { maxRetries: 0 })
+    expect(loggerMocks.debug).toHaveBeenCalledWith(
+      'Request en → de: 1 text(s), 4 character(s)',
+    )
+    expect(loggerMocks.debug).toHaveBeenCalledWith(
+      expect.stringMatching(/^Response en → de: 1 text\(s\), 10 billed character\(s\), \d+ms$/),
+    )
   })
 
   it('includes context string with Key: path per spec', async () => {

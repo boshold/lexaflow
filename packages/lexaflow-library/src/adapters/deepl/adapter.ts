@@ -12,6 +12,9 @@ import { toDeepLSource, toDeepLTarget } from './locale.js'
 import { DeepLConfigSchema } from './schema.js'
 import { mapConcurrent } from '../../utils/concurrency.js'
 import { withRetry } from '../../utils/retry.js'
+import { createLogger } from '../../utils/logger.js'
+
+const logger = createLogger('deepl')
 
 export class DeepLAdapter implements TranslationAdapter {
   readonly name = 'deepl'
@@ -84,6 +87,7 @@ export class DeepLAdapter implements TranslationAdapter {
     targetLocale: string,
     context?: string,
   ): Promise<{ translations: Array<{ id: string; translatedValue: string }>; billedCharacters: number }> {
+    const start = Date.now()
     const sourceLang = toDeepLSource(sourceLocale)
     const targetLang = toDeepLTarget(targetLocale)
 
@@ -106,6 +110,11 @@ export class DeepLAdapter implements TranslationAdapter {
       }),
     }
 
+    const characters = texts.reduce((total, text) => total + text.value.length, 0)
+    logger.debug(
+      `Request ${sourceLocale} → ${targetLocale}: ${texts.length} text(s), ${characters} character(s)`,
+    )
+
     const results = await withRetry(
       () =>
         this.translator.translateText(
@@ -127,6 +136,9 @@ export class DeepLAdapter implements TranslationAdapter {
     for (const result of resultArray) {
       billed += result.billedCharacters
     }
+    logger.debug(
+      `Response ${sourceLocale} → ${targetLocale}: ${resultArray.length} text(s), ${billed} billed character(s), ${Date.now() - start}ms`,
+    )
 
     return {
       translations: texts.map((text, i) => ({
