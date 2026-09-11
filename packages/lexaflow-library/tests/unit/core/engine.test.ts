@@ -882,6 +882,7 @@ describe('engine (runPipeline)', () => {
       outputTokens: 3,
       costUsd: 0.7,
       paidEquivalentUsd: 0.7,
+      model: 'google/test-model',
     }))
     const emitter = createMockEmitter()
 
@@ -908,6 +909,7 @@ describe('engine (runPipeline)', () => {
       outputTokens: 3,
       costUsd: null,
       paidEquivalentUsd: null,
+      model: 'google/test-model',
     }))
 
     const result = await runPipeline(createCtx(testDir, adapter), { maxCost: 1 })
@@ -915,7 +917,7 @@ describe('engine (runPipeline)', () => {
     expect(adapter.translateBatch).not.toHaveBeenCalled()
     expect(result.stopped).toEqual({
       reason: 'budget',
-      message: 'Cannot enforce maxCost: no price data for mock',
+      message: 'Cannot enforce maxCost: no price data for google/test-model',
       pending: 1,
     })
   })
@@ -929,6 +931,7 @@ describe('engine (runPipeline)', () => {
       outputTokens: request.texts.length * 3,
       costUsd: 0.1,
       paidEquivalentUsd: 0.2,
+      model: 'google/test-model',
     }))
     const emitter = createMockEmitter()
 

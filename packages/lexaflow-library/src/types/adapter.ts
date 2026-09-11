@@ -16,6 +16,7 @@ export interface AdapterEstimate {
   outputTokens: number
   costUsd: number | null
   paidEquivalentUsd: number | null
+  model: string
 }
 
 export interface AdapterCapabilities {
