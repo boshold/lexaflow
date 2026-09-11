@@ -1,6 +1,33 @@
+import type { ContextVariant, PluralForm } from './entry.js'
+
+export interface AdapterUsage {
+  requests: number
+  inputTokens: number
+  outputTokens: number
+  cacheReadTokens?: number
+  costUsd: number | null
+  paidEquivalentUsd: number | null
+  model: string
+}
+
+export interface AdapterEstimate {
+  requests: number
+  inputTokens: number
+  outputTokens: number
+  costUsd: number | null
+  paidEquivalentUsd: number | null
+}
+
+export interface AdapterCapabilities {
+  pluralGeneration?: boolean
+  usage?: boolean
+}
+
 export interface TranslationAdapter {
   readonly name: string
+  readonly capabilities?: AdapterCapabilities
   translateBatch(request: TranslateBatchRequest): Promise<TranslateBatchResult>
+  estimate?(request: TranslateBatchRequest): Promise<AdapterEstimate>
   checkStatus(): Promise<AdapterStatus>
   validateConfig(config: unknown): void
 }
@@ -14,9 +41,16 @@ export interface TranslateBatchRequest {
     value: string
     context?: string
     example?: string
+    note?: string
+    maxLength?: number
+    pluralForm?: PluralForm
+    contextVariant?: ContextVariant
+    generated?: boolean
   }>
   sourceLocale: string
   targetLocale: string
+  targetPluralForms?: PluralForm[]
+  budget?: { maxCostUsd: number; spentUsd: number }
 }
 
 export interface TranslateBatchResult {
@@ -29,6 +63,8 @@ export interface TranslateBatchResult {
   }>
   billedCharacters?: number
   errors?: Array<{ id: string; error: string }>
+  usage?: AdapterUsage
+  aborted?: { reason: 'quota' | 'budget'; message: string }
 }
 
 export interface AdapterStatus {

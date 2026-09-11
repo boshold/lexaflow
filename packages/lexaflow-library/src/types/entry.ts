@@ -7,8 +7,11 @@ export interface TranslationEntry {
   value: string
   context?: string
   example?: string
+  note?: string
+  maxLength?: number
   pluralForm?: PluralForm
   contextVariant?: ContextVariant
+  generated?: true
   baseKey: string
   isRaw?: boolean
 }

@@ -2,7 +2,15 @@ import type { ContextVariant, PluralForm, TranslationEntry } from '../types/entr
 
 const PLURAL_FORMS = new Set<string>(['$zero', '$one', '$two', '$few', '$many', '$other'])
 const VARIANT_FORMS = new Set<string>(['$male', '$female', '$neutral'])
-const METADATA_KEYS = new Set<string>(['$value', '$context', '$contextOverride', '$example', '$raw'])
+const METADATA_KEYS = new Set<string>([
+  '$value',
+  '$context',
+  '$contextOverride',
+  '$example',
+  '$note',
+  '$maxLength',
+  '$raw',
+])
 
 function isKnownDollarKey(key: string): boolean {
   if (METADATA_KEYS.has(key) || PLURAL_FORMS.has(key) || VARIANT_FORMS.has(key)) return true
@@ -82,9 +90,21 @@ function processNode(
   const contextOverride =
     typeof node.$contextOverride === 'string' ? node.$contextOverride : undefined
   const example = typeof node.$example === 'string' ? node.$example : undefined
+  const note = typeof node.$note === 'string' ? node.$note : undefined
+  const maxLength =
+    typeof node.$maxLength === 'number' && Number.isInteger(node.$maxLength) && node.$maxLength > 0
+      ? node.$maxLength
+      : undefined
   const isRaw = node.$raw === true
   const hasValue = '$value' in node
   const valueStr = typeof node.$value === 'string' ? node.$value : undefined
+
+  if ('$note' in node && note === undefined) {
+    errors.push(`Invalid $note at "${fullKey}": expected string`)
+  }
+  if ('$maxLength' in node && maxLength === undefined) {
+    errors.push(`Invalid $maxLength at "${fullKey}": expected positive integer`)
+  }
 
   // Collect plural, variant, and combo keys
   const plurals: { form: PluralForm; value: string }[] = []
@@ -130,6 +150,8 @@ function processNode(
       baseKey: fullKey,
       ...(entryContext && { context: entryContext }),
       ...(example && { example }),
+      ...(note !== undefined && { note }),
+      ...(maxLength !== undefined && { maxLength }),
       ...(isRaw && { isRaw: true }),
     })
   }
@@ -143,6 +165,8 @@ function processNode(
       baseKey: fullKey,
       ...(entryContext && { context: entryContext }),
       ...(example && { example }),
+      ...(note !== undefined && { note }),
+      ...(maxLength !== undefined && { maxLength }),
       ...(isRaw && { isRaw: true }),
     })
   }
@@ -156,6 +180,8 @@ function processNode(
       baseKey: fullKey,
       ...(entryContext && { context: entryContext }),
       ...(example && { example }),
+      ...(note !== undefined && { note }),
+      ...(maxLength !== undefined && { maxLength }),
       ...(isRaw && { isRaw: true }),
     })
   }
@@ -170,6 +196,8 @@ function processNode(
       baseKey: fullKey,
       ...(entryContext && { context: entryContext }),
       ...(example && { example }),
+      ...(note !== undefined && { note }),
+      ...(maxLength !== undefined && { maxLength }),
       ...(isRaw && { isRaw: true }),
     })
   }

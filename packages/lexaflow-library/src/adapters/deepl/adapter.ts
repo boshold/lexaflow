@@ -10,6 +10,8 @@ import { groupByContext } from './context-grouper.js'
 import { createBatches } from './batcher.js'
 import { toDeepLSource, toDeepLTarget } from './locale.js'
 import { DeepLConfigSchema } from './schema.js'
+import { mapConcurrent } from '../../utils/concurrency.js'
+import { withRetry } from '../../utils/retry.js'
 
 export class DeepLAdapter implements TranslationAdapter {
   readonly name = 'deepl'
@@ -31,29 +33,32 @@ export class DeepLAdapter implements TranslationAdapter {
     const errors: Array<{ id: string; error: string }> = []
     let billedCharacters = 0
 
-    // Execute with concurrency limit
-    const limit = this.translationConfig.concurrency
-    for (let i = 0; i < allBatches.length; i += limit) {
-      const chunk = allBatches.slice(i, i + limit)
-      const settled = await Promise.allSettled(
-        chunk.map(b => this.translateTexts(b.texts, request.sourceLocale, request.targetLocale, b.context)),
-      )
+    const settled = await mapConcurrent(
+      allBatches,
+      this.translationConfig.concurrency,
+      (batch) =>
+        this.translateTexts(
+          batch.texts,
+          request.sourceLocale,
+          request.targetLocale,
+          batch.context,
+        ),
+    )
 
-      for (let j = 0; j < settled.length; j++) {
-        const result = settled[j]!
-        if (result.status === 'fulfilled') {
-          translations.push(...result.value.translations)
-          billedCharacters += result.value.billedCharacters
-        } else {
-          if (this.translationConfig.failureMode === 'abort') {
-            throw result.reason
-          }
-          for (const text of chunk[j]!.texts) {
-            errors.push({
-              id: text.id,
-              error: result.reason instanceof Error ? result.reason.message : String(result.reason),
-            })
-          }
+    for (let i = 0; i < settled.length; i++) {
+      const result = settled[i]!
+      if (result.status === 'fulfilled') {
+        translations.push(...result.value.translations)
+        billedCharacters += result.value.billedCharacters
+      } else {
+        if (this.translationConfig.failureMode === 'abort') {
+          throw result.reason
+        }
+        for (const text of allBatches[i]!.texts) {
+          errors.push({
+            id: text.id,
+            error: result.reason instanceof Error ? result.reason.message : String(result.reason),
+          })
         }
       }
     }
@@ -100,11 +105,20 @@ export class DeepLAdapter implements TranslationAdapter {
       }),
     }
 
-    const results = await this.translator.translateText(
-      texts.map((text) => text.value),
-      sourceLang,
-      targetLang,
-      options,
+    const results = await withRetry(
+      () =>
+        this.translator.translateText(
+          texts.map((text) => text.value),
+          sourceLang,
+          targetLang,
+          options,
+        ),
+      {
+        retries: this.translationConfig.retries,
+        shouldRetry: (error) =>
+          error instanceof deepl.TooManyRequestsError || error instanceof deepl.ConnectionError,
+        waitFor: () => undefined,
+      },
     )
 
     const resultArray = Array.isArray(results) ? results : [results]

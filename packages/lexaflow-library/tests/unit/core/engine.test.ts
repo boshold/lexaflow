@@ -210,6 +210,31 @@ describe('engine (runPipeline)', () => {
     expect(translatedKeys).not.toContain('dashboard.title')
   })
 
+  it('passes entry metadata and forms to the adapter', async () => {
+    writeSourceFile(testDir, 'common.json', {
+      greeting: {
+        '$female.$one': 'Hello',
+        $note: 'Short greeting',
+        $maxLength: 24,
+      },
+    })
+
+    const adapter = createMockAdapter()
+    const ctx = createCtx(testDir, adapter)
+    await runPipeline(ctx)
+
+    const call = vi.mocked(adapter.translateBatch).mock.calls[0][0]
+    expect(call.texts).toEqual([
+      expect.objectContaining({
+        key: 'greeting',
+        note: 'Short greeting',
+        maxLength: 24,
+        pluralForm: 'one',
+        contextVariant: 'female',
+      }),
+    ])
+  })
+
   it('atomic write: output files created', async () => {
     writeSourceFile(testDir, 'common.json', { 'nav.home': 'Home' })
 

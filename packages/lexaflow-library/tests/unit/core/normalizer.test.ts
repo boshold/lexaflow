@@ -250,6 +250,41 @@ describe('normalizeSource', () => {
     })
   })
 
+  describe('$note and $maxLength metadata', () => {
+    it('attaches metadata to value, plural, variant, and combo entries', () => {
+      const entries = normalizeSource({
+        value: { $value: 'Save', $note: 'Button label', $maxLength: 12 },
+        plural: { $one: 'One', $other: 'Many', $note: 'Item count', $maxLength: 20 },
+        variant: { $male: 'His', $female: 'Her', $note: 'Possessive', $maxLength: 8 },
+        combo: { '$female.$one': 'Her item', $note: 'Combined', $maxLength: 16 },
+      }, 'test')
+
+      expect(entries).toHaveLength(6)
+      expect(entries.filter((entry) => entry.note !== undefined)).toHaveLength(6)
+      expect(entries).toContainEqual(expect.objectContaining({
+        key: 'value', note: 'Button label', maxLength: 12,
+      }))
+      expect(entries).toContainEqual(expect.objectContaining({
+        key: 'plural', pluralForm: 'one', note: 'Item count', maxLength: 20,
+      }))
+      expect(entries).toContainEqual(expect.objectContaining({
+        key: 'variant', contextVariant: 'female', note: 'Possessive', maxLength: 8,
+      }))
+      expect(entries).toContainEqual(expect.objectContaining({
+        key: 'combo', contextVariant: 'female', pluralForm: 'one', note: 'Combined', maxLength: 16,
+      }))
+    })
+
+    it.each([
+      [{ item: { $value: 'Item', $note: 1 } }, 'Invalid $note at "item": expected string'],
+      [{ item: { $value: 'Item', $maxLength: 0 } }, 'Invalid $maxLength at "item": expected positive integer'],
+      [{ item: { $value: 'Item', $maxLength: 1.5 } }, 'Invalid $maxLength at "item": expected positive integer'],
+      [{ 'deep.item': 'Item', 'deep.item.$maxLength': 'short' }, 'Invalid $maxLength at "deep.item": expected positive integer'],
+    ])('reports invalid metadata with its path', (parsed, message) => {
+      expect(() => normalizeSource(parsed, 'test')).toThrow(message)
+    })
+  })
+
   describe('$raw flag', () => {
     it('sets isRaw on $value entry', () => {
       const parsed = {
@@ -372,6 +407,8 @@ describe('normalizeSource', () => {
         value: 'Full Name',
         context: 'Name input field',
         example: 'John Doe',
+        note: "Use the person's full legal name",
+        maxLength: 80,
       })
     })
 
