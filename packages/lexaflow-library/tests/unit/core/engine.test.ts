@@ -922,6 +922,51 @@ describe('engine (runPipeline)', () => {
     })
   })
 
+  it('stops a dry run when its estimate exceeds maxCost', async () => {
+    writeSourceFile(testDir, 'common.json', { a: 'Alpha' })
+    const adapter = createMockAdapter()
+    adapter.estimate = vi.fn(async () => ({
+      requests: 1,
+      inputTokens: 10,
+      outputTokens: 3,
+      costUsd: 1.4,
+      paidEquivalentUsd: 1.4,
+      model: 'google/test-model',
+    }))
+
+    const result = await runPipeline(createCtx(testDir, adapter), { dry: true, maxCost: 1 })
+
+    expect(adapter.translateBatch).not.toHaveBeenCalled()
+    expect(result).toMatchObject({
+      estimate: { total: { paidEquivalentUsd: 1.4 } },
+      stopped: { reason: 'budget', message: 'Estimate $1.40 exceeds budget $1.00; nothing sent' },
+    })
+  })
+
+  it('stops a dry run when its estimate has no price', async () => {
+    writeSourceFile(testDir, 'common.json', { a: 'Alpha' })
+    const adapter = createMockAdapter()
+    adapter.estimate = vi.fn(async () => ({
+      requests: 1,
+      inputTokens: 10,
+      outputTokens: 3,
+      costUsd: null,
+      paidEquivalentUsd: null,
+      model: 'google/test-model',
+    }))
+
+    const result = await runPipeline(createCtx(testDir, adapter), { dry: true, maxCost: 1 })
+
+    expect(adapter.translateBatch).not.toHaveBeenCalled()
+    expect(result).toMatchObject({
+      estimate: { total: { paidEquivalentUsd: null } },
+      stopped: {
+        reason: 'budget',
+        message: 'Cannot enforce maxCost: no price data for google/test-model',
+      },
+    })
+  })
+
   it('dry run estimates each locale without requests or writes', async () => {
     writeSourceFile(testDir, 'common.json', { a: 'Alpha', raw: { $raw: true, $value: 'Raw' } })
     const adapter = createMockAdapter()

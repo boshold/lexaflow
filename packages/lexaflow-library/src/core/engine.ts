@@ -235,21 +235,12 @@ export async function runPipeline(
     : undefined
 
   pending = localeWork.reduce((total, work) => total + work.entries.length, 0)
-  if (options.dry) {
-    skipped = localeWork.reduce(
-      (total, work) => total + allEntries.length - work.entries.length,
-      0,
-    )
-    return {
-      translated: 0,
-      pending,
-      skipped,
-      failed: 0,
-      errors: [],
-      duration: Date.now() - start,
-      ...(estimate ? { estimate } : {}),
-    }
-  }
+  const drySkipped = options.dry
+    ? localeWork.reduce(
+        (total, work) => total + allEntries.length - work.entries.length,
+        0,
+      )
+    : 0
 
   if (maxCost !== undefined && totalEstimate) {
     if (totalEstimate.paidEquivalentUsd === null) {
@@ -269,7 +260,7 @@ export async function runPipeline(
       const result: TranslateResult = {
         translated: 0,
         pending,
-        skipped: 0,
+        skipped: drySkipped,
         failed: 0,
         errors: [],
         duration: Date.now() - start,
@@ -278,6 +269,18 @@ export async function runPipeline(
       }
       if (options.ci) throw new RunStoppedError(result)
       return result
+    }
+  }
+
+  if (options.dry) {
+    return {
+      translated: 0,
+      pending,
+      skipped: drySkipped,
+      failed: 0,
+      errors: [],
+      duration: Date.now() - start,
+      ...(estimate ? { estimate } : {}),
     }
   }
 

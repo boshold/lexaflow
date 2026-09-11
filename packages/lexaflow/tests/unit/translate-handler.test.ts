@@ -178,6 +178,37 @@ describe('translateHandler', () => {
     expect(engine.translate).toHaveBeenCalledWith(expect.objectContaining({ maxCost: 2.5 }))
   })
 
+  it.each([
+    {
+      name: 'exceeds the budget',
+      costUsd: 1.4,
+      message: 'Estimate $1.40 exceeds budget $1.00; nothing sent',
+    },
+    {
+      name: 'has no price',
+      costUsd: null,
+      message: 'Cannot enforce maxCost: no price data for google/test-model',
+    },
+  ])('returns exit code 4 when a dry estimate $name', async ({ costUsd, message }) => {
+    const estimate = {
+      requests: 1,
+      inputTokens: 10,
+      outputTokens: 3,
+      costUsd,
+      paidEquivalentUsd: costUsd,
+      model: 'google/test-model',
+    }
+    const engine = mockEngine({
+      translate: vi.fn(async () => successResult({
+        estimate: { perLocale: { de: estimate }, total: estimate },
+        stopped: { reason: 'budget', message, pending: 1 },
+      })),
+    })
+    mockCreateEngine.mockReturnValue(engine)
+
+    expect(await translateHandler({ dry: true, maxCost: '1' })).toBe(4)
+  })
+
   it.each(['abc', '0', '-1', 'Infinity'])('returns exit code 2 for invalid --max-cost %s', async (maxCost) => {
     const code = await translateHandler({ maxCost })
 
