@@ -181,23 +181,55 @@ describe('AiAdapter', () => {
     )
   })
 
-  it('retries server failures with shared exponential backoff', async () => {
+  it('retries statusless retryable API failures after 2, 4, and 8 seconds', async () => {
     vi.useFakeTimers()
     const unavailable = () => new APICallError({
       message: 'unavailable',
       url: 'https://provider.test',
       requestBodyValues: {},
-      statusCode: 503,
+      isRetryable: true,
     })
-    const model = scriptedModel([unavailable(), unavailable(), output('Hallo')])
-    const adapter = new AiAdapter(config('google'), translation, { model })
+    const model = scriptedModel([unavailable(), unavailable(), unavailable(), output('Hallo')])
+    const adapter = new AiAdapter(config('google'), { ...translation, retries: 3 }, { model })
     const pending = adapter.translateBatch(request())
-    await vi.runAllTimersAsync()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(model.doGenerateCalls).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1_999)
+    expect(model.doGenerateCalls).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(model.doGenerateCalls).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(3_999)
+    expect(model.doGenerateCalls).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(model.doGenerateCalls).toHaveLength(3)
+    await vi.advanceTimersByTimeAsync(7_999)
+    expect(model.doGenerateCalls).toHaveLength(3)
+    await vi.advanceTimersByTimeAsync(1)
     await expect(pending).resolves.toMatchObject({
       translations: [{ translatedValue: 'Hallo' }],
     })
-    expect(model.doGenerateCalls).toHaveLength(3)
+    expect(model.doGenerateCalls).toHaveLength(4)
     vi.useRealTimers()
+  })
+
+  it('stops before starting another batch after an exhausted item in abort mode', async () => {
+    const model = scriptedModel([
+      output('Broken'),
+      output('Still broken'),
+      output('Broken again'),
+      output('Should not run'),
+    ])
+    const adapter = new AiAdapter(
+      config('google', { batchSize: 1 }),
+      { concurrency: 1, retries: 2, failureMode: 'abort' },
+      { model },
+    )
+
+    await expect(adapter.translateBatch(request([
+      'Hello <x id="1">name</x>',
+      'Second batch',
+    ]))).rejects.toThrow(/^google: verify:/)
+    expect(model.doGenerateCalls).toHaveLength(3)
   })
 
   it('validates config with ConfigError', () => {

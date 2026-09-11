@@ -14,6 +14,7 @@ export type FatalProviderError = 'auth' | 'model'
 
 export interface ProviderMeta {
   defaultModel: string
+  statusRequest(apiKey: string, model: string): { url: string; headers: Record<string, string> }
   limits(tier: AiTier, model: string): ProviderLimits
   minReasoning(model: string): ReasoningLevel
   providerOptions(context: { instructionsHash: string }): Record<string, Record<string, string | boolean>>
@@ -138,6 +139,10 @@ const PROVIDERS: Record<AiProvider, ProviderDefinition> = {
     createModel: (apiKey, model) => createGoogle({ apiKey })(model),
     meta: {
       defaultModel: 'gemini-2.5-flash',
+      statusRequest: (apiKey, model) => ({
+        url: `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}`,
+        headers: { 'x-goog-api-key': apiKey },
+      }),
       // Approximate defaults, 2026-09. Provider 429 responses are authoritative.
       limits: (tier, model) => {
         if (tier === 'paid') {
@@ -157,6 +162,10 @@ const PROVIDERS: Record<AiProvider, ProviderDefinition> = {
     createModel: (apiKey, model) => createMistral({ apiKey })(model),
     meta: {
       defaultModel: 'mistral-small-latest',
+      statusRequest: apiKey => ({
+        url: 'https://api.mistral.ai/v1/models',
+        headers: { authorization: `Bearer ${apiKey}` },
+      }),
       // Approximate defaults, 2026-09. Provider 429 responses are authoritative.
       limits: tier => tier === 'free'
         ? { rpm: 60, tpm: 500_000 }

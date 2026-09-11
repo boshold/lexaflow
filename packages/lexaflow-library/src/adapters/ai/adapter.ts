@@ -135,9 +135,6 @@ export class AiAdapter implements TranslationAdapter {
       }
     }
 
-    if (this.translationConfig.failureMode === 'abort' && errors.length > 0) {
-      throw new Error(`${this.config.provider}: ${errors[0]!.error}`)
-    }
     return {
       translations,
       ...(errors.length > 0 && { errors }),
@@ -318,6 +315,9 @@ export class AiAdapter implements TranslationAdapter {
   }
 
   private fail(ids: string[], error: string): BatchResult {
+    if (this.translationConfig.failureMode === 'abort') {
+      throw new Error(`${this.config.provider}: ${error}`)
+    }
     return { translations: [], errors: ids.map(id => ({ id, error })) }
   }
 
@@ -327,7 +327,9 @@ export class AiAdapter implements TranslationAdapter {
 
   private shouldRetryProvider(error: unknown): boolean {
     if (this.meta.classifyFatal(error)) return false
-    if (APICallError.isInstance(error)) return (error.statusCode ?? 0) >= 500
+    if (APICallError.isInstance(error)) {
+      return error.statusCode === undefined ? error.isRetryable : error.statusCode >= 500
+    }
     return isNetworkError(error)
   }
 
@@ -360,15 +362,9 @@ export class AiAdapter implements TranslationAdapter {
   }
 
   async checkStatus(): Promise<AdapterStatus> {
-    const model = encodeURIComponent(this.modelName)
-    const url = this.config.provider === 'google'
-      ? `https://generativelanguage.googleapis.com/v1beta/models/${model}`
-      : 'https://api.mistral.ai/v1/models'
-    const headers = new Headers()
-    if (this.config.provider === 'google') headers.set('x-goog-api-key', this.config.apiKey)
-    else headers.set('authorization', `Bearer ${this.config.apiKey}`)
+    const statusRequest = this.meta.statusRequest(this.config.apiKey, this.modelName)
     try {
-      const response = await fetch(url, { method: 'GET', headers })
+      const response = await fetch(statusRequest.url, { method: 'GET', headers: statusRequest.headers })
       if (response.ok) return { available: true }
       return { available: false, error: `HTTP ${response.status}` }
     } catch (error) {

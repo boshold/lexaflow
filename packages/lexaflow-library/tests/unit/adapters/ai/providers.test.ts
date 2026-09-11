@@ -84,6 +84,17 @@ describe('resolveProvider', () => {
       mistral: { strictJsonSchema: true, promptCacheKey: 'abc' },
     })
   })
+
+  it('builds metadata status requests', () => {
+    expect(resolveProvider(config('google')).meta.statusRequest('secret', 'gemini/model')).toEqual({
+      url: 'https://generativelanguage.googleapis.com/v1beta/models/gemini%2Fmodel',
+      headers: { 'x-goog-api-key': 'secret' },
+    })
+    expect(resolveProvider(config('mistral')).meta.statusRequest('secret', 'ignored')).toEqual({
+      url: 'https://api.mistral.ai/v1/models',
+      headers: { authorization: 'Bearer secret' },
+    })
+  })
 })
 
 describe('Google error classifiers', () => {
