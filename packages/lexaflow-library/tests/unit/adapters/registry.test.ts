@@ -77,4 +77,22 @@ describe('resolveAdapter', () => {
       'requires "deepl" configuration',
     )
   })
+
+  it('throws clearly when AI config is missing', () => {
+    expect(() => resolveAdapter('ai', { ...minimalConfig, ai: undefined } as LexaflowConfig)).toThrow(
+      'AI adapter requires "ai" configuration section',
+    )
+  })
+
+  it('validates AI config before the pending adapter implementation', () => {
+    expect(() => resolveAdapter('ai', {
+      ...minimalConfig,
+      ai: { provider: 'google', apiKey: '' },
+    } as LexaflowConfig)).toThrow()
+
+    expect(() => resolveAdapter('ai', {
+      ...minimalConfig,
+      ai: { provider: 'google', apiKey: 'secret' },
+    } as LexaflowConfig)).toThrow('AI adapter implementation is not available yet')
+  })
 })

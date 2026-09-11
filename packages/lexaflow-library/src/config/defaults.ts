@@ -1,4 +1,4 @@
-import type { LexaflowConfig, InterpolationConfig, OutputConfig, TranslationConfig, ValidationConfig, WatchConfig } from '../types/config.js'
+import type { AiConfig, LexaflowConfig, InterpolationConfig, OutputConfig, TranslationConfig, ValidationConfig, WatchConfig } from '../types/config.js'
 
 export const DEFAULT_SOURCE_LOCALE = 'en'
 export const DEFAULT_OUTPUT_DIR = 'locales'
@@ -34,6 +34,20 @@ export const DEFAULT_VALIDATION: ValidationConfig = {
   orphanedKeys: 'warn',
   dollarCheck: true,
   consistentInterpolation: true,
+}
+
+export const DEFAULT_AI: Omit<AiConfig, 'provider' | 'model' | 'apiKey' | 'reviewModel' | 'rateLimit'> = {
+  tier: 'free',
+  reasoning: 'none',
+  review: true,
+  reviewReasoning: 'low',
+  temperature: 0.2,
+  formality: 'prefer_more',
+  formalityPerLocale: {},
+  glossary: {},
+  customInstructions: [],
+  includeKeyContext: true,
+  batchSize: 40,
 }
 
 export function buildDefaultConfig(): LexaflowConfig {

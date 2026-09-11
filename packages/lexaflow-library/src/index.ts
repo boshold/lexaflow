@@ -6,6 +6,10 @@ export type {
   ContextVariant,
   LexaflowConfig,
   DeepLConfig,
+  AiConfig,
+  AiProvider,
+  AiTier,
+  ReasoningLevel,
   ValidationConfig,
   InterpolationConfig,
   OutputConfig,
@@ -34,6 +38,7 @@ export type {
 export {
   LexaflowConfigSchema,
   DeepLConfigSchema,
+  AiConfigSchema,
   TranslationLockSchema,
   TranslationLockV1Schema,
   TranslationLockV2Schema,
@@ -51,6 +56,7 @@ export {
   DEFAULT_WATCH,
   DEFAULT_TRANSLATION,
   DEFAULT_VALIDATION,
+  DEFAULT_AI,
 } from './config/defaults.js'
 
 // API
@@ -75,7 +81,8 @@ export { sumUsage } from './core/usage.js'
 export type { EngineContext } from './core/engine.js'
 
 // Adapters
-export { DeepLAdapter, groupByContext, createBatches, resolveAdapter } from './adapters/index.js'
+export { DeepLAdapter, groupByContext, createBatches, resolveAdapter, resolveProvider } from './adapters/index.js'
+export type { ProviderMeta, ProviderLimits, FatalProviderError } from './adapters/index.js'
 
 // Emitters
 export { VueI18nEmitter, I18nextEmitter, NuxtI18nEmitter, resolveEmitter } from './emitters/index.js'

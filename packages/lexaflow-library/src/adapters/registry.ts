@@ -1,6 +1,7 @@
 import type { TranslationAdapter } from '../types/adapter.js'
 import type { LexaflowConfig } from '../types/config.js'
 import { DeepLAdapter } from './deepl/adapter.js'
+import { AiConfigSchema } from './ai/schema.js'
 
 const BUILTIN_ADAPTERS: Record<string, (config: LexaflowConfig) => TranslationAdapter> = {
   deepl: (config) => {
@@ -8,6 +9,13 @@ const BUILTIN_ADAPTERS: Record<string, (config: LexaflowConfig) => TranslationAd
       throw new Error('DeepL adapter requires "deepl" configuration section')
     }
     return new DeepLAdapter(config.deepl, config.translation)
+  },
+  ai: (config) => {
+    if (!config.ai) {
+      throw new Error('AI adapter requires "ai" configuration section')
+    }
+    AiConfigSchema.parse(config.ai)
+    throw new Error('AI adapter implementation is not available yet')
   },
 }
 
