@@ -1,8 +1,7 @@
 import { APICallError, NoObjectGeneratedError, NoOutputGeneratedError, Output, RetryError, generateText } from 'ai'
-import type { LanguageModel, LanguageModelUsage } from 'ai'
+import type { LanguageModel } from 'ai'
 import type {
   AdapterStatus,
-  AdapterUsage,
   TranslateBatchRequest,
   TranslateBatchResult,
   TranslationAdapter,
@@ -15,7 +14,7 @@ import { createLogger } from '../../utils/logger.js'
 import { withRetry } from '../../utils/retry.js'
 import { buildBatches, countTokens } from './batcher.js'
 import type { AiBatch, AiBatchItem } from './batcher.js'
-import { QuotaExhaustedError } from './errors.js'
+import { BudgetExhaustedError, QuotaExhaustedError } from './errors.js'
 import { buildInstructions, buildUserPayload } from './prompt.js'
 import { resolveProvider } from './providers.js'
 import type { ProviderMeta } from './providers.js'
@@ -23,6 +22,8 @@ import { createRateLimiter } from './rate-limit.js'
 import type { RateLimitClock, TrackedRateLimiter } from './rate-limit.js'
 import { TranslationResponseSchema } from './response.js'
 import { AiConfigSchema } from './schema.js'
+import { UsageMeter } from './usage.js'
+import type { PriceLookup } from './usage.js'
 import { verifyItem } from './verify.js'
 
 const logger = createLogger('ai')
@@ -33,12 +34,13 @@ interface AiAdapterModels {
   meta?: ProviderMeta
   interpolation?: InterpolationConfig
   clock?: RateLimitClock
+  priceLookup?: PriceLookup
 }
 
 interface BatchResult {
   translations: Array<{ id: string; translatedValue: string }>
   errors: Array<{ id: string; error: string }>
-  aborted?: QuotaExhaustedError
+  aborted?: QuotaExhaustedError | BudgetExhaustedError
 }
 
 interface RetryContext {
@@ -98,9 +100,11 @@ export class AiAdapter implements TranslationAdapter {
   private readonly clock: RateLimitClock
   private readonly translationLimiter: TrackedRateLimiter
   private readonly reviewLimiter: TrackedRateLimiter
+  private readonly priceLookup?: PriceLookup
   private exhaustedUntil?: number
   private exhaustedMessage?: string
-  private usage: AdapterUsage
+  private usage: UsageMeter
+  private reservedBudgetUsd = 0
 
   constructor(config: AiConfig, translationConfig: TranslationConfig, models?: AiAdapterModels) {
     const parsed = AiConfigSchema.safeParse(config)
@@ -117,6 +121,7 @@ export class AiAdapter implements TranslationAdapter {
       now: () => Date.now(),
       sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
     }
+    this.priceLookup = models?.priceLookup
     const translationLimits = this.resolveLimits(this.modelName)
     const reviewModelName = this.config.reviewModel ?? this.modelName
     const reviewLimits = this.resolveLimits(reviewModelName)
@@ -125,15 +130,16 @@ export class AiAdapter implements TranslationAdapter {
       && JSON.stringify(reviewLimits) === JSON.stringify(translationLimits)
       ? this.translationLimiter
       : createRateLimiter(reviewLimits, this.clock)
-    this.usage = this.emptyUsage()
+    this.usage = new UsageMeter(this.config.provider, this.modelName, this.config.tier, this.priceLookup)
   }
 
   async translateBatch(request: TranslateBatchRequest): Promise<TranslateBatchResult> {
-    this.usage = this.emptyUsage()
+    this.usage = new UsageMeter(this.config.provider, this.modelName, this.config.tier, this.priceLookup)
+    this.reservedBudgetUsd = 0
     if (this.exhaustedUntil !== undefined && this.clock.now() < this.exhaustedUntil) {
       return {
         translations: [],
-        usage: { ...this.usage },
+        usage: this.usage.snapshot(),
         aborted: { reason: 'quota', message: this.exhaustedMessage ?? 'Gemini daily quota exhausted' },
       }
     }
@@ -143,18 +149,18 @@ export class AiAdapter implements TranslationAdapter {
       batchSize: this.config.batchSize,
       maxTokens: Number.MAX_SAFE_INTEGER,
     })
-    let quotaError: QuotaExhaustedError | undefined
+    let abortError: QuotaExhaustedError | BudgetExhaustedError | undefined
     const settled = await mapConcurrent(
       batches,
       this.translationConfig.concurrency,
       async (batch) => {
-        if (quotaError) throw quotaError
+        if (abortError) throw abortError
         try {
           const result = await this.runBatch(batch, request)
-          if (result.aborted) quotaError = result.aborted
+          if (result.aborted) abortError = result.aborted
           return result
         } catch (error) {
-          if (error instanceof QuotaExhaustedError) quotaError = error
+          if (error instanceof QuotaExhaustedError || error instanceof BudgetExhaustedError) abortError = error
           throw error
         }
       },
@@ -168,10 +174,10 @@ export class AiAdapter implements TranslationAdapter {
       if (result.status === 'fulfilled') {
         translations.push(...result.value.translations)
         errors.push(...result.value.errors)
-        if (result.value.aborted) quotaError = result.value.aborted
+        if (result.value.aborted) abortError = result.value.aborted
         continue
       }
-      if (result.reason instanceof QuotaExhaustedError) continue
+      if (result.reason instanceof QuotaExhaustedError || result.reason instanceof BudgetExhaustedError) continue
       if (result.reason instanceof FatalAiError) throw result.reason
       if (this.translationConfig.failureMode === 'abort') throw result.reason
       for (const requestIds of batches[index]!.idMap.values()) {
@@ -182,8 +188,13 @@ export class AiAdapter implements TranslationAdapter {
     return {
       translations,
       ...(errors.length > 0 && { errors }),
-      usage: { ...this.usage },
-      ...(quotaError && { aborted: { reason: 'quota' as const, message: quotaError.message } }),
+      usage: this.usage.snapshot(),
+      ...(abortError && {
+        aborted: {
+          reason: abortError instanceof BudgetExhaustedError ? 'budget' as const : 'quota' as const,
+          message: abortError.message,
+        },
+      }),
     }
   }
 
@@ -198,7 +209,6 @@ export class AiAdapter implements TranslationAdapter {
       return this.collect(batch, request, response.items)
     } catch (error) {
       if (NoObjectGeneratedError.isInstance(error)) {
-        this.recordUsage(error.usage)
         if (!invalidJsonRetried) {
           return this.runBatch(batch, request, true, {
             ...(error.text !== undefined && { previousAttempt: error.text }),
@@ -231,16 +241,22 @@ export class AiAdapter implements TranslationAdapter {
     let result: Awaited<ReturnType<typeof generateText>>
     try {
       result = await withRetry(
-        () => this.send('translation', countTokens(this.instructions) + countTokens(prompt), () => generateText({
-          model: this.model,
-          instructions: this.instructions,
-          prompt,
-          temperature: this.config.temperature,
-          reasoning: clampReasoning(this.config.reasoning, this.meta.minReasoning(this.modelName)),
-          maxRetries: 0,
-          output: Output.object({ schema: TranslationResponseSchema }),
-          providerOptions: this.meta.providerOptions({ instructionsHash: hash(this.instructions) }),
-        })),
+        () => this.send(
+          'translation',
+          countTokens(this.instructions) + countTokens(prompt),
+          Math.ceil(batch.items.reduce((total, item) => total + countTokens(item.value), 0) * 1.3),
+          request.budget,
+          () => generateText({
+            model: this.model,
+            instructions: this.instructions,
+            prompt,
+            temperature: this.config.temperature,
+            reasoning: clampReasoning(this.config.reasoning, this.meta.minReasoning(this.modelName)),
+            maxRetries: 0,
+            output: Output.object({ schema: TranslationResponseSchema }),
+            providerOptions: this.meta.providerOptions({ instructionsHash: hash(this.instructions) }),
+          }),
+        ),
         {
           retries: this.translationConfig.retries,
           shouldRetry: error => this.shouldRetryProvider(error),
@@ -254,7 +270,6 @@ export class AiAdapter implements TranslationAdapter {
     } catch (error) {
       throw this.quotaError(error)
     }
-    this.recordUsage(result.usage)
     logger.debug(`Response ${request.sourceLocale} → ${request.targetLocale}: ${batch.items.length} item(s), ${Date.now() - start}ms`)
     if (result.finishReason === 'length') throw new NoOutputGeneratedError()
     return result.output
@@ -291,7 +306,6 @@ export class AiAdapter implements TranslationAdapter {
       } catch (error) {
         if (NoObjectGeneratedError.isInstance(error) || NoOutputGeneratedError.isInstance(error)) {
           if (NoObjectGeneratedError.isInstance(error)) {
-            this.recordUsage(error.usage)
             previousAttempt = error.text
           }
           problem = 'model returned invalid structured output'
@@ -328,7 +342,9 @@ export class AiAdapter implements TranslationAdapter {
           results.push(result)
           if (result.aborted) return this.mergeResults(results, result.aborted)
         } catch (error) {
-          if (error instanceof QuotaExhaustedError) return this.mergeResults(results, error)
+          if (error instanceof QuotaExhaustedError || error instanceof BudgetExhaustedError) {
+            return this.mergeResults(results, error)
+          }
           throw error
         }
       }
@@ -358,7 +374,9 @@ export class AiAdapter implements TranslationAdapter {
           results.push(result)
           if (result.aborted) return this.mergeResults(results, result.aborted)
         } catch (error) {
-          if (error instanceof QuotaExhaustedError) return this.mergeResults(results, error)
+          if (error instanceof QuotaExhaustedError || error instanceof BudgetExhaustedError) {
+            return this.mergeResults(results, error)
+          }
           throw error
         }
       }
@@ -370,13 +388,13 @@ export class AiAdapter implements TranslationAdapter {
 
   private mergeSettled(settled: PromiseSettledResult<BatchResult>[]): BatchResult {
     const results: BatchResult[] = []
-    let aborted: QuotaExhaustedError | undefined
+    let aborted: QuotaExhaustedError | BudgetExhaustedError | undefined
     let failure: unknown
     for (const result of settled) {
       if (result.status === 'fulfilled') {
         results.push(result.value)
         aborted ??= result.value.aborted
-      } else if (result.reason instanceof QuotaExhaustedError) {
+      } else if (result.reason instanceof QuotaExhaustedError || result.reason instanceof BudgetExhaustedError) {
         aborted ??= result.reason
       } else {
         failure ??= result.reason
@@ -386,7 +404,7 @@ export class AiAdapter implements TranslationAdapter {
     return this.mergeResults(results, aborted)
   }
 
-  private mergeResults(results: BatchResult[], aborted?: QuotaExhaustedError): BatchResult {
+  private mergeResults(results: BatchResult[], aborted?: QuotaExhaustedError | BudgetExhaustedError): BatchResult {
     return {
       translations: results.flatMap(result => result.translations),
       errors: results.flatMap(result => result.errors),
@@ -430,25 +448,55 @@ export class AiAdapter implements TranslationAdapter {
     return { translations: [], errors: ids.map(id => ({ id, error })) }
   }
 
-  private async send<T extends { usage?: LanguageModelUsage }>(
+  private async send<T extends { usage?: import('ai').LanguageModelUsage; response?: { modelId: string } }>(
     kind: 'translation' | 'review',
-    estimatedTokens: number,
+    estimatedInputTokens: number,
+    estimatedOutputTokens: number,
+    budget: TranslateBatchRequest['budget'],
     request: () => Promise<T>,
   ): Promise<T> {
+    const estimatedPrice = this.usage.priceOf({
+      inputTokens: estimatedInputTokens,
+      outputTokens: estimatedOutputTokens,
+    }, this.modelName)
+    const usage = this.usage.snapshot()
+    if (budget && (estimatedPrice === null || (usage.requests > 0 && usage.paidEquivalentUsd === null))) {
+      throw new BudgetExhaustedError(
+        `Cannot enforce maxCost: no price data for ${usage.model}`,
+      )
+    }
+    const projected = budget && estimatedPrice !== null
+      ? budget.spentUsd + (usage.paidEquivalentUsd ?? 0) + this.reservedBudgetUsd + estimatedPrice
+      : 0
+    if (budget && estimatedPrice !== null && !this.usage.canAfford(estimatedPrice, {
+      ...budget,
+      spentUsd: budget.spentUsd + this.reservedBudgetUsd,
+    })) {
+      const billed = this.config.tier === 'free' ? 0 : projected
+      throw new BudgetExhaustedError(
+        `budget $${budget.maxCostUsd.toFixed(2)} reached at list price ($${projected.toFixed(2)}; billed $${billed.toFixed(2)} on ${this.config.tier} tier)`,
+      )
+    }
+    this.reservedBudgetUsd += estimatedPrice ?? 0
     const limiter = kind === 'review' ? this.reviewLimiter : this.translationLimiter
+    const estimatedTokens = estimatedInputTokens + estimatedOutputTokens
     const reservation = await limiter.acquireTracked(estimatedTokens)
     try {
       const result = await request()
       limiter.record(result.usage === undefined
         ? estimatedTokens
         : (result.usage.inputTokens ?? 0) + (result.usage.outputTokens ?? 0), reservation)
+      this.usage.add(result, this.modelName)
       return result
     } catch (error) {
       const usage = NoObjectGeneratedError.isInstance(error) ? error.usage : undefined
       limiter.record(usage === undefined
         ? estimatedTokens
         : (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0), reservation)
+      if (NoObjectGeneratedError.isInstance(error)) this.usage.add(error, this.modelName)
       throw error
+    } finally {
+      this.reservedBudgetUsd -= estimatedPrice ?? 0
     }
   }
 
@@ -514,26 +562,6 @@ export class AiAdapter implements TranslationAdapter {
     if (fatal === 'auth') return new FatalAiError(`${this.config.provider}: Provider rejected API key (${detail})`)
     if (fatal === 'model') return new FatalAiError(`${this.config.provider}: model "${this.modelName}" not found (${detail})`)
     return error instanceof Error ? error : new Error(`${this.config.provider}: ${detail}`)
-  }
-
-  private emptyUsage(): AdapterUsage {
-    return {
-      requests: 0,
-      inputTokens: 0,
-      outputTokens: 0,
-      cacheReadTokens: 0,
-      costUsd: null,
-      paidEquivalentUsd: null,
-      model: `${this.config.provider}/${this.modelName}`,
-    }
-  }
-
-  private recordUsage(usage: LanguageModelUsage | undefined): void {
-    this.usage.requests++
-    this.usage.inputTokens += usage?.inputTokens ?? 0
-    this.usage.outputTokens += usage?.outputTokens ?? 0
-    this.usage.cacheReadTokens = (this.usage.cacheReadTokens ?? 0)
-      + (usage?.inputTokenDetails.cacheReadTokens ?? 0)
   }
 
   async checkStatus(): Promise<AdapterStatus> {

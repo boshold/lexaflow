@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import type { LexaflowConfig, LexaflowEngine, TranslateResult } from '@bosdev/lexaflow-library'
 
+const loggerLog = vi.hoisted(() => vi.fn())
+
 vi.mock('lexaflow-library', () => ({
   createEngine: vi.fn(),
   loadLexaflowConfig: vi.fn(),
@@ -9,7 +11,7 @@ vi.mock('lexaflow-library', () => ({
     warn: vi.fn(),
     error: vi.fn(),
     debug: vi.fn(),
-    log: vi.fn(),
+    log: loggerLog,
   })),
 }))
 
@@ -113,6 +115,32 @@ describe('translateHandler', () => {
 
     const code = await translateHandler({})
     expect(code).toBe(0)
+  })
+
+  it('prints measured usage returned by the engine', async () => {
+    const measured = {
+      requests: 2,
+      inputTokens: 120,
+      outputTokens: 40,
+      cacheReadTokens: 20,
+      costUsd: 0,
+      paidEquivalentUsd: 0.0002,
+      model: 'google/gemini-dated',
+    }
+    const engine = mockEngine({
+      translate: vi.fn(async () => successResult({
+        usage: { perLocale: { de: measured }, total: measured },
+      })),
+    })
+    mockCreateEngine.mockReturnValue(engine)
+    await translateHandler({})
+
+    expect(loggerLog).toHaveBeenCalledWith(expect.stringContaining(
+      'Usage (google/gemini-dated, tier: free)\nLocale      Requests  Input tok  Output tok  Cost',
+    ))
+    expect(loggerLog).toHaveBeenCalledWith(expect.stringContaining(
+      'de                 2        120          40  $0.0000 (list $0.0002)',
+    ))
   })
 
   it('exit code 2 on validation error', async () => {

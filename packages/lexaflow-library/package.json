@@ -29,6 +29,7 @@
   "dependencies": {
     "@ai-sdk/google": "^4.0.68",
     "@ai-sdk/mistral": "^4.0.43",
+    "@pydantic/genai-prices": "^0.1.6",
     "ai": "^7.0.98",
     "c12": "^3.3.4",
     "chokidar": "^5.0.0",

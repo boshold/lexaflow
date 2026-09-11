@@ -78,6 +78,8 @@ export type { TokenizedValue, LinkedMessage } from './core/tokenizer.js'
 export { merge } from './core/merger.js'
 export { runPipeline } from './core/engine.js'
 export { sumUsage } from './core/usage.js'
+export { UsageMeter, priceLookup } from './adapters/ai/usage.js'
+export type { PriceLookup, UsageTokens } from './adapters/ai/usage.js'
 export type { EngineContext } from './core/engine.js'
 
 // Adapters

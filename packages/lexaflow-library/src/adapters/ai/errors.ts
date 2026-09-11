@@ -9,3 +9,12 @@ export class QuotaExhaustedError extends Error {
     this.name = 'QuotaExhaustedError'
   }
 }
+
+export class BudgetExhaustedError extends Error {
+  readonly reason = 'budget' as const
+
+  constructor(message: string) {
+    super(message)
+    this.name = 'BudgetExhaustedError'
+  }
+}

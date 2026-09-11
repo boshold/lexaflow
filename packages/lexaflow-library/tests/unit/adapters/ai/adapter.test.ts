@@ -120,6 +120,7 @@ describe('AiAdapter', () => {
 
     const result = await adapter.translateBatch(request(['One', 'Two']))
     expect(result.translations).toHaveLength(2)
+    expect(result.usage).toMatchObject({ requests: 4, inputTokens: 40, outputTokens: 20 })
     expect(model.doGenerateCalls).toHaveLength(4)
     const secondPrompt = model.doGenerateCalls[1]!.prompt
     expect(JSON.stringify(secondPrompt)).toContain('previous answer was not valid JSON')
@@ -327,6 +328,48 @@ describe('AiAdapter', () => {
       },
     })
     expect(model.doGenerateCalls).toHaveLength(2)
+  })
+
+  it('returns partial translations when the next request exceeds the budget', async () => {
+    const model = scriptedModel([output('Erste'), output('Zweite')])
+    const fixedPrice = ({ inputTokens, outputTokens }: { inputTokens: number; outputTokens: number }) =>
+      inputTokens + outputTokens === 0 ? 0 : 0.6
+    const adapter = new AiAdapter(
+      config('google', { batchSize: 1 }),
+      { ...translation, concurrency: 1 },
+      { model, priceLookup: fixedPrice },
+    )
+
+    await expect(adapter.translateBatch({
+      ...request(['First', 'Second']),
+      budget: { maxCostUsd: 1.1, spentUsd: 0 },
+    })).resolves.toMatchObject({
+      translations: [{ id: 'app::key0', translatedValue: 'Erste' }],
+      usage: { requests: 1, paidEquivalentUsd: 0.6, costUsd: 0 },
+      aborted: { reason: 'budget', message: expect.stringContaining('budget $1.10 reached') },
+    })
+    expect(model.doGenerateCalls).toHaveLength(1)
+  })
+
+  it('stops before the first request when budget pricing is unknown', async () => {
+    const model = scriptedModel([output('Unused')])
+    const adapter = new AiAdapter(config('google', { model: 'unknown' }), translation, {
+      model,
+      priceLookup: () => null,
+    })
+
+    await expect(adapter.translateBatch({
+      ...request(),
+      budget: { maxCostUsd: 1, spentUsd: 0 },
+    })).resolves.toMatchObject({
+      translations: [],
+      usage: { requests: 0, paidEquivalentUsd: null },
+      aborted: {
+        reason: 'budget',
+        message: 'Cannot enforce maxCost: no price data for google/unknown',
+      },
+    })
+    expect(model.doGenerateCalls).toHaveLength(0)
   })
 
   it('keeps a valid same-batch item when a missing sibling hits daily quota', async () => {

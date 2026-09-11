@@ -39,7 +39,10 @@ describe('AI adapter engine integration', () => {
         ],
       },
     }])
-    const adapter = new AiAdapter(ai, translation, { model })
+    const adapter = new AiAdapter(ai, translation, {
+      model,
+      priceLookup: tokens => (tokens.inputTokens + tokens.outputTokens * 2) / 1_000_000,
+    })
     const config: LexaflowConfig = {
       sourceLocale: 'en',
       targetLocales: ['de'],
@@ -71,7 +74,14 @@ describe('AI adapter engine integration', () => {
       cwd: dir,
     })
 
-    expect(result).toMatchObject({ translated: 3, failed: 0, usage: { total: { requests: 1 } } })
+    expect(result).toMatchObject({
+      translated: 3,
+      failed: 0,
+      usage: {
+        perLocale: { de: { requests: 1, inputTokens: 10, outputTokens: 5, paidEquivalentUsd: 0.00002 } },
+        total: { requests: 1, inputTokens: 10, outputTokens: 5, paidEquivalentUsd: 0.00002 },
+      },
+    })
     expect(JSON.parse(readFileSync(join(dir, 'output', 'de.json'), 'utf8'))).toEqual({
       greeting: 'Hallo {{name}}',
       items_one: 'Ein Artikel',
