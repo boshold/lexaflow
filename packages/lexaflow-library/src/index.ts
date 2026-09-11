@@ -56,7 +56,7 @@ export {
 // API
 export { defineConfig } from './api/define-config.js'
 export { createEngine } from './api/engine.js'
-export { ConfigError } from './core/errors.js'
+export { ConfigError, RunStoppedError } from './core/errors.js'
 export { resolveConfig } from './config/resolve.js'
 
 // Parsers
@@ -71,6 +71,7 @@ export { tokenize, detokenize, detectLinkedMessages } from './core/tokenizer.js'
 export type { TokenizedValue, LinkedMessage } from './core/tokenizer.js'
 export { merge } from './core/merger.js'
 export { runPipeline } from './core/engine.js'
+export { sumUsage } from './core/usage.js'
 export type { EngineContext } from './core/engine.js'
 
 // Adapters

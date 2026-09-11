@@ -11,6 +11,7 @@ vi.mock('../../../src/utils/logger.js', () => {
 })
 
 import { runPipeline, assertUniqueEntryIds } from '../../../src/core/engine.js'
+import { RunStoppedError } from '../../../src/core/errors.js'
 import { createLogger } from '../../../src/utils/logger.js'
 import type { EngineContext } from '../../../src/core/engine.js'
 import type { TranslationAdapter, TranslateBatchRequest, TranslateBatchResult } from '../../../src/types/adapter.js'
@@ -731,5 +732,219 @@ describe('engine (runPipeline)', () => {
       String(c[0]).includes('joining by `key`'),
     )
     expect(deprecationWarnings).toHaveLength(1)
+  })
+
+  it('writes partial progress and source output, then skips locales after abort', async () => {
+    writeSourceFile(testDir, 'common.json', { a: 'Alpha', b: 'Beta', c: 'Gamma' })
+    const adapter = createMockAdapter()
+    vi.mocked(adapter.translateBatch).mockImplementation(async (request) => ({
+      translations: [{ id: request.texts[0]!.id, translatedValue: '[DE] Alpha' }],
+      aborted: { reason: 'quota', message: 'daily quota exhausted' },
+    }))
+    const emitter = createMockEmitter()
+
+    const result = await runPipeline(createCtx(testDir, adapter, emitter, {
+      targetLocales: ['de', 'fr', 'es'],
+    }))
+
+    expect(result).toMatchObject({
+      translated: 1,
+      pending: 8,
+      stopped: { reason: 'quota', message: 'daily quota exhausted', pending: 8 },
+    })
+    expect(adapter.translateBatch).toHaveBeenCalledOnce()
+    expect(vi.mocked(emitter.emit).mock.calls.some(call => call[1] === 'de')).toBe(true)
+    expect(vi.mocked(emitter.emit).mock.calls.some(call => call[1] === 'en')).toBe(true)
+    expect(vi.mocked(emitter.emit).mock.calls.some(call => call[1] === 'fr')).toBe(false)
+    const lock = TranslationLockSchema.parse(
+      JSON.parse(readFileSync(join(testDir, '.lexaflow-lock.json'), 'utf-8')),
+    )
+    expect(Object.keys(lock.entries)).toEqual(['common::a::::'])
+  })
+
+  it('throws RunStoppedError with the partial result in CI mode', async () => {
+    writeSourceFile(testDir, 'common.json', { a: 'Alpha', b: 'Beta' })
+    const adapter = createMockAdapter()
+    vi.mocked(adapter.translateBatch).mockResolvedValue({
+      translations: [],
+      aborted: { reason: 'budget', message: 'budget reached' },
+    })
+
+    const error = await runPipeline(createCtx(testDir, adapter), { ci: true })
+      .catch((caught: unknown) => caught)
+
+    expect(error).toBeInstanceOf(RunStoppedError)
+    expect(error).toMatchObject({
+      name: 'RunStoppedError',
+      message: 'CI mode: run stopped (budget): budget reached; 0 translated, 2 pending',
+      result: { translated: 0, pending: 2, stopped: { reason: 'budget' } },
+    })
+  })
+
+  it('keeps the existing CI failure for a non-stopped run', async () => {
+    writeSourceFile(testDir, 'common.json', { a: 'Alpha' })
+
+    await expect(runPipeline(createCtx(testDir), { ci: true })).rejects.toThrow(
+      'CI mode: 1 translations needed, 0 failed',
+    )
+  })
+
+  it('maps adapter error ids to key and form metadata', async () => {
+    writeSourceFile(testDir, 'common.json', {
+      greeting: { '$female.$one': 'Hello' },
+    })
+    const adapter = createMockAdapter(texts => ({
+      translations: [],
+      errors: [{ id: texts[0]!.id, error: 'verification failed' }],
+    }))
+
+    const result = await runPipeline(createCtx(testDir, adapter))
+
+    expect(result.errors).toEqual([{
+      key: 'greeting',
+      locale: 'de',
+      error: 'verification failed',
+      pluralForm: 'one',
+      contextVariant: 'female',
+    }])
+  })
+
+  it('aggregates usage per locale and keeps unknown costs null', async () => {
+    writeSourceFile(testDir, 'common.json', { a: 'Alpha' })
+    const adapter = createMockAdapter()
+    vi.mocked(adapter.translateBatch).mockImplementation(async (request) => ({
+      translations: request.texts.map(text => ({ id: text.id, translatedValue: text.value })),
+      usage: {
+        requests: 2,
+        inputTokens: 10,
+        outputTokens: 4,
+        cacheReadTokens: request.targetLocale === 'de' ? 3 : undefined,
+        costUsd: request.targetLocale === 'de' ? 0.1 : null,
+        paidEquivalentUsd: request.targetLocale === 'de' ? 0.2 : null,
+        model: 'test-model',
+      },
+    }))
+
+    const result = await runPipeline(createCtx(testDir, adapter, undefined, {
+      targetLocales: ['de', 'fr'],
+    }))
+
+    expect(result.usage?.perLocale.de).toMatchObject({ requests: 2, inputTokens: 10 })
+    expect(result.usage?.perLocale.fr.costUsd).toBeNull()
+    expect(result.usage?.total).toEqual({
+      requests: 4,
+      inputTokens: 20,
+      outputTokens: 8,
+      cacheReadTokens: 3,
+      costUsd: null,
+      paidEquivalentUsd: null,
+      model: 'test-model',
+    })
+  })
+
+  it('passes the overridden budget with increasing list-price spend', async () => {
+    writeSourceFile(testDir, 'common.json', { a: 'Alpha' })
+    const adapter = createMockAdapter()
+    vi.mocked(adapter.translateBatch).mockImplementation(async (request) => ({
+      translations: request.texts.map(text => ({ id: text.id, translatedValue: text.value })),
+      usage: {
+        requests: 1,
+        inputTokens: 1,
+        outputTokens: 1,
+        costUsd: 0.1,
+        paidEquivalentUsd: 0.25,
+        model: 'test-model',
+      },
+    }))
+
+    await runPipeline(createCtx(testDir, adapter, undefined, {
+      targetLocales: ['de', 'fr'],
+      translation: {
+        concurrency: 3,
+        retries: 3,
+        failureMode: 'continue',
+        maxCost: 9,
+      },
+    }), { maxCost: 2 })
+
+    expect(vi.mocked(adapter.translateBatch).mock.calls.map(call => call[0].budget)).toEqual([
+      { maxCostUsd: 2, spentUsd: 0 },
+      { maxCostUsd: 2, spentUsd: 0.25 },
+    ])
+  })
+
+  it('stops before requests when the whole-run estimate exceeds maxCost', async () => {
+    writeSourceFile(testDir, 'common.json', { a: 'Alpha' })
+    const adapter = createMockAdapter()
+    adapter.estimate = vi.fn(async () => ({
+      requests: 1,
+      inputTokens: 10,
+      outputTokens: 3,
+      costUsd: 0.7,
+      paidEquivalentUsd: 0.7,
+    }))
+    const emitter = createMockEmitter()
+
+    const result = await runPipeline(createCtx(testDir, adapter, emitter, {
+      targetLocales: ['de', 'fr'],
+    }), { maxCost: 1 })
+
+    expect(adapter.estimate).toHaveBeenCalledTimes(2)
+    expect(adapter.translateBatch).not.toHaveBeenCalled()
+    expect(emitter.emit).not.toHaveBeenCalled()
+    expect(result).toMatchObject({
+      pending: 2,
+      estimate: { total: { paidEquivalentUsd: 1.4 } },
+      stopped: { reason: 'budget', pending: 2 },
+    })
+  })
+
+  it('stops before requests when maxCost cannot be priced', async () => {
+    writeSourceFile(testDir, 'common.json', { a: 'Alpha' })
+    const adapter = createMockAdapter()
+    adapter.estimate = vi.fn(async () => ({
+      requests: 1,
+      inputTokens: 10,
+      outputTokens: 3,
+      costUsd: null,
+      paidEquivalentUsd: null,
+    }))
+
+    const result = await runPipeline(createCtx(testDir, adapter), { maxCost: 1 })
+
+    expect(adapter.translateBatch).not.toHaveBeenCalled()
+    expect(result.stopped).toEqual({
+      reason: 'budget',
+      message: 'Cannot enforce maxCost: no price data for mock',
+      pending: 1,
+    })
+  })
+
+  it('dry run estimates each locale without requests or writes', async () => {
+    writeSourceFile(testDir, 'common.json', { a: 'Alpha', raw: { $raw: true, $value: 'Raw' } })
+    const adapter = createMockAdapter()
+    adapter.estimate = vi.fn(async (request) => ({
+      requests: 1,
+      inputTokens: request.texts.length * 10,
+      outputTokens: request.texts.length * 3,
+      costUsd: 0.1,
+      paidEquivalentUsd: 0.2,
+    }))
+    const emitter = createMockEmitter()
+
+    const result = await runPipeline(createCtx(testDir, adapter, emitter, {
+      targetLocales: ['de', 'fr'],
+    }), { dry: true })
+
+    expect(adapter.estimate).toHaveBeenCalledTimes(2)
+    expect(vi.mocked(adapter.estimate).mock.calls.map(call => call[0].targetLocale)).toEqual(['de', 'fr'])
+    expect(vi.mocked(adapter.estimate).mock.calls.every(call => call[0].texts.length === 1)).toBe(true)
+    expect(adapter.translateBatch).not.toHaveBeenCalled()
+    expect(emitter.emit).not.toHaveBeenCalled()
+    expect(result).toMatchObject({
+      translated: 0,
+      pending: 4,
+      estimate: { total: { requests: 2, inputTokens: 20, paidEquivalentUsd: 0.4 } },
+    })
   })
 })
