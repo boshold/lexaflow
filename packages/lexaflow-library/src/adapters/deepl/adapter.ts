@@ -22,7 +22,7 @@ export class DeepLAdapter implements TranslationAdapter {
   constructor(config: DeepLConfig, translationConfig: TranslationConfig) {
     this.config = config
     this.translationConfig = translationConfig
-    this.translator = new deepl.Translator(config.apiKey)
+    this.translator = new deepl.Translator(config.apiKey, { maxRetries: 0 })
   }
 
   async translateBatch(request: TranslateBatchRequest): Promise<TranslateBatchResult> {
@@ -43,6 +43,7 @@ export class DeepLAdapter implements TranslationAdapter {
           request.targetLocale,
           batch.context,
         ),
+      { stopOnError: this.translationConfig.failureMode === 'abort' },
     )
 
     for (let i = 0; i < settled.length; i++) {

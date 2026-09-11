@@ -90,6 +90,7 @@ describe('DeepLAdapter', () => {
         modelType: 'quality_optimized',
       }),
     )
+    expect(deeplMock.Translator).toHaveBeenCalledWith('test-key', { maxRetries: 0 })
   })
 
   it('includes context string with Key: path per spec', async () => {
@@ -215,6 +216,23 @@ describe('DeepLAdapter', () => {
         targetLocale: 'de',
       }),
     ).rejects.toThrow('quota exceeded')
+  })
+
+  it('abort mode does not start batches queued after a failure', async () => {
+    mockTranslateText.mockRejectedValue(new Error('failed'))
+    const adapter = new DeepLAdapter({ ...defaultDeepLConfig, batchSize: 1 }, {
+      ...defaultTranslationConfig,
+      concurrency: 1,
+      retries: 0,
+      failureMode: 'abort',
+    })
+
+    await expect(adapter.translateBatch({
+      texts: [reqText('a', 'A'), reqText('b', 'B'), reqText('c', 'C')],
+      sourceLocale: 'en',
+      targetLocale: 'de',
+    })).rejects.toThrow('failed')
+    expect(mockTranslateText).toHaveBeenCalledOnce()
   })
 
   it.each([

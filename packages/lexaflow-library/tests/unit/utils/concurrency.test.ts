@@ -42,4 +42,21 @@ describe('mapConcurrent', () => {
       'Concurrency limit must be a positive integer',
     )
   })
+
+  it('does not start queued items after an error when requested', async () => {
+    const started: number[] = []
+    const error = new Error('stop')
+    const results = await mapConcurrent([0, 1, 2], 1, async (item) => {
+      started.push(item)
+      if (item === 0) throw error
+      return item
+    }, { stopOnError: true })
+
+    expect(started).toEqual([0])
+    expect(results).toEqual([
+      { status: 'rejected', reason: error },
+      { status: 'rejected', reason: error },
+      { status: 'rejected', reason: error },
+    ])
+  })
 })
