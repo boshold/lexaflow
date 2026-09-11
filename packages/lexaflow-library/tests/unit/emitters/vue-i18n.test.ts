@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { VueI18nEmitter } from '../../../src/emitters/vue-i18n.js'
-import type { TranslatedEntry } from '../../../src/types/entry.js'
+import type { TranslatedEntry, TranslationEntry } from '../../../src/types/entry.js'
 
 const fixtureDir = join(import.meta.dirname, '../../fixtures')
 const expectedOutput = JSON.parse(readFileSync(join(fixtureDir, 'expected-vue-i18n-output.json'), 'utf-8'))
@@ -145,6 +145,45 @@ describe('VueI18nEmitter', () => {
     const keys = parsed.map(e => e.key).sort()
     expect(keys).toEqual(['greeting', 'nav.about', 'nav.home'])
     expect(parsed.find(e => e.key === 'nav.home')!.value).toBe('Startseite')
+  })
+
+  it('parse() maps plural pipe parts to expected forms', () => {
+    const expected: TranslationEntry[] = [
+      { key: 'items', baseKey: 'items', namespace: 'common', value: 'one', pluralForm: 'one' },
+      { key: 'items', baseKey: 'items', namespace: 'common', value: 'other', pluralForm: 'other' },
+    ]
+
+    const parsed = emitter.parse('{"items":"ein Artikel | viele Artikel"}', 'de', expected)
+
+    expect(parsed.map((entry) => [entry.pluralForm, entry.value])).toEqual([
+      ['one', 'ein Artikel'],
+      ['other', 'viele Artikel'],
+    ])
+  })
+
+  it('parse() maps legacy source parts when generated forms are expected', () => {
+    const expected: TranslationEntry[] = [
+      { key: 'items', baseKey: 'items', namespace: 'common', value: 'one', pluralForm: 'one' },
+      { key: 'items', baseKey: 'items', namespace: 'common', value: 'other', pluralForm: 'other' },
+      { key: 'items', baseKey: 'items', namespace: 'common', value: 'other', pluralForm: 'few', generated: true },
+      { key: 'items', baseKey: 'items', namespace: 'common', value: 'other', pluralForm: 'many', generated: true },
+    ]
+
+    const parsed = emitter.parse('{"items":"ein Artikel | viele Artikel"}', 'pl', expected)
+
+    expect(parsed.map(entry => [entry.pluralForm, entry.value])).toEqual([
+      ['one', 'ein Artikel'],
+      ['other', 'viele Artikel'],
+    ])
+  })
+
+  it('parse() omits a plural key when its part count mismatches', () => {
+    const expected: TranslationEntry[] = [
+      { key: 'items', baseKey: 'items', namespace: 'common', value: 'one', pluralForm: 'one' },
+      { key: 'items', baseKey: 'items', namespace: 'common', value: 'other', pluralForm: 'other' },
+    ]
+
+    expect(emitter.parse('{"items":"ein Artikel"}', 'de', expected)).toEqual([])
   })
 
   it('configurable indent', () => {

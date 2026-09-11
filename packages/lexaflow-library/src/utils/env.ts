@@ -1,17 +1,30 @@
-/**
- * Resolve $ENV_VAR references in config values.
- * Strings starting with $ are treated as environment variable references.
- */
-export function resolveEnvVars<T>(obj: T): T {
+import { ConfigError } from '../core/errors.js'
+
+const ENV_REFERENCE = /^\$([A-Za-z_][A-Za-z0-9_]*)$/
+
+function isPlainObject(value: object): boolean {
+  const prototype = Object.getPrototypeOf(value)
+  return prototype === Object.prototype || prototype === null
+}
+
+function isCustomAdapter(value: object): boolean {
+  return typeof Reflect.get(value, 'translateBatch') === 'function'
+    && typeof Reflect.get(value, 'checkStatus') === 'function'
+    && typeof Reflect.get(value, 'validateConfig') === 'function'
+}
+
+export function resolveEnvVars<T>(obj: T, path: readonly (string | number)[] = []): T {
   if (typeof obj === 'string') {
-    if (obj.startsWith('$') && obj.length > 1) {
-      const envName = obj.slice(1)
+    if (obj.startsWith('$$')) return obj.slice(1) as T
+
+    const match = ENV_REFERENCE.exec(obj)
+    if (match) {
+      const envName = match[1]!
       const value = process.env[envName]
       if (value === undefined) {
-        throw new Error(
-          `Environment variable "${envName}" is not set. ` +
-          `Referenced as "${obj}" in config. ` +
-          `Set it in your environment or .env file.`,
+        const configPath = path.length > 0 ? path.join('.') : '<root>'
+        throw new ConfigError(
+          `Invalid lexaflow config:\n  - ${configPath}: environment variable "${envName}" is not set`,
         )
       }
       return value as T
@@ -20,13 +33,15 @@ export function resolveEnvVars<T>(obj: T): T {
   }
 
   if (Array.isArray(obj)) {
-    return obj.map((item) => resolveEnvVars(item)) as T
+    return obj.map((item, index) => resolveEnvVars(item, [...path, index])) as T
   }
 
   if (obj !== null && typeof obj === 'object') {
+    if (!isPlainObject(obj) || isCustomAdapter(obj)) return obj
+
     const result: Record<string, unknown> = {}
     for (const [key, value] of Object.entries(obj)) {
-      result[key] = resolveEnvVars(value)
+      result[key] = resolveEnvVars(value, [...path, key])
     }
     return result as T
   }

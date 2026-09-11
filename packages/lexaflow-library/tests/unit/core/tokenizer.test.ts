@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { tokenize, detokenize, detectLinkedMessages } from '../../../src/core/tokenizer.js'
+import { tokenize, detokenize, detectLinkedMessages, parseTokens } from '../../../src/core/tokenizer.js'
 import type { InterpolationConfig } from '../../../src/types/config.js'
 
 const DEFAULT_CONFIG: InterpolationConfig = { prefix: '{{', suffix: '}}' }
@@ -124,6 +124,17 @@ describe('detectLinkedMessages', () => {
     // Linked messages are preserved in tokenized output
     expect(result.tokenized).toContain('$t(help.page)')
     expect(result.tokenized).toContain('@:app.title')
+  })
+})
+
+describe('parseTokens', () => {
+  it('returns token ids and names in occurrence order', () => {
+    expect(parseTokens('Hi <x id="2">name</x>, <x id="1">count</x>'))
+      .toEqual([{ id: '2', name: 'name' }, { id: '1', name: 'count' }])
+  })
+
+  it('returns an empty array when no complete tags exist', () => {
+    expect(parseTokens('Hi <x id="1">name')).toEqual([])
   })
 })
 

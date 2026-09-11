@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import type { LexaflowConfig, LexaflowEngine, TranslateResult } from '@bosdev/lexaflow-library'
 
+const loggerLog = vi.hoisted(() => vi.fn())
+
 vi.mock('lexaflow-library', () => ({
   createEngine: vi.fn(),
   loadLexaflowConfig: vi.fn(),
@@ -9,6 +11,7 @@ vi.mock('lexaflow-library', () => ({
     warn: vi.fn(),
     error: vi.fn(),
     debug: vi.fn(),
+    log: loggerLog,
   })),
 }))
 
@@ -40,6 +43,12 @@ function mockEngine(overrides?: Partial<LexaflowEngine>): LexaflowEngine {
     stopWatch: vi.fn(),
     ...overrides,
   }
+}
+
+function configError(message: string): Error {
+  const error = new Error(message)
+  error.name = 'ConfigError'
+  return error
 }
 
 describe('translateHandler', () => {
@@ -108,8 +117,62 @@ describe('translateHandler', () => {
     expect(code).toBe(0)
   })
 
+  it('prints measured usage returned by the engine', async () => {
+    const measured = {
+      requests: 2,
+      inputTokens: 120,
+      outputTokens: 40,
+      cacheReadTokens: 20,
+      costUsd: 0,
+      paidEquivalentUsd: 0.0002,
+      model: 'google/gemini-dated',
+    }
+    const engine = mockEngine({
+      translate: vi.fn(async () => successResult({
+        usage: { perLocale: { de: measured }, total: measured },
+      })),
+    })
+    mockCreateEngine.mockReturnValue(engine)
+    await translateHandler({})
+
+    expect(loggerLog).toHaveBeenCalledWith(expect.stringContaining(
+      'Usage (google/gemini-dated, tier: free)\nLocale      Requests  Input tok  Output tok  Cost',
+    ))
+    expect(loggerLog).toHaveBeenCalledWith(expect.stringContaining(
+      'de                 2        120          40  $0.0000 (list $0.0002)',
+    ))
+  })
+
+  it('prints non-zero dry estimate and budget reports', async () => {
+    const estimate = {
+      requests: 2,
+      inputTokens: 324,
+      outputTokens: 5,
+      costUsd: 0,
+      paidEquivalentUsd: 0.000334,
+      model: 'google/gemini-test',
+    }
+    const engine = mockEngine({
+      translate: vi.fn(async () => successResult({
+        estimate: { perLocale: { de: estimate }, total: estimate },
+      })),
+    })
+    mockCreateEngine.mockReturnValue(engine)
+
+    expect(await translateHandler({ dry: true, maxCost: '1' })).toBe(0)
+    expect(loggerLog).toHaveBeenCalledWith(expect.stringContaining(
+      'Estimate (google/gemini-test, tier: free)\nLocale      Requests  Input tok  Output tok  Cost',
+    ))
+    expect(loggerLog).toHaveBeenCalledWith(expect.stringContaining(
+      'de                 2        324           5  $0.0000 (list $0.0003)',
+    ))
+    expect(loggerLog).toHaveBeenCalledWith(
+      'Budget: $1.00, estimate $0.00 at list price, fits',
+    )
+  })
+
   it('exit code 2 on validation error', async () => {
-    mockLoadConfig.mockRejectedValue(new Error('Invalid lexaflow config:\n  - adapter: Required'))
+    mockLoadConfig.mockRejectedValue(configError('Invalid lexaflow config:\n  - adapter: Required'))
 
     const code = await translateHandler({})
     expect(code).toBe(2)
@@ -160,5 +223,84 @@ describe('translateHandler', () => {
 
     const code = await translateHandler({})
     expect(code).toBe(3)
+  })
+
+  it('passes a valid --max-cost to the engine', async () => {
+    const engine = mockEngine()
+    mockCreateEngine.mockReturnValue(engine)
+
+    await translateHandler({ maxCost: '2.5' })
+
+    expect(engine.translate).toHaveBeenCalledWith(expect.objectContaining({ maxCost: 2.5 }))
+  })
+
+  it.each([
+    {
+      name: 'exceeds the budget',
+      costUsd: 1.4,
+      message: 'Estimate $1.40 exceeds budget $1.00; nothing sent',
+    },
+    {
+      name: 'has no price',
+      costUsd: null,
+      message: 'Cannot enforce maxCost: no price data for google/test-model',
+    },
+  ])('returns exit code 4 when a dry estimate $name', async ({ costUsd, message }) => {
+    const estimate = {
+      requests: 1,
+      inputTokens: 10,
+      outputTokens: 3,
+      costUsd,
+      paidEquivalentUsd: costUsd,
+      model: 'google/test-model',
+    }
+    const engine = mockEngine({
+      translate: vi.fn(async () => successResult({
+        estimate: { perLocale: { de: estimate }, total: estimate },
+        stopped: { reason: 'budget', message, pending: 1 },
+      })),
+    })
+    mockCreateEngine.mockReturnValue(engine)
+
+    expect(await translateHandler({ dry: true, maxCost: '1' })).toBe(4)
+  })
+
+  it.each(['abc', '0', '-1', 'Infinity'])('returns exit code 2 for invalid --max-cost %s', async (maxCost) => {
+    const code = await translateHandler({ maxCost })
+
+    expect(code).toBe(2)
+    expect(mockLoadConfig).not.toHaveBeenCalled()
+  })
+
+  it('gives a stopped result precedence over failures and CI errors', async () => {
+    const engine = mockEngine({
+      translate: vi.fn(async () => successResult({
+        failed: 2,
+        errors: [{ key: 'nav.home', locale: 'de', error: 'failed' }],
+        stopped: { reason: 'quota', message: 'Quota exhausted', pending: 3 },
+      })),
+    })
+    mockCreateEngine.mockReturnValue(engine)
+
+    expect(await translateHandler({ ci: true })).toBe(4)
+  })
+
+  it('returns exit code 4 for a thrown RunStoppedError', async () => {
+    const error = new Error('CI mode: run stopped')
+    error.name = 'RunStoppedError'
+    Reflect.set(error, 'result', successResult({
+      stopped: { reason: 'budget', message: 'Budget reached', pending: 3 },
+    }))
+    const engine = mockEngine({ translate: vi.fn(async () => { throw error }) })
+    mockCreateEngine.mockReturnValue(engine)
+
+    expect(await translateHandler({ ci: true })).toBe(4)
+  })
+
+  it('returns exit code 3 for another thrown error', async () => {
+    const engine = mockEngine({ translate: vi.fn(async () => { throw new Error('provider failed') }) })
+    mockCreateEngine.mockReturnValue(engine)
+
+    expect(await translateHandler({})).toBe(3)
   })
 })

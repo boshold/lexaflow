@@ -1,11 +1,15 @@
 import { describe, it, expect } from 'vitest'
 import { groupByContext } from '../../../../src/adapters/deepl/context-grouper.js'
 
+function text(key: string, value: string, extra: { context?: string; example?: string } = {}) {
+  return { id: `common::${key}::::`, key, value, ...extra }
+}
+
 describe('groupByContext', () => {
   it('tier 1: unique context + example → individual requests', () => {
     const texts = [
-      { key: 'a', value: 'Hello', context: 'Greeting', example: 'Welcome message' },
-      { key: 'b', value: 'Bye', context: 'Farewell', example: 'Goodbye message' },
+      text('a', 'Hello', { context: 'Greeting', example: 'Welcome message' }),
+      text('b', 'Bye', { context: 'Farewell', example: 'Goodbye message' }),
     ]
     const groups = groupByContext(texts)
     const tier1 = groups.filter((g) => g.tier === 1)
@@ -16,9 +20,9 @@ describe('groupByContext', () => {
 
   it('tier 2: shared context (no example) → grouped batch', () => {
     const texts = [
-      { key: 'a', value: 'Hello', context: 'Nav section' },
-      { key: 'b', value: 'About', context: 'Nav section' },
-      { key: 'c', value: 'Settings', context: 'Nav section' },
+      text('a', 'Hello', { context: 'Nav section' }),
+      text('b', 'About', { context: 'Nav section' }),
+      text('c', 'Settings', { context: 'Nav section' }),
     ]
     const groups = groupByContext(texts)
     const tier2 = groups.filter((g) => g.tier === 2)
@@ -28,10 +32,7 @@ describe('groupByContext', () => {
   })
 
   it('tier 3: no context → large batch', () => {
-    const texts = [
-      { key: 'a', value: 'Hello' },
-      { key: 'b', value: 'World' },
-    ]
+    const texts = [text('a', 'Hello'), text('b', 'World')]
     const groups = groupByContext(texts)
     const tier3 = groups.filter((g) => g.tier === 3)
     expect(tier3).toHaveLength(1)
@@ -39,12 +40,24 @@ describe('groupByContext', () => {
     expect(tier3[0]!.context).toBeUndefined()
   })
 
+  it('carries the entry id and key through each tier', () => {
+    const texts = [
+      text('a', 'Hello', { context: 'Greeting', example: 'Hi' }),
+      text('b', 'Nav', { context: 'Navigation' }),
+      text('c', 'Plain'),
+    ]
+    const grouped = groupByContext(texts).flatMap((g) => g.texts)
+    expect(grouped.find((t) => t.key === 'a')!.id).toBe('common::a::::')
+    expect(grouped.find((t) => t.key === 'b')!.id).toBe('common::b::::')
+    expect(grouped.find((t) => t.key === 'c')!.id).toBe('common::c::::')
+  })
+
   it('mixed tiers: all three tiers in one call', () => {
     const texts = [
-      { key: 'a', value: 'Hello', context: 'Greeting', example: 'Hi' },
-      { key: 'b', value: 'Nav', context: 'Navigation' },
-      { key: 'c', value: 'About', context: 'Navigation' },
-      { key: 'd', value: 'Plain' },
+      text('a', 'Hello', { context: 'Greeting', example: 'Hi' }),
+      text('b', 'Nav', { context: 'Navigation' }),
+      text('c', 'About', { context: 'Navigation' }),
+      text('d', 'Plain'),
     ]
     const groups = groupByContext(texts)
     expect(groups.filter((g) => g.tier === 1)).toHaveLength(1)

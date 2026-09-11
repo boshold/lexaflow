@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { toTranslateOptions } from '../../src/options.js'
+import { toLogLevel, toTranslateOptions } from '../../src/options.js'
 
 describe('toTranslateOptions', () => {
   it('converts CLI options to TranslateOptions', () => {
@@ -10,6 +10,7 @@ describe('toTranslateOptions', () => {
       prune: true,
       locales: 'de,fr',
       keys: 'nav.*',
+      maxCost: '2.5',
     })
 
     expect(result).toEqual({
@@ -19,6 +20,7 @@ describe('toTranslateOptions', () => {
       prune: true,
       locales: ['de', 'fr'],
       keys: 'nav.*',
+      maxCost: 2.5,
     })
   })
 
@@ -32,11 +34,21 @@ describe('toTranslateOptions', () => {
       prune: undefined,
       locales: undefined,
       keys: undefined,
+      maxCost: undefined,
     })
   })
 
   it('trims locale whitespace', () => {
     const result = toTranslateOptions({ locales: ' de , fr , es ' })
     expect(result.locales).toEqual(['de', 'fr', 'es'])
+  })
+})
+
+describe('toLogLevel', () => {
+  it('maps default, verbose, and quiet levels', () => {
+    expect(toLogLevel({})).toBe(3)
+    expect(toLogLevel({ verbose: true })).toBe(4)
+    expect(toLogLevel({ quiet: true })).toBe(2)
+    expect(toLogLevel({ verbose: true, quiet: true })).toBe(2)
   })
 })

@@ -30,7 +30,16 @@ export function createWatcher(options: WatcherOptions): { start: () => Promise<v
       try {
         const ctx: EngineContext = { config, adapter, emitter, cwd }
         const result = await runPipeline(ctx, translateOptions)
-        logger.info(`Translated ${result.translated}, skipped ${result.skipped}, failed ${result.failed}`)
+        const usage = result.usage?.total
+        const usageSummary = usage
+          ? `, usage ${usage.requests} requests, ${usage.inputTokens} input / ${usage.outputTokens} output tokens`
+          : ''
+        const summary = `Translated ${result.translated}, skipped ${result.skipped}, failed ${result.failed}${usageSummary}`
+        if (result.stopped) {
+          logger.warn(`Stopped (${result.stopped.reason}), ${result.pending} pending: ${result.stopped.message}${usageSummary}`)
+        } else {
+          logger.info(summary)
+        }
       } catch (error) {
         logger.error('Pipeline error during watch:', error)
       }

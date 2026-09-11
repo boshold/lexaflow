@@ -11,11 +11,12 @@ import { resolveEmitter } from '../emitters/registry.js'
 import { createWatcher } from '../watch/watcher.js'
 import { createLogger } from '../utils/logger.js'
 import { buildDefaultConfig } from '../config/defaults.js'
+import { resolveConfig } from '../config/resolve.js'
 
 const logger = createLogger('api')
 
 function buildConfig(overrides?: Partial<LexaflowConfig>): LexaflowConfig {
-  return { ...buildDefaultConfig(), ...overrides }
+  return resolveConfig({ ...buildDefaultConfig(), ...overrides })
 }
 
 export function createEngine(configOverrides?: Partial<LexaflowConfig>): LexaflowEngine {
@@ -53,7 +54,14 @@ export function createEngine(configOverrides?: Partial<LexaflowConfig>): Lexaflo
         const outputsByLocale = new Map<string, Map<string, string>>()
         const localeOutputs = new Map<string, string>()
         for (const ns of namespaces) {
-          const existing = readExistingOutput(emitter, config.outputDir, locale, ns)
+          const sourceEntries = entries.filter((entry) => entry.namespace === ns)
+          const existing = readExistingOutput(
+            emitter,
+            config.outputDir,
+            locale,
+            ns,
+            sourceEntries,
+          )
           for (const [key, value] of existing) {
             localeOutputs.set(key, value)
           }

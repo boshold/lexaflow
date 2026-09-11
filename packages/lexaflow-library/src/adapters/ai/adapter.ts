@@ -1,0 +1,750 @@
+import { APICallError, NoObjectGeneratedError, NoOutputGeneratedError, Output, RetryError, generateText } from 'ai'
+import type { LanguageModel } from 'ai'
+import type {
+  AdapterEstimate,
+  AdapterStatus,
+  TranslateBatchRequest,
+  TranslateBatchResult,
+  TranslationAdapter,
+} from '../../types/adapter.js'
+import type { AiConfig, InterpolationConfig, ReasoningLevel, TranslationConfig } from '../../types/config.js'
+import { ConfigError } from '../../core/errors.js'
+import { hash } from '../../lock/hasher.js'
+import { mapConcurrent } from '../../utils/concurrency.js'
+import { createLogger } from '../../utils/logger.js'
+import { withRetry } from '../../utils/retry.js'
+import { buildBatches } from './batcher.js'
+import type { AiBatch, AiBatchItem } from './batcher.js'
+import { estimateAiRequest, REVIEW_OUTPUT_FACTOR, REVIEW_THINKING_ALLOWANCE } from './estimate.js'
+import { BudgetExhaustedError, QuotaExhaustedError } from './errors.js'
+import { buildInstructions, buildReviewInstructions, buildReviewPayload, buildUserPayload } from './prompt.js'
+import { resolveProvider } from './providers.js'
+import type { ProviderMeta } from './providers.js'
+import { createRateLimiter } from './rate-limit.js'
+import type { RateLimitClock, TrackedRateLimiter } from './rate-limit.js'
+import { reviewBatch } from './review.js'
+import type { ReviewItem } from './review.js'
+import { ReviewResponseSchema, TranslationResponseSchema } from './response.js'
+import { AiConfigSchema } from './schema.js'
+import { countTokens } from './tokens.js'
+import { UsageMeter } from './usage.js'
+import type { PriceLookup } from './usage.js'
+import { verifyItem } from './verify.js'
+
+const logger = createLogger('ai')
+
+interface AiAdapterModels {
+  model?: LanguageModel
+  reviewModel?: LanguageModel
+  meta?: ProviderMeta
+  interpolation?: InterpolationConfig
+  clock?: RateLimitClock
+  priceLookup?: PriceLookup
+}
+
+interface BatchResult {
+  translations: Array<{ id: string; translatedValue: string }>
+  errors: Array<{ id: string; error: string }>
+  aborted?: QuotaExhaustedError | BudgetExhaustedError
+}
+
+interface RetryContext {
+  previousAttempt?: string
+  problem: string
+}
+
+class FatalAiError extends Error {}
+
+const REASONING_ORDER: ReasoningLevel[] = [
+  'none',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+]
+
+function clampReasoning(configured: ReasoningLevel, minimum: ReasoningLevel): ReasoningLevel {
+  if (configured === 'provider-default' || minimum === 'provider-default') return configured
+  return REASONING_ORDER.indexOf(configured) < REASONING_ORDER.indexOf(minimum)
+    ? minimum
+    : configured
+}
+
+function retryPayload(prompt: string, context: RetryContext): string {
+  const parsed: unknown = JSON.parse(prompt)
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new Error('AI prompt payload must be an object')
+  }
+  return JSON.stringify({
+    ...parsed,
+    ...(context.previousAttempt !== undefined && { previousAttempt: context.previousAttempt }),
+    problem: context.problem,
+  })
+}
+
+function isNetworkError(error: unknown): boolean {
+  if (error instanceof TypeError) return true
+  if (!(error instanceof Error)) return false
+  return 'code' in error && typeof error.code === 'string'
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function formatWait(waitMs: number): string {
+  return waitMs < 1_000 ? `${waitMs}ms` : `${(waitMs / 1_000).toFixed(1)}s`
+}
+
+export class AiAdapter implements TranslationAdapter {
+  readonly name = 'ai'
+  readonly capabilities = { pluralGeneration: true, usage: true }
+  private readonly config: AiConfig
+  private readonly translationConfig: TranslationConfig
+  private readonly model: LanguageModel
+  private readonly reviewModel: LanguageModel
+  private readonly meta: ProviderMeta
+  private readonly modelName: string
+  private readonly instructions: string
+  private readonly reviewInstructions: string
+  private readonly interpolation: InterpolationConfig
+  private readonly clock: RateLimitClock
+  private readonly translationLimiter: TrackedRateLimiter
+  private readonly reviewLimiter: TrackedRateLimiter
+  private readonly priceLookup?: PriceLookup
+  private quotaPause?: { until: number; message: string }
+  private usage: UsageMeter
+  private reservedBudgetUsd = 0
+  private translationPricingModelId: string
+  private reviewPricingModelId: string
+
+  constructor(config: AiConfig, translationConfig: TranslationConfig, models?: AiAdapterModels) {
+    const parsed = AiConfigSchema.safeParse(config)
+    if (!parsed.success) throw new ConfigError(`Invalid AI config: ${parsed.error.message}`)
+    this.config = parsed.data
+    this.translationConfig = translationConfig
+    const resolved = resolveProvider(this.config)
+    this.model = models?.model ?? resolved.model
+    this.reviewModel = models?.reviewModel ?? resolved.reviewModel
+    this.meta = models?.meta ?? resolved.meta
+    this.modelName = this.config.model ?? this.meta.defaultModel
+    this.instructions = buildInstructions(this.config)
+    this.reviewInstructions = buildReviewInstructions(this.config)
+    this.interpolation = models?.interpolation ?? { prefix: '{{', suffix: '}}' }
+    this.clock = models?.clock ?? {
+      now: () => Date.now(),
+      sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
+    }
+    this.priceLookup = models?.priceLookup
+    const translationLimits = this.resolveLimits(this.modelName)
+    const reviewModelName = this.config.reviewModel ?? this.modelName
+    this.translationPricingModelId = this.modelName
+    this.reviewPricingModelId = reviewModelName
+    const reviewLimits = this.resolveLimits(reviewModelName)
+    const logLimiterWait = (waitMs: number): void => {
+      logger.debug(`Rate limiter waiting ${formatWait(waitMs)}`)
+    }
+    this.translationLimiter = createRateLimiter(translationLimits, this.clock, logLimiterWait)
+    this.reviewLimiter = reviewModelName === this.modelName
+      && JSON.stringify(reviewLimits) === JSON.stringify(translationLimits)
+      ? this.translationLimiter
+      : createRateLimiter(reviewLimits, this.clock, logLimiterWait)
+    this.usage = new UsageMeter(this.config.provider, this.modelName, this.config.tier, this.priceLookup)
+  }
+
+  async translateBatch(request: TranslateBatchRequest): Promise<TranslateBatchResult> {
+    this.usage = new UsageMeter(this.config.provider, this.modelName, this.config.tier, this.priceLookup)
+    this.reservedBudgetUsd = 0
+    this.translationPricingModelId = this.modelName
+    this.reviewPricingModelId = this.config.reviewModel ?? this.modelName
+    if (this.quotaPause !== undefined && this.clock.now() < this.quotaPause.until) {
+      return {
+        translations: [],
+        usage: this.usage.snapshot(),
+        aborted: { reason: 'quota', message: this.quotaPause.message },
+      }
+    }
+    this.quotaPause = undefined
+    const batches = await buildBatches(request.texts, {
+      batchSize: this.config.batchSize,
+      maxTokens: Number.MAX_SAFE_INTEGER,
+    })
+    let abortError: QuotaExhaustedError | BudgetExhaustedError | undefined
+    const settled = await mapConcurrent(
+      batches,
+      this.translationConfig.concurrency,
+      async (batch, index) => {
+        if (abortError) throw abortError
+        try {
+          const result = await this.runBatch(batch, request, false, undefined, index + 1, batches.length)
+          if (result.aborted) abortError = result.aborted
+          return result
+        } catch (error) {
+          if (error instanceof QuotaExhaustedError || error instanceof BudgetExhaustedError) abortError = error
+          throw error
+        }
+      },
+      { stopOnError: this.translationConfig.failureMode === 'abort' },
+    )
+    const translations: BatchResult['translations'] = []
+    const errors: BatchResult['errors'] = []
+
+    for (let index = 0; index < settled.length; index++) {
+      const result = settled[index]!
+      if (result.status === 'fulfilled') {
+        translations.push(...result.value.translations)
+        errors.push(...result.value.errors)
+        if (result.value.aborted) abortError = result.value.aborted
+        continue
+      }
+      if (result.reason instanceof QuotaExhaustedError || result.reason instanceof BudgetExhaustedError) continue
+      if (result.reason instanceof FatalAiError) throw result.reason
+      if (this.translationConfig.failureMode === 'abort') throw result.reason
+      for (const requestIds of batches[index]!.idMap.values()) {
+        for (const id of requestIds) errors.push({ id, error: errorMessage(result.reason) })
+      }
+    }
+
+    return {
+      translations,
+      ...(errors.length > 0 && { errors }),
+      usage: this.usage.snapshot(),
+      ...(abortError && {
+        aborted: {
+          reason: abortError instanceof BudgetExhaustedError ? 'budget' as const : 'quota' as const,
+          message: abortError.message,
+        },
+      }),
+    }
+  }
+
+  async estimate(request: TranslateBatchRequest): Promise<AdapterEstimate> {
+    return estimateAiRequest(request, {
+      config: this.config,
+      model: this.modelName,
+      reviewModel: this.config.reviewModel,
+      priceLookup: this.priceLookup,
+    })
+  }
+
+  private async runBatch(
+    batch: AiBatch,
+    request: TranslateBatchRequest,
+    invalidJsonRetried = false,
+    retryContext?: RetryContext,
+    batchIndex = 1,
+    batchCount = 1,
+  ): Promise<BatchResult> {
+    let collected: BatchResult
+    try {
+      const response = await this.requestBatch(batch, request, retryContext)
+      collected = await this.collect(batch, request, response.items)
+    } catch (error) {
+      if (NoObjectGeneratedError.isInstance(error)) {
+        if (!invalidJsonRetried) {
+          return this.runBatch(batch, request, true, {
+            ...(error.text !== undefined && { previousAttempt: error.text }),
+            problem: 'previous answer was not valid JSON',
+          }, batchIndex, batchCount)
+        }
+        return this.splitBatch(batch, request, 'response: model returned invalid structured output', batchIndex, batchCount)
+      }
+      if (NoOutputGeneratedError.isInstance(error)) {
+        return this.splitBatch(batch, request, 'response: model produced no output', batchIndex, batchCount)
+      }
+      throw this.providerError(error)
+    }
+    if (!this.config.review || collected.aborted) return collected
+    return this.applyReview(batch, request, collected, batchIndex, batchCount)
+  }
+
+  private async requestBatch(
+    batch: AiBatch,
+    request: TranslateBatchRequest,
+    context?: RetryContext,
+  ): Promise<{ items: Array<{ id: string; text: string }> }> {
+    const start = Date.now()
+    const basePrompt = buildUserPayload(batch, {
+      sourceLocale: request.sourceLocale,
+      targetLocale: request.targetLocale,
+      targetPluralForms: request.targetPluralForms,
+      config: this.config,
+    })
+    const prompt = context ? retryPayload(basePrompt, context) : basePrompt
+    logger.debug(`Request ${request.sourceLocale} → ${request.targetLocale}: ${batch.items.length} item(s)`)
+    let result: Awaited<ReturnType<typeof generateText>>
+    try {
+      const [instructionTokens, promptTokens, itemTokens] = await Promise.all([
+        countTokens(this.instructions),
+        countTokens(prompt),
+        Promise.all(batch.items.map(item => countTokens(item.value))),
+      ])
+      result = await withRetry(
+        () => this.send(
+          'translation',
+          this.modelName,
+          instructionTokens + promptTokens,
+          Math.ceil(itemTokens.reduce((total, tokens) => total + tokens, 0) * 1.3),
+          request.budget,
+          () => generateText({
+            model: this.model,
+            instructions: this.instructions,
+            prompt,
+            temperature: this.config.temperature,
+            reasoning: clampReasoning(this.config.reasoning, this.meta.minReasoning(this.modelName)),
+            maxRetries: 0,
+            output: Output.object({ schema: TranslationResponseSchema }),
+            providerOptions: this.meta.providerOptions({ instructionsHash: hash(this.instructions) }),
+          }),
+        ),
+        {
+          retries: this.translationConfig.retries,
+          shouldRetry: error => this.shouldRetryProvider(error),
+          waitFor: error => this.rateLimitWait(error),
+          maxWaitFor: error => this.isRateLimitError(error) ? 120_000 : undefined,
+          onRetry: (error, attempt, waitMs) => {
+            logger.debug(
+              `Retrying translation request in ${formatWait(waitMs)} (${attempt}/${this.translationConfig.retries})`,
+            )
+            if (this.isRateLimitError(error)) this.translationLimiter.onRateLimited(waitMs)
+          },
+        },
+      )
+    } catch (error) {
+      throw this.quotaError(error)
+    }
+    logger.debug(`Response ${request.sourceLocale} → ${request.targetLocale}: ${batch.items.length} item(s), ${Date.now() - start}ms`)
+    if (result.finishReason === 'length') throw new NoOutputGeneratedError()
+    return result.output
+  }
+
+  private async retryItem(
+    item: AiBatchItem,
+    requestIds: string[],
+    request: TranslateBatchRequest,
+    initialAttempt: string | undefined,
+    initialProblem: string,
+  ): Promise<BatchResult> {
+    let previousAttempt = initialAttempt
+    let problem = initialProblem
+    const batch: AiBatch = { items: [item], idMap: new Map([[item.id, requestIds]]) }
+
+    for (let attempt = 0; attempt < this.translationConfig.retries; attempt++) {
+      try {
+        const response = await this.requestBatch(batch, request, { previousAttempt, problem })
+        const candidate = response.items.find(output => output.id === item.id)
+        if (!candidate) {
+          problem = 'id missing from model output'
+          continue
+        }
+        const verified = verifyItem({
+          source: item.value,
+          translation: candidate.text,
+          maxLength: item.maxLength,
+          interpolation: this.interpolation,
+        })
+        if (verified.ok) return this.fanOut(requestIds, verified.text)
+        previousAttempt = candidate.text
+        problem = verified.failures.map(failure => failure.reason).join('; ')
+      } catch (error) {
+        if (NoObjectGeneratedError.isInstance(error) || NoOutputGeneratedError.isInstance(error)) {
+          if (NoObjectGeneratedError.isInstance(error)) {
+            previousAttempt = error.text
+          }
+          problem = 'model returned invalid structured output'
+          continue
+        }
+        throw this.providerError(error)
+      }
+    }
+
+    const prefix = problem === 'id missing from model output' ? 'response' : 'verify'
+    return this.fail(requestIds, `${prefix}: ${problem} after ${this.translationConfig.retries} attempts`)
+  }
+
+  private async splitBatch(
+    batch: AiBatch,
+    request: TranslateBatchRequest,
+    singletonError: string,
+    batchIndex: number,
+    batchCount: number,
+  ): Promise<BatchResult> {
+    if (batch.items.length === 1) {
+      return this.fail(batch.idMap.get(batch.items[0]!.id) ?? [], singletonError)
+    }
+    const middle = Math.ceil(batch.items.length / 2)
+    const halves = [batch.items.slice(0, middle), batch.items.slice(middle)]
+      .map(items => ({
+        items,
+        idMap: new Map(items.map(item => [item.id, batch.idMap.get(item.id) ?? []])),
+        ...(batch.context !== undefined && { context: batch.context }),
+      }))
+    const results: BatchResult[] = []
+    if (this.translationConfig.failureMode === 'abort') {
+      for (const half of halves) {
+        try {
+          const result = await this.runBatch(half, request, false, undefined, batchIndex, batchCount)
+          results.push(result)
+          if (result.aborted) return this.mergeResults(results, result.aborted)
+        } catch (error) {
+          if (error instanceof QuotaExhaustedError || error instanceof BudgetExhaustedError) {
+            return this.mergeResults(results, error)
+          }
+          throw error
+        }
+      }
+    } else {
+      return this.mergeSettled(await Promise.allSettled(
+        halves.map(half => this.runBatch(half, request, false, undefined, batchIndex, batchCount)),
+      ))
+    }
+    return this.mergeResults(results)
+  }
+
+  private async collect(
+    batch: AiBatch,
+    request: TranslateBatchRequest,
+    output: Array<{ id: string; text: string }>,
+  ): Promise<BatchResult> {
+    const known = new Set(batch.items.map(item => item.id))
+    if (output.some(item => !known.has(item.id))) {
+      logger.warn('Ignored model output with an unknown id')
+    }
+    const byId = new Map(output.filter(item => known.has(item.id)).map(item => [item.id, item.text]))
+    const process = (item: AiBatchItem): Promise<BatchResult> =>
+      this.collectItem(item, batch.idMap.get(item.id) ?? [], request, byId.get(item.id))
+    const results: BatchResult[] = []
+    if (this.translationConfig.failureMode === 'abort') {
+      for (const item of batch.items) {
+        try {
+          const result = await process(item)
+          results.push(result)
+          if (result.aborted) return this.mergeResults(results, result.aborted)
+        } catch (error) {
+          if (error instanceof QuotaExhaustedError || error instanceof BudgetExhaustedError) {
+            return this.mergeResults(results, error)
+          }
+          throw error
+        }
+      }
+    } else {
+      return this.mergeSettled(await Promise.allSettled(batch.items.map(process)))
+    }
+    return this.mergeResults(results)
+  }
+
+  private mergeSettled(settled: PromiseSettledResult<BatchResult>[]): BatchResult {
+    const results: BatchResult[] = []
+    let aborted: QuotaExhaustedError | BudgetExhaustedError | undefined
+    let failure: unknown
+    for (const result of settled) {
+      if (result.status === 'fulfilled') {
+        results.push(result.value)
+        aborted ??= result.value.aborted
+      } else if (result.reason instanceof QuotaExhaustedError || result.reason instanceof BudgetExhaustedError) {
+        aborted ??= result.reason
+      } else {
+        failure ??= result.reason
+      }
+    }
+    if (!aborted && failure !== undefined) throw failure
+    return this.mergeResults(results, aborted)
+  }
+
+  private mergeResults(results: BatchResult[], aborted?: QuotaExhaustedError | BudgetExhaustedError): BatchResult {
+    return {
+      translations: results.flatMap(result => result.translations),
+      errors: results.flatMap(result => result.errors),
+      ...(aborted && { aborted }),
+    }
+  }
+
+  private async collectItem(
+    item: AiBatchItem,
+    requestIds: string[],
+    request: TranslateBatchRequest,
+    translated: string | undefined,
+  ): Promise<BatchResult> {
+    if (translated === undefined) {
+      return this.retryItem(item, requestIds, request, undefined, 'id missing from model output')
+    }
+    const verified = verifyItem({
+      source: item.value,
+      translation: translated,
+      maxLength: item.maxLength,
+      interpolation: this.interpolation,
+    })
+    if (verified.ok) return this.fanOut(requestIds, verified.text)
+    return this.retryItem(
+      item,
+      requestIds,
+      request,
+      translated,
+      verified.failures.map(failure => failure.reason).join('; '),
+    )
+  }
+
+  private fanOut(ids: string[], translatedValue: string): BatchResult {
+    return { translations: ids.map(id => ({ id, translatedValue })), errors: [] }
+  }
+
+  private fail(ids: string[], error: string): BatchResult {
+    if (this.translationConfig.failureMode === 'abort') {
+      throw new Error(`${this.config.provider}: ${error}`)
+    }
+    return { translations: [], errors: ids.map(id => ({ id, error })) }
+  }
+
+  private async applyReview(
+    batch: AiBatch,
+    request: TranslateBatchRequest,
+    result: BatchResult,
+    batchIndex: number,
+    batchCount: number,
+  ): Promise<BatchResult> {
+    const translatedById = new Map(result.translations.map(item => [item.id, item.translatedValue]))
+    const items: ReviewItem[] = batch.items.flatMap((item) => {
+      const translation = (batch.idMap.get(item.id) ?? [])
+        .map(id => translatedById.get(id))
+        .find(value => value !== undefined)
+      return translation === undefined ? [] : [{ item, translation }]
+    })
+    try {
+      const reviewed = await reviewBatch({
+        locale: request.targetLocale,
+        batchIndex,
+        batchCount,
+        interpolation: this.interpolation,
+        request: reviewItems => this.requestReview(batch, request, reviewItems),
+        isStopError: error => error instanceof QuotaExhaustedError || error instanceof BudgetExhaustedError,
+      }, items)
+      if (reviewed.corrections.size === 0) return result
+      const canonicalByRequestId = new Map<string, string>()
+      for (const [canonicalId, requestIds] of batch.idMap) {
+        for (const requestId of requestIds) canonicalByRequestId.set(requestId, canonicalId)
+      }
+      return {
+        ...result,
+        translations: result.translations.map((translation) => {
+          const canonicalId = canonicalByRequestId.get(translation.id)
+          const correction = canonicalId === undefined ? undefined : reviewed.corrections.get(canonicalId)
+          return correction === undefined ? translation : { ...translation, translatedValue: correction }
+        }),
+      }
+    } catch (error) {
+      if (error instanceof QuotaExhaustedError || error instanceof BudgetExhaustedError) {
+        return { ...result, aborted: error }
+      }
+      throw error
+    }
+  }
+
+  private async requestReview(
+    batch: AiBatch,
+    request: TranslateBatchRequest,
+    items: ReviewItem[],
+  ): Promise<{ corrections: Array<{ id: string; text: string; reason: string }> }> {
+    const start = Date.now()
+    const reviewModelName = this.config.reviewModel ?? this.modelName
+    const reviewBatchValue: AiBatch = {
+      ...batch,
+      items: items.map(item => item.item),
+      idMap: new Map(items.map(item => [item.item.id, batch.idMap.get(item.item.id) ?? []])),
+    }
+    const prompt = buildReviewPayload(reviewBatchValue, {
+      sourceLocale: request.sourceLocale,
+      targetLocale: request.targetLocale,
+      targetPluralForms: request.targetPluralForms,
+      config: this.config,
+    }, new Map(items.map(item => [item.item.id, item.translation])))
+    const [instructionTokens, promptTokens, itemTokens] = await Promise.all([
+      countTokens(this.reviewInstructions),
+      countTokens(prompt),
+      Promise.all(items.map(item => countTokens(item.item.value))),
+    ])
+    const estimatedOutputTokens = Math.ceil(
+      itemTokens.reduce((total, tokens) => total + tokens, 0) * REVIEW_OUTPUT_FACTOR,
+    ) + (this.config.reviewReasoning === 'none' ? 0 : REVIEW_THINKING_ALLOWANCE)
+    logger.debug(`Review request ${request.sourceLocale} → ${request.targetLocale}: ${items.length} item(s)`)
+    try {
+      const result = await withRetry(
+        () => this.send(
+          'review',
+          reviewModelName,
+          instructionTokens + promptTokens,
+          estimatedOutputTokens,
+          request.budget,
+          () => generateText({
+            model: this.reviewModel,
+            instructions: this.reviewInstructions,
+            prompt,
+            temperature: this.config.temperature,
+            reasoning: clampReasoning(
+              this.config.reviewReasoning,
+              this.meta.minReasoning(reviewModelName),
+            ),
+            maxRetries: 0,
+            output: Output.object({ schema: ReviewResponseSchema }),
+            providerOptions: this.meta.providerOptions({ instructionsHash: hash(this.reviewInstructions) }),
+          }),
+        ),
+        {
+          retries: this.translationConfig.retries,
+          shouldRetry: error => this.shouldRetryProvider(error),
+          waitFor: error => this.rateLimitWait(error),
+          maxWaitFor: error => this.isRateLimitError(error) ? 120_000 : undefined,
+          onRetry: (error, attempt, waitMs) => {
+            logger.debug(
+              `Retrying review request in ${formatWait(waitMs)} (${attempt}/${this.translationConfig.retries})`,
+            )
+            if (this.isRateLimitError(error)) this.reviewLimiter.onRateLimited(waitMs)
+          },
+        },
+      )
+      if (result.finishReason === 'length') throw new NoOutputGeneratedError()
+      const output = result.output
+      logger.debug(
+        `Review response ${request.sourceLocale} → ${request.targetLocale}: ${output.corrections.length} correction(s), ${Date.now() - start}ms`,
+      )
+      return output
+    } catch (error) {
+      throw this.quotaError(error)
+    }
+  }
+
+  private async send<T extends { usage?: import('ai').LanguageModelUsage; response?: { modelId: string } }>(
+    kind: 'translation' | 'review',
+    modelName: string,
+    estimatedInputTokens: number,
+    estimatedOutputTokens: number,
+    budget: TranslateBatchRequest['budget'],
+    request: () => Promise<T>,
+  ): Promise<T> {
+    const pricingModelId = kind === 'review' ? this.reviewPricingModelId : this.translationPricingModelId
+    const estimatedPrice = this.usage.priceOf({
+      inputTokens: estimatedInputTokens,
+      outputTokens: estimatedOutputTokens,
+    }, pricingModelId)
+    const usage = this.usage.snapshot()
+    if (budget && (estimatedPrice === null || (usage.requests > 0 && usage.paidEquivalentUsd === null))) {
+      throw new BudgetExhaustedError(
+        `Cannot enforce maxCost: no price data for ${usage.model}`,
+      )
+    }
+    const projected = budget && estimatedPrice !== null
+      ? budget.spentUsd + (usage.paidEquivalentUsd ?? 0) + this.reservedBudgetUsd + estimatedPrice
+      : 0
+    if (budget && estimatedPrice !== null && !this.usage.canAfford(estimatedPrice, {
+      ...budget,
+      spentUsd: budget.spentUsd + this.reservedBudgetUsd,
+    })) {
+      const billed = this.config.tier === 'free' ? 0 : projected
+      throw new BudgetExhaustedError(
+        `budget $${budget.maxCostUsd.toFixed(2)} reached at list price ($${projected.toFixed(2)}; billed $${billed.toFixed(2)} on ${this.config.tier} tier)`,
+      )
+    }
+    this.reservedBudgetUsd += estimatedPrice ?? 0
+    const limiter = kind === 'review' ? this.reviewLimiter : this.translationLimiter
+    const estimatedTokens = estimatedInputTokens + estimatedOutputTokens
+    const reservation = await limiter.acquireTracked(estimatedTokens)
+    try {
+      const result = await request()
+      limiter.record(result.usage === undefined
+        ? estimatedTokens
+        : (result.usage.inputTokens ?? 0) + (result.usage.outputTokens ?? 0), reservation)
+      this.usage.add(result, modelName)
+      const responseModelId = result.response?.modelId
+      if (responseModelId !== undefined) {
+        if (kind === 'review') this.reviewPricingModelId = responseModelId
+        else this.translationPricingModelId = responseModelId
+      }
+      return result
+    } catch (error) {
+      const usage = NoObjectGeneratedError.isInstance(error) ? error.usage : undefined
+      limiter.record(usage === undefined
+        ? estimatedTokens
+        : (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0), reservation)
+      if (NoObjectGeneratedError.isInstance(error)) this.usage.add(error, modelName)
+      throw error
+    } finally {
+      this.reservedBudgetUsd -= estimatedPrice ?? 0
+    }
+  }
+
+  private shouldRetryProvider(error: unknown): boolean {
+    if (this.meta.classifyFatal(error)) return false
+    if (this.meta.isDailyQuotaError(error)) return false
+    const callError = this.apiCallError(error)
+    if (callError) {
+      return callError.statusCode === 429
+        || (callError.statusCode === undefined ? callError.isRetryable : callError.statusCode >= 500)
+    }
+    return isNetworkError(error)
+  }
+
+  private apiCallError(error: unknown): APICallError | undefined {
+    const unwrapped = RetryError.isInstance(error) ? error.lastError : error
+    return APICallError.isInstance(unwrapped) ? unwrapped : undefined
+  }
+
+  private isRateLimitError(error: unknown): boolean {
+    return this.apiCallError(error)?.statusCode === 429 && !this.meta.isDailyQuotaError(error)
+  }
+
+  private rateLimitWait(error: unknown): number | undefined {
+    if (!this.isRateLimitError(error)) return undefined
+    return Math.min(120_000, this.meta.retryAfterMs(error) ?? 30_000)
+  }
+
+  private quotaError(error: unknown): Error {
+    if (error instanceof QuotaExhaustedError) return error
+    const dailyQuota = this.meta.dailyQuota(error, this.clock.now())
+    if (dailyQuota) {
+      if (dailyQuota.exhaustedUntil !== undefined) {
+        this.quotaPause = { until: dailyQuota.exhaustedUntil, message: dailyQuota.message }
+      }
+      return new QuotaExhaustedError(dailyQuota.message, 'daily')
+    }
+    if (this.isRateLimitError(error)) {
+      const detail = this.meta.parseErrorBody(error).message ?? errorMessage(error)
+      return new QuotaExhaustedError(
+        this.meta.persistentRateLimitMessage(this.translationConfig.retries, detail),
+        'rate-limit',
+      )
+    }
+    return error instanceof Error ? error : new Error(errorMessage(error))
+  }
+
+  private resolveLimits(model: string): { rpm: number; tpm: number; rpd?: number } {
+    const defaults = this.meta.limits(this.config.tier, model)
+    return {
+      rpm: this.config.rateLimit?.rpm ?? defaults.rpm,
+      tpm: this.config.rateLimit?.tpm ?? defaults.tpm,
+      ...(this.config.rateLimit?.rpd !== undefined && { rpd: this.config.rateLimit.rpd }),
+    }
+  }
+
+  private providerError(error: unknown): Error {
+    const fatal = this.meta.classifyFatal(error)
+    const detail = this.meta.parseErrorBody(error).message ?? errorMessage(error)
+    if (fatal === 'auth') return new FatalAiError(`${this.config.provider}: Provider rejected API key (${detail})`)
+    if (fatal === 'model') return new FatalAiError(`${this.config.provider}: model "${this.modelName}" not found (${detail})`)
+    return error instanceof Error ? error : new Error(`${this.config.provider}: ${detail}`)
+  }
+
+  async checkStatus(): Promise<AdapterStatus> {
+    const statusRequest = this.meta.statusRequest(this.config.apiKey, this.modelName)
+    try {
+      const response = await fetch(statusRequest.url, { method: 'GET', headers: statusRequest.headers })
+      if (response.ok) return { available: true }
+      return { available: false, error: `HTTP ${response.status}` }
+    } catch (error) {
+      return { available: false, error: errorMessage(error) }
+    }
+  }
+
+  validateConfig(config: unknown): void {
+    const parsed = AiConfigSchema.safeParse(config)
+    if (!parsed.success) throw new ConfigError(`Invalid AI config: ${parsed.error.message}`)
+  }
+}

@@ -4,6 +4,7 @@ import { resolve, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { hash } from '../../../src/lock/hasher.js'
 import { createEngine } from '../../../src/api/engine.js'
+import { ConfigError } from '../../../src/core/errors.js'
 import type { LexaflowConfig } from '../../../src/types/config.js'
 import type { TranslationAdapter } from '../../../src/types/adapter.js'
 
@@ -66,6 +67,20 @@ describe('createEngine', () => {
     expect(engine.stopWatch).toBeTypeOf('function')
   })
 
+  it('throws ConfigError synchronously for invalid config', () => {
+    expect(() => createEngine({ adapter: 'deepl' })).toThrowError(ConfigError)
+  })
+
+  it('resolves environment references in adapter config', () => {
+    process.env.TEST_DEEPL_KEY = 'secret-key'
+    expect(() => createEngine({
+      ...baseConfig(testDir),
+      adapter: 'deepl',
+      deepl: { apiKey: '$TEST_DEEPL_KEY' },
+    })).not.toThrow()
+    delete process.env.TEST_DEEPL_KEY
+  })
+
   it('translate delegates to orchestrator', async () => {
     writeSource(testDir, 'common.json', { 'nav.home': 'Home' })
     const adapter = mockAdapter()
@@ -122,7 +137,7 @@ describe('createEngine', () => {
     const result = await engine.validate()
 
     expect(result.warnings).toContainEqual(
-      expect.objectContaining({ rule: 'orphanedKeys', key: 'common::nav.old' }),
+      expect.objectContaining({ rule: 'orphanedKeys', key: 'common::nav.old::::' }),
     )
   })
 

@@ -1,4 +1,5 @@
 import type { ValidationResult } from './validation.js'
+import type { AdapterEstimate, AdapterUsage } from './adapter.js'
 
 export interface LexaflowEngine {
   translate(options?: TranslateOptions): Promise<TranslateResult>
@@ -15,6 +16,7 @@ export interface TranslateOptions {
   locales?: string[]
   keys?: string
   prune?: boolean
+  maxCost?: number
 }
 
 export interface TranslateResult {
@@ -22,8 +24,17 @@ export interface TranslateResult {
   pending: number
   skipped: number
   failed: number
-  errors: Array<{ key: string; locale: string; error: string }>
+  errors: Array<{
+    key: string
+    locale: string
+    error: string
+    pluralForm?: string
+    contextVariant?: string
+  }>
   duration: number
+  usage?: { perLocale: Record<string, AdapterUsage>; total: AdapterUsage }
+  estimate?: { perLocale: Record<string, AdapterEstimate>; total: AdapterEstimate }
+  stopped?: { reason: 'quota' | 'budget'; message: string; pending: number }
 }
 
 export interface StatusResult {

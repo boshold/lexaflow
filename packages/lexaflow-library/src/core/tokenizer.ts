@@ -13,6 +13,8 @@ export interface TokenizedValue {
   linkedMessages: LinkedMessage[]
 }
 
+const TOKEN_PATTERN = /<x id="(\d+)">([\w]+)<\/x>/g
+
 function escapeRegex(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
@@ -57,7 +59,7 @@ function unescapeXml(str: string): string {
 export function detokenize(tokenized: string, targetConfig: InterpolationConfig & { escapeLiteral?: (text: string) => string }): string {
   // Step 1: Replace XML tokens with unique placeholders
   const placeholders = new Map<string, string>()
-  let result = tokenized.replace(/<x id="(\d+)">([\w]+)<\/x>/g, (_match, id: string, varName: string) => {
+  let result = tokenized.replace(TOKEN_PATTERN, (_match, id: string, varName: string) => {
     const placeholder = `__LEXAFLOW_${id}__`
     placeholders.set(placeholder, `${targetConfig.prefix}${varName}${targetConfig.suffix}`)
     return placeholder
@@ -77,6 +79,13 @@ export function detokenize(tokenized: string, targetConfig: InterpolationConfig 
   }
 
   return result
+}
+
+export function parseTokens(tokenized: string): Array<{ id: string; name: string }> {
+  return Array.from(tokenized.matchAll(TOKEN_PATTERN), match => ({
+    id: match[1]!,
+    name: match[2]!,
+  }))
 }
 
 export function detectLinkedMessages(value: string): LinkedMessage[] {

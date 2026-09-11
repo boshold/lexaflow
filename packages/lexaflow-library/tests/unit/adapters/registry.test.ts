@@ -11,6 +11,8 @@ vi.mock('deepl-node', () => ({
 
 import { resolveAdapter } from '../../../src/adapters/registry.js'
 import { DeepLAdapter } from '../../../src/adapters/deepl/adapter.js'
+import { AiAdapter } from '../../../src/adapters/ai/adapter.js'
+import { ConfigError } from '../../../src/core/errors.js'
 import type { LexaflowConfig } from '../../../src/types/config.js'
 import type { TranslationAdapter } from '../../../src/types/adapter.js'
 
@@ -76,5 +78,28 @@ describe('resolveAdapter', () => {
     expect(() => resolveAdapter('deepl', configWithoutDeepL as LexaflowConfig)).toThrow(
       'requires "deepl" configuration',
     )
+  })
+
+  it('throws clearly when AI config is missing', () => {
+    expect(() => resolveAdapter('ai', { ...minimalConfig, ai: undefined } as LexaflowConfig)).toThrow(
+      'AI adapter requires "ai" configuration section',
+    )
+  })
+
+  it('validates AI config and resolves AiAdapter', () => {
+    expect(() => resolveAdapter('ai', {
+      ...minimalConfig,
+      ai: { provider: 'google', apiKey: '' },
+    } as LexaflowConfig)).toThrow(ConfigError)
+
+    const validateConfig = vi.spyOn(AiAdapter.prototype, 'validateConfig')
+    const aiConfig = { provider: 'google' as const, apiKey: 'secret' }
+    const adapter = resolveAdapter('ai', {
+      ...minimalConfig,
+      ai: aiConfig,
+    } as LexaflowConfig)
+    expect(adapter).toBeInstanceOf(AiAdapter)
+    expect(adapter.name).toBe('ai')
+    expect(validateConfig).toHaveBeenCalledWith(aiConfig)
   })
 })

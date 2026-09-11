@@ -28,8 +28,8 @@ export class NuxtI18nEmitter implements OutputEmitter {
     return this.delegate.emit(entries, locale, namespace)
   }
 
-  parse(content: string, locale: string): TranslationEntry[] {
-    return this.delegate.parse(content, locale)
+  parse(content: string, locale: string, expectedEntries?: TranslationEntry[]): TranslationEntry[] {
+    return this.delegate.parse(content, locale, expectedEntries)
   }
 
   getOutputPath(outputDir: string, locale: string, namespace: string): string {

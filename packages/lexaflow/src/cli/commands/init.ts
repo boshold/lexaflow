@@ -54,6 +54,12 @@ export default defineConfig({
   deepl: {
     apiKey: '$DEEPL_API_KEY',
   },
+  // To use Google Gemini, change adapter above to 'ai' and uncomment:
+  // ai: {
+  //   provider: 'google',
+  //   apiKey: '$GOOGLE_AI_TOKEN',
+  // },
+  // For Mistral, use provider: 'mistral' and apiKey: '$MISTRAL_AI_TOKEN'.
 })
 `
 

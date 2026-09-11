@@ -88,15 +88,57 @@ export class VueI18nEmitter implements OutputEmitter {
     return JSON.stringify(sorted, null, this.indent) + '\n'
   }
 
-  parse(content: string, _locale: string): TranslationEntry[] {
+  parse(
+    content: string,
+    _locale: string,
+    expectedEntries: TranslationEntry[] = [],
+  ): TranslationEntry[] {
     const parsed = JSON.parse(content) as Record<string, unknown>
     const flat = flattenObject(parsed)
-    return flat.map(({ key, value }) => ({
-      key,
-      namespace: '',
-      value,
-      baseKey: key,
-    }))
+    const expectedPlurals = new Map<string, TranslationEntry[]>()
+    const expectedVariants = new Map<string, TranslationEntry>()
+
+    for (const entry of expectedEntries) {
+      if (entry.pluralForm) {
+        const group = expectedPlurals.get(entry.baseKey) ?? []
+        group.push(entry)
+        expectedPlurals.set(entry.baseKey, group)
+      } else if (entry.contextVariant) {
+        expectedVariants.set(`${entry.baseKey}.${entry.contextVariant}`, entry)
+      }
+    }
+
+    for (const entries of expectedPlurals.values()) {
+      entries.sort((a, b) =>
+        PLURAL_ORDER.indexOf(a.pluralForm!) - PLURAL_ORDER.indexOf(b.pluralForm!),
+      )
+    }
+
+    const entries: TranslationEntry[] = []
+    for (const { key, value } of flat) {
+      const pluralEntries = expectedPlurals.get(key)
+      if (pluralEntries) {
+        const parts = value.split(' | ')
+        const sourceEntries = pluralEntries.filter(entry => !entry.generated)
+        const matchedEntries = parts.length === pluralEntries.length
+          ? pluralEntries
+          : sourceEntries.length < pluralEntries.length && parts.length === sourceEntries.length
+            ? sourceEntries
+            : undefined
+        if (!matchedEntries) continue
+        entries.push(...matchedEntries.map((entry, index) => ({ ...entry, value: parts[index]! })))
+        continue
+      }
+
+      const variantEntry = expectedVariants.get(key)
+      if (variantEntry) {
+        entries.push({ ...variantEntry, value })
+        continue
+      }
+
+      entries.push({ key, namespace: '', value, baseKey: key })
+    }
+    return entries
   }
 
   getOutputPath(outputDir: string, locale: string, namespace: string): string {

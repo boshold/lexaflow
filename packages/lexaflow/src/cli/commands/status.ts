@@ -48,7 +48,7 @@ export async function statusHandler(opts: StatusCliOptions): Promise<number> {
 
     return 0
   } catch (error) {
-    if (error instanceof Error && error.message.includes('Invalid lexaflow config')) {
+    if (error instanceof Error && error.name === 'ConfigError') {
       logger.error(error.message)
       return 2
     }

@@ -40,6 +40,8 @@ describe('fixture file validity', () => {
     expect(parsed.dashboard.$context).toBeDefined()
     expect(parsed.dashboard.users.form.name.$value).toBe('Full Name')
     expect(parsed.dashboard.users.form.name.$example).toBe('John Doe')
+    expect(parsed.dashboard.users.form.name.$note).toBe("Use the person's full legal name")
+    expect(parsed.dashboard.users.form.name.$maxLength).toBe(80)
     expect(parsed.dashboard.users.count.$zero).toBeDefined()
     expect(parsed.dashboard.users.count.$one).toBeDefined()
     expect(parsed.dashboard.users.count.$other).toBeDefined()

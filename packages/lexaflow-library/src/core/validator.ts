@@ -2,7 +2,7 @@ import type { TranslationEntry } from '../types/entry.js'
 import type { ValidationConfig } from '../types/config.js'
 import type { ValidationResult, ValidationIssue } from '../types/validation.js'
 import { ReservedDollarKeys } from '../config/schema.js'
-import { compositeKey } from '../utils/composite-key.js'
+import { entryId } from '../utils/composite-key.js'
 
 const RESERVED_SET = new Set(ReservedDollarKeys.options)
 
@@ -100,7 +100,7 @@ function checkOrphanedKeys(
 ): ValidationIssue[] {
   if (mode === 'ignore' || logKeys.length === 0) return []
   const issues: ValidationIssue[] = []
-  const sourceKeys = new Set(entries.map((e) => compositeKey(e.namespace, e.key)))
+  const sourceKeys = new Set(entries.map(entryId))
 
   for (const logKey of logKeys) {
     if (!sourceKeys.has(logKey)) {
@@ -150,8 +150,8 @@ function checkDuplicateKeys(entries: TranslationEntry[]): ValidationIssue[] {
   const seen = new Map<string, number>()
 
   for (const entry of entries) {
-    // Compose a unique identity: key + namespace + pluralForm + contextVariant
-    const id = `${entry.namespace}::${entry.key}::${entry.pluralForm ?? ''}::${entry.contextVariant ?? ''}`
+    // Compose a unique identity: namespace + key + pluralForm + contextVariant
+    const id = entryId(entry)
     const count = (seen.get(id) ?? 0) + 1
     seen.set(id, count)
 
@@ -160,6 +160,23 @@ function checkDuplicateKeys(entries: TranslationEntry[]): ValidationIssue[] {
         rule: 'duplicateKeys',
         key: entry.key,
         message: `Duplicate key "${entry.key}" in namespace "${entry.namespace}"`,
+        file: entry.namespace,
+      })
+    }
+  }
+
+  return issues
+}
+
+function checkKeySeparator(entries: TranslationEntry[]): ValidationIssue[] {
+  const issues: ValidationIssue[] = []
+
+  for (const entry of entries) {
+    if (entry.key.includes('::')) {
+      issues.push({
+        rule: 'keySeparator',
+        key: entry.key,
+        message: `Key "${entry.key}" contains "::", which is reserved as the entry id separator`,
         file: entry.namespace,
       })
     }
@@ -195,6 +212,7 @@ export function validate(
 
   // Always-on rules
   errors.push(...checkDuplicateKeys(entries))
+  errors.push(...checkKeySeparator(entries))
   warnings.push(...checkEmptyValues(entries))
 
   // Toggleable rules

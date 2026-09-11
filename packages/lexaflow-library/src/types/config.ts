@@ -15,6 +15,34 @@ export interface LexaflowConfig {
   validation: ValidationConfig
   adapter: string | TranslationAdapter
   deepl?: DeepLConfig
+  ai?: AiConfig
+}
+
+export type AiProvider = 'google' | 'mistral'
+export type AiTier = 'free' | 'paid'
+export type ReasoningLevel = 'provider-default' | 'none' | 'minimal' | 'low' | 'medium' | 'high'
+
+export interface AiConfig {
+  provider: AiProvider
+  model?: string
+  apiKey: string
+  tier: AiTier
+  reasoning: ReasoningLevel
+  review: boolean
+  reviewModel?: string
+  reviewReasoning: ReasoningLevel
+  temperature: number
+  formality: 'default' | 'more' | 'less' | 'prefer_more' | 'prefer_less'
+  formalityPerLocale: Record<string, string>
+  glossary: Record<string, Record<string, string>>
+  customInstructions: string[]
+  includeKeyContext: boolean
+  batchSize: number
+  rateLimit?: {
+    rpm?: number
+    tpm?: number
+    rpd?: number
+  }
 }
 
 export interface InterpolationConfig {
@@ -37,6 +65,8 @@ export interface TranslationConfig {
   concurrency: number
   retries: number
   failureMode: 'continue' | 'abort'
+  maxCost?: number
+  fillPluralForms?: boolean
 }
 
 export interface ValidationConfig {

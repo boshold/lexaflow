@@ -1,0 +1,140 @@
+import { detectLinkedMessages, detokenize, parseTokens } from '../../core/tokenizer.js'
+import type { InterpolationConfig } from '../../types/config.js'
+
+export type VerifyFailureCode =
+  | 'tag_missing'
+  | 'tag_extra'
+  | 'tag_leftover'
+  | 'linked_message'
+  | 'empty'
+  | 'max_length'
+
+export interface VerifyFailure {
+  code: VerifyFailureCode
+  reason: string
+}
+
+export type VerifyResult =
+  | { ok: true; text: string }
+  | { ok: false; failures: VerifyFailure[] }
+
+interface VerifyItemInput {
+  source: string
+  translation: string
+  maxLength?: number
+  interpolation: InterpolationConfig
+}
+
+interface Token {
+  id: string
+  name: string
+}
+
+const MARKUP_PATTERN = /<[^>]*>|<\/?x[^>]*(?:>|$)/g
+
+function difference<T>(expected: T[], actual: T[], key: (item: T) => string): T[] {
+  const counts = new Map<string, number>()
+  for (const item of actual) {
+    const itemKey = key(item)
+    counts.set(itemKey, (counts.get(itemKey) ?? 0) + 1)
+  }
+
+  return expected.filter((item) => {
+    const itemKey = key(item)
+    const count = counts.get(itemKey) ?? 0
+    if (count === 0) return true
+    counts.set(itemKey, count - 1)
+    return false
+  })
+}
+
+function sameMultiset<T>(left: T[], right: T[], key: (item: T) => string): boolean {
+  return left.length === right.length && difference(left, right, key).length === 0
+}
+
+function formatToken(token: Token): string {
+  return `<x id="${token.id}">${token.name}</x>`
+}
+
+function repairTokenNames(source: Token[], translation: string, translationTokens: Token[]): string {
+  const namesById = new Map<string, string[]>()
+  for (const token of source) {
+    const names = namesById.get(token.id) ?? []
+    names.push(token.name)
+    namesById.set(token.id, names)
+  }
+
+  const positions = new Map<string, number>()
+  let text = translation
+  let searchFrom = 0
+  for (const token of translationTokens) {
+    const position = positions.get(token.id) ?? 0
+    positions.set(token.id, position + 1)
+    const current = formatToken(token)
+    const index = text.indexOf(current, searchFrom)
+    const repaired = `<x id="${token.id}">${namesById.get(token.id)![position]}</x>`
+    text = `${text.slice(0, index)}${repaired}${text.slice(index + current.length)}`
+    searchFrom = index + repaired.length
+  }
+  return text
+}
+
+function leftoverMarkup(value: string): string[] {
+  const withoutTokens = parseTokens(value).reduce(
+    (text, token) => text.replace(formatToken(token), ''),
+    value,
+  )
+  return Array.from(withoutTokens.matchAll(MARKUP_PATTERN), match => match[0])
+}
+
+export function verifyItem(input: VerifyItemInput): VerifyResult {
+  const sourceTokens = parseTokens(input.source)
+  const translationTokens = parseTokens(input.translation)
+  const sourceIds = sourceTokens.map(token => token.id)
+  const translationIds = translationTokens.map(token => token.id)
+  const idsMatch = sameMultiset(sourceIds, translationIds, id => id)
+  let text = input.translation
+  const failures: VerifyFailure[] = []
+
+  if (idsMatch) {
+    if (!sameMultiset(sourceTokens, translationTokens, formatToken)) {
+      text = repairTokenNames(sourceTokens, text, translationTokens)
+    }
+  }
+  else {
+    for (const token of difference(sourceTokens, translationTokens, formatToken)) {
+      failures.push({ code: 'tag_missing', reason: `placeholder ${formatToken(token)} missing` })
+    }
+    for (const token of difference(translationTokens, sourceTokens, formatToken)) {
+      failures.push({ code: 'tag_extra', reason: `placeholder ${formatToken(token)} extra` })
+    }
+  }
+
+  const sourceMarkup = leftoverMarkup(input.source)
+  const translationMarkup = leftoverMarkup(text)
+  for (const markup of difference(translationMarkup, sourceMarkup, value => value)) {
+    failures.push({ code: 'tag_leftover', reason: `unexpected tag-like sequence ${markup}` })
+  }
+
+  const sourceLinks = detectLinkedMessages(input.source).map(message => message.raw)
+  const translationLinks = detectLinkedMessages(text).map(message => message.raw)
+  for (const link of difference(sourceLinks, translationLinks, value => value)) {
+    failures.push({ code: 'linked_message', reason: `linked message ${link} missing` })
+  }
+  for (const link of difference(translationLinks, sourceLinks, value => value)) {
+    failures.push({ code: 'linked_message', reason: `linked message ${link} extra` })
+  }
+
+  if (text.trim().length === 0) {
+    failures.push({ code: 'empty', reason: 'text is empty' })
+  }
+
+  if (input.maxLength !== undefined) {
+    const length = detokenize(text, input.interpolation).length
+    if (length > input.maxLength) {
+      failures.push({ code: 'max_length', reason: `text is ${length} characters, limit is ${input.maxLength}` })
+    }
+  }
+
+  return failures.length === 0 ? { ok: true, text } : { ok: false, failures }
+}

@@ -3,7 +3,16 @@ import { mkdirSync, writeFileSync, rmSync, existsSync, readFileSync } from 'node
 import { resolve, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { hash } from '../../../src/lock/hasher.js'
-import { runPipeline } from '../../../src/core/engine.js'
+import { TranslationLockSchema } from '../../../src/lock/schema.js'
+
+vi.mock('../../../src/utils/logger.js', () => {
+  const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }
+  return { createLogger: () => logger }
+})
+
+import { runPipeline, assertUniqueEntryIds } from '../../../src/core/engine.js'
+import { RunStoppedError } from '../../../src/core/errors.js'
+import { createLogger } from '../../../src/utils/logger.js'
 import type { EngineContext } from '../../../src/core/engine.js'
 import type { TranslationAdapter, TranslateBatchRequest, TranslateBatchResult } from '../../../src/types/adapter.js'
 import type { OutputEmitter, OutputInterpolationConfig } from '../../../src/types/emitter.js'
@@ -31,7 +40,7 @@ function createMockAdapter(translateFn?: (texts: TranslateBatchRequest['texts'])
       if (translateFn) return translateFn(request.texts)
       return {
         translations: request.texts.map((t) => ({
-          key: t.key,
+          id: t.id,
           translatedValue: `[DE] ${t.value}`,
         })),
         billedCharacters: 10,
@@ -142,6 +151,11 @@ describe('engine (runPipeline)', () => {
     expect(adapter.translateBatch).not.toHaveBeenCalled()
     expect(emitter.emit).not.toHaveBeenCalled()
     expect(result.translated).toBe(0)
+    const logger = createLogger('test')
+    expect(logger.debug).toHaveBeenCalledWith(
+      'Prepared de: 1 work item(s), 1 request item(s), 0 raw',
+    )
+    expect(logger.debug).toHaveBeenCalledWith(expect.stringMatching(/^Dry run completed in \d+ms$/))
   })
 
   it('force mode: all keys translated', async () => {
@@ -202,6 +216,31 @@ describe('engine (runPipeline)', () => {
     expect(translatedKeys).not.toContain('dashboard.title')
   })
 
+  it('passes entry metadata and forms to the adapter', async () => {
+    writeSourceFile(testDir, 'common.json', {
+      greeting: {
+        '$female.$one': 'Hello',
+        $note: 'Short greeting',
+        $maxLength: 24,
+      },
+    })
+
+    const adapter = createMockAdapter()
+    const ctx = createCtx(testDir, adapter)
+    await runPipeline(ctx)
+
+    const call = vi.mocked(adapter.translateBatch).mock.calls[0][0]
+    expect(call.texts).toEqual([
+      expect.objectContaining({
+        key: 'greeting',
+        note: 'Short greeting',
+        maxLength: 24,
+        pluralForm: 'one',
+        contextVariant: 'female',
+      }),
+    ])
+  })
+
   it('atomic write: output files created', async () => {
     writeSourceFile(testDir, 'common.json', { 'nav.home': 'Home' })
 
@@ -230,10 +269,10 @@ describe('engine (runPipeline)', () => {
   it('error aggregation: adapter errors collected', async () => {
     writeSourceFile(testDir, 'common.json', { 'nav.home': 'Home' })
 
-    const adapter = createMockAdapter(() => ({
+    const adapter = createMockAdapter((texts) => ({
       translations: [],
       billedCharacters: 0,
-      errors: [{ key: 'nav.home', error: 'API rate limit' }],
+      errors: [{ id: texts[0]!.id, error: 'API rate limit' }],
     }))
 
     const ctx = createCtx(testDir, adapter)
@@ -257,12 +296,12 @@ describe('engine (runPipeline)', () => {
     expect(emitter.emit).not.toHaveBeenCalled()
   })
 
-  it('key-based pairing: reversed adapter order still pairs correctly', async () => {
+  it('id-based pairing: reversed adapter order still pairs correctly', async () => {
     writeSourceFile(testDir, 'common.json', { 'a': 'Alpha', 'b': 'Beta' })
 
     const adapter = createMockAdapter((texts) => ({
       translations: [...texts].reverse().map((t) => ({
-        key: t.key,
+        id: t.id,
         translatedValue: `[DE] ${t.value}`,
       })),
       billedCharacters: 10,
@@ -333,6 +372,38 @@ describe('engine (runPipeline)', () => {
     expect(deCall).toBeUndefined()
   })
 
+  it('persists a migrated lock when plain entries need no translation', async () => {
+    writeSourceFile(testDir, 'common.json', { 'nav.home': 'Home' })
+    writeFileSync(join(testDir, '.lexaflow-lock.json'), JSON.stringify({
+      version: 2,
+      generatedAt: new Date().toISOString(),
+      entries: {
+        'common::nav.home': {
+          sourceHash: hash('Home'),
+          translatedAt: new Date().toISOString(),
+          targets: { de: hash('[DE] Home') },
+        },
+      },
+    }))
+    mkdirSync(join(testDir, 'output', 'de'), { recursive: true })
+    writeFileSync(
+      join(testDir, 'output', 'de', 'common.json'),
+      JSON.stringify({ 'nav.home': '[DE] Home' }),
+    )
+
+    const adapter = createMockAdapter()
+    const result = await runPipeline(createCtx(testDir, adapter))
+
+    expect(result.translated).toBe(0)
+    expect(adapter.translateBatch).not.toHaveBeenCalled()
+    const written = TranslationLockSchema.parse(
+      JSON.parse(readFileSync(join(testDir, '.lexaflow-lock.json'), 'utf-8')),
+    )
+    expect(written.version).toBe(3)
+    expect(written.entries['common::nav.home::::']).toBeDefined()
+    expect(written.entries['common::nav.home']).toBeUndefined()
+  })
+
   it('prune: removes orphaned keys from lock', async () => {
     writeSourceFile(testDir, 'common.json', { 'nav.home': 'Home' })
 
@@ -363,8 +434,9 @@ describe('engine (runPipeline)', () => {
     await runPipeline(ctx, { prune: true })
 
     const lockAfter = JSON.parse(readFileSync(join(testDir, '.lexaflow-lock.json'), 'utf-8'))
-    expect(lockAfter.entries['common::nav.home']).toBeDefined()
-    expect(lockAfter.entries['common::nav.old']).toBeUndefined()
+    expect(lockAfter.version).toBe(3)
+    expect(lockAfter.entries['common::nav.home::::']).toBeDefined()
+    expect(lockAfter.entries['common::nav.old::::']).toBeUndefined()
   })
 
   it('--keys preserves non-matching keys in output', async () => {
@@ -537,5 +609,395 @@ describe('engine (runPipeline)', () => {
     // Should re-translate the drifted key
     expect(adapter.translateBatch).toHaveBeenCalled()
     expect(result.translated).toBe(1)
+  })
+
+  it('plural key round trip: each form gets its own value via id join', async () => {
+    writeSourceFile(testDir, 'common.json', {
+      'cart.items': { $one: 'one item', $other: '{{count}} items' },
+    })
+
+    writeFileSync(join(testDir, '.lexaflow-lock.json'), JSON.stringify({
+      version: 2,
+      generatedAt: new Date().toISOString(),
+      entries: {
+        'common::cart.items': {
+          sourceHash: hash('{{count}} items'),
+          translatedAt: new Date().toISOString(),
+          targets: { de: hash('[DE] {{count}} items') },
+        },
+      },
+    }))
+
+    // Adapter joins by id and prefixes each form distinctly
+    const adapter = createMockAdapter((texts) => ({
+      translations: texts.map((t) => ({ id: t.id, translatedValue: `[DE] ${t.value}` })),
+      billedCharacters: 10,
+    }))
+    const emitter = createMockEmitter()
+    const ctx = createCtx(testDir, adapter, emitter)
+    const result = await runPipeline(ctx)
+
+    expect(result.translated).toBe(2)
+
+    // Both plural forms must be present with the correct pluralForm and value
+    const call = vi.mocked(adapter.translateBatch).mock.calls.find((c) => c[0].targetLocale === 'de')!
+    const ids = call[0].texts.map((t) => t.id).sort()
+    expect(ids).toEqual(['common::cart.items::one::', 'common::cart.items::other::'])
+
+    const deCall = vi.mocked(emitter.emit).mock.calls.find((c) => c[1] === 'de')!
+    const entries = (deCall[0] as TranslatedEntry[]).filter((e) => e.key === 'cart.items')
+    const one = entries.find((e) => e.pluralForm === 'one')
+    const other = entries.find((e) => e.pluralForm === 'other')
+    expect(one!.translatedValue).toBe('[DE] one item')
+    expect(other!.translatedValue).toContain('items')
+    expect(one!.translatedValue).not.toBe(other!.translatedValue)
+
+    const lock = JSON.parse(
+      readFileSync(join(testDir, '.lexaflow-lock.json'), 'utf-8'),
+    ) as { version: number; entries: Record<string, unknown> }
+    expect(lock.version).toBe(3)
+    expect(lock.entries['common::cart.items::one::']).toBeDefined()
+    expect(lock.entries['common::cart.items::other::']).toBeDefined()
+    expect(lock.entries['common::cart.items::::']).toBeUndefined()
+  })
+
+  it('preserves a plain lock entry when the same key also has forms', async () => {
+    writeSourceFile(testDir, 'common.json', {
+      'cart.items': { $value: 'Items', $one: 'one item' },
+    })
+    writeFileSync(join(testDir, '.lexaflow-lock.json'), JSON.stringify({
+      version: 3,
+      generatedAt: new Date().toISOString(),
+      entries: {
+        'common::cart.items::::': {
+          sourceHash: hash('Items'),
+          translatedAt: new Date().toISOString(),
+          targets: { de: hash('[DE] Items') },
+        },
+      },
+    }))
+    mkdirSync(join(testDir, 'output', 'de'), { recursive: true })
+    writeFileSync(
+      join(testDir, 'output', 'de', 'common.json'),
+      JSON.stringify({ 'cart.items': '[DE] Items' }),
+    )
+
+    await runPipeline(createCtx(testDir))
+
+    const lock = JSON.parse(
+      readFileSync(join(testDir, '.lexaflow-lock.json'), 'utf-8'),
+    ) as { entries: Record<string, unknown> }
+    expect(lock.entries['common::cart.items::::']).toBeDefined()
+    expect(lock.entries['common::cart.items::one::']).toBeDefined()
+  })
+
+  it('assertUniqueEntryIds throws on colliding ids before the adapter is called', () => {
+    const base = { namespace: 'common', value: 'x', baseKey: 'k' }
+    expect(() =>
+      assertUniqueEntryIds([
+        { ...base, key: 'k', pluralForm: 'one' },
+        { ...base, key: 'k', pluralForm: 'one' },
+      ]),
+    ).toThrow(/Duplicate entry id.*common::k::one::/)
+
+    expect(() =>
+      assertUniqueEntryIds([
+        { ...base, key: 'k', pluralForm: 'one' },
+        { ...base, key: 'k', pluralForm: 'other' },
+      ]),
+    ).not.toThrow()
+  })
+
+  it('legacy key fallback: translations without id join by unique key, one warning', async () => {
+    const mockLogger = createLogger('engine')
+    vi.mocked(mockLogger.warn).mockClear()
+
+    writeSourceFile(testDir, 'common.json', { 'a': 'Alpha', 'b': 'Beta' })
+
+    // Legacy adapter emits `key` only (no `id`)
+    const adapter = createMockAdapter((texts) =>
+      ({
+        translations: texts.map((t) => ({ key: t.key, translatedValue: `[DE] ${t.value}` })),
+        billedCharacters: 10,
+      }) as unknown as TranslateBatchResult,
+    )
+    const emitter = createMockEmitter()
+    const ctx = createCtx(testDir, adapter, emitter)
+    const result = await runPipeline(ctx)
+
+    // Fallback still joins both keys correctly
+    expect(result.translated).toBe(2)
+    const deCall = vi.mocked(emitter.emit).mock.calls.find((c) => c[1] === 'de')!
+    const entries = deCall[0] as TranslatedEntry[]
+    expect(entries.find((e) => e.key === 'a')!.translatedValue).toBe('[DE] Alpha')
+    expect(entries.find((e) => e.key === 'b')!.translatedValue).toBe('[DE] Beta')
+
+    // Exactly one deprecation warning for the whole run
+    const deprecationWarnings = vi.mocked(mockLogger.warn).mock.calls.filter((c) =>
+      String(c[0]).includes('joining by `key`'),
+    )
+    expect(deprecationWarnings).toHaveLength(1)
+  })
+
+  it('writes partial progress and source output, then skips locales after abort', async () => {
+    writeSourceFile(testDir, 'common.json', { a: 'Alpha', b: 'Beta', c: 'Gamma' })
+    const adapter = createMockAdapter()
+    vi.mocked(adapter.translateBatch).mockImplementation(async (request) => ({
+      translations: [{ id: request.texts[0]!.id, translatedValue: '[DE] Alpha' }],
+      aborted: { reason: 'quota', message: 'daily quota exhausted' },
+    }))
+    const emitter = createMockEmitter()
+
+    const result = await runPipeline(createCtx(testDir, adapter, emitter, {
+      targetLocales: ['de', 'fr', 'es'],
+    }))
+
+    expect(result).toMatchObject({
+      translated: 1,
+      pending: 8,
+      stopped: { reason: 'quota', message: 'daily quota exhausted', pending: 8 },
+    })
+    expect(adapter.translateBatch).toHaveBeenCalledOnce()
+    expect(vi.mocked(emitter.emit).mock.calls.some(call => call[1] === 'de')).toBe(true)
+    expect(vi.mocked(emitter.emit).mock.calls.some(call => call[1] === 'en')).toBe(true)
+    expect(vi.mocked(emitter.emit).mock.calls.some(call => call[1] === 'fr')).toBe(false)
+    const lock = TranslationLockSchema.parse(
+      JSON.parse(readFileSync(join(testDir, '.lexaflow-lock.json'), 'utf-8')),
+    )
+    expect(Object.keys(lock.entries)).toEqual(['common::a::::'])
+  })
+
+  it('throws RunStoppedError with the partial result in CI mode', async () => {
+    writeSourceFile(testDir, 'common.json', { a: 'Alpha', b: 'Beta' })
+    const adapter = createMockAdapter()
+    vi.mocked(adapter.translateBatch).mockResolvedValue({
+      translations: [],
+      aborted: { reason: 'budget', message: 'budget reached' },
+    })
+
+    const error = await runPipeline(createCtx(testDir, adapter), { ci: true })
+      .catch((caught: unknown) => caught)
+
+    expect(error).toBeInstanceOf(RunStoppedError)
+    expect(error).toMatchObject({
+      name: 'RunStoppedError',
+      message: 'CI mode: run stopped (budget): budget reached; 0 translated, 2 pending',
+      result: { translated: 0, pending: 2, stopped: { reason: 'budget' } },
+    })
+  })
+
+  it('keeps the existing CI failure for a non-stopped run', async () => {
+    writeSourceFile(testDir, 'common.json', { a: 'Alpha' })
+
+    await expect(runPipeline(createCtx(testDir), { ci: true })).rejects.toThrow(
+      'CI mode: 1 translations needed, 0 failed',
+    )
+  })
+
+  it('maps adapter error ids to key and form metadata', async () => {
+    writeSourceFile(testDir, 'common.json', {
+      greeting: { '$female.$one': 'Hello' },
+    })
+    const adapter = createMockAdapter(texts => ({
+      translations: [],
+      errors: [{ id: texts[0]!.id, error: 'verification failed' }],
+    }))
+
+    const result = await runPipeline(createCtx(testDir, adapter))
+
+    expect(result.errors).toEqual([{
+      key: 'greeting',
+      locale: 'de',
+      error: 'verification failed',
+      pluralForm: 'one',
+      contextVariant: 'female',
+    }])
+  })
+
+  it('aggregates usage per locale and keeps unknown costs null', async () => {
+    writeSourceFile(testDir, 'common.json', { a: 'Alpha' })
+    const adapter = createMockAdapter()
+    vi.mocked(adapter.translateBatch).mockImplementation(async (request) => ({
+      translations: request.texts.map(text => ({ id: text.id, translatedValue: text.value })),
+      usage: {
+        requests: 2,
+        inputTokens: 10,
+        outputTokens: 4,
+        cacheReadTokens: request.targetLocale === 'de' ? 3 : undefined,
+        costUsd: request.targetLocale === 'de' ? 0.1 : null,
+        paidEquivalentUsd: request.targetLocale === 'de' ? 0.2 : null,
+        model: 'test-model',
+      },
+    }))
+
+    const result = await runPipeline(createCtx(testDir, adapter, undefined, {
+      targetLocales: ['de', 'fr'],
+    }))
+
+    expect(result.usage?.perLocale.de).toMatchObject({ requests: 2, inputTokens: 10 })
+    expect(result.usage?.perLocale.fr.costUsd).toBeNull()
+    expect(result.usage?.total).toEqual({
+      requests: 4,
+      inputTokens: 20,
+      outputTokens: 8,
+      cacheReadTokens: 3,
+      costUsd: null,
+      paidEquivalentUsd: null,
+      model: 'test-model',
+    })
+  })
+
+  it('passes the overridden budget with increasing list-price spend', async () => {
+    writeSourceFile(testDir, 'common.json', { a: 'Alpha' })
+    const adapter = createMockAdapter()
+    vi.mocked(adapter.translateBatch).mockImplementation(async (request) => ({
+      translations: request.texts.map(text => ({ id: text.id, translatedValue: text.value })),
+      usage: {
+        requests: 1,
+        inputTokens: 1,
+        outputTokens: 1,
+        costUsd: 0.1,
+        paidEquivalentUsd: 0.25,
+        model: 'test-model',
+      },
+    }))
+
+    await runPipeline(createCtx(testDir, adapter, undefined, {
+      targetLocales: ['de', 'fr'],
+      translation: {
+        concurrency: 3,
+        retries: 3,
+        failureMode: 'continue',
+        maxCost: 9,
+      },
+    }), { maxCost: 2 })
+
+    expect(vi.mocked(adapter.translateBatch).mock.calls.map(call => call[0].budget)).toEqual([
+      { maxCostUsd: 2, spentUsd: 0 },
+      { maxCostUsd: 2, spentUsd: 0.25 },
+    ])
+  })
+
+  it('stops before requests when the whole-run estimate exceeds maxCost', async () => {
+    writeSourceFile(testDir, 'common.json', { a: 'Alpha' })
+    const adapter = createMockAdapter()
+    adapter.estimate = vi.fn(async () => ({
+      requests: 1,
+      inputTokens: 10,
+      outputTokens: 3,
+      costUsd: 0.7,
+      paidEquivalentUsd: 0.7,
+      model: 'google/test-model',
+    }))
+    const emitter = createMockEmitter()
+
+    const result = await runPipeline(createCtx(testDir, adapter, emitter, {
+      targetLocales: ['de', 'fr'],
+    }), { maxCost: 1 })
+
+    expect(adapter.estimate).toHaveBeenCalledTimes(2)
+    expect(adapter.translateBatch).not.toHaveBeenCalled()
+    expect(emitter.emit).not.toHaveBeenCalled()
+    expect(result).toMatchObject({
+      pending: 2,
+      estimate: { total: { paidEquivalentUsd: 1.4 } },
+      stopped: { reason: 'budget', pending: 2 },
+    })
+  })
+
+  it('stops before requests when maxCost cannot be priced', async () => {
+    writeSourceFile(testDir, 'common.json', { a: 'Alpha' })
+    const adapter = createMockAdapter()
+    adapter.estimate = vi.fn(async () => ({
+      requests: 1,
+      inputTokens: 10,
+      outputTokens: 3,
+      costUsd: null,
+      paidEquivalentUsd: null,
+      model: 'google/test-model',
+    }))
+
+    const result = await runPipeline(createCtx(testDir, adapter), { maxCost: 1 })
+
+    expect(adapter.translateBatch).not.toHaveBeenCalled()
+    expect(result.stopped).toEqual({
+      reason: 'budget',
+      message: 'Cannot enforce maxCost: no price data for google/test-model',
+      pending: 1,
+    })
+  })
+
+  it('stops a dry run when its estimate exceeds maxCost', async () => {
+    writeSourceFile(testDir, 'common.json', { a: 'Alpha' })
+    const adapter = createMockAdapter()
+    adapter.estimate = vi.fn(async () => ({
+      requests: 1,
+      inputTokens: 10,
+      outputTokens: 3,
+      costUsd: 1.4,
+      paidEquivalentUsd: 1.4,
+      model: 'google/test-model',
+    }))
+
+    const result = await runPipeline(createCtx(testDir, adapter), { dry: true, maxCost: 1 })
+
+    expect(adapter.translateBatch).not.toHaveBeenCalled()
+    expect(result).toMatchObject({
+      estimate: { total: { paidEquivalentUsd: 1.4 } },
+      stopped: { reason: 'budget', message: 'Estimate $1.40 exceeds budget $1.00; nothing sent' },
+    })
+  })
+
+  it('stops a dry run when its estimate has no price', async () => {
+    writeSourceFile(testDir, 'common.json', { a: 'Alpha' })
+    const adapter = createMockAdapter()
+    adapter.estimate = vi.fn(async () => ({
+      requests: 1,
+      inputTokens: 10,
+      outputTokens: 3,
+      costUsd: null,
+      paidEquivalentUsd: null,
+      model: 'google/test-model',
+    }))
+
+    const result = await runPipeline(createCtx(testDir, adapter), { dry: true, maxCost: 1 })
+
+    expect(adapter.translateBatch).not.toHaveBeenCalled()
+    expect(result).toMatchObject({
+      estimate: { total: { paidEquivalentUsd: null } },
+      stopped: {
+        reason: 'budget',
+        message: 'Cannot enforce maxCost: no price data for google/test-model',
+      },
+    })
+  })
+
+  it('dry run estimates each locale without requests or writes', async () => {
+    writeSourceFile(testDir, 'common.json', { a: 'Alpha', raw: { $raw: true, $value: 'Raw' } })
+    const adapter = createMockAdapter()
+    adapter.estimate = vi.fn(async (request) => ({
+      requests: 1,
+      inputTokens: request.texts.length * 10,
+      outputTokens: request.texts.length * 3,
+      costUsd: 0.1,
+      paidEquivalentUsd: 0.2,
+      model: 'google/test-model',
+    }))
+    const emitter = createMockEmitter()
+
+    const result = await runPipeline(createCtx(testDir, adapter, emitter, {
+      targetLocales: ['de', 'fr'],
+    }), { dry: true })
+
+    expect(adapter.estimate).toHaveBeenCalledTimes(2)
+    expect(vi.mocked(adapter.estimate).mock.calls.map(call => call[0].targetLocale)).toEqual(['de', 'fr'])
+    expect(vi.mocked(adapter.estimate).mock.calls.every(call => call[0].texts.length === 1)).toBe(true)
+    expect(adapter.translateBatch).not.toHaveBeenCalled()
+    expect(emitter.emit).not.toHaveBeenCalled()
+    expect(result).toMatchObject({
+      translated: 0,
+      pending: 4,
+      estimate: { total: { requests: 2, inputTokens: 20, paidEquivalentUsd: 0.4 } },
+    })
   })
 })

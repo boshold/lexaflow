@@ -7,6 +7,7 @@ describe('LexaflowConfigSchema', () => {
     targetLocales: ['de', 'fr'],
     sourceFiles: ['translations/**/*.json'],
     outputFormat: 'vue-i18n' as const,
+    deepl: { apiKey: 'test-key' },
   }
 
   it('parses valid minimal config with defaults applied', () => {
@@ -51,6 +52,7 @@ describe('LexaflowConfigSchema', () => {
         consistentInterpolation: false,
       },
       adapter: 'deepl',
+      deepl: { apiKey: 'test-key' },
     }
 
     const result = LexaflowConfigSchema.parse(fullConfig)
@@ -76,6 +78,17 @@ describe('LexaflowConfigSchema', () => {
       ...validMinimalConfig,
       outputFormat: 'invalid',
     })).toThrow()
+  })
+
+  it('requires deepl config when deepl adapter is selected', () => {
+    const result = LexaflowConfigSchema.safeParse({
+      ...validMinimalConfig,
+      adapter: 'deepl',
+      deepl: undefined,
+    })
+
+    expect(result.success).toBe(false)
+    if (!result.success) expect(result.error.issues[0]?.path).toEqual(['deepl'])
   })
 
   it('rejects invalid watch debounce below minimum', () => {
@@ -143,10 +156,10 @@ describe('TranslationLockSchema', () => {
   it('validates sample lock file', () => {
     const result = TranslationLockSchema.parse(lockSample)
 
-    expect(result.version).toBe(2)
+    expect(result.version).toBe(3)
     expect(result.generatedAt).toBe('2025-03-07T12:00:00Z')
     expect(Object.keys(result.entries)).toHaveLength(2)
-    expect(result.entries['common::nav.home']?.targets).toHaveProperty('de')
+    expect(result.entries['common::nav.home::::']?.targets).toHaveProperty('de')
   })
 
   it('rejects invalid version', () => {

@@ -6,6 +6,7 @@ const minimalConfig = {
   targetLocales: ['de'],
   sourceFiles: ['translations/**/*.json'],
   outputFormat: 'vue-i18n' as const,
+  deepl: { apiKey: 'test-key' },
 }
 
 describe('LexaflowConfigSchema — edge cases', () => {
@@ -245,7 +246,7 @@ describe('DeepLConfigSchema — edge cases', () => {
 describe('TranslationLockSchema — edge cases', () => {
   it('accepts empty entries object', () => {
     const result = TranslationLockSchema.parse({
-      version: 2,
+      version: 3,
       generatedAt: '2025-01-01T00:00:00Z',
       entries: {},
     })
@@ -254,22 +255,22 @@ describe('TranslationLockSchema — edge cases', () => {
 
   it('accepts entry with empty targets', () => {
     const result = TranslationLockSchema.parse({
-      version: 2,
+      version: 3,
       generatedAt: '2025-01-01T00:00:00Z',
       entries: {
-        'ns::key': {
+        'ns::key::::': {
           sourceHash: 'abc',
           translatedAt: '2025-01-01T00:00:00Z',
           targets: {},
         },
       },
     })
-    expect(Object.keys(result.entries['ns::key']!.targets)).toHaveLength(0)
+    expect(Object.keys(result.entries['ns::key::::']!.targets)).toHaveLength(0)
   })
 
   it('rejects entry missing sourceHash', () => {
     const result = TranslationLockSchema.safeParse({
-      version: 2,
+      version: 3,
       generatedAt: '2025-01-01T00:00:00Z',
       entries: {
         'ns::key': {
@@ -283,7 +284,7 @@ describe('TranslationLockSchema — edge cases', () => {
 
   it('rejects targets with non-string values', () => {
     const result = TranslationLockSchema.safeParse({
-      version: 2,
+      version: 3,
       generatedAt: '2025-01-01T00:00:00Z',
       entries: {
         'ns::key': {
@@ -307,7 +308,7 @@ describe('TranslationLockSchema — edge cases', () => {
 
   it('rejects missing entries field', () => {
     const result = TranslationLockSchema.safeParse({
-      version: 2,
+      version: 3,
       generatedAt: '2025-01-01T00:00:00Z',
     })
     expect(result.success).toBe(false)

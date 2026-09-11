@@ -2,7 +2,7 @@ import type { TranslationEntry } from '../types/entry.js'
 import type { DiffResult } from '../types/diff.js'
 import type { TranslationLock } from '../lock/manager.js'
 import { hash } from '../lock/hasher.js'
-import { compositeKey } from '../utils/composite-key.js'
+import { entryId } from '../utils/composite-key.js'
 
 interface DiffOptions {
   force?: boolean
@@ -24,9 +24,9 @@ export function diff(
   const sourceKeySet = new Set<string>()
 
   for (const entry of entries) {
-    const ck = compositeKey(entry.namespace, entry.key)
-    sourceKeySet.add(ck)
-    const lockEntry = lock.entries[ck]
+    const id = entryId(entry)
+    sourceKeySet.add(id)
+    const lockEntry = lock.entries[id]
 
     if (options.force) {
       changedKeys.push(entry)
@@ -78,8 +78,8 @@ export function detectDrift(
   )
 
   for (const entry of entries) {
-    const ck = compositeKey(entry.namespace, entry.key)
-    const lockEntry = lock.entries[ck]
+    const id = entryId(entry)
+    const lockEntry = lock.entries[id]
     if (!lockEntry) continue
 
     // Only check entries whose source hasn't changed
@@ -90,9 +90,9 @@ export function detectDrift(
       if (!expectedHash) continue // missing locale handled by missingPerLocale
 
       const outputs = outputsByLocale.get(locale)
-      const actualValue = outputs?.get(entry.key)
+      const actualValue = outputs?.get(id) ?? outputs?.get(entry.key)
 
-      if (!actualValue || hash(actualValue) !== expectedHash) {
+      if (actualValue === undefined || hash(actualValue) !== expectedHash) {
         driftedPerLocale.get(locale)!.push(entry)
       }
     }

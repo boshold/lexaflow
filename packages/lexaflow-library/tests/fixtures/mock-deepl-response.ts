@@ -2,20 +2,20 @@ import type { TranslateBatchResult, AdapterStatus } from '../../src/types/adapte
 
 export const mockBatchResult: TranslateBatchResult = {
   translations: [
-    { key: 'nav.home', translatedValue: 'Startseite' },
-    { key: 'nav.about', translatedValue: 'Über uns' },
-    { key: 'dashboard.title', translatedValue: 'Übersicht' },
+    { id: 'common::nav.home::::', key: 'nav.home', translatedValue: 'Startseite' },
+    { id: 'common::nav.about::::', key: 'nav.about', translatedValue: 'Über uns' },
+    { id: 'common::dashboard.title::::', key: 'dashboard.title', translatedValue: 'Übersicht' },
   ],
   billedCharacters: 42,
 }
 
 export const mockBatchResultWithErrors: TranslateBatchResult = {
   translations: [
-    { key: 'nav.home', translatedValue: 'Startseite' },
+    { id: 'common::nav.home::::', key: 'nav.home', translatedValue: 'Startseite' },
   ],
   billedCharacters: 12,
   errors: [
-    { key: 'nav.about', error: 'Translation failed: quota exceeded' },
+    { id: 'common::nav.about::::', error: 'Translation failed: quota exceeded' },
   ],
 }
 

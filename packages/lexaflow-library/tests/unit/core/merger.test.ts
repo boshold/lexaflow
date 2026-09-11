@@ -52,7 +52,7 @@ describe('merge', () => {
     ]
     const result = merge(newlyTranslated, unchanged, {
       prune: true,
-      orphanedKeys: ['common::old.removed'],
+      orphanedKeys: ['common::old.removed::::'],
     })
     expect(result).toHaveLength(2)
     expect(result.map((e) => e.key)).toEqual(['active', 'still.here'])
@@ -63,7 +63,7 @@ describe('merge', () => {
     const unchanged = [translated({ key: 'old.removed', translatedValue: 'Alt' })]
     const result = merge([], unchanged, {
       prune: false,
-      orphanedKeys: ['common::old.removed'],
+      orphanedKeys: ['common::old.removed::::'],
     })
     expect(result).toHaveLength(1)
     expect(result[0]!.key).toBe('old.removed')
@@ -76,5 +76,18 @@ describe('merge', () => {
     ]
     const result = merge(entries, [], { prune: false })
     expect(result).toHaveLength(2)
+  })
+
+  it('prunes only the orphaned form', () => {
+    const unchanged = [
+      translated({ key: 'items', pluralForm: 'one' }),
+      translated({ key: 'items', pluralForm: 'other' }),
+    ]
+    const result = merge([], unchanged, {
+      prune: true,
+      orphanedKeys: ['common::items::one::'],
+    })
+
+    expect(result).toEqual([expect.objectContaining({ pluralForm: 'other' })])
   })
 })

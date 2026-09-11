@@ -1,4 +1,5 @@
 import type { TranslatedEntry } from '../types/entry.js'
+import { entryId } from '../utils/composite-key.js'
 
 export interface MergeOptions {
   prune: boolean
@@ -7,7 +8,7 @@ export interface MergeOptions {
 
 /**
  * Merge newly translated entries with unchanged entries.
- * If prune is enabled, orphaned keys (namespace::key) are excluded.
+ * If prune is enabled, orphaned entry ids are excluded.
  * Result sorted by key for deterministic output.
  */
 export function merge(
@@ -24,14 +25,14 @@ export function merge(
 
   // Add unchanged first
   for (const entry of unchanged) {
-    if (orphanedSet?.has(`${entry.namespace}::${entry.key}`)) continue
+    if (orphanedSet?.has(entryId(entry))) continue
     const id = compositeId(entry)
     merged.set(id, entry)
   }
 
   // Translated entries override unchanged
   for (const entry of translated) {
-    if (orphanedSet?.has(`${entry.namespace}::${entry.key}`)) continue
+    if (orphanedSet?.has(entryId(entry))) continue
     const id = compositeId(entry)
     merged.set(id, entry)
   }
@@ -45,5 +46,5 @@ export function merge(
 }
 
 function compositeId(entry: TranslatedEntry): string {
-  return `${entry.targetLocale}::${entry.namespace}::${entry.key}::${entry.pluralForm ?? ''}::${entry.contextVariant ?? ''}`
+  return `${entry.targetLocale}::${entryId(entry)}`
 }

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { LexaflowConfigSchema, DeepLConfigSchema } from '../../src/config/schema.js'
+import { LexaflowConfigSchema, DeepLConfigSchema, AiConfigSchema } from '../../src/config/schema.js'
 import {
   DEFAULT_SOURCE_LOCALE,
   DEFAULT_OUTPUT_DIR,
@@ -10,13 +10,15 @@ import {
   DEFAULT_WATCH,
   DEFAULT_TRANSLATION,
   DEFAULT_VALIDATION,
+  DEFAULT_AI,
 } from '../../src/config/defaults.js'
-import type { LexaflowConfig, DeepLConfig } from '../../src/types/config.js'
+import type { LexaflowConfig, DeepLConfig, AiConfig } from '../../src/types/config.js'
 
 const minimalConfig = {
   targetLocales: ['de', 'fr'],
   sourceFiles: ['translations/**/*.json'],
   outputFormat: 'vue-i18n' as const,
+  deepl: { apiKey: 'test-key' },
 }
 
 describe('schema defaults match config/defaults.ts constants', () => {
@@ -80,6 +82,14 @@ describe('parsed schema output satisfies LexaflowConfig type', () => {
     expect(config.apiKey).toBe('test-key')
     expect(config.batchSize).toBe(50)
   })
+
+  it('AI schema defaults match DEFAULT_AI and satisfy AiConfig', () => {
+    const parsed = AiConfigSchema.parse({ provider: 'google', apiKey: 'secret' })
+    const config: AiConfig = parsed
+    const { provider, apiKey, ...defaults } = config
+    expect({ provider, apiKey }).toEqual({ provider: 'google', apiKey: 'secret' })
+    expect(defaults).toEqual(DEFAULT_AI)
+  })
 })
 
 describe('full config roundtrip from concept docs §4', () => {
@@ -133,6 +143,7 @@ describe('public exports from index.ts', () => {
     const index = await import('../../src/index.js')
     expect(index.LexaflowConfigSchema).toBeDefined()
     expect(index.DeepLConfigSchema).toBeDefined()
+    expect(index.AiConfigSchema).toBeDefined()
     expect(index.TranslationLockSchema).toBeDefined()
     expect(index.ReservedDollarKeys).toBeDefined()
   })
@@ -158,5 +169,6 @@ describe('public exports from index.ts', () => {
     expect(index.DEFAULT_WATCH).toBeDefined()
     expect(index.DEFAULT_TRANSLATION).toBeDefined()
     expect(index.DEFAULT_VALIDATION).toBeDefined()
+    expect(index.DEFAULT_AI).toEqual(DEFAULT_AI)
   })
 })

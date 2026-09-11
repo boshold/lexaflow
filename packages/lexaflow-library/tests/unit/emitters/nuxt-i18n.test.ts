@@ -3,7 +3,7 @@ import { NuxtI18nEmitter } from '../../../src/emitters/nuxt-i18n.js'
 import { VueI18nEmitter } from '../../../src/emitters/vue-i18n.js'
 import { I18nextEmitter } from '../../../src/emitters/i18next.js'
 import { resolveEmitter } from '../../../src/emitters/registry.js'
-import type { TranslatedEntry } from '../../../src/types/entry.js'
+import type { TranslatedEntry, TranslationEntry } from '../../../src/types/entry.js'
 
 function translated(overrides: Partial<TranslatedEntry> & { baseKey: string; translatedValue: string }): TranslatedEntry {
   return {
@@ -76,6 +76,20 @@ describe('NuxtI18nEmitter', () => {
     const keys = parsed.map(e => e.key).sort()
     expect(keys).toEqual(['greeting', 'nav.home'])
     expect(parsed.find(e => e.key === 'nav.home')!.value).toBe('Startseite')
+  })
+
+  it('parse() maps plural pipe parts through the vue-i18n delegate', () => {
+    const expected: TranslationEntry[] = [
+      { key: 'items', baseKey: 'items', namespace: 'common', value: 'one', pluralForm: 'one' },
+      { key: 'items', baseKey: 'items', namespace: 'common', value: 'other', pluralForm: 'other' },
+    ]
+
+    const parsed = emitter.parse('{"items":"ein Artikel | viele Artikel"}', 'de', expected)
+
+    expect(parsed.map((entry) => [entry.pluralForm, entry.value])).toEqual([
+      ['one', 'ein Artikel'],
+      ['other', 'viele Artikel'],
+    ])
   })
 
   it('flatKeys: true produces flat output', () => {

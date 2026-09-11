@@ -2,12 +2,14 @@ import { readFileSync, existsSync } from 'node:fs'
 import { writeFile, rename, unlink, mkdir } from 'node:fs/promises'
 import { basename, dirname, extname } from 'node:path'
 import type { LexaflowConfig } from '../types/config.js'
-import type {
-  TranslateOptions,
-  TranslateResult,
-} from '../types/engine.js'
+import type { TranslateOptions, TranslateResult } from '../types/engine.js'
 import type { TranslationEntry, TranslatedEntry } from '../types/entry.js'
-import type { TranslationAdapter } from '../types/adapter.js'
+import type {
+  AdapterEstimate,
+  AdapterUsage,
+  TranslateBatchRequest,
+  TranslationAdapter,
+} from '../types/adapter.js'
 import type { OutputEmitter } from '../types/emitter.js'
 import type { TranslationLock } from '../lock/manager.js'
 import { parseSourceFile } from '../parsers/detect.js'
@@ -19,11 +21,29 @@ import { tokenize, detokenize } from './tokenizer.js'
 import { merge } from './merger.js'
 import { LockManager } from '../lock/manager.js'
 import { hash } from '../lock/hasher.js'
-import { compositeKey } from '../utils/composite-key.js'
+import { entryId } from '../utils/composite-key.js'
 import { resolveSourceFiles, matchKeys } from '../utils/glob.js'
 import { createLogger } from '../utils/logger.js'
+import { RunStoppedError } from './errors.js'
+import { sumUsage } from './usage.js'
+import { expectedForms, requiredPluralForms } from './plurals.js'
 
 const logger = createLogger('engine')
+
+let legacyJoinWarned = false
+
+export function assertUniqueEntryIds(
+  entries: Array<Pick<TranslationEntry, 'namespace' | 'key' | 'pluralForm' | 'contextVariant'>>,
+): void {
+  const seen = new Set<string>()
+  for (const entry of entries) {
+    const id = entryId(entry)
+    if (seen.has(id)) {
+      throw new Error(`Duplicate entry id in translation request: "${id}"`)
+    }
+    seen.add(id)
+  }
+}
 
 export interface EngineContext {
   config: LexaflowConfig
@@ -56,15 +76,16 @@ export function readExistingOutput(
   outputDir: string,
   locale: string,
   namespace: string,
+  sourceEntries: TranslationEntry[] = [],
 ): Map<string, string> {
   const outputPath = emitter.getOutputPath(outputDir, locale, namespace)
   const map = new Map<string, string>()
   if (!existsSync(outputPath)) return map
   try {
     const content = readFileSync(outputPath, 'utf-8')
-    const entries = emitter.parse(content, locale)
+    const entries = emitter.parse(content, locale, sourceEntries)
     for (const entry of entries) {
-      map.set(entry.key, entry.value)
+      map.set(entryId({ ...entry, namespace, key: entry.baseKey }), entry.value)
     }
   } catch {
     // If parse fails, return empty — will re-translate
@@ -77,11 +98,16 @@ export async function runPipeline(
   options: TranslateOptions = {},
 ): Promise<TranslateResult> {
   const start = Date.now()
+  legacyJoinWarned = false
   const { config, adapter, emitter, cwd } = ctx
-  const errors: Array<{ key: string; locale: string; error: string }> = []
+  const errors: TranslateResult['errors'] = []
   let translated = 0
   let skipped = 0
   let failed = 0
+  let pending = 0
+  let stopped: TranslateResult['stopped']
+  const usagePerLocale: Record<string, AdapterUsage> = {}
+  let totalUsage: AdapterUsage | undefined
 
   // 1-4. Resolve → Parse → Normalize → Resolve contexts
   const { entries: allEntries, parsedSources } = resolveAndParse(config, cwd)
@@ -91,16 +117,40 @@ export async function runPipeline(
   }
   logger.info(`Loaded ${allEntries.length} keys from ${parsedSources.size} source file(s)`)
 
-  // 5. Read lock + diff
+  // 5. Read lock + validate
   const lockManager = new LockManager(config.lockFile)
   const lock = await lockManager.read()
 
-  const targetLocales = options.locales ?? config.targetLocales
-  const diffResult = diff(allEntries, lock, targetLocales, { force: options.force })
-  logger.info(`${diffResult.newKeys.length} new, ${diffResult.changedKeys.length} changed, ${diffResult.unchangedKeys.length} unchanged for ${targetLocales.length} locale(s)`)
+  const plainEntryIds = new Set(
+    allEntries
+      .filter((entry) => !entry.pluralForm && !entry.contextVariant)
+      .map(entryId),
+  )
+  for (const entry of allEntries) {
+    if (entry.pluralForm || entry.contextVariant) {
+      const plainId = entryId({ namespace: entry.namespace, key: entry.key })
+      if (!plainEntryIds.has(plainId)) delete lock.entries[plainId]
+    }
+  }
 
-  // 6. Validate
-  const validation = validate(allEntries, config.validation, Object.keys(lock.entries))
+  const targetLocales = options.locales ?? config.targetLocales
+  const fillPluralForms = config.translation.fillPluralForms ?? config.outputFormat === 'i18next'
+  const expandPlurals = fillPluralForms && adapter.capabilities?.pluralGeneration === true
+  const expectedByLocale = new Map(
+    targetLocales.map(locale => [
+      locale,
+      expandPlurals ? expectedForms(allEntries, locale) : allEntries,
+    ]),
+  )
+  const lockExpectedLocales = new Set([...config.targetLocales, ...targetLocales])
+  const allExpectedById = new Map<string, TranslationEntry>()
+  for (const locale of lockExpectedLocales) {
+    const entries = expandPlurals ? expectedForms(allEntries, locale) : allEntries
+    for (const entry of entries) allExpectedById.set(entryId(entry), entry)
+  }
+
+  const allExpectedEntries = [...allExpectedById.values()]
+  const validation = validate(allExpectedEntries, config.validation, Object.keys(lock.entries))
   if (!validation.isValid) {
     logger.error('Validation failed:', validation.errors)
     return {
@@ -117,69 +167,163 @@ export async function runPipeline(
     }
   }
 
-  // Apply key filter
-  let toTranslate = [...diffResult.newKeys, ...diffResult.changedKeys]
-  if (options.keys) {
-    const matchedKeys = new Set(matchKeys(toTranslate.map((entry) => entry.key), options.keys))
-    toTranslate = toTranslate.filter((entry) => matchedKeys.has(entry.key))
-  }
+  const diffResult = diff(allExpectedEntries, lock, targetLocales, { force: options.force })
+  logger.info(`${diffResult.newKeys.length} new, ${diffResult.changedKeys.length} changed, ${diffResult.unchangedKeys.length} unchanged for ${targetLocales.length} locale(s)`)
 
-  // Dry run: report and return
-  if (options.dry) {
-    return {
-      translated: 0,
-      pending: toTranslate.length,
-      skipped: allEntries.length - toTranslate.length,
-      failed: 0,
-      errors: [],
-      duration: Date.now() - start,
-    }
-  }
-
-  // 7-9. Tokenize → Translate → Detokenize → Write per locale
   const emitterInterp = emitter.getInterpolationConfig()
   const namespaces = [...new Set(allEntries.map((entry) => entry.namespace))]
-
-  // Build lookup for toTranslate keys to avoid duplicating with missingPerLocale
-  const toTranslateKeySet = new Set(toTranslate.map(e => compositeKey(e.namespace, e.key)))
-
-  for (const locale of targetLocales) {
-    // Merge missing-per-locale entries that aren't already in toTranslate
-    const missingForLocale = diffResult.missingPerLocale.get(locale) ?? []
-    let filteredMissing = missingForLocale.filter(e => !toTranslateKeySet.has(compositeKey(e.namespace, e.key)))
+  const localeWork = targetLocales.map((locale) => {
+    const expectedEntries = expectedByLocale.get(locale) ?? allEntries
+    const localeDiff = diff(expectedEntries, lock, [locale], { force: options.force })
+    let toTranslate = [...localeDiff.newKeys, ...localeDiff.changedKeys]
+    if (options.keys) {
+      const matchedKeys = new Set(matchKeys(toTranslate.map((entry) => entry.key), options.keys))
+      toTranslate = toTranslate.filter((entry) => matchedKeys.has(entry.key))
+    }
+    const toTranslateKeySet = new Set(toTranslate.map(entryId))
+    const missingForLocale = localeDiff.missingPerLocale.get(locale) ?? []
+    let filteredMissing = missingForLocale.filter(e => !toTranslateKeySet.has(entryId(e)))
     if (options.keys) {
       const matchedKeys = new Set(matchKeys(filteredMissing.map((entry) => entry.key), options.keys))
       filteredMissing = filteredMissing.filter((entry) => matchedKeys.has(entry.key))
     }
-    // Detect drifted output files for this locale
     const localeOutputs = new Map<string, string>()
     for (const ns of namespaces) {
-      const existing = readExistingOutput(emitter, config.outputDir, locale, ns)
+      const sourceEntries = expectedEntries.filter((entry) => entry.namespace === ns)
+      const existing = readExistingOutput(emitter, config.outputDir, locale, ns, sourceEntries)
       for (const [key, value] of existing) {
         localeOutputs.set(key, value)
       }
     }
     const driftOutputsByLocale = new Map([[locale, localeOutputs]])
-    const driftResult = detectDrift(allEntries, lock, [locale], driftOutputsByLocale)
+    const driftResult = detectDrift(expectedEntries, lock, [locale], driftOutputsByLocale)
     const driftedForLocale = (driftResult.get(locale) ?? [])
-      .filter(e => !toTranslateKeySet.has(compositeKey(e.namespace, e.key)))
-    const localeToTranslate = [...toTranslate, ...filteredMissing, ...driftedForLocale]
+      .filter(e => !toTranslateKeySet.has(entryId(e)))
+    const entries = [...toTranslate, ...filteredMissing, ...driftedForLocale]
+    const rawEntries = entries.filter(entry => entry.isRaw)
+    const normalEntries = entries.filter(entry => !entry.isRaw)
+    assertUniqueEntryIds(normalEntries)
+    const tokenized = normalEntries.map((entry) => ({
+      entry,
+      id: entryId(entry),
+      tokenized: tokenize(entry.value, config.interpolation).tokenized,
+    }))
+    const request: TranslateBatchRequest = {
+      texts: tokenized.map((item) => ({
+        id: item.id,
+        key: item.entry.key,
+        value: item.tokenized,
+        context: item.entry.context,
+        example: item.entry.example,
+        note: item.entry.note,
+        maxLength: item.entry.maxLength,
+        pluralForm: item.entry.pluralForm,
+        contextVariant: item.entry.contextVariant,
+        generated: item.entry.generated,
+      })),
+      sourceLocale: config.sourceLocale,
+      targetLocale: locale,
+      ...(expandPlurals ? { targetPluralForms: requiredPluralForms(locale) } : {}),
+    }
+    return {
+      locale,
+      entries,
+      rawEntries,
+      normalEntries,
+      request,
+      localeOutputs,
+      expectedEntries,
+      localeDiff,
+      sourceById: new Map(tokenized.map(item => [item.id, item.entry])),
+    }
+  })
 
-    // Check if this locale needs any work
-    const needsPrune = options.prune && diffResult.orphanedKeys.length > 0
+  for (const work of localeWork) {
+    logger.debug(
+      `Prepared ${work.locale}: ${work.entries.length} work item(s), ${work.request.texts.length} request item(s), ${work.rawEntries.length} raw`,
+    )
+  }
+  logger.debug(`Prepared ${localeWork.length} locale(s) in ${Date.now() - start}ms`)
+
+  const maxCost = options.maxCost ?? config.translation.maxCost
+  const estimatePerLocale: Record<string, AdapterEstimate> = {}
+  let totalEstimate: AdapterEstimate | undefined
+  if (adapter.estimate && (options.dry || maxCost !== undefined)) {
+    for (const work of localeWork) {
+      if (work.request.texts.length === 0) continue
+      const estimate = await adapter.estimate(work.request)
+      estimatePerLocale[work.locale] = estimate
+      totalEstimate = totalEstimate ? sumEstimate(totalEstimate, estimate) : estimate
+    }
+  }
+  const estimate = totalEstimate
+    ? { perLocale: estimatePerLocale, total: totalEstimate }
+    : undefined
+
+  pending = localeWork.reduce((total, work) => total + work.entries.length, 0)
+  const drySkipped = options.dry
+    ? localeWork.reduce(
+        (total, work) => total + work.expectedEntries.length - work.entries.length,
+        0,
+      )
+    : 0
+
+  if (maxCost !== undefined && totalEstimate) {
+    if (totalEstimate.paidEquivalentUsd === null) {
+      stopped = {
+        reason: 'budget',
+        message: `Cannot enforce maxCost: no price data for ${totalEstimate.model}`,
+        pending,
+      }
+    } else if (totalEstimate.paidEquivalentUsd > maxCost) {
+      stopped = {
+        reason: 'budget',
+        message: `Estimate $${totalEstimate.paidEquivalentUsd.toFixed(2)} exceeds budget $${maxCost.toFixed(2)}; nothing sent`,
+        pending,
+      }
+    }
+    if (stopped) {
+      const result: TranslateResult = {
+        translated: 0,
+        pending,
+        skipped: drySkipped,
+        failed: 0,
+        errors: [],
+        duration: Date.now() - start,
+        estimate,
+        stopped,
+      }
+      if (options.ci) throw new RunStoppedError(result)
+      return result
+    }
+  }
+
+  if (options.dry) {
+    logger.debug(`Dry run completed in ${Date.now() - start}ms`)
+    return {
+      translated: 0,
+      pending,
+      skipped: drySkipped,
+      failed: 0,
+      errors: [],
+      duration: Date.now() - start,
+      ...(estimate ? { estimate } : {}),
+    }
+  }
+
+  pending = 0
+  for (const [workIndex, work] of localeWork.entries()) {
+    const { locale, entries: localeToTranslate, rawEntries, normalEntries, request } = work
+
+    const needsPrune = options.prune && work.localeDiff.orphanedKeys.length > 0
     if (localeToTranslate.length === 0 && !needsPrune) {
-      skipped += diffResult.unchangedKeys.length
+      skipped += work.localeDiff.unchangedKeys.length
       continue
     }
 
-    // Translate new/changed keys (skip API call if nothing to translate)
     const localeTranslated: TranslatedEntry[] = []
+    let aborted: TranslateResult['stopped'] | undefined
     if (localeToTranslate.length > 0) {
-      // Partition raw entries (bypass adapter) from normal entries
-      const rawEntries = localeToTranslate.filter(e => e.isRaw)
-      const normalEntries = localeToTranslate.filter(e => !e.isRaw)
-
-      // Raw entries: copy source value directly
       for (const entry of rawEntries) {
         localeTranslated.push({
           ...entry,
@@ -191,29 +335,39 @@ export async function runPipeline(
 
       if (normalEntries.length > 0) {
         logger.info(`Translating ${normalEntries.length} keys → ${locale}${rawEntries.length > 0 ? ` (${rawEntries.length} raw)` : ''}`)
-
-        // Tokenize
-        const tokenized = normalEntries.map((entry) => {
-          const tokenResult = tokenize(entry.value, config.interpolation)
-          return { entry, tokenized: tokenResult.tokenized }
-        })
-
-        // Translate
+        const sourceById = work.sourceById
+        const idByKey = new Map<string, string | null>()
+        for (const entry of normalEntries) {
+          const id = entryId(entry)
+          idByKey.set(entry.key, idByKey.has(entry.key) ? null : id)
+        }
         const batchResult = await adapter.translateBatch({
-          texts: tokenized.map((item) => ({
-            key: item.entry.key,
-            value: item.tokenized,
-            context: item.entry.context,
-            example: item.entry.example,
-          })),
-          sourceLocale: config.sourceLocale,
-          targetLocale: locale,
+          ...request,
+          ...(maxCost !== undefined
+            ? { budget: { maxCostUsd: maxCost, spentUsd: totalUsage?.paidEquivalentUsd ?? 0 } }
+            : {}),
         })
 
-        // Process results
-        const sourceByKey = new Map(normalEntries.map(entry => [entry.key, entry]))
+        if (batchResult.usage) {
+          usagePerLocale[locale] = usagePerLocale[locale]
+            ? sumUsage(usagePerLocale[locale], batchResult.usage)
+            : batchResult.usage
+          totalUsage = totalUsage ? sumUsage(totalUsage, batchResult.usage) : batchResult.usage
+        }
+
         for (const translation of batchResult.translations) {
-          const sourceEntry = sourceByKey.get(translation.key)!
+          let sourceEntry = translation.id ? sourceById.get(translation.id) : undefined
+          if (!translation.id && translation.key) {
+            const fallbackId = idByKey.get(translation.key)
+            if (fallbackId) {
+              sourceEntry = sourceById.get(fallbackId)
+              if (!legacyJoinWarned) {
+                legacyJoinWarned = true
+                logger.warn('Adapter returned translations without `id`; joining by `key` is deprecated and will be removed')
+              }
+            }
+          }
+          if (!sourceEntry) continue
           const detokenized = detokenize(translation.translatedValue, emitterInterp)
           localeTranslated.push({
             ...sourceEntry,
@@ -223,33 +377,53 @@ export async function runPipeline(
           translated++
         }
 
-        // Collect errors
         if (batchResult.errors) {
           for (const err of batchResult.errors) {
-            errors.push({ key: err.key, locale, error: err.error })
+            const sourceEntry = sourceById.get(err.id)
+            errors.push({
+              key: sourceEntry?.key ?? err.id,
+              locale,
+              error: err.error,
+              ...(sourceEntry?.pluralForm ? { pluralForm: sourceEntry.pluralForm } : {}),
+              ...(sourceEntry?.contextVariant
+                ? { contextVariant: sourceEntry.contextVariant }
+                : {}),
+            })
             failed++
           }
         }
 
         const localeFailed = batchResult.errors?.length ?? 0
         logger.info(`${locale}: ${batchResult.translations.length} translated${localeFailed > 0 ? `, ${localeFailed} failed` : ''}`)
+        if (batchResult.aborted) {
+          const localePending = Math.max(
+            0,
+            localeToTranslate.length - localeTranslated.length - localeFailed,
+          )
+          const skippedLocalesPending = localeWork
+            .slice(workIndex + 1)
+            .reduce((total, skippedWork) => total + skippedWork.entries.length, 0)
+          pending = localePending + skippedLocalesPending
+          aborted = {
+            ...batchResult.aborted,
+            pending,
+          }
+        }
       } else if (rawEntries.length > 0) {
         logger.info(`${locale}: ${rawEntries.length} raw (no translation needed)`)
       }
     }
 
-    // Build unchanged entries from existing output files
-    // Use all entries not being translated (not just diffResult.unchangedKeys)
-    // so that --keys filtering and --force mode preserve non-matching keys
-    const localeToTranslateKeySet = new Set(localeToTranslate.map(e => compositeKey(e.namespace, e.key)))
-    const notTranslating = allEntries.filter(e => !localeToTranslateKeySet.has(compositeKey(e.namespace, e.key)))
+    const localeToTranslateKeySet = new Set(
+      (aborted ? localeTranslated : localeToTranslate).map(entryId),
+    )
+    const notTranslating = work.expectedEntries.filter(e => !localeToTranslateKeySet.has(entryId(e)))
     const localeUnchanged: TranslatedEntry[] = []
     for (const ns of namespaces) {
-      const existing = readExistingOutput(emitter, config.outputDir, locale, ns)
       for (const entry of notTranslating) {
         if (entry.namespace !== ns) continue
-        const existingValue = existing.get(entry.key)
-        if (existingValue) {
+        const existingValue = work.localeOutputs.get(entryId(entry))
+        if (existingValue !== undefined) {
           localeUnchanged.push({
             ...entry,
             translatedValue: existingValue,
@@ -263,7 +437,7 @@ export async function runPipeline(
     // Merge + Write for this locale
     const localeMerged = merge(localeTranslated, localeUnchanged, {
       prune: options.prune ?? false,
-      orphanedKeys: diffResult.orphanedKeys,
+      orphanedKeys: work.localeDiff.orphanedKeys,
     })
 
     for (const ns of namespaces) {
@@ -278,8 +452,8 @@ export async function runPipeline(
     // Update lock for this locale
     if (localeTranslated.length > 0) {
       for (const entry of localeTranslated) {
-        const ck = compositeKey(entry.namespace, entry.key)
-        const lockEntry = lock.entries[ck] ?? {
+        const id = entryId(entry)
+        const lockEntry = lock.entries[id] ?? {
           sourceHash: '',
           translatedAt: new Date().toISOString(),
           targets: {},
@@ -287,9 +461,13 @@ export async function runPipeline(
         lockEntry.sourceHash = hash(entry.value)
         lockEntry.targets[entry.targetLocale] = hash(entry.translatedValue)
         lockEntry.translatedAt = new Date().toISOString()
-        lock.entries[ck] = lockEntry
+        lock.entries[id] = lockEntry
       }
       await lockManager.write(lock)
+    }
+    if (aborted) {
+      stopped = aborted
+      break
     }
   }
 
@@ -314,17 +492,42 @@ export async function runPipeline(
     await lockManager.write(lock)
   }
 
-  if (options.ci && (translated > 0 || failed > 0)) {
-    throw new Error(`CI mode: ${translated} translations needed, ${failed} failed`)
+  if (lockManager.hasPendingMigration()) {
+    await lockManager.write(lock)
   }
 
-  return {
+  const result: TranslateResult = {
     translated,
-    pending: 0,
+    pending,
     skipped,
     failed,
     errors,
     duration: Date.now() - start,
+    ...(totalUsage ? { usage: { perLocale: usagePerLocale, total: totalUsage } } : {}),
+    ...(stopped ? { stopped } : {}),
+  }
+
+  logger.debug(`Pipeline completed in ${result.duration}ms`)
+
+  if (options.ci && stopped) {
+    throw new RunStoppedError(result)
+  }
+  if (options.ci && (translated > 0 || failed > 0)) {
+    throw new Error(`CI mode: ${translated} translations needed, ${failed} failed`)
+  }
+  return result
+}
+
+function sumEstimate(a: AdapterEstimate, b: AdapterEstimate): AdapterEstimate {
+  return {
+    requests: a.requests + b.requests,
+    inputTokens: a.inputTokens + b.inputTokens,
+    outputTokens: a.outputTokens + b.outputTokens,
+    costUsd: a.costUsd === null || b.costUsd === null ? null : a.costUsd + b.costUsd,
+    paidEquivalentUsd: a.paidEquivalentUsd === null || b.paidEquivalentUsd === null
+      ? null
+      : a.paidEquivalentUsd + b.paidEquivalentUsd,
+    model: b.model,
   }
 }
 

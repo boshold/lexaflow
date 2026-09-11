@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { resolveEnvVars } from '../../../src/utils/env.js'
+import { ConfigError } from '../../../src/core/errors.js'
 
 describe('resolveEnvVars', () => {
   const originalEnv = process.env
@@ -28,11 +29,9 @@ describe('resolveEnvVars', () => {
 
   it('throws descriptive error for missing env var', () => {
     delete process.env.MISSING_VAR
-    expect(() => resolveEnvVars('$MISSING_VAR')).toThrowError(
-      /Environment variable "MISSING_VAR" is not set/,
-    )
-    expect(() => resolveEnvVars('$MISSING_VAR')).toThrowError(
-      /Referenced as "\$MISSING_VAR" in config/,
+    expect(() => resolveEnvVars({ ai: { apiKey: '$MISSING_VAR' } })).toThrowError(ConfigError)
+    expect(() => resolveEnvVars({ ai: { apiKey: '$MISSING_VAR' } })).toThrowError(
+      'Invalid lexaflow config:\n  - ai.apiKey: environment variable "MISSING_VAR" is not set',
     )
   })
 
@@ -74,5 +73,38 @@ describe('resolveEnvVars', () => {
 
   it('does not resolve single $ character', () => {
     expect(resolveEnvVars('$')).toBe('$')
+  })
+
+  it('only resolves valid environment identifiers', () => {
+    expect(resolveEnvVars('$5 off')).toBe('$5 off')
+    expect(resolveEnvVars('$Use formal tone')).toBe('$Use formal tone')
+    expect(resolveEnvVars('$INVALID-NAME')).toBe('$INVALID-NAME')
+  })
+
+  it('unescapes a leading double dollar', () => {
+    process.env.foo = 'secret'
+    expect(resolveEnvVars('$$foo')).toBe('$foo')
+    expect(resolveEnvVars('$$$foo')).toBe('$$foo')
+  })
+
+  it('includes array indexes in missing variable paths', () => {
+    delete process.env.MISSING_VAR
+    expect(() => resolveEnvVars({ instructions: ['$MISSING_VAR'] })).toThrowError(
+      /instructions\.0: environment variable "MISSING_VAR" is not set/,
+    )
+  })
+
+  it('preserves class-based custom adapters', () => {
+    class ClassAdapter {
+      readonly name = 'class-adapter'
+      translateBatch() { return Promise.resolve({ translations: [] }) }
+      checkStatus() { return Promise.resolve({ available: true }) }
+      validateConfig() {}
+    }
+
+    const adapter = new ClassAdapter()
+    const result = resolveEnvVars({ adapter })
+    expect(result.adapter).toBe(adapter)
+    expect(result.adapter.translateBatch).toBeTypeOf('function')
   })
 })

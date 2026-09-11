@@ -15,6 +15,13 @@ export interface TranslateCliOptions extends GlobalOptions {
   force?: boolean
   prune?: boolean
   watch?: boolean
+  maxCost?: string
+}
+
+export function toLogLevel(opts: GlobalOptions): number {
+  if (opts.quiet) return 2
+  if (opts.verbose) return 4
+  return 3
 }
 
 export function toTranslateOptions(opts: TranslateCliOptions): TranslateOptions {
@@ -25,5 +32,6 @@ export function toTranslateOptions(opts: TranslateCliOptions): TranslateOptions 
     prune: opts.prune,
     locales: opts.locales ? opts.locales.split(',').map((l) => l.trim()) : undefined,
     keys: opts.keys,
+    maxCost: opts.maxCost === undefined ? undefined : Number(opts.maxCost),
   }
 }

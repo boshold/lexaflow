@@ -6,6 +6,10 @@ export type {
   ContextVariant,
   LexaflowConfig,
   DeepLConfig,
+  AiConfig,
+  AiProvider,
+  AiTier,
+  ReasoningLevel,
   ValidationConfig,
   InterpolationConfig,
   OutputConfig,
@@ -14,7 +18,10 @@ export type {
   TranslationAdapter,
   TranslateBatchRequest,
   TranslateBatchResult,
+  AdapterCapabilities,
+  AdapterEstimate,
   AdapterStatus,
+  AdapterUsage,
   OutputEmitter,
   OutputInterpolationConfig,
   LexaflowEngine,
@@ -31,7 +38,10 @@ export type {
 export {
   LexaflowConfigSchema,
   DeepLConfigSchema,
+  AiConfigSchema,
   TranslationLockSchema,
+  TranslationLockV1Schema,
+  TranslationLockV2Schema,
   ReservedDollarKeys,
 } from './config/schema.js'
 
@@ -46,11 +56,14 @@ export {
   DEFAULT_WATCH,
   DEFAULT_TRANSLATION,
   DEFAULT_VALIDATION,
+  DEFAULT_AI,
 } from './config/defaults.js'
 
 // API
 export { defineConfig } from './api/define-config.js'
 export { createEngine } from './api/engine.js'
+export { ConfigError, RunStoppedError } from './core/errors.js'
+export { resolveConfig } from './config/resolve.js'
 
 // Parsers
 export { parseJson, parseJson5, parseYaml, parseSourceFile } from './parsers/index.js'
@@ -64,10 +77,15 @@ export { tokenize, detokenize, detectLinkedMessages } from './core/tokenizer.js'
 export type { TokenizedValue, LinkedMessage } from './core/tokenizer.js'
 export { merge } from './core/merger.js'
 export { runPipeline } from './core/engine.js'
+export { requiredPluralForms, expectedForms } from './core/plurals.js'
+export { sumUsage } from './core/usage.js'
+export { UsageMeter, priceLookup } from './adapters/ai/usage.js'
+export type { PriceLookup, UsageTokens } from './adapters/ai/usage.js'
 export type { EngineContext } from './core/engine.js'
 
 // Adapters
-export { DeepLAdapter, groupByContext, createBatches, resolveAdapter } from './adapters/index.js'
+export { AiAdapter, DeepLAdapter, groupByContext, createBatches, resolveAdapter, resolveProvider } from './adapters/index.js'
+export type { ProviderMeta, ProviderLimits, FatalProviderError } from './adapters/index.js'
 
 // Emitters
 export { VueI18nEmitter, I18nextEmitter, NuxtI18nEmitter, resolveEmitter } from './emitters/index.js'
@@ -85,6 +103,6 @@ export { createWatcher, createDebounce } from './watch/index.js'
 export type { WatcherOptions } from './watch/index.js'
 
 // Utils
-export { createLogger } from './utils/logger.js'
+export { createLogger, setLogLevel } from './utils/logger.js'
 export { resolveSourceFiles, matchKeys } from './utils/glob.js'
 export { resolveEnvVars } from './utils/env.js'

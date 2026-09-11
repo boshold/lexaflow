@@ -9,7 +9,9 @@
         "name": {
           "$value": "Full Name",
           "$context": "Name input field",
-          "$example": "John Doe"
+          "$example": "John Doe",
+          "$note": "Use the person's full legal name",
+          "$maxLength": 80
         },
         "email": {
           "$value": "Email Address",

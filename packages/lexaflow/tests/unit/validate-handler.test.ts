@@ -28,6 +28,12 @@ function mockEngine(validateResult: ValidationResult): LexaflowEngine {
   }
 }
 
+function configError(message: string): Error {
+  const error = new Error(message)
+  error.name = 'ConfigError'
+  return error
+}
+
 describe('validateHandler', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -57,7 +63,7 @@ describe('validateHandler', () => {
   })
 
   it('returns exit code 2 on config error', async () => {
-    mockLoadConfig.mockRejectedValue(new Error('Invalid lexaflow config:\n  - sourceFiles: Required'))
+    mockLoadConfig.mockRejectedValue(configError('Invalid lexaflow config:\n  - sourceFiles: Required'))
 
     const code = await validateHandler({})
     expect(code).toBe(2)

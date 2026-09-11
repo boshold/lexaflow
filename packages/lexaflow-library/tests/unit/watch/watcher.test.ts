@@ -16,6 +16,9 @@ import {
 
 let chokidarHandlers: Record<string, Function[]>
 const chokidarClose = vi.fn()
+const { mockLogger } = vi.hoisted(() => ({
+  mockLogger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+}))
 
 vi.mock('chokidar', () => ({
   watch: vi.fn(() => {
@@ -29,6 +32,10 @@ vi.mock('chokidar', () => ({
     }
     return mockWatcher
   }),
+}))
+
+vi.mock('../../../src/utils/logger.js', () => ({
+  createLogger: () => mockLogger,
 }))
 
 const mockRunPipeline = vi.fn(async () => ({ translated: 1, pending: 0, skipped: 0, failed: 0, errors: [] }))
@@ -92,6 +99,9 @@ describe('createWatcher', () => {
     vi.useFakeTimers()
     chokidarHandlers = {}
     chokidarClose.mockClear()
+    mockLogger.info.mockClear()
+    mockLogger.warn.mockClear()
+    mockLogger.error.mockClear()
     mockRunPipeline.mockClear()
     mockRunPipeline.mockResolvedValue({ translated: 1, pending: 0, skipped: 0, failed: 0, errors: [] })
   })
@@ -204,6 +214,40 @@ describe('createWatcher', () => {
     emitChokidar('change', 'src/test.json')
     await vi.advanceTimersByTimeAsync(600)
     expect(mockRunPipeline).toHaveBeenCalledWith(expect.anything(), { dry: true, locales: ['de'] })
+
+    watcher.stop()
+    await startPromise
+  })
+
+  it('warns with pending count and appends usage when stopped', async () => {
+    mockRunPipeline.mockResolvedValueOnce({
+      translated: 2,
+      pending: 3,
+      skipped: 1,
+      failed: 0,
+      errors: [],
+      stopped: { reason: 'quota', message: 'daily quota exhausted', pending: 3 },
+      usage: {
+        perLocale: {},
+        total: {
+          requests: 4,
+          inputTokens: 20,
+          outputTokens: 8,
+          costUsd: 0,
+          paidEquivalentUsd: 0.1,
+          model: 'test-model',
+        },
+      },
+    })
+    const watcher = makeWatcher()
+    const startPromise = watcher.start()
+
+    emitChokidar('change', 'src/test.json')
+    await vi.advanceTimersByTimeAsync(600)
+
+    expect(mockLogger.warn).toHaveBeenCalledWith(
+      'Stopped (quota), 3 pending: daily quota exhausted, usage 4 requests, 20 input / 8 output tokens',
+    )
 
     watcher.stop()
     await startPromise

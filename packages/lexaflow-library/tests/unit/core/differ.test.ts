@@ -3,22 +3,35 @@ import { diff, detectDrift } from '../../../src/core/differ.js'
 import { hash } from '../../../src/lock/hasher.js'
 import type { TranslationEntry } from '../../../src/types/entry.js'
 import type { TranslationLock } from '../../../src/lock/manager.js'
+import { entryId } from '../../../src/utils/composite-key.js'
 
 function entry(key: string, value: string, namespace = 'common'): TranslationEntry {
   return { key, value, namespace, baseKey: key }
 }
 
 function emptyLock(): TranslationLock {
-  return { version: 2, generatedAt: '2025-01-01T00:00:00Z', entries: {} }
+  return { version: 3, generatedAt: '2025-01-01T00:00:00Z', entries: {} }
 }
 
 function logWithEntries(
-  items: Array<{ key: string; namespace: string; value: string; targets?: Record<string, string> }>,
+  items: Array<{
+    key: string
+    namespace: string
+    value: string
+    pluralForm?: TranslationEntry['pluralForm']
+    contextVariant?: TranslationEntry['contextVariant']
+    targets?: Record<string, string>
+  }>,
 ): TranslationLock {
   const log = emptyLock()
   for (const item of items) {
-    const ck = `${item.namespace}::${item.key}`
-    log.entries[ck] = {
+    const id = entryId({
+      namespace: item.namespace,
+      key: item.key,
+      pluralForm: item.pluralForm,
+      contextVariant: item.contextVariant,
+    })
+    log.entries[id] = {
       sourceHash: hash(item.value),
       translatedAt: '2025-01-01T00:00:00Z',
       targets: item.targets ?? {},
@@ -83,7 +96,7 @@ describe('diff', () => {
 
     const result = diff(entries, log, ['de'])
 
-    expect(result.orphanedKeys).toEqual(['common::removed'])
+    expect(result.orphanedKeys).toEqual(['common::removed::::'])
   })
 
   it('per-locale missing: locale present → not missing; locale absent → missing', () => {
@@ -125,7 +138,7 @@ describe('diff', () => {
     expect(result.newKeys).toHaveLength(0)
     expect(result.changedKeys).toHaveLength(0)
     expect(result.unchangedKeys).toHaveLength(0)
-    expect(result.orphanedKeys).toEqual(['common::title'])
+    expect(result.orphanedKeys).toEqual(['common::title::::'])
   })
 
   it('new keys do NOT appear in missingPerLocale', () => {
@@ -157,6 +170,22 @@ describe('diff', () => {
     expect(result.unchangedKeys[0].namespace).toBe('common')
     expect(result.newKeys).toHaveLength(1)
     expect(result.newKeys[0].namespace).toBe('admin')
+  })
+
+  it('marks only the changed plural form', () => {
+    const entries: TranslationEntry[] = [
+      { ...entry('items', 'one item'), pluralForm: 'one' },
+      { ...entry('items', '{{count}} items'), pluralForm: 'other' },
+    ]
+    const log = logWithEntries([
+      { key: 'items', namespace: 'common', pluralForm: 'one', value: 'old one item', targets: { de: 'h1' } },
+      { key: 'items', namespace: 'common', pluralForm: 'other', value: '{{count}} items', targets: { de: 'h2' } },
+    ])
+
+    const result = diff(entries, log, ['de'])
+
+    expect(result.changedKeys).toEqual([expect.objectContaining({ pluralForm: 'one' })])
+    expect(result.unchangedKeys).toEqual([expect.objectContaining({ pluralForm: 'other' })])
   })
 })
 

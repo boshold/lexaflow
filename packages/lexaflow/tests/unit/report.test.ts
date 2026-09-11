@@ -1,0 +1,115 @@
+import { describe, expect, it } from 'vitest'
+import type { AdapterEstimate, AdapterUsage, TranslateResult } from '@bosdev/lexaflow-library'
+import { renderBudgetLine, renderEstimate, renderStop, renderUsage } from '../../src/cli/report.js'
+
+const usage = (overrides: Partial<AdapterUsage> = {}): AdapterUsage => ({
+  requests: 9,
+  inputTokens: 14_204,
+  outputTokens: 5_131,
+  costUsd: 0,
+  paidEquivalentUsd: 0.0171,
+  model: 'gemini-2.5-flash',
+  ...overrides,
+})
+
+const estimate = (overrides: Partial<AdapterEstimate> = {}): AdapterEstimate => ({
+  requests: 9,
+  inputTokens: 14_204,
+  outputTokens: 5_131,
+  costUsd: 0,
+  paidEquivalentUsd: 0.13,
+  model: 'gemini-2.5-flash',
+  ...overrides,
+})
+
+describe('CLI reports', () => {
+  it('renders usage', () => {
+    expect(renderUsage({
+      perLocale: {
+        de: usage(),
+        pl: usage({ requests: 11, inputTokens: 15_890, outputTokens: 6_420, paidEquivalentUsd: 0.0208 }),
+      },
+      total: usage({ requests: 20, inputTokens: 30_094, outputTokens: 11_551, paidEquivalentUsd: 0.0379 }),
+    }, { provider: 'google', tier: 'free' })).toMatchInlineSnapshot(`
+      "Usage (google/gemini-2.5-flash, tier: free)
+      Locale      Requests  Input tok  Output tok  Cost
+      de                 9     14,204       5,131  $0.0000 (list $0.0171)
+      pl                11     15,890       6,420  $0.0000 (list $0.0208)
+      Total             20     30,094      11,551  $0.0000 (list $0.0379)"
+    `)
+  })
+
+  it('renders estimate with unknown price', () => {
+    const unknown = estimate({
+      costUsd: null,
+      paidEquivalentUsd: null,
+      model: 'google/gemini-2.5-flash',
+    })
+    expect(renderEstimate({ perLocale: { de: unknown }, total: unknown }, {
+      provider: 'google',
+      tier: 'paid',
+    })).toMatchInlineSnapshot(`
+      "Estimate (google/gemini-2.5-flash, tier: paid)
+      Cost unknown: no price data for google/gemini-2.5-flash
+      Locale      Requests  Input tok  Output tok  Cost
+      de                 9     14,204       5,131  n/a
+      Total              9     14,204       5,131  n/a"
+    `)
+  })
+
+  it('renders budget status', () => {
+    expect(renderBudgetLine(2, estimate())).toMatchInlineSnapshot(
+      '"Budget: $2.00, estimate $0.13 at list price, fits"',
+    )
+    expect(renderBudgetLine(0.1, estimate())).toMatchInlineSnapshot(
+      '"Budget: $0.10, estimate $0.13 at list price, exceeds budget"',
+    )
+  })
+
+  it('renders quota, runtime budget, pre-run, and unknown-price stops', () => {
+    const result = (stopped: NonNullable<TranslateResult['stopped']>): TranslateResult => ({
+      translated: 312,
+      pending: 188,
+      skipped: 0,
+      failed: 2,
+      errors: [],
+      duration: 1,
+      stopped,
+    })
+    expect(renderStop(result({
+      reason: 'quota',
+      message: 'Gemini daily quota exhausted (resets ~00:00 PT)',
+      pending: 188,
+    }))).toMatchInlineSnapshot(
+      '"Stopped: Gemini daily quota exhausted (resets ~00:00 PT). 312 translated, 2 failed, 188 pending. Run again later to continue."',
+    )
+    expect(renderStop(result({
+      reason: 'quota',
+      message: 'mistral rate limit persisted after 3 retries; if your monthly token cap is reached, access resumes next month',
+      pending: 188,
+    }))).toMatchInlineSnapshot(
+      '"Stopped: mistral rate limit persisted after 3 retries. 312 translated, 2 failed, 188 pending. If your monthly token cap is reached, access resumes next month."',
+    )
+    expect(renderStop(result({
+      reason: 'budget',
+      message: 'budget $2.00 reached at list price ($2.01; billed $0.00 on free tier)',
+      pending: 188,
+    }))).toMatchInlineSnapshot(
+      '"Stopped: budget $2.00 reached at list price ($2.01; billed $0.00 on free tier). 312 translated, 2 failed, 188 pending. Raise translation.maxCost or rerun later."',
+    )
+    expect(renderStop(result({
+      reason: 'budget',
+      message: 'Estimate $3.40 exceeds budget $2.00; nothing sent',
+      pending: 188,
+    }))).toMatchInlineSnapshot(
+      '"Estimate $3.40 exceeds budget $2.00; nothing sent. Raise --max-cost or narrow with --locales/--keys."',
+    )
+    expect(renderStop(result({
+      reason: 'budget',
+      message: 'Cannot enforce maxCost: no price data for google/gemini-2.5-flash',
+      pending: 188,
+    }))).toMatchInlineSnapshot(
+      '"Cannot enforce maxCost: no price data for google/gemini-2.5-flash. Remove maxCost or choose a listed model."',
+    )
+  })
+})

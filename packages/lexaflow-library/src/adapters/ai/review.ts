@@ -1,0 +1,83 @@
+import type { InterpolationConfig } from '../../types/config.js'
+import { createLogger } from '../../utils/logger.js'
+import type { AiBatchItem } from './batcher.js'
+import { verifyItem } from './verify.js'
+
+const logger = createLogger('ai')
+
+export interface ReviewItem {
+  item: AiBatchItem
+  translation: string
+}
+
+export interface ReviewBatchContext {
+  locale: string
+  batchIndex: number
+  batchCount: number
+  interpolation: InterpolationConfig
+  request(items: ReviewItem[]): Promise<{
+    corrections: Array<{ id: string; text: string; reason: string }>
+  }>
+  isStopError(error: unknown): boolean
+}
+
+export interface ReviewBatchResult {
+  corrections: Map<string, string>
+  warnings: string[]
+}
+
+function message(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function truncate(value: string, length = 200): string {
+  return value.length <= length ? value : `${value.slice(0, length - 1)}…`
+}
+
+export async function reviewBatch(
+  ctx: ReviewBatchContext,
+  items: ReviewItem[],
+): Promise<ReviewBatchResult> {
+  const corrections = new Map<string, string>()
+  const warnings: string[] = []
+  if (items.length === 0) return { corrections, warnings }
+
+  let response: Awaited<ReturnType<ReviewBatchContext['request']>>
+  try {
+    response = await ctx.request(items)
+  } catch (error) {
+    if (ctx.isStopError(error)) throw error
+    const warning = `${ctx.locale}: review skipped for batch ${ctx.batchIndex}/${ctx.batchCount} (${message(error)})`
+    logger.warn(warning)
+    warnings.push(warning)
+    return { corrections, warnings }
+  }
+
+  const known = new Map(items.map(item => [item.item.id, item]))
+  for (const correction of response.corrections) {
+    const original = known.get(correction.id)
+    if (!original || corrections.has(correction.id)) {
+      logger.debug(`${ctx.locale}: ignored review correction for unknown or duplicate id ${correction.id}`)
+      continue
+    }
+    const verified = verifyItem({
+      source: original.item.value,
+      translation: correction.text,
+      maxLength: original.item.maxLength,
+      interpolation: ctx.interpolation,
+    })
+    if (!verified.ok) {
+      const problem = verified.failures.map(failure => failure.reason).join('; ')
+      logger.debug(`${ctx.locale}: dropped review correction for ${correction.id} (${truncate(correction.reason)}; ${problem})`)
+      continue
+    }
+    corrections.set(correction.id, verified.text)
+  }
+
+  if (corrections.size > items.length / 2) {
+    const warning = `${ctx.locale}: review changed ${corrections.size} of ${items.length} items`
+    logger.warn(warning)
+    warnings.push(warning)
+  }
+  return { corrections, warnings }
+}

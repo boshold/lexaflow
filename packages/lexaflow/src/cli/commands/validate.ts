@@ -27,7 +27,7 @@ export async function validateHandler(opts: GlobalOptions): Promise<number> {
     logger.error(`Validation failed: ${result.errors.length} error(s), ${result.warnings.length} warning(s)`)
     return 2
   } catch (error) {
-    if (error instanceof Error && error.message.includes('Invalid lexaflow config')) {
+    if (error instanceof Error && error.name === 'ConfigError') {
       logger.error(error.message)
       return 2
     }

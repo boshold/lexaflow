@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import type { TranslationAdapter } from '../types/adapter.js'
+import { AiConfigSchema } from '../adapters/ai/schema.js'
 
 export const DeepLConfigSchema = z.object({
   apiKey: z.string(),
@@ -39,6 +40,8 @@ export const LexaflowConfigSchema = z.object({
     concurrency: z.number().min(1).max(10).default(1),
     retries: z.number().min(0).default(3),
     failureMode: z.enum(['continue', 'abort']).default('continue'),
+    maxCost: z.number().positive().optional(),
+    fillPluralForms: z.boolean().optional(),
   }).prefault({}),
   validation: z.object({
     keyCollisions: z.boolean().default(true),
@@ -50,7 +53,25 @@ export const LexaflowConfigSchema = z.object({
   }).prefault({}),
   adapter: z.union([z.string(), z.custom<TranslationAdapter>()]).default('deepl'),
   deepl: DeepLConfigSchema.optional(),
+  ai: AiConfigSchema.optional(),
+}).superRefine((config, ctx) => {
+  if (config.adapter === 'deepl' && config.deepl === undefined) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['deepl'],
+      message: 'Required when adapter is "deepl"',
+    })
+  }
+  if (config.adapter === 'ai' && config.ai === undefined) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['ai'],
+      message: 'Required when adapter is "ai"',
+    })
+  }
 })
+
+export { AiConfigSchema }
 
 export const ReservedDollarKeys = z.enum([
   '$value', '$context', '$contextOverride', '$example', '$raw',
@@ -72,8 +93,18 @@ export const TranslationLockV1Schema = z.object({
   })),
 })
 
-export const TranslationLockSchema = z.object({
+export const TranslationLockV2Schema = z.object({
   version: z.literal(2),
+  generatedAt: z.iso.datetime(),
+  entries: z.record(z.string(), z.object({
+    sourceHash: z.string(),
+    translatedAt: z.iso.datetime(),
+    targets: z.record(z.string(), z.string()),
+  })),
+})
+
+export const TranslationLockSchema = z.object({
+  version: z.literal(3),
   generatedAt: z.iso.datetime(),
   entries: z.record(z.string(), z.object({
     sourceHash: z.string(),
