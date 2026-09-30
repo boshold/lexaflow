@@ -14,6 +14,9 @@
   "files": [
     "dist"
   ],
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org"
+  },
   "scripts": {
     "typecheck": "tsc --noEmit",
     "build": "tsdown",
@@ -26,9 +29,5 @@
   },
   "devDependencies": {
     "@nuxt/schema": "^4.5.2"
-  },
-  "publishConfig": {
-    "registry": "https://registry.npmjs.org",
-    "access": "public"
   }
 }

@@ -5,7 +5,7 @@ const cliMocks = vi.hoisted(() => ({
   translateHandler: vi.fn(async () => 0),
 }))
 
-vi.mock('lexaflow-library', () => ({
+vi.mock('@bosdev/lexaflow-library', () => ({
   setLogLevel: cliMocks.setLogLevel,
 }))
 vi.mock('../../src/cli/commands/translate.js', () => ({

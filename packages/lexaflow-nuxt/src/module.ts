@@ -9,7 +9,7 @@ export interface NuxtLexaflowOptions extends Partial<LexaflowConfig> {
 
 const module: NuxtModule<NuxtLexaflowOptions> = defineNuxtModule<NuxtLexaflowOptions>({
   meta: {
-    name: 'lexaflow-nuxt',
+    name: '@bosdev/lexaflow-nuxt',
     configKey: 'lexaflow',
   },
   defaults: {

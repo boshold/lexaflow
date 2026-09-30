@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import type { LexaflowConfig, LexaflowEngine, ValidationResult } from '@bosdev/lexaflow-library'
 
-vi.mock('lexaflow-library', () => ({
+vi.mock('@bosdev/lexaflow-library', () => ({
   createEngine: vi.fn(),
   loadLexaflowConfig: vi.fn(),
   createLogger: vi.fn(() => ({

@@ -6,9 +6,14 @@ lexaflow translates source locale files with DeepL, Google Gemini, or Mistral. I
 
 Node.js 22.18 or newer is required.
 
+The packages are published to the npm registry. Point the `@bosdev` scope at that registry in `.npmrc` and authenticate with a token that can read packages:
+
+```ini
+```
+
 ```sh
-pnpm add -D @bosdev/lexaflow lexaflow-library
-pnpx lexaflow init
+pnpm add -D @bosdev/lexaflow @bosdev/lexaflow-library
+pnpm exec lexaflow init
 ```
 
 `init` creates `lexaflow.config.ts` and `locales/source/common.json`. It does not create or change an environment file.
@@ -16,15 +21,15 @@ pnpx lexaflow init
 ## CLI basics
 
 ```sh
-pnpx lexaflow translate
-pnpx lexaflow translate --dry
-pnpx lexaflow translate --locales de,fr --keys 'checkout.*'
-pnpx lexaflow translate --watch
-pnpx lexaflow status
-pnpx lexaflow validate
+pnpm exec lexaflow translate
+pnpm exec lexaflow translate --dry
+pnpm exec lexaflow translate --locales de,fr --keys 'checkout.*'
+pnpm exec lexaflow translate --watch
+pnpm exec lexaflow status
+pnpm exec lexaflow validate
 ```
 
-`translate` also accepts `--force`, `--prune`, `--provider <name>`, `--max-cost <usd>`, `--ci`, `--verbose`, `--quiet`, and `--config <path>`. `import` imports an existing vue-i18n, i18next, or nuxt-i18n file. Run `pnpx lexaflow --help` or `pnpx lexaflow <command> --help` for the full syntax.
+`translate` also accepts `--force`, `--prune`, `--provider <name>`, `--max-cost <usd>`, `--ci`, `--verbose`, `--quiet`, and `--config <path>`. `import` imports an existing vue-i18n, i18next, or nuxt-i18n file. Run `pnpm exec lexaflow --help` or `pnpm exec lexaflow <command> --help` for the full syntax.
 
 ## DeepL
 
@@ -81,7 +86,7 @@ export default defineConfig({
 })
 ```
 
-Run `pnpx lexaflow translate --dry` to inspect the request, token, and list-price estimate without an API call or file write. Then run `pnpx lexaflow translate`.
+Run `pnpm exec lexaflow translate --dry` to inspect the request, token, and list-price estimate without an API call or file write. Then run `pnpm exec lexaflow translate`.
 
 For Mistral, set `MISTRAL_AI_TOKEN` in `.env` and change the adapter block:
 
@@ -200,14 +205,14 @@ export default defineI18nConfig(() => ({
 Install the module and library:
 
 ```sh
-pnpm add -D @bosdev/lexaflow-nuxt lexaflow-library
+pnpm add -D @bosdev/lexaflow-nuxt @bosdev/lexaflow-library
 ```
 
 Configure it in `nuxt.config.ts`. Nuxt loads `.env`; lexaflow resolves the API key when it creates the engine.
 
 ```ts
 export default defineNuxtConfig({
-  modules: ['lexaflow-nuxt'],
+  modules: ['@bosdev/lexaflow-nuxt'],
   lexaflow: {
     sourceLocale: 'en',
     targetLocales: ['de', 'fr'],

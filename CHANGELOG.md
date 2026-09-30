@@ -12,6 +12,7 @@
 
 ### Changed
 
+- The packages are now `@bosdev/lexaflow`, `@bosdev/lexaflow-library` and `@bosdev/lexaflow-nuxt`, published to the npm registry. Update imports and the Nuxt `modules` entry. The CLI command is still `lexaflow`.
 - Adapter results now join request items by `id`. Custom adapters should return `id`; a unique runtime `key` still works for one minor release and logs a deprecation warning.
 - Lock files migrate from version 2 to version 3. Plural and variant keys are translated once after migration, then tracked per form.
 - Only identifier-shaped strings such as `$API_KEY` are environment references. Other strings beginning with `$` stay literal. Start a literal identifier-shaped value with `$$`, for example `$$HOME` becomes `$HOME`.

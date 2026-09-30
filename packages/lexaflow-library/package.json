@@ -20,6 +20,9 @@
   "files": [
     "dist"
   ],
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org"
+  },
   "scripts": {
     "typecheck": "tsc --noEmit",
     "build": "tsdown",
@@ -45,9 +48,5 @@
   "devDependencies": {
     "@types/micromatch": "^4.0.10",
     "@types/node": "^26.5.1"
-  },
-  "publishConfig": {
-    "registry": "https://registry.npmjs.org",
-    "access": "public"
   }
 }

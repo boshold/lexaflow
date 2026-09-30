@@ -13,7 +13,7 @@ const mockEngine = {
 
 const mockCreateEngine = vi.fn(() => mockEngine)
 
-vi.mock('lexaflow-library', () => ({
+vi.mock('@bosdev/lexaflow-library', () => ({
   createEngine: mockCreateEngine,
 }))
 

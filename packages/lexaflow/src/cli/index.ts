@@ -21,7 +21,7 @@ function loadVersion(): string {
     for (let d = dir; d !== dirname(d); d = dirname(d)) {
       try {
         const pkg = JSON.parse(readFileSync(resolve(d, 'package.json'), 'utf-8'))
-        if (pkg.name === 'lexaflow') return pkg.version
+        if (pkg.name === '@bosdev/lexaflow') return pkg.version
       } catch { /* keep walking */ }
     }
   } catch { /* fallback */ }

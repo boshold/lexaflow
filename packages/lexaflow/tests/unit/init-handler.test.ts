@@ -3,7 +3,7 @@ import { mkdirSync, rmSync, existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 
-vi.mock('lexaflow-library', () => ({
+vi.mock('@bosdev/lexaflow-library', () => ({
   defineConfig: vi.fn((c: LexaflowConfig) => c),
   detectFramework: vi.fn(() => 'vue-i18n'),
   createLogger: vi.fn(() => ({

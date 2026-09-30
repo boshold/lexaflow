@@ -6,7 +6,7 @@ import type { TranslationEntry } from '@bosdev/lexaflow-library'
 
 const mockParse = vi.fn<(content: string, locale: string) => TranslationEntry[]>()
 
-vi.mock('lexaflow-library', () => ({
+vi.mock('@bosdev/lexaflow-library', () => ({
   resolveEmitter: vi.fn(() => ({
     name: 'mock',
     parse: mockParse,

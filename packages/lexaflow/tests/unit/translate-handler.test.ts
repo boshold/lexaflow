@@ -3,7 +3,7 @@ import type { LexaflowConfig, LexaflowEngine, TranslateResult } from '@bosdev/le
 
 const loggerLog = vi.hoisted(() => vi.fn())
 
-vi.mock('lexaflow-library', () => ({
+vi.mock('@bosdev/lexaflow-library', () => ({
   createEngine: vi.fn(),
   loadLexaflowConfig: vi.fn(),
   createLogger: vi.fn(() => ({
