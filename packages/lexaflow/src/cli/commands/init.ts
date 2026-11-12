@@ -34,7 +34,7 @@ export async function initHandler(opts: GlobalOptions): Promise<number> {
       JSON.stringify(
         {
           'app.title': 'My Application',
-          'app.welcome': 'Welcome to {name}',
+          'app.welcome': 'Welcome to {{name}}',
         },
         null,
         2,

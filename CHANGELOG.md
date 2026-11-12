@@ -39,3 +39,7 @@
 - `lexaflow init` now writes commented examples for all six providers and adds `lexaflow.config.local.*` to `.gitignore` in a git repo.
 - `--max-cost` applies to subscription runs at list price when a price is known. Without a price, the run warns once and continues without the cap.
 - `ai`, `@ai-sdk/google`, and `@ai-sdk/mistral` were updated, `@ai-sdk/anthropic`, `@ai-sdk/openai`, and `defu` were added as dependencies.
+
+### Fixed
+
+- `lexaflow init` now writes `{{name}}` in the example source. The old `{name}` was treated as literal text instead of a placeholder.

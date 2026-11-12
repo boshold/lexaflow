@@ -48,6 +48,13 @@ describe('initHandler', () => {
     expect(existsSync(resolve(testDir, 'locales/source/common.json'))).toBe(true)
   })
 
+  it('uses the default {{ }} interpolation in the example source', async () => {
+    await initHandler({})
+
+    const source = JSON.parse(readFileSync(resolve(testDir, 'locales/source/common.json'), 'utf-8'))
+    expect(source['app.welcome']).toBe('Welcome to {{name}}')
+  })
+
   it('includes commented AI provider config', async () => {
     await initHandler({})
 
