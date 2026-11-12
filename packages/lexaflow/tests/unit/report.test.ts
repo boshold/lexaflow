@@ -66,6 +66,36 @@ describe('CLI reports', () => {
     )
   })
 
+  it('renders a subscription run with tier, zero cost and list price', () => {
+    const row = estimate({ costUsd: 0, paidEquivalentUsd: 0.0004, model: 'claude-haiku-5-5', billing: 'subscription' })
+    expect(renderEstimate({ perLocale: { de: row }, total: row }, { provider: 'claude-code', tier: 'subscription' }))
+      .toMatchInlineSnapshot(`
+        "Estimate (claude-code/claude-haiku-5-5, tier: subscription)
+        Locale      Requests  Input tok  Output tok  Cost
+        de                 9     14,204       5,131  $0.0000 (list $0.0004)
+        Total              9     14,204       5,131  $0.0000 (list $0.0004)"
+      `)
+  })
+
+  it('renders a subscription run without price data with the cost unknown line', () => {
+    const row = usage({ costUsd: 0, paidEquivalentUsd: null, model: 'claude-future', billing: 'subscription' })
+    expect(renderUsage({ perLocale: { de: row }, total: row }, { provider: 'claude-code', tier: 'subscription' }))
+      .toMatchInlineSnapshot(`
+        "Usage (claude-code/claude-future, tier: subscription)
+        Cost unknown: no price data for claude-code/claude-future
+        Locale      Requests  Input tok  Output tok  Cost
+        de                 9     14,204       5,131  n/a
+        Total              9     14,204       5,131  n/a"
+      `)
+  })
+
+  it('leaves the unapplied-cap notice of an unpriced subscription run to the engine', () => {
+    const unknown = estimate({ costUsd: 0, paidEquivalentUsd: null, model: 'claude-future', billing: 'subscription' })
+    expect(renderBudgetLine(1, unknown)).toBeUndefined()
+    expect(renderBudgetLine(1, { ...unknown, billing: 'paid' })).toBe('Budget: $1.00, estimate n/a at list price, exceeds budget')
+    expect(renderBudgetLine(1, { ...unknown, paidEquivalentUsd: 0.5 })).toBe('Budget: $1.00, estimate $0.50 at list price, fits')
+  })
+
   it('renders quota, runtime budget, pre-run, and unknown-price stops', () => {
     const result = (stopped: NonNullable<TranslateResult['stopped']>): TranslateResult => ({
       translated: 312,

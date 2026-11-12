@@ -38,6 +38,14 @@ describe('toTranslateOptions', () => {
     })
   })
 
+  it('keeps AI provider selection out of TranslateOptions', () => {
+    const result = toTranslateOptions({ aiProvider: 'anthropic', aiModel: 'claude-x', dry: true })
+
+    expect(result).not.toHaveProperty('aiProvider')
+    expect(result).not.toHaveProperty('aiModel')
+    expect(result.dry).toBe(true)
+  })
+
   it('trims locale whitespace', () => {
     const result = toTranslateOptions({ locales: ' de , fr , es ' })
     expect(result.locales).toEqual(['de', 'fr', 'es'])

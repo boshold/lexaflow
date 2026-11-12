@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 const cliMocks = vi.hoisted(() => ({
   setLogLevel: vi.fn(),
   translateHandler: vi.fn(async () => 0),
+  providerHandler: vi.fn(async () => 0),
 }))
 
 vi.mock('@bosdev/lexaflow-library', () => ({
@@ -15,6 +16,7 @@ vi.mock('../../src/cli/commands/validate.js', () => ({ validateHandler: vi.fn() 
 vi.mock('../../src/cli/commands/status.js', () => ({ statusHandler: vi.fn() }))
 vi.mock('../../src/cli/commands/init.js', () => ({ initHandler: vi.fn() }))
 vi.mock('../../src/cli/commands/import.js', () => ({ importHandler: vi.fn() }))
+vi.mock('../../src/cli/commands/provider.js', () => ({ providerHandler: cliMocks.providerHandler }))
 
 import { program } from '../../src/cli/index.js'
 
@@ -38,6 +40,62 @@ describe('translate CLI logging', () => {
     )
     expect(cliMocks.setLogLevel.mock.invocationCallOrder[0]).toBeLessThan(
       cliMocks.translateHandler.mock.invocationCallOrder[0]!,
+    )
+  })
+  it('passes --ai-provider and --ai-model next to --provider', async () => {
+    vi.spyOn(process, 'exit').mockImplementation((code) => {
+      throw new Error(`exit:${String(code)}`)
+    })
+
+    await expect(program.parseAsync([
+      'node', 'lexaflow', 'translate', '--provider', 'ai', '--ai-provider', 'anthropic', '--ai-model', 'claude-x',
+    ])).rejects.toThrow('exit:0')
+
+    expect(cliMocks.translateHandler).toHaveBeenLastCalledWith(
+      expect.objectContaining({ provider: 'ai', aiProvider: 'anthropic', aiModel: 'claude-x' }),
+    )
+  })
+
+  it.each([
+    ['picker cancel', 130],
+    ['unresolved provider', 2],
+  ])('exits with the handler code in watch mode on %s', async (_name, code) => {
+    const exit = vi.spyOn(process, 'exit').mockImplementation((value) => {
+      throw new Error(`exit:${String(value)}`)
+    })
+    cliMocks.translateHandler.mockResolvedValueOnce(code)
+
+    await expect(program.parseAsync(['node', 'lexaflow', 'translate', '--watch'])).rejects.toThrow(`exit:${code}`)
+    expect(exit).toHaveBeenCalledWith(code)
+  })
+
+  it('keeps the process alive in watch mode when the watcher started', async () => {
+    const exit = vi.spyOn(process, 'exit').mockImplementation((value) => {
+      throw new Error(`exit:${String(value)}`)
+    })
+
+    await program.parseAsync(['node', 'lexaflow', 'translate', '--watch'])
+    expect(exit).not.toHaveBeenCalled()
+  })
+})
+
+describe('provider CLI command', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('passes --list, --json and --config and exits with the handler code', async () => {
+    vi.spyOn(process, 'exit').mockImplementation((code) => {
+      throw new Error(`exit:${String(code)}`)
+    })
+    cliMocks.providerHandler.mockResolvedValueOnce(2)
+
+    await expect(program.parseAsync([
+      'node', 'lexaflow', 'provider', '--list', '--json', '--config', 'custom.json',
+    ])).rejects.toThrow('exit:2')
+
+    expect(cliMocks.providerHandler).toHaveBeenLastCalledWith(
+      expect.objectContaining({ list: true, json: true, config: 'custom.json' }),
     )
   })
 })

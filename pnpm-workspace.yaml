@@ -1,6 +1,14 @@
 packages:
   - "packages/*"
 
+minimumReleaseAgeExclude:
+  - "@ai-sdk/gateway@4.0.143"
+  - "@ai-sdk/google@4.0.118"
+  - "@ai-sdk/openai@4.0.115"
+  - "@openai/codex-sdk@0.167.2"
+  - "@openai/codex@0.167.2-darwin-arm64 || 0.167.2-darwin-x64 || 0.167.2-linux-arm64 || 0.167.2-linux-x64 || 0.167.2-win32-arm64 || 0.167.2-win32-x64 || 0.167.2"
+  - ai@7.0.170
+
 peerDependencyRules:
   # ai-tokenizer declares ai@^5 but works with ai@7.
   allowedVersions:

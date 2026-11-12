@@ -1,12 +1,18 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AiAdapter } from '../../src/adapters/ai/adapter.js'
+import { AgentError } from '../../src/adapters/ai/agent/errors.js'
+import type { AgentRunRequest, AgentRunResult } from '../../src/adapters/ai/agent/language-model.js'
+import { createSubscriptionDefinition } from '../../src/adapters/ai/providers/subscription.js'
+import type { PriceLookup } from '../../src/adapters/ai/usage.js'
+import type { AiConfig, TranslationConfig } from '../../src/types/config.js'
 import { AiConfigSchema } from '../../src/adapters/ai/schema.js'
 import { runPipeline } from '../../src/core/engine.js'
 import { I18nextEmitter } from '../../src/emitters/i18next.js'
 import type { LexaflowConfig } from '../../src/types/config.js'
+import { z } from 'zod'
 import { scriptedModel } from '../unit/adapters/ai/mock-model.js'
 
 const testDirs: string[] = []
@@ -95,6 +101,133 @@ describe('AI adapter engine integration', () => {
         'common::items::one::': { targets: { de: expect.any(String) } },
         'common::items::other::': { targets: { de: expect.any(String) } },
       },
+    })
+  })
+
+  describe('subscription provider', () => {
+    function setup(options: {
+      steps: Array<(request: AgentRunRequest) => AgentRunResult | Promise<AgentRunResult>>
+      priceLookup: PriceLookup
+      review?: boolean
+    }) {
+      const dir = mkdtempSync(join(tmpdir(), 'lexaflow-agent-engine-'))
+      testDirs.push(dir)
+      writeFileSync(join(dir, 'common.json'), JSON.stringify({ hello: 'Hello', bye: 'Goodbye' }))
+      const ai: AiConfig = AiConfigSchema.parse({ provider: 'claude-code', review: options.review ?? false, batchSize: 1 })
+      const translation: TranslationConfig = { concurrency: 4, retries: 2, failureMode: 'continue' }
+      const runner = {
+        preflight: vi.fn(async () => {}),
+        run: vi.fn(async (request: AgentRunRequest) => {
+          const step = options.steps.shift()
+          if (!step) throw new Error('no scripted step')
+          return step(request)
+        }),
+      }
+      const definition = createSubscriptionDefinition('claude-code', runner, 'low')
+      const adapter = new AiAdapter(ai, translation, {
+        model: definition.createModel(ai, undefined),
+        reviewModel: definition.createModel(ai, undefined),
+        meta: definition.meta,
+        priceLookup: options.priceLookup,
+      })
+      const config: LexaflowConfig = {
+        sourceLocale: 'en',
+        targetLocales: ['de'],
+        sourceFiles: ['common.json'],
+        outputFormat: 'i18next',
+        outputDir: join(dir, 'output'),
+        lockFile: join(dir, '.lexaflow-lock.json'),
+        interpolation: { prefix: '{{', suffix: '}}' },
+        contextSeparator: ' > ',
+        output: { namespaceMode: 'merge', indent: 2, sortKeys: true, flatKeys: false },
+        watch: { debounce: 500 },
+        translation,
+        validation: {
+          keyCollisions: true,
+          crossFileCollisions: true,
+          requiredSuffixes: [],
+          orphanedKeys: 'ignore',
+          dollarCheck: true,
+          consistentInterpolation: true,
+        },
+        adapter: 'ai',
+        ai,
+      }
+      return { dir, runner, run: (maxCost?: number) => runPipeline(
+        { config, adapter, emitter: new I18nextEmitter({ namespaceMode: 'merge' }), cwd: dir },
+        maxCost === undefined ? {} : { maxCost },
+      ) }
+    }
+
+    function echo(text: string, extra: Partial<AgentRunResult> = {}) {
+      return (request: AgentRunRequest): AgentRunResult => {
+        const payload = z.object({ items: z.array(z.object({ id: z.string() })) }).parse(JSON.parse(request.prompt))
+        return {
+          text: JSON.stringify({ items: payload.items.map(item => ({ id: item.id, text })) }),
+          usage: { inputTokens: 1500, outputTokens: 10 },
+          ...extra,
+        }
+      }
+    }
+
+    it('translates with subscription billing and keeps running without price data under maxCost', async () => {
+      let inFlight = 0
+      let peak = 0
+      const slow = (text: string) => async (request: AgentRunRequest) => {
+        inFlight++
+        peak = Math.max(peak, inFlight)
+        await new Promise(resolve => setTimeout(resolve, 5))
+        inFlight--
+        return echo(text)(request)
+      }
+      const { dir, runner, run } = setup({ steps: [slow('Übersetzt'), slow('Übersetzt')], priceLookup: () => null })
+      const result = await run(5)
+
+      expect(result.stopped).toBeUndefined()
+      expect(result).toMatchObject({
+        translated: 2,
+        failed: 0,
+        usage: { total: { requests: 2, costUsd: 0, billing: 'subscription' } },
+      })
+      expect(peak).toBeLessThanOrEqual(2)
+      expect(runner.preflight).toHaveBeenCalledOnce()
+      expect(JSON.parse(readFileSync(join(dir, 'output', 'de.json'), 'utf8'))).toEqual({ bye: 'Übersetzt', hello: 'Übersetzt' })
+    })
+
+    it('stops at list price when a price is known', async () => {
+      const { runner, run } = setup({ steps: [echo('Übersetzt'), echo('Übersetzt')], priceLookup: () => 10 })
+      const result = await run(5)
+      expect(result.stopped).toMatchObject({ reason: 'budget', message: expect.stringContaining('exceeds budget') })
+      expect(runner.run).not.toHaveBeenCalled()
+    })
+
+    it('stops on a plan limit and keeps partial results', async () => {
+      const { runner, run } = setup({
+        steps: [
+          echo('Übersetzt'),
+          () => {
+            throw new AgentError('plan-limit', 'five_hour', { resetAt: Date.now() + 3_600_000 })
+          },
+        ],
+        priceLookup: () => 0.001,
+      })
+      const result = await run()
+      expect(result.translated).toBe(1)
+      expect(result.stopped).toMatchObject({ reason: 'quota' })
+      expect(runner.run).toHaveBeenCalledTimes(2)
+    })
+
+    it('fails the run on tool use', async () => {
+      const { run } = setup({
+        steps: [
+          () => {
+            throw new AgentError('tool-use', 'AI_AGENT_TOOL_USE: Claude Code attempted to use the tool "Bash"')
+          },
+          echo('Übersetzt'),
+        ],
+        priceLookup: () => 0.001,
+      })
+      await expect(run()).rejects.toThrow(/^AI_AGENT_TOOL_USE/)
     })
   })
 })

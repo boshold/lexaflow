@@ -1,13 +1,28 @@
-import { createEngine, createLogger, loadLexaflowConfig } from '@bosdev/lexaflow-library'
-import type { LexaflowConfig, TranslateResult } from '@bosdev/lexaflow-library'
+import { createEngine, createLogger, effectiveTier, isAiProvider, loadLexaflowConfig } from '@bosdev/lexaflow-library'
+import type { AiProvider, LexaflowConfig, ProviderDetection, TranslateResult, UsageBilling } from '@bosdev/lexaflow-library'
 import type { TranslateCliOptions } from '../../options.js'
 import { toTranslateOptions } from '../../options.js'
+import { EXIT_CANCELLED, pickAiProvider } from '../provider-picker.js'
 import { renderBudgetLine, renderEstimate, renderStop, renderUsage } from '../report.js'
 
 const logger = createLogger('cli')
 
+function isInteractive(opts: TranslateCliOptions): boolean {
+  return !opts.ci && process.stdin.isTTY === true && process.stdout.isTTY === true
+}
+
 export async function translateHandler(opts: TranslateCliOptions): Promise<number> {
   let config: LexaflowConfig | undefined
+  let pickerCancelled = false
+  async function onUnresolvedAiProvider(
+    detections: ProviderDetection[],
+    context: { configDir: string },
+  ): Promise<AiProvider | undefined> {
+    const picked = await pickAiProvider(detections, { cwd: context.configDir })
+    pickerCancelled = picked === undefined
+    return picked
+  }
+
   try {
     const maxCost = opts.maxCost === undefined ? undefined : Number(opts.maxCost)
     if (maxCost !== undefined && (!Number.isFinite(maxCost) || maxCost <= 0)) {
@@ -18,6 +33,9 @@ export async function translateHandler(opts: TranslateCliOptions): Promise<numbe
     config = await loadLexaflowConfig({
       configFile: opts.config,
       overrides: opts.provider ? { adapter: opts.provider } : undefined,
+      aiProvider: opts.aiProvider,
+      aiModel: opts.aiModel,
+      ...(isInteractive(opts) ? { onUnresolvedAiProvider } : {}),
     })
 
     const engine = createEngine(config)
@@ -46,6 +64,7 @@ export async function translateHandler(opts: TranslateCliOptions): Promise<numbe
     if (opts.ci && result.errors.length > 0) return 1
     return 0
   } catch (error) {
+    if (pickerCancelled) return EXIT_CANCELLED
     if (error instanceof Error && error.name === 'ConfigError') {
       logger.error(error.message)
       return 2
@@ -76,20 +95,27 @@ function printReports(result: TranslateResult, config?: LexaflowConfig, maxCost?
     return
   }
 
-  const context = reportContext(config, report.total.model)
+  const context = reportContext(config, report.total.model, report.total.billing)
   if (result.usage) logger.log(renderUsage(result.usage, context))
   if (result.estimate) logger.log(renderEstimate(result.estimate, context))
-  if (result.estimate && maxCost !== undefined) {
-    logger.log(renderBudgetLine(maxCost, result.estimate.total))
-  }
+  const budgetLine = result.estimate && maxCost !== undefined
+    ? renderBudgetLine(maxCost, result.estimate.total)
+    : undefined
+  if (budgetLine !== undefined) logger.log(budgetLine)
   if (result.stopped) logger.log(renderStop(result))
 }
 
-function reportContext(config: LexaflowConfig | undefined, model: string): { provider: string; tier: string } {
+function reportContext(
+  config: LexaflowConfig | undefined,
+  model: string,
+  billing: UsageBilling | undefined,
+): { provider: string; tier: string } {
   const ai = config === undefined ? undefined : readRecord(config, 'ai')
   const provider = readString(ai, 'provider') ?? inferProvider(model)
-  const tier = readString(ai, 'tier') ?? 'free'
-  return { provider, tier }
+  if (billing !== undefined) return { provider, tier: billing }
+  const tier = readString(ai, 'tier')
+  if (tier !== undefined) return { provider, tier }
+  return { provider, tier: isAiProvider(provider) ? effectiveTier({ provider }) : 'free' }
 }
 
 function readRecord(value: object, key: string): Record<string, unknown> | undefined {

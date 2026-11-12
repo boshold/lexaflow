@@ -1,11 +1,17 @@
 import { APICallError } from 'ai'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AiAdapter } from '../../../../src/adapters/ai/adapter.js'
-import { resolveProvider } from '../../../../src/adapters/ai/providers.js'
+import { resolveProvider } from '../../../../src/adapters/ai/providers/index.js'
 import { AiConfigSchema } from '../../../../src/adapters/ai/schema.js'
 import { ConfigError } from '../../../../src/core/errors.js'
 import type { TranslateBatchRequest } from '../../../../src/types/adapter.js'
 import type { AiConfig, TranslationConfig } from '../../../../src/types/config.js'
+import { z } from 'zod'
+import { AgentError } from '../../../../src/adapters/ai/agent/errors.js'
+import type { AgentRunRequest, AgentRunResult } from '../../../../src/adapters/ai/agent/language-model.js'
+import { estimateAiRequest } from '../../../../src/adapters/ai/estimate.js'
+import { createSubscriptionDefinition } from '../../../../src/adapters/ai/providers/subscription.js'
+import type { PriceLookup } from '../../../../src/adapters/ai/usage.js'
 import { scriptedModel } from './mock-model.js'
 
 const loggerMocks = vi.hoisted(() => ({
@@ -19,7 +25,7 @@ vi.mock('../../../../src/utils/logger.js', () => ({
 
 const translation: TranslationConfig = { concurrency: 2, retries: 2, failureMode: 'continue' }
 
-function config(provider: 'google' | 'mistral', overrides: Record<string, unknown> = {}): AiConfig {
+function config(provider: 'google' | 'mistral' | 'anthropic' | 'openai', overrides: Record<string, unknown> = {}): AiConfig {
   return AiConfigSchema.parse({ provider, apiKey: 'not-a-real-key', review: false, ...overrides })
 }
 
@@ -376,6 +382,34 @@ describe('AiAdapter', () => {
     vi.useRealTimers()
   })
 
+  it('lets the provider mark non-API errors retryable', async () => {
+    vi.useFakeTimers()
+    const meta = { ...resolveProvider(config('google')).meta, shouldRetry: () => true }
+    const model = scriptedModel([new Error('transient agent failure'), output('Hallo')])
+    const adapter = new AiAdapter(config('google'), translation, { model, meta })
+    const pending = adapter.translateBatch(request())
+    await vi.runAllTimersAsync()
+    await expect(pending).resolves.toMatchObject({ translations: [{ translatedValue: 'Hallo' }] })
+    expect(model.doGenerateCalls).toHaveLength(2)
+  })
+
+  it('lets the provider veto a retry its default rules would allow', async () => {
+    vi.useFakeTimers()
+    const meta = { ...resolveProvider(config('google')).meta, shouldRetry: () => false }
+    const unavailable = new APICallError({
+      message: 'unavailable',
+      url: 'https://provider.test',
+      requestBodyValues: {},
+      statusCode: 503,
+    })
+    const model = scriptedModel([unavailable, output('Hallo')])
+    const adapter = new AiAdapter(config('google'), translation, { model, meta })
+    const pending = adapter.translateBatch(request()).catch(() => undefined)
+    await vi.runAllTimersAsync()
+    await pending
+    expect(model.doGenerateCalls).toHaveLength(1)
+  })
+
   it('respects and caps a server-provided 429 wait', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(0)
@@ -681,6 +715,78 @@ describe('AiAdapter', () => {
     expect(model.doGenerateCalls).toHaveLength(4)
   })
 
+  it('bills anthropic at the paid tier when no tier is configured', async () => {
+    const model = scriptedModel([output('Hallo')], { provider: 'anthropic', modelId: 'claude-haiku-5-5' })
+    const adapter = new AiAdapter(config('anthropic'), translation, { model })
+
+    const result = await adapter.translateBatch(request())
+    expect(result.usage).toMatchObject({ model: 'anthropic/claude-haiku-5-5', billing: 'paid' })
+    expect(result.usage?.costUsd).toBeGreaterThan(0)
+    expect(result.usage?.costUsd).toBe(result.usage?.paidEquivalentUsd)
+  })
+
+  it('retries anthropic 529 overloaded responses', async () => {
+    vi.useFakeTimers()
+    const overloaded = new APICallError({
+      message: 'Overloaded',
+      url: 'https://api.anthropic.com/v1/messages',
+      requestBodyValues: {},
+      statusCode: 529,
+      data: { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } },
+    })
+    const model = scriptedModel([overloaded, output('Hallo')])
+    const adapter = new AiAdapter(config('anthropic'), translation, { model })
+    const pending = adapter.translateBatch(request())
+    await vi.runAllTimersAsync()
+    await expect(pending).resolves.toMatchObject({ translations: [{ translatedValue: 'Hallo' }] })
+    expect(model.doGenerateCalls).toHaveLength(2)
+  })
+
+  it('bills openai at the paid tier when no tier is configured', async () => {
+    const model = scriptedModel([output('Hallo')], { provider: 'openai', modelId: 'gpt-6-luna' })
+    const adapter = new AiAdapter(config('openai'), translation, { model })
+
+    const result = await adapter.translateBatch(request())
+    expect(result.usage).toMatchObject({ model: 'openai/gpt-6-luna', billing: 'paid' })
+    expect(result.usage?.costUsd).toBeGreaterThan(0)
+  })
+
+  it('stops without retrying when openai reports insufficient_quota', async () => {
+    const quota = new APICallError({
+      message: 'You exceeded your current quota',
+      url: 'https://api.openai.com/v1/responses',
+      requestBodyValues: {},
+      statusCode: 429,
+      data: { error: { type: 'insufficient_quota', code: 'insufficient_quota', message: 'You exceeded your current quota' } },
+    })
+    const model = scriptedModel([quota, output('Hallo')])
+    const adapter = new AiAdapter(config('openai'), translation, { model })
+
+    await expect(adapter.translateBatch(request())).resolves.toMatchObject({
+      translations: [],
+      aborted: { reason: 'quota', message: expect.stringContaining('insufficient_quota') },
+    })
+    expect(model.doGenerateCalls).toHaveLength(1)
+  })
+
+  it('retries ordinary openai 429 responses', async () => {
+    vi.useFakeTimers()
+    const rateLimited = new APICallError({
+      message: 'Rate limit reached',
+      url: 'https://api.openai.com/v1/responses',
+      requestBodyValues: {},
+      statusCode: 429,
+      responseHeaders: { 'retry-after': '1' },
+      data: { error: { type: 'requests', code: 'rate_limit_exceeded', message: 'Rate limit reached' } },
+    })
+    const model = scriptedModel([rateLimited, output('Hallo')])
+    const adapter = new AiAdapter(config('openai'), translation, { model })
+    const pending = adapter.translateBatch(request())
+    await vi.runAllTimersAsync()
+    await expect(pending).resolves.toMatchObject({ translations: [{ translatedValue: 'Hallo' }] })
+    expect(model.doGenerateCalls).toHaveLength(2)
+  })
+
   it('validates config with ConfigError', () => {
     const model = scriptedModel([output('Hallo')])
     const adapter = new AiAdapter(config('google'), translation, { model })
@@ -701,10 +807,313 @@ describe('AiAdapter', () => {
     fetchMock.mockRestore()
   })
 
+  it('reports available without a status request', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+    const { statusRequest: _statusRequest, ...meta } = resolveProvider(config('google')).meta
+    const adapter = new AiAdapter(config('google'), translation, { model: scriptedModel([]), meta })
+
+    await expect(adapter.checkStatus()).resolves.toEqual({ available: true })
+    expect(fetchMock).not.toHaveBeenCalled()
+    fetchMock.mockRestore()
+  })
+
   it('returns status errors without throwing', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 401 }))
     const adapter = new AiAdapter(config('mistral'), translation, { model: scriptedModel([output('unused')]) })
     await expect(adapter.checkStatus()).resolves.toEqual({ available: false, error: 'HTTP 401' })
     fetchMock.mockRestore()
+  })
+})
+
+describe('AiAdapter with a subscription provider', () => {
+  type RunnerStep = AgentRunResult | Error | ((request: AgentRunRequest) => Promise<AgentRunResult>)
+
+  function itemsText(...texts: string[]): string {
+    return JSON.stringify({ items: texts.map((text, index) => ({ id: String(index + 1), text })) })
+  }
+
+  function result(text: string, extra: Partial<AgentRunResult> = {}): AgentRunResult {
+    return { text, usage: { inputTokens: 100, outputTokens: 20 }, ...extra }
+  }
+
+  function subscription(
+    provider: 'claude-code' | 'codex',
+    steps: RunnerStep[],
+    options: { overrides?: Record<string, unknown>; preflight?: () => Promise<void>; translation?: TranslationConfig; priceLookup?: PriceLookup } = {},
+  ) {
+    const runner = {
+      requests: [] as AgentRunRequest[],
+      preflight: vi.fn(options.preflight ?? (async () => {})),
+      run: vi.fn(async (runRequest: AgentRunRequest) => {
+        runner.requests.push(runRequest)
+        const step = steps.shift()
+        if (!step) throw new Error('no scripted agent step')
+        if (step instanceof Error) throw step
+        return typeof step === 'function' ? step(runRequest) : step
+      }),
+    }
+    const aiConfig = AiConfigSchema.parse({ provider, review: false, ...options.overrides })
+    const definition = createSubscriptionDefinition(provider, runner, 'low')
+    const adapter = new AiAdapter(aiConfig, options.translation ?? translation, {
+      model: definition.createModel(aiConfig, aiConfig.model),
+      reviewModel: definition.createModel(aiConfig, aiConfig.reviewModel ?? aiConfig.model),
+      meta: definition.meta,
+      priceLookup: options.priceLookup ?? (() => 0.01),
+    })
+    return { adapter, runner }
+  }
+
+  it('translates and reviews through the agent runner with subscription billing and list price', async () => {
+    const { adapter, runner } = subscription('claude-code', [
+      result(itemsText('Hallo'), { modelId: 'claude-haiku-5-5', listPriceUsd: 0.002 }),
+      result(JSON.stringify({ corrections: [{ id: '1', text: 'Hallo!', reason: 'Tone' }] }), { listPriceUsd: 0.001 }),
+    ], { overrides: { review: true } })
+
+    const translated = await adapter.translateBatch(request())
+    expect(translated).toMatchObject({
+      translations: [{ id: 'app::key0', translatedValue: 'Hallo!' }],
+      usage: { requests: 2, costUsd: 0, billing: 'subscription', model: 'claude-code/claude-haiku-5-5' },
+    })
+    expect(translated.usage?.paidEquivalentUsd).toBeCloseTo(0.003)
+    expect(runner.preflight).toHaveBeenCalledOnce()
+    expect(runner.requests[0]).toMatchObject({ model: 'claude-haiku-5-5', reasoning: 'low' })
+  })
+
+  it('reports a subscription budget stop as billed $0 on the subscription', async () => {
+    const { adapter, runner } = subscription('claude-code', [result(itemsText('Hallo'))], { priceLookup: () => 0.6 })
+
+    await expect(adapter.translateBatch({ ...request(), budget: { maxCostUsd: 0.5, spentUsd: 0 } })).resolves.toMatchObject({
+      translations: [],
+      aborted: { reason: 'budget', message: expect.stringContaining('billed $0.00 on subscription') },
+    })
+    expect(runner.run).not.toHaveBeenCalled()
+  })
+
+  it('caps item retries at two concurrent agent runs', async () => {
+    let active = 0
+    let peak = 0
+    const retry = async (runRequest: AgentRunRequest): Promise<AgentRunResult> => {
+      active++
+      peak = Math.max(peak, active)
+      await new Promise(resolve => setTimeout(resolve, 5))
+      active--
+      const id = /"id":\s*"(\d+)"/.exec(runRequest.prompt)?.[1] ?? '1'
+      return result(JSON.stringify({ items: [{ id, text: `Text ${id}` }] }))
+    }
+    const { adapter, runner } = subscription('codex', [result(JSON.stringify({ items: [] })), retry, retry, retry, retry])
+
+    const translated = await adapter.translateBatch(request(['One', 'Two', 'Three', 'Four']))
+    expect(translated.translations).toHaveLength(4)
+    expect(runner.run).toHaveBeenCalledTimes(5)
+    expect(peak).toBe(2)
+  })
+
+  it('retries invalid JSON once, then splits the batch', async () => {
+    const { adapter, runner } = subscription('codex', [
+      result('not json'),
+      result('still not json'),
+      result(itemsText('Eins')),
+      result(JSON.stringify({ items: [{ id: '2', text: 'Zwei' }] })),
+    ])
+    await expect(adapter.translateBatch(request(['One', 'Two']))).resolves.toMatchObject({
+      translations: [
+        { id: 'app::key0', translatedValue: 'Eins' },
+        { id: 'app::key1', translatedValue: 'Zwei' },
+      ],
+    })
+    expect(runner.run).toHaveBeenCalledTimes(4)
+  })
+
+  it('maps runner invalid-output to the retry and split path', async () => {
+    const { adapter } = subscription('claude-code', [
+      new AgentError('invalid-output', 'no structured output'),
+      result(itemsText('Hallo')),
+    ])
+    await expect(adapter.translateBatch(request())).resolves.toMatchObject({
+      translations: [{ id: 'app::key0', translatedValue: 'Hallo' }],
+    })
+  })
+
+  it('stops on a plan limit with partial results and pauses until the reset time', async () => {
+    const resetAt = Date.now() + 60 * 60_000
+    const { adapter, runner } = subscription('claude-code', [
+      result(itemsText('Eins')),
+      new AgentError('plan-limit', 'five_hour', { resetAt }),
+    ], { overrides: { batchSize: 1 } })
+
+    await expect(adapter.translateBatch(request(['One', 'Two']))).resolves.toMatchObject({
+      translations: [{ id: 'app::key0', translatedValue: 'Eins' }],
+      aborted: { reason: 'quota', message: 'Claude subscription plan limit reached: five_hour' },
+    })
+    expect(runner.run).toHaveBeenCalledTimes(2)
+    await expect(adapter.translateBatch(request(['Three']))).resolves.toMatchObject({
+      translations: [],
+      aborted: { reason: 'quota' },
+    })
+    expect(runner.run).toHaveBeenCalledTimes(2)
+  })
+
+  it('aborts the whole run on tool use and returns no translations', async () => {
+    const { adapter, runner } = subscription('codex', [
+      result(itemsText('Eins')),
+      new AgentError('tool-use', 'AI_AGENT_TOOL_USE: Codex attempted tool activity "command_execution"'),
+      result(itemsText('Drei')),
+    ], { overrides: { batchSize: 1 } })
+
+    await expect(adapter.translateBatch(request(['One', 'Two', 'Three']))).rejects.toThrow(/^AI_AGENT_TOOL_USE: codex/)
+    expect(runner.run).toHaveBeenCalledTimes(2)
+  })
+
+  it('aborts on tool use during review', async () => {
+    const { adapter } = subscription('claude-code', [
+      result(itemsText('Hallo')),
+      new AgentError('tool-use', 'tool'),
+    ], { overrides: { review: true } })
+    await expect(adapter.translateBatch(request())).rejects.toThrow(/^AI_AGENT_TOOL_USE/)
+  })
+
+  it('does not retry non-transient agent errors and retries transient ones', async () => {
+    const { adapter, runner } = subscription('codex', [
+      new AgentError('transient', 'stream disconnected'),
+      result(itemsText('Hallo')),
+    ])
+    await expect(adapter.translateBatch(request())).resolves.toMatchObject({
+      translations: [{ id: 'app::key0', translatedValue: 'Hallo' }],
+    })
+    expect(runner.run).toHaveBeenCalledTimes(2)
+  })
+
+  it('reports a login problem instead of a rejected API key', async () => {
+    const { adapter } = subscription('claude-code', [new AgentError('auth', 'expired')])
+    await expect(adapter.translateBatch(request())).rejects.toThrow(/claude-code: not logged in to Claude subscription/)
+  })
+
+  it('caps concurrency at the provider maximum', async () => {
+    let inFlight = 0
+    let peak = 0
+    const step = async (runRequest: AgentRunRequest): Promise<AgentRunResult> => {
+      inFlight++
+      peak = Math.max(peak, inFlight)
+      await new Promise(resolve => setTimeout(resolve, 5))
+      inFlight--
+      const payload = z.object({ items: z.array(z.object({ id: z.string() })) }).parse(JSON.parse(runRequest.prompt))
+      return result(JSON.stringify({ items: payload.items.map(item => ({ id: item.id, text: 'X' })) }))
+    }
+    const { adapter } = subscription('codex', [step, step, step, step, step], {
+      overrides: { batchSize: 1 },
+      translation: { ...translation, concurrency: 5 },
+    })
+    const translated = await adapter.translateBatch(request(['A', 'B', 'C', 'D', 'E']))
+    expect(translated.translations).toHaveLength(5)
+    expect(peak).toBe(2)
+  })
+
+  it('does not send temperature for subscription providers', async () => {
+    const model = scriptedModel([output('Hallo')], { provider: 'claude-code' })
+    const aiConfig = AiConfigSchema.parse({ provider: 'claude-code', review: false, temperature: 0.7 })
+    const meta = createSubscriptionDefinition('claude-code', { preflight: async () => {}, run: vi.fn() }, 'low').meta
+    await new AiAdapter(aiConfig, translation, { model, meta }).translateBatch(request())
+    expect(model.doGenerateCalls[0]?.temperature).toBeUndefined()
+    expect(loggerMocks.debug).toHaveBeenCalledWith(expect.stringContaining('temperature is not supported by claude-code'))
+
+    const apiModel = scriptedModel([output('Hallo')])
+    await new AiAdapter(config('google', { temperature: 0.7, review: false }), translation, { model: apiModel }).translateBatch(request())
+    expect(apiModel.doGenerateCalls[0]?.temperature).toBe(0.7)
+  })
+
+  it('enforces the budget at list price when a price is known', async () => {
+    const { adapter, runner } = subscription('claude-code', [
+      result(itemsText('Eins'), { listPriceUsd: 0.6 }),
+      result(itemsText('Zwei'), { listPriceUsd: 0.6 }),
+    ], { overrides: { batchSize: 1 }, priceLookup: () => 0.5, translation: { ...translation, concurrency: 1 } })
+    await expect(adapter.translateBatch({
+      ...request(['One', 'Two']),
+      budget: { maxCostUsd: 1, spentUsd: 0 },
+    })).resolves.toMatchObject({
+      translations: [{ id: 'app::key0', translatedValue: 'Eins' }],
+      aborted: { reason: 'budget', message: expect.stringContaining('budget $1.00 reached') },
+    })
+    expect(runner.run).toHaveBeenCalledOnce()
+  })
+
+  it('continues without price data and logs one notice', async () => {
+    const { adapter, runner } = subscription('codex', [
+      result(itemsText('Eins')),
+      result(itemsText('Zwei')),
+    ], { overrides: { batchSize: 1 }, priceLookup: () => null })
+    const translated = await adapter.translateBatch({
+      ...request(['One', 'Two']),
+      budget: { maxCostUsd: 1, spentUsd: 0 },
+    })
+    expect(translated.translations).toHaveLength(2)
+    expect(translated.aborted).toBeUndefined()
+    expect(runner.run).toHaveBeenCalledTimes(2)
+    const notices = loggerMocks.debug.mock.calls.filter(([message]) => String(message).includes('Cannot enforce maxCost'))
+    expect(notices).toHaveLength(1)
+  })
+
+  it('adds the request overhead to the budget token estimate', async () => {
+    const seen: number[] = []
+    const { adapter } = subscription('codex', [result(itemsText('Hallo'))], {
+      priceLookup: tokens => {
+        seen.push(tokens.inputTokens)
+        return 0.01
+      },
+    })
+    await adapter.translateBatch({ ...request(), budget: { maxCostUsd: 10, spentUsd: 0 } })
+    expect(Math.max(...seen)).toBeGreaterThanOrEqual(12_000)
+  })
+
+  describe('preflight', () => {
+    it('runs once per adapter before the first request', async () => {
+      const { adapter, runner } = subscription('claude-code', [result(itemsText('Eins')), result(itemsText('Zwei'))])
+      await adapter.translateBatch(request(['One']))
+      await adapter.translateBatch(request(['Two']))
+      expect(runner.preflight).toHaveBeenCalledOnce()
+      expect(runner.preflight.mock.invocationCallOrder[0]).toBeLessThan(runner.run.mock.invocationCallOrder[0] ?? 0)
+    })
+
+    it.each([
+      ['sdk-missing', 'AI_SDK_MISSING: provider "claude-code" needs x. Install it: pnpm add -D x', /^AI_SDK_MISSING: provider "claude-code" needs x\. Install it/],
+      ['cli-missing', 'Codex CLI binary not found', /^AI_CLI_MISSING: Codex CLI binary not found/],
+      ['auth', 'AI_NOT_LOGGED_IN: Claude Code is not logged in. Run "claude"', /^AI_NOT_LOGGED_IN: Claude Code is not logged in\. Run "claude"/],
+    ] as const)('turns %s into a ConfigError', async (kind, message, expected) => {
+      const { adapter, runner } = subscription('claude-code', [], {
+        preflight: async () => {
+          throw new AgentError(kind, message)
+        },
+      })
+      const error = await adapter.translateBatch(request()).catch((caught: unknown) => caught)
+      expect(error).toBeInstanceOf(ConfigError)
+      expect(error instanceof Error && error.message).toMatch(expected)
+      expect(runner.run).not.toHaveBeenCalled()
+    })
+
+    it('is not run by estimate', async () => {
+      const { adapter, runner } = subscription('codex', [], {
+        preflight: async () => {
+          throw new AgentError('sdk-missing', 'missing')
+        },
+      })
+      const estimate = await adapter.estimate(request())
+      expect(estimate).toMatchObject({ requests: 1, billing: 'subscription', costUsd: 0 })
+      expect(runner.preflight).not.toHaveBeenCalled()
+    })
+  })
+
+  it('adds the request overhead per request to estimates', async () => {
+    const plain = await estimateAiRequest(request(['One', 'Two']), {
+      config: AiConfigSchema.parse({ provider: 'anthropic', apiKey: 'k', batchSize: 1 }),
+      model: 'claude-haiku-5-5',
+      priceLookup: () => 0,
+    })
+    const agent = await estimateAiRequest(request(['One', 'Two']), {
+      config: AiConfigSchema.parse({ provider: 'claude-code', batchSize: 1 }),
+      model: 'claude-haiku-5-5',
+      priceLookup: () => 0,
+    })
+    expect(agent.requests).toBe(plain.requests)
+    expect(agent.inputTokens - plain.inputTokens).toBe(plain.requests * 1300)
+    expect(agent).toMatchObject({ billing: 'subscription', costUsd: 0 })
   })
 })

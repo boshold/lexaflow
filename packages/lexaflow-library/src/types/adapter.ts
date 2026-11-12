@@ -1,5 +1,7 @@
 import type { ContextVariant, PluralForm } from './entry.js'
 
+export type UsageBilling = 'free' | 'paid' | 'subscription'
+
 export interface AdapterUsage {
   requests: number
   inputTokens: number
@@ -8,6 +10,7 @@ export interface AdapterUsage {
   costUsd: number | null
   paidEquivalentUsd: number | null
   model: string
+  billing?: UsageBilling
 }
 
 export interface AdapterEstimate {
@@ -17,6 +20,7 @@ export interface AdapterEstimate {
   costUsd: number | null
   paidEquivalentUsd: number | null
   model: string
+  billing?: UsageBilling
 }
 
 export interface AdapterCapabilities {

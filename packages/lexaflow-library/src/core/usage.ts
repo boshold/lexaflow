@@ -16,5 +16,6 @@ export function sumUsage(a: AdapterUsage, b: AdapterUsage): AdapterUsage {
     costUsd: sumNullable(a.costUsd, b.costUsd),
     paidEquivalentUsd: sumNullable(a.paidEquivalentUsd, b.paidEquivalentUsd),
     model: b.model,
+    ...(b.billing ?? a.billing ? { billing: b.billing ?? a.billing } : {}),
   }
 }

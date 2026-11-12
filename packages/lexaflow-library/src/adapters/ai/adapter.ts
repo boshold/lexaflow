@@ -1,25 +1,30 @@
 import { APICallError, NoObjectGeneratedError, NoOutputGeneratedError, Output, RetryError, generateText } from 'ai'
-import type { LanguageModel } from 'ai'
+import type { LanguageModel, LanguageModelUsage, ProviderMetadata } from 'ai'
 import type {
   AdapterEstimate,
   AdapterStatus,
   TranslateBatchRequest,
   TranslateBatchResult,
   TranslationAdapter,
+  UsageBilling,
 } from '../../types/adapter.js'
-import type { AiConfig, InterpolationConfig, ReasoningLevel, TranslationConfig } from '../../types/config.js'
+import type { AiConfig, AiTier, InterpolationConfig, ReasoningLevel, TranslationConfig } from '../../types/config.js'
 import { ConfigError } from '../../core/errors.js'
 import { hash } from '../../lock/hasher.js'
-import { mapConcurrent } from '../../utils/concurrency.js'
+import { createSemaphore, mapConcurrent, type Semaphore } from '../../utils/concurrency.js'
 import { createLogger } from '../../utils/logger.js'
 import { withRetry } from '../../utils/retry.js'
 import { buildBatches } from './batcher.js'
 import type { AiBatch, AiBatchItem } from './batcher.js'
 import { estimateAiRequest, REVIEW_OUTPUT_FACTOR, REVIEW_THINKING_ALLOWANCE } from './estimate.js'
+import type { AgentError } from './agent/errors.js'
 import { BudgetExhaustedError, QuotaExhaustedError } from './errors.js'
 import { buildInstructions, buildReviewInstructions, buildReviewPayload, buildUserPayload } from './prompt.js'
-import { resolveProvider } from './providers.js'
-import type { ProviderMeta } from './providers.js'
+import { effectiveTier, PROVIDER_INFO } from './provider-info.js'
+import type { ProviderInfo } from './provider-info.js'
+import { resolveProvider } from './providers/index.js'
+import { agentError } from './providers/subscription.js'
+import type { ProviderMeta } from './providers/index.js'
 import { createRateLimiter } from './rate-limit.js'
 import type { RateLimitClock, TrackedRateLimiter } from './rate-limit.js'
 import { reviewBatch } from './review.js'
@@ -92,6 +97,23 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+const PREFLIGHT_CODES = {
+  'sdk-missing': 'AI_SDK_MISSING',
+  'cli-missing': 'AI_CLI_MISSING',
+  'auth': 'AI_NOT_LOGGED_IN',
+} as const
+
+function setupError(error: AgentError): ConfigError | undefined {
+  if (error.kind !== 'sdk-missing' && error.kind !== 'cli-missing' && error.kind !== 'auth') return undefined
+  const code = PREFLIGHT_CODES[error.kind]
+  return new ConfigError(`${code}: ${error.message.replace(/^AI_[A-Z_]+: /, '')}`)
+}
+
+function listPriceOf(metadata: ProviderMetadata | undefined): number | undefined {
+  const value = metadata?.lexaflow?.listPriceUsd
+  return typeof value === 'number' ? value : undefined
+}
+
 function formatWait(waitMs: number): string {
   return waitMs < 1_000 ? `${waitMs}ms` : `${(waitMs / 1_000).toFixed(1)}s`
 }
@@ -100,6 +122,13 @@ export class AiAdapter implements TranslationAdapter {
   readonly name = 'ai'
   readonly capabilities = { pluralGeneration: true, usage: true }
   private readonly config: AiConfig
+  private readonly tier: AiTier
+  private readonly billing: UsageBilling
+  private readonly info: ProviderInfo
+  private preflight?: Promise<void>
+  private readonly requestSlots?: Semaphore
+  private budgetNoticeLogged = false
+  private fatalError?: Error
   private readonly translationConfig: TranslationConfig
   private readonly model: LanguageModel
   private readonly reviewModel: LanguageModel
@@ -122,12 +151,19 @@ export class AiAdapter implements TranslationAdapter {
     const parsed = AiConfigSchema.safeParse(config)
     if (!parsed.success) throw new ConfigError(`Invalid AI config: ${parsed.error.message}`)
     this.config = parsed.data
+    this.tier = effectiveTier(this.config)
+    this.info = PROVIDER_INFO[this.config.provider]
+    if (this.info.maxConcurrency !== undefined) this.requestSlots = createSemaphore(this.info.maxConcurrency)
+    this.billing = this.info.kind === 'subscription' ? 'subscription' : this.tier
+    if (this.info.kind === 'subscription') {
+      logger.debug(`temperature is not supported by ${this.config.provider}; not sent`)
+    }
     this.translationConfig = translationConfig
     const resolved = resolveProvider(this.config)
     this.model = models?.model ?? resolved.model
     this.reviewModel = models?.reviewModel ?? resolved.reviewModel
     this.meta = models?.meta ?? resolved.meta
-    this.modelName = this.config.model ?? this.meta.defaultModel
+    this.modelName = this.config.model ?? PROVIDER_INFO[this.config.provider].defaultModel
     this.instructions = buildInstructions(this.config)
     this.reviewInstructions = buildReviewInstructions(this.config)
     this.interpolation = models?.interpolation ?? { prefix: '{{', suffix: '}}' }
@@ -149,11 +185,11 @@ export class AiAdapter implements TranslationAdapter {
       && JSON.stringify(reviewLimits) === JSON.stringify(translationLimits)
       ? this.translationLimiter
       : createRateLimiter(reviewLimits, this.clock, logLimiterWait)
-    this.usage = new UsageMeter(this.config.provider, this.modelName, this.config.tier, this.priceLookup)
+    this.usage = new UsageMeter(this.usageProvider(), this.modelName, this.billing, this.priceLookup)
   }
 
   async translateBatch(request: TranslateBatchRequest): Promise<TranslateBatchResult> {
-    this.usage = new UsageMeter(this.config.provider, this.modelName, this.config.tier, this.priceLookup)
+    this.usage = new UsageMeter(this.usageProvider(), this.modelName, this.billing, this.priceLookup)
     this.reservedBudgetUsd = 0
     this.translationPricingModelId = this.modelName
     this.reviewPricingModelId = this.config.reviewModel ?? this.modelName
@@ -165,6 +201,8 @@ export class AiAdapter implements TranslationAdapter {
       }
     }
     this.quotaPause = undefined
+    await this.runPreflight()
+    this.fatalError = undefined
     const batches = await buildBatches(request.texts, {
       batchSize: this.config.batchSize,
       maxTokens: Number.MAX_SAFE_INTEGER,
@@ -172,8 +210,9 @@ export class AiAdapter implements TranslationAdapter {
     let abortError: QuotaExhaustedError | BudgetExhaustedError | undefined
     const settled = await mapConcurrent(
       batches,
-      this.translationConfig.concurrency,
+      Math.min(this.translationConfig.concurrency, this.info.maxConcurrency ?? Infinity),
       async (batch, index) => {
+        if (this.fatalError) throw this.fatalError
         if (abortError) throw abortError
         try {
           const result = await this.runBatch(batch, request, false, undefined, index + 1, batches.length)
@@ -181,6 +220,7 @@ export class AiAdapter implements TranslationAdapter {
           return result
         } catch (error) {
           if (error instanceof QuotaExhaustedError || error instanceof BudgetExhaustedError) abortError = error
+          if (error instanceof FatalAiError || error instanceof ConfigError) this.fatalError ??= error
           throw error
         }
       },
@@ -198,7 +238,9 @@ export class AiAdapter implements TranslationAdapter {
         continue
       }
       if (result.reason instanceof QuotaExhaustedError || result.reason instanceof BudgetExhaustedError) continue
-      if (result.reason instanceof FatalAiError) throw result.reason
+      if (result.reason instanceof FatalAiError || result.reason instanceof ConfigError) {
+        throw this.fatalError ?? result.reason
+      }
       if (this.translationConfig.failureMode === 'abort') throw result.reason
       for (const requestIds of batches[index]!.idMap.values()) {
         for (const id of requestIds) errors.push({ id, error: errorMessage(result.reason) })
@@ -216,6 +258,15 @@ export class AiAdapter implements TranslationAdapter {
         },
       }),
     }
+  }
+
+  private runPreflight(): Promise<void> {
+    this.preflight ??= (this.meta.preflight?.() ?? Promise.resolve()).catch((error: unknown) => {
+      this.preflight = undefined
+      const agent = agentError(error)
+      throw (agent && setupError(agent)) ?? error
+    })
+    return this.preflight
   }
 
   async estimate(request: TranslateBatchRequest): Promise<AdapterEstimate> {
@@ -290,7 +341,7 @@ export class AiAdapter implements TranslationAdapter {
             model: this.model,
             instructions: this.instructions,
             prompt,
-            temperature: this.config.temperature,
+            ...this.temperatureOption(),
             reasoning: clampReasoning(this.config.reasoning, this.meta.minReasoning(this.modelName)),
             maxRetries: 0,
             output: Output.object({ schema: TranslationResponseSchema }),
@@ -516,7 +567,10 @@ export class AiAdapter implements TranslationAdapter {
         batchCount,
         interpolation: this.interpolation,
         request: reviewItems => this.requestReview(batch, request, reviewItems),
-        isStopError: error => error instanceof QuotaExhaustedError || error instanceof BudgetExhaustedError,
+        isStopError: error => error instanceof QuotaExhaustedError
+          || error instanceof BudgetExhaustedError
+          || error instanceof FatalAiError
+          || error instanceof ConfigError,
       }, items)
       if (reviewed.corrections.size === 0) return result
       const canonicalByRequestId = new Map<string, string>()
@@ -578,7 +632,7 @@ export class AiAdapter implements TranslationAdapter {
             model: this.reviewModel,
             instructions: this.reviewInstructions,
             prompt,
-            temperature: this.config.temperature,
+            ...this.temperatureOption(),
             reasoning: clampReasoning(
               this.config.reviewReasoning,
               this.meta.minReasoning(reviewModelName),
@@ -608,11 +662,29 @@ export class AiAdapter implements TranslationAdapter {
       )
       return output
     } catch (error) {
+      if (this.meta.classifyFatal(error) === 'tool-use') throw this.providerError(error)
       throw this.quotaError(error)
     }
   }
 
-  private async send<T extends { usage?: import('ai').LanguageModelUsage; response?: { modelId: string } }>(
+  private temperatureOption(): { temperature?: number } {
+    return this.info.kind === 'subscription' ? {} : { temperature: this.config.temperature }
+  }
+
+  private missingPrice(message: string): boolean {
+    if (this.billing !== 'subscription') return false
+    if (!this.budgetNoticeLogged) {
+      this.budgetNoticeLogged = true
+      logger.debug(`${message}; continuing because ${this.config.provider} is a subscription`)
+    }
+    return true
+  }
+
+  private async send<T extends {
+    usage?: LanguageModelUsage
+    response?: { modelId: string }
+    providerMetadata?: ProviderMetadata
+  }>(
     kind: 'translation' | 'review',
     modelName: string,
     estimatedInputTokens: number,
@@ -620,27 +692,29 @@ export class AiAdapter implements TranslationAdapter {
     budget: TranslateBatchRequest['budget'],
     request: () => Promise<T>,
   ): Promise<T> {
+    estimatedInputTokens += this.info.requestOverheadTokens ?? 0
     const pricingModelId = kind === 'review' ? this.reviewPricingModelId : this.translationPricingModelId
     const estimatedPrice = this.usage.priceOf({
       inputTokens: estimatedInputTokens,
       outputTokens: estimatedOutputTokens,
     }, pricingModelId)
     const usage = this.usage.snapshot()
-    if (budget && (estimatedPrice === null || (usage.requests > 0 && usage.paidEquivalentUsd === null))) {
-      throw new BudgetExhaustedError(
-        `Cannot enforce maxCost: no price data for ${usage.model}`,
-      )
+    const priceUnknown = estimatedPrice === null || (usage.requests > 0 && usage.paidEquivalentUsd === null)
+    const noPriceMessage = `Cannot enforce maxCost: no price data for ${usage.model}`
+    if (budget && priceUnknown && !this.missingPrice(noPriceMessage)) {
+      throw new BudgetExhaustedError(noPriceMessage)
     }
     const projected = budget && estimatedPrice !== null
       ? budget.spentUsd + (usage.paidEquivalentUsd ?? 0) + this.reservedBudgetUsd + estimatedPrice
       : 0
-    if (budget && estimatedPrice !== null && !this.usage.canAfford(estimatedPrice, {
+    if (budget && !priceUnknown && estimatedPrice !== null && !this.usage.canAfford(estimatedPrice, {
       ...budget,
       spentUsd: budget.spentUsd + this.reservedBudgetUsd,
     })) {
-      const billed = this.config.tier === 'free' ? 0 : projected
+      const billed = this.billing === 'paid' ? projected : 0
+      const plan = this.billing === 'subscription' ? 'subscription' : `${this.billing} tier`
       throw new BudgetExhaustedError(
-        `budget $${budget.maxCostUsd.toFixed(2)} reached at list price ($${projected.toFixed(2)}; billed $${billed.toFixed(2)} on ${this.config.tier} tier)`,
+        `budget $${budget.maxCostUsd.toFixed(2)} reached at list price ($${projected.toFixed(2)}; billed $${billed.toFixed(2)} on ${plan})`,
       )
     }
     this.reservedBudgetUsd += estimatedPrice ?? 0
@@ -648,11 +722,11 @@ export class AiAdapter implements TranslationAdapter {
     const estimatedTokens = estimatedInputTokens + estimatedOutputTokens
     const reservation = await limiter.acquireTracked(estimatedTokens)
     try {
-      const result = await request()
+      const result = await (this.requestSlots ? this.requestSlots.run(request) : request())
       limiter.record(result.usage === undefined
         ? estimatedTokens
         : (result.usage.inputTokens ?? 0) + (result.usage.outputTokens ?? 0), reservation)
-      this.usage.add(result, modelName)
+      this.usage.add(result, modelName, listPriceOf(result.providerMetadata))
       const responseModelId = result.response?.modelId
       if (responseModelId !== undefined) {
         if (kind === 'review') this.reviewPricingModelId = responseModelId
@@ -671,7 +745,13 @@ export class AiAdapter implements TranslationAdapter {
     }
   }
 
+  private usageProvider(): { name: string; pricingProviderId: string } {
+    return { name: this.config.provider, pricingProviderId: PROVIDER_INFO[this.config.provider].pricingProviderId }
+  }
+
   private shouldRetryProvider(error: unknown): boolean {
+    const providerDecision = this.meta.shouldRetry?.(error)
+    if (providerDecision !== undefined) return providerDecision
     if (this.meta.classifyFatal(error)) return false
     if (this.meta.isDailyQuotaError(error)) return false
     const callError = this.apiCallError(error)
@@ -716,7 +796,7 @@ export class AiAdapter implements TranslationAdapter {
   }
 
   private resolveLimits(model: string): { rpm: number; tpm: number; rpd?: number } {
-    const defaults = this.meta.limits(this.config.tier, model)
+    const defaults = this.meta.limits(this.tier, model)
     return {
       rpm: this.config.rateLimit?.rpm ?? defaults.rpm,
       tpm: this.config.rateLimit?.tpm ?? defaults.tpm,
@@ -727,13 +807,26 @@ export class AiAdapter implements TranslationAdapter {
   private providerError(error: unknown): Error {
     const fatal = this.meta.classifyFatal(error)
     const detail = this.meta.parseErrorBody(error).message ?? errorMessage(error)
-    if (fatal === 'auth') return new FatalAiError(`${this.config.provider}: Provider rejected API key (${detail})`)
+    const agent = agentError(error)
+    if (fatal === 'tool-use') {
+      return new FatalAiError(`AI_AGENT_TOOL_USE: ${this.config.provider} attempted to use a tool; run aborted (${detail})`)
+    }
+    if (fatal === 'sdk-missing' || fatal === 'cli-missing') {
+      return (agent && setupError(agent)) ?? new FatalAiError(`${this.config.provider}: ${detail}`)
+    }
+    if (fatal === 'auth') {
+      return new FatalAiError(this.info.kind === 'subscription'
+        ? `${this.config.provider}: not logged in to ${this.info.label}; log in to the CLI and retry (${detail})`
+        : `${this.config.provider}: Provider rejected API key (${detail})`)
+    }
     if (fatal === 'model') return new FatalAiError(`${this.config.provider}: model "${this.modelName}" not found (${detail})`)
     return error instanceof Error ? error : new Error(`${this.config.provider}: ${detail}`)
   }
 
   async checkStatus(): Promise<AdapterStatus> {
-    const statusRequest = this.meta.statusRequest(this.config.apiKey, this.modelName)
+    const apiKey = this.config.apiKey
+    const statusRequest = apiKey === undefined ? undefined : this.meta.statusRequest?.(apiKey, this.modelName)
+    if (!statusRequest) return { available: true }
     try {
       const response = await fetch(statusRequest.url, { method: 'GET', headers: statusRequest.headers })
       if (response.ok) return { available: true }

@@ -1,12 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { AiConfigSchema } from '../../../../src/adapters/ai/schema.js'
+import { AiConfigSchema, AiFileConfigSchema, AiProviderSettingsSchema } from '../../../../src/adapters/ai/schema.js'
 
 describe('AiConfigSchema', () => {
   it('applies all defaults', () => {
     expect(AiConfigSchema.parse({ provider: 'google', apiKey: 'secret' })).toEqual({
       provider: 'google',
       apiKey: 'secret',
-      tier: 'free',
       reasoning: 'none',
       review: true,
       reviewReasoning: 'low',
@@ -29,7 +28,87 @@ describe('AiConfigSchema', () => {
   })
 
   it('rejects unsupported providers and empty keys', () => {
-    expect(() => AiConfigSchema.parse({ provider: 'openai', apiKey: 'secret' })).toThrow(/google.*mistral/)
+    expect(() => AiConfigSchema.parse({ provider: 'cohere', apiKey: 'secret' })).toThrow(/google.*mistral.*anthropic.*openai/)
     expect(() => AiConfigSchema.parse({ provider: 'google', apiKey: '' })).toThrow()
+  })
+
+  it('keeps provider required and makes apiKey optional', () => {
+    expect(AiConfigSchema.parse({ provider: 'anthropic' })).not.toHaveProperty('apiKey')
+    expect(() => AiConfigSchema.parse({ apiKey: 'secret' })).toThrow()
+  })
+})
+
+describe('AiProviderSettingsSchema', () => {
+  it('accepts all per-provider fields', () => {
+    const settings = {
+      model: 'm',
+      reviewModel: 'r',
+      apiKey: '$KEY',
+      tier: 'paid',
+      reasoning: 'low',
+      reviewReasoning: 'medium',
+      rateLimit: { rpm: 10, tpm: 1000, rpd: 100 },
+      batchSize: 20,
+    }
+    expect(AiProviderSettingsSchema.parse(settings)).toEqual(settings)
+    expect(AiProviderSettingsSchema.parse({})).toEqual({})
+  })
+
+  it.each([
+    { batchSize: 0 },
+    { batchSize: 101 },
+    { tier: 'enterprise' },
+    { reasoning: 'max' },
+    { rateLimit: { rpm: 0 } },
+  ])('rejects invalid settings %o', (settings) => {
+    expect(() => AiProviderSettingsSchema.parse(settings)).toThrow()
+  })
+})
+
+describe('AiFileConfigSchema', () => {
+  it('accepts an empty ai section without applying defaults', () => {
+    expect(AiFileConfigSchema.parse({})).toEqual({})
+  })
+
+  it('accepts provider, shorthand and providers for all six names', () => {
+    const config = {
+      provider: 'codex',
+      apiKey: '$GOOGLE_AI_TOKEN',
+      model: 'gemini-x',
+      providers: {
+        'google': { model: 'gemini-y', tier: 'paid' },
+        'mistral': {},
+        'anthropic': { apiKey: '$ANTHROPIC_API_KEY' },
+        'openai': { batchSize: 10 },
+        'claude-code': { reasoning: 'low' },
+        'codex': { batchSize: 80 },
+      },
+    }
+    expect(AiFileConfigSchema.parse(config)).toEqual(config)
+  })
+
+  it('rejects unknown provider keys and lists the valid names', () => {
+    const result = AiFileConfigSchema.safeParse({ providers: { cohere: {} } })
+    expect(result.success).toBe(false)
+    expect(result.error?.issues[0]?.path).toEqual(['providers'])
+    expect(result.error?.issues[0]?.message).toBe(
+      'Unknown provider "cohere". Valid providers: google, mistral, anthropic, openai, claude-code, codex',
+    )
+  })
+
+  it('rejects an unknown provider name', () => {
+    expect(() => AiFileConfigSchema.parse({ provider: 'cohere' })).toThrow(/claude-code.*codex/)
+  })
+
+  it('passes a flat resolved config unchanged', () => {
+    const resolved = AiConfigSchema.parse({
+      provider: 'google',
+      apiKey: 'secret',
+      model: 'gemini-x',
+      reviewModel: 'gemini-y',
+      tier: 'paid',
+      rateLimit: { rpm: 5 },
+    })
+    expect(AiFileConfigSchema.parse(resolved)).toEqual(resolved)
   })
 })

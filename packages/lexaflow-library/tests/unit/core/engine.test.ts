@@ -927,6 +927,33 @@ describe('engine (runPipeline)', () => {
     })
   })
 
+  it.each([false, true])('warns once and continues when a subscription run cannot be priced (dry: %s)', async (dry) => {
+    writeSourceFile(testDir, 'common.json', { a: 'Alpha', b: 'Beta' })
+    const adapter = createMockAdapter()
+    adapter.estimate = vi.fn(async () => ({
+      requests: 1,
+      inputTokens: 10,
+      outputTokens: 3,
+      costUsd: 0,
+      paidEquivalentUsd: null,
+      model: 'claude-code/claude-future',
+      billing: 'subscription' as const,
+    }))
+    const logger = createLogger('engine')
+    vi.mocked(logger.warn).mockClear()
+
+    const result = await runPipeline(createCtx(testDir, adapter, createMockEmitter(), {
+      targetLocales: ['de', 'fr'],
+    }), { dry, maxCost: 1 })
+
+    expect(result.stopped).toBeUndefined()
+    const notices = vi.mocked(logger.warn).mock.calls.filter(([message]) => String(message).includes('Cannot enforce maxCost'))
+    expect(notices).toEqual([
+      ['Cannot enforce maxCost: no price data for claude-code/claude-future; continuing (subscription run)'],
+    ])
+    if (!dry) expect(adapter.translateBatch).toHaveBeenCalled()
+  })
+
   it('stops a dry run when its estimate exceeds maxCost', async () => {
     writeSourceFile(testDir, 'common.json', { a: 'Alpha' })
     const adapter = createMockAdapter()

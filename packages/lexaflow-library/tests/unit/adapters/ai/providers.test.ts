@@ -1,6 +1,7 @@
 import { APICallError, RetryError } from 'ai'
 import { describe, expect, it, vi } from 'vitest'
-import { resolveProvider } from '../../../../src/adapters/ai/providers.js'
+import { effectiveTier, PROVIDER_INFO } from '../../../../src/adapters/ai/provider-info.js'
+import { getProviderDefinition, resolveProvider } from '../../../../src/adapters/ai/providers/index.js'
 import { AiConfigSchema } from '../../../../src/adapters/ai/schema.js'
 
 function callError(options: {
@@ -37,7 +38,7 @@ function googleError(options: {
   })
 }
 
-function config(provider: 'google' | 'mistral', overrides: Record<string, unknown> = {}) {
+function config(provider: 'google' | 'mistral' | 'anthropic' | 'openai', overrides: Record<string, unknown> = {}) {
   return AiConfigSchema.parse({ provider, apiKey: 'not-a-real-key', ...overrides })
 }
 
@@ -88,14 +89,45 @@ describe('resolveProvider', () => {
   })
 
   it('builds metadata status requests', () => {
-    expect(resolveProvider(config('google')).meta.statusRequest('secret', 'gemini/model')).toEqual({
+    expect(resolveProvider(config('google')).meta.statusRequest?.('secret', 'gemini/model')).toEqual({
       url: 'https://generativelanguage.googleapis.com/v1beta/models/gemini%2Fmodel',
       headers: { 'x-goog-api-key': 'secret' },
     })
-    expect(resolveProvider(config('mistral')).meta.statusRequest('secret', 'ignored')).toEqual({
+    expect(resolveProvider(config('mistral')).meta.statusRequest?.('secret', 'ignored')).toEqual({
       url: 'https://api.mistral.ai/v1/models',
       headers: { authorization: 'Bearer secret' },
     })
+  })
+})
+
+describe('provider info', () => {
+  it('describes google and mistral as free-tier API providers', () => {
+    expect(PROVIDER_INFO.google).toEqual({
+      kind: 'api',
+      label: 'Gemini API',
+      apiKeyEnv: 'GOOGLE_AI_TOKEN',
+      defaultTier: 'free',
+      defaultModel: 'gemini-3.6-flash',
+      pricingProviderId: 'google',
+    })
+    expect(PROVIDER_INFO.mistral).toMatchObject({
+      kind: 'api',
+      apiKeyEnv: 'MISTRAL_AI_TOKEN',
+      defaultTier: 'free',
+      defaultModel: 'mistral-small-latest',
+      pricingProviderId: 'mistral',
+    })
+  })
+
+  it('falls back to the provider default tier only when none is configured', () => {
+    expect(effectiveTier({ provider: 'google' })).toBe('free')
+    expect(effectiveTier({ provider: 'mistral', tier: 'paid' })).toBe('paid')
+  })
+
+  it('creates models from the config with the provider default model', () => {
+    const definition = getProviderDefinition('mistral')
+    expect(definition.createModel(config('mistral'), undefined).modelId).toBe('mistral-small-latest')
+    expect(definition.createModel(config('mistral'), 'mistral-large-latest').modelId).toBe('mistral-large-latest')
   })
 })
 
@@ -213,5 +245,154 @@ describe('Mistral error classifiers', () => {
     expect(meta.classifyFatal(callError({ statusCode: 400, responseBody: '{"message":"Unknown model foo"}' }))).toBe('model')
     expect(meta.classifyFatal(callError({ statusCode: 404, responseBody: '{"message":"Model not found"}' }))).toBe('model')
     expect(meta.classifyFatal(callError({ statusCode: 400, responseBody: '{"message":"Invalid prompt"}' }))).toBeUndefined()
+  })
+})
+
+describe('Anthropic provider', () => {
+  const meta = resolveProvider(config('anthropic')).meta
+
+  it('describes anthropic as a paid API provider', () => {
+    expect(PROVIDER_INFO.anthropic).toEqual({
+      kind: 'api',
+      label: 'Anthropic API',
+      apiKeyEnv: 'ANTHROPIC_API_KEY',
+      defaultTier: 'paid',
+      defaultModel: 'claude-haiku-5-5',
+      pricingProviderId: 'anthropic',
+    })
+    expect(effectiveTier({ provider: 'anthropic' })).toBe('paid')
+  })
+
+  it('resolves the default and configured models', () => {
+    expect(resolveProvider(config('anthropic')).model.modelId).toBe('claude-haiku-5-5')
+    expect(resolveProvider(config('anthropic', { model: 'claude-sonnet-5' })).model.modelId).toBe('claude-sonnet-5')
+  })
+
+  it('builds the model metadata status request', () => {
+    expect(meta.statusRequest?.('secret', 'claude-haiku-5-5')).toEqual({
+      url: 'https://api.anthropic.com/v1/models/claude-haiku-5-5',
+      headers: { 'x-api-key': 'secret', 'anthropic-version': '2023-06-01' },
+    })
+  })
+
+  it('returns conservative limits for every tier', () => {
+    expect(meta.limits('free', 'claude-haiku-5-5')).toEqual({ rpm: 50, tpm: 50_000 })
+    expect(meta.limits('paid', 'claude-haiku-5-5')).toEqual({ rpm: 50, tpm: 50_000 })
+    expect(meta.minReasoning('claude-haiku-5-5')).toBe('none')
+  })
+
+  it('classifies auth and model errors and leaves 429/529 retryable', () => {
+    expect(meta.classifyFatal(callError({ statusCode: 401 }))).toBe('auth')
+    expect(meta.classifyFatal(callError({ statusCode: 403 }))).toBe('auth')
+    expect(meta.classifyFatal(callError({ statusCode: 404 }))).toBe('model')
+    expect(meta.classifyFatal(new RetryError({
+      message: 'retry failed',
+      reason: 'maxRetriesExceeded',
+      errors: [callError({ statusCode: 401 })],
+    }))).toBe('auth')
+    expect(meta.classifyFatal(callError({ statusCode: 429 }))).toBeUndefined()
+    expect(meta.classifyFatal(callError({ statusCode: 529 }))).toBeUndefined()
+    expect(meta.isDailyQuotaError(callError({ statusCode: 429 }))).toBe(false)
+    expect(meta.dailyQuota(callError({ statusCode: 429 }), 0)).toBeUndefined()
+  })
+
+  it('reads retry-after in seconds and as a date', () => {
+    expect(meta.retryAfterMs(callError({ statusCode: 429, responseHeaders: { 'retry-after': '12' } }))).toBe(12_000)
+    vi.useFakeTimers({ now: Date.parse('2026-11-12T10:00:00Z') })
+    expect(meta.retryAfterMs(callError({
+      statusCode: 429,
+      responseHeaders: { 'Retry-After': 'Thu, 12 Nov 2026 10:00:30 GMT' },
+    }))).toBe(30_000)
+    vi.useRealTimers()
+    expect(meta.retryAfterMs(callError({ statusCode: 429 }))).toBeUndefined()
+  })
+
+  it('parses nested anthropic error bodies', () => {
+    const body = { type: 'error', error: { type: 'not_found_error', message: 'model: claude-nope' } }
+    expect(meta.parseErrorBody(callError({ statusCode: 404, data: body }))).toEqual({ message: 'model: claude-nope' })
+    expect(meta.parseErrorBody(callError({ statusCode: 404, responseBody: JSON.stringify(body) }))).toEqual({
+      message: 'model: claude-nope',
+    })
+    expect(meta.parseErrorBody(callError({ statusCode: 500, responseBody: 'not-json' }))).toEqual({})
+  })
+
+  it('formats persistent rate-limit messages', () => {
+    expect(meta.persistentRateLimitMessage(3, 'rate_limit_error')).toBe(
+      'anthropic rate limit persisted after 3 retries (rate_limit_error)',
+    )
+  })
+})
+
+describe('OpenAI provider', () => {
+  const meta = resolveProvider(config('openai')).meta
+
+  function openAiError(statusCode: number, code: string | null, message = 'request failed', type = 'invalid_request_error'): APICallError {
+    return callError({ statusCode, data: { error: { type, code, message } } })
+  }
+
+  it('describes openai as a paid API provider', () => {
+    expect(PROVIDER_INFO.openai).toEqual({
+      kind: 'api',
+      label: 'OpenAI API',
+      apiKeyEnv: 'OPENAI_API_KEY',
+      defaultTier: 'paid',
+      defaultModel: 'gpt-6-luna',
+      pricingProviderId: 'openai',
+    })
+    expect(effectiveTier({ provider: 'openai' })).toBe('paid')
+  })
+
+  it('resolves the default and configured models', () => {
+    expect(resolveProvider(config('openai')).model.modelId).toBe('gpt-6-luna')
+    expect(resolveProvider(config('openai', { model: 'gpt-6' })).model.modelId).toBe('gpt-6')
+  })
+
+  it('builds the model metadata status request', () => {
+    expect(meta.statusRequest?.('secret', 'gpt-6-luna')).toEqual({
+      url: 'https://api.openai.com/v1/models/gpt-6-luna',
+      headers: { authorization: 'Bearer secret' },
+    })
+  })
+
+  it('returns conservative limits and a prompt cache key', () => {
+    expect(meta.limits('paid', 'gpt-6-luna')).toEqual({ rpm: 500, tpm: 200_000 })
+    expect(meta.limits('free', 'gpt-6-luna')).toEqual({ rpm: 500, tpm: 200_000 })
+    expect(meta.providerOptions({ instructionsHash: 'abc' })).toEqual({ openai: { promptCacheKey: 'abc' } })
+  })
+
+  it('classifies auth and model errors', () => {
+    expect(meta.classifyFatal(openAiError(401, 'invalid_api_key'))).toBe('auth')
+    expect(meta.classifyFatal(openAiError(404, null))).toBe('model')
+    expect(meta.classifyFatal(openAiError(400, 'model_not_found'))).toBe('model')
+    expect(meta.classifyFatal(callError({
+      statusCode: 400,
+      responseBody: JSON.stringify({ error: { code: 'model_not_found', message: 'The model does not exist' } }),
+    }))).toBe('model')
+    expect(meta.classifyFatal(openAiError(400, null))).toBeUndefined()
+    expect(meta.classifyFatal(openAiError(429, 'rate_limit_exceeded'))).toBeUndefined()
+  })
+
+  it('stops on insufficient_quota regardless of status', () => {
+    const quota = openAiError(429, 'insufficient_quota', 'You exceeded your current quota', 'insufficient_quota')
+    expect(meta.isDailyQuotaError(quota)).toBe(true)
+    expect(meta.isDailyQuotaError(openAiError(403, 'insufficient_quota'))).toBe(true)
+    expect(meta.dailyQuota(quota, 0)).toEqual({
+      message: expect.stringContaining('insufficient_quota'),
+    })
+    expect(meta.dailyQuota(quota, 0)).not.toHaveProperty('exhaustedUntil')
+  })
+
+  it('keeps ordinary rate limits retryable', () => {
+    const rateLimited = openAiError(429, 'rate_limit_exceeded', 'Rate limit reached', 'requests')
+    expect(meta.isDailyQuotaError(rateLimited)).toBe(false)
+    expect(meta.dailyQuota(rateLimited, 0)).toBeUndefined()
+  })
+
+  it('reads retry-after and nested error messages', () => {
+    expect(meta.retryAfterMs(callError({ statusCode: 429, responseHeaders: { 'retry-after': '3' } }))).toBe(3_000)
+    expect(meta.retryAfterMs(callError({ statusCode: 429 }))).toBeUndefined()
+    expect(meta.parseErrorBody(openAiError(429, 'rate_limit_exceeded', 'Rate limit reached'))).toEqual({
+      message: 'Rate limit reached',
+    })
   })
 })

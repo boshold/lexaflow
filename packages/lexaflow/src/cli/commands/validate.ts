@@ -7,6 +7,7 @@ export async function validateHandler(opts: GlobalOptions): Promise<number> {
   try {
     const config = await loadLexaflowConfig({
       configFile: opts.config,
+      requireAiProvider: false,
     })
 
     const engine = createEngine(config)

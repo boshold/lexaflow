@@ -13,6 +13,8 @@ import { resolveAdapter } from '../../../src/adapters/registry.js'
 import { DeepLAdapter } from '../../../src/adapters/deepl/adapter.js'
 import { AiAdapter } from '../../../src/adapters/ai/adapter.js'
 import { ConfigError } from '../../../src/core/errors.js'
+import { buildDefaultConfig } from '../../../src/config/defaults.js'
+import { parseEnvResolvedConfig, resolveConfig } from '../../../src/config/resolve.js'
 import type { LexaflowConfig } from '../../../src/types/config.js'
 import type { TranslationAdapter } from '../../../src/types/adapter.js'
 
@@ -80,10 +82,22 @@ describe('resolveAdapter', () => {
     )
   })
 
-  it('throws clearly when AI config is missing', () => {
+  it('throws AI_PROVIDER_UNRESOLVED when no provider is configured', () => {
+    vi.stubEnv('LEXAFLOW_AI_PROVIDER', '')
     expect(() => resolveAdapter('ai', { ...minimalConfig, ai: undefined } as LexaflowConfig)).toThrow(
-      'AI adapter requires "ai" configuration section',
+      /^AI_PROVIDER_UNRESOLVED/,
     )
+    vi.unstubAllEnvs()
+  })
+
+  it('resolves ai.providers and falls back to the provider env key', () => {
+    vi.stubEnv('ANTHROPIC_API_KEY', 'from-env')
+    const adapter = resolveAdapter('ai', {
+      ...minimalConfig,
+      ai: { provider: 'anthropic', providers: { anthropic: { model: 'claude-haiku-5-5' }, openai: { apiKey: '$UNSET_OPENAI_KEY' } } },
+    } as LexaflowConfig)
+    expect(adapter).toBeInstanceOf(AiAdapter)
+    vi.unstubAllEnvs()
   })
 
   it('validates AI config and resolves AiAdapter', () => {
@@ -92,14 +106,62 @@ describe('resolveAdapter', () => {
       ai: { provider: 'google', apiKey: '' },
     } as LexaflowConfig)).toThrow(ConfigError)
 
-    const validateConfig = vi.spyOn(AiAdapter.prototype, 'validateConfig')
-    const aiConfig = { provider: 'google' as const, apiKey: 'secret' }
+    expect(() => resolveAdapter('ai', {
+      ...minimalConfig,
+      ai: { providers: { google: { apiKey: 'secret' } } },
+    } as LexaflowConfig)).toThrow(ConfigError)
+
     const adapter = resolveAdapter('ai', {
       ...minimalConfig,
-      ai: aiConfig,
+      ai: { provider: 'google', apiKey: 'secret' },
     } as LexaflowConfig)
     expect(adapter).toBeInstanceOf(AiAdapter)
     expect(adapter.name).toBe('ai')
-    expect(validateConfig).toHaveBeenCalledWith(aiConfig)
+  })
+
+  it('lets LEXAFLOW_AI_PROVIDER override ai.provider in a raw config', () => {
+    vi.stubEnv('LEXAFLOW_AI_PROVIDER', 'anthropic')
+    vi.stubEnv('ANTHROPIC_API_KEY', '')
+    expect(() => resolveAdapter('ai', {
+      ...minimalConfig,
+      ai: { provider: 'google', apiKey: 'secret' },
+    } as LexaflowConfig)).toThrow(/AI_KEY_MISSING.*ANTHROPIC_API_KEY/)
+    vi.unstubAllEnvs()
+  })
+
+  it('keeps the provider the loader selected', () => {
+    vi.stubEnv('LEXAFLOW_AI_PROVIDER', 'anthropic')
+    vi.stubEnv('ANTHROPIC_API_KEY', '')
+    const config = parseEnvResolvedConfig({
+      ...buildDefaultConfig(),
+      targetLocales: ['de'],
+      sourceFiles: ['en.json'],
+      outputFormat: 'vue-i18n',
+      adapter: 'ai',
+      ai: { provider: 'google', apiKey: 'secret' },
+    }, undefined, { aiProviderSelected: true })
+    expect(resolveAdapter('ai', resolveConfig({ ...config }))).toBeInstanceOf(AiAdapter)
+    vi.unstubAllEnvs()
+  })
+
+  it('resolves an escaped flat apiKey once in createEngine configs', () => {
+    vi.stubEnv('LEXAFLOW_AI_PROVIDER', '')
+    const config = resolveConfig({
+      ...buildDefaultConfig(),
+      targetLocales: ['de'],
+      sourceFiles: ['en.json'],
+      outputFormat: 'vue-i18n',
+      adapter: 'ai',
+      ai: { provider: 'google', apiKey: '$$LITERAL_KEY' },
+    })
+    expect(() => resolveAdapter('ai', config)).not.toThrow()
+    vi.unstubAllEnvs()
+  })
+
+  it('throws AI_KEY_MISSING when an API provider has no key', () => {
+    expect(() => resolveAdapter('ai', {
+      ...minimalConfig,
+      ai: { provider: 'anthropic' },
+    } as LexaflowConfig)).toThrow(/AI_KEY_MISSING.*ANTHROPIC_API_KEY/)
   })
 })

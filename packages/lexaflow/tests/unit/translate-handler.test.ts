@@ -1,21 +1,35 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { LexaflowConfig, LexaflowEngine, TranslateResult } from '@bosdev/lexaflow-library'
 
 const loggerLog = vi.hoisted(() => vi.fn())
+const loggerError = vi.hoisted(() => vi.fn())
+const loggerWarn = vi.hoisted(() => vi.fn())
 
-vi.mock('@bosdev/lexaflow-library', () => ({
-  createEngine: vi.fn(),
-  loadLexaflowConfig: vi.fn(),
-  createLogger: vi.fn(() => ({
-    info: vi.fn(),
-    warn: vi.fn(),
-    error: vi.fn(),
-    debug: vi.fn(),
-    log: loggerLog,
-  })),
-}))
+vi.mock('@bosdev/lexaflow-library', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@bosdev/lexaflow-library')>()
+  return {
+    effectiveTier: actual.effectiveTier,
+    isAiProvider: actual.isAiProvider,
+    createEngine: vi.fn(),
+    loadLexaflowConfig: vi.fn(),
+    createLogger: vi.fn(() => ({
+      info: vi.fn(),
+      warn: loggerWarn,
+      error: loggerError,
+      debug: vi.fn(),
+      log: loggerLog,
+    })),
+  }
+})
+
+const pickAiProvider = vi.hoisted(() => vi.fn())
+vi.mock('../../src/cli/provider-picker.js', () => ({ EXIT_CANCELLED: 130, pickAiProvider }))
 
 import { createEngine, loadLexaflowConfig } from '@bosdev/lexaflow-library'
+import type { LoadConfigOptions, ProviderDetection } from '@bosdev/lexaflow-library'
 import { translateHandler } from '../../src/cli/commands/translate.js'
 import type { TranslateCliOptions } from '../../src/options.js'
 
@@ -201,6 +215,102 @@ describe('translateHandler', () => {
     })
   })
 
+  it('--ai-provider and --ai-model reach loadLexaflowConfig', async () => {
+    mockCreateEngine.mockReturnValue(mockEngine())
+
+    await translateHandler({ provider: 'ai', aiProvider: 'anthropic', aiModel: 'claude-x' })
+
+    expect(mockLoadConfig).toHaveBeenCalledWith({
+      configFile: undefined,
+      overrides: { adapter: 'ai' },
+      aiProvider: 'anthropic',
+      aiModel: 'claude-x',
+    })
+  })
+
+  it('exits 2 with AI_PROVIDER_UNKNOWN for an unknown --ai-provider', async () => {
+    const actual = await vi.importActual<typeof import('@bosdev/lexaflow-library')>('@bosdev/lexaflow-library')
+    mockLoadConfig.mockImplementation(actual.loadLexaflowConfig)
+    const dir = mkdtempSync(join(tmpdir(), 'lexaflow-cli-'))
+    const configFile = join(dir, 'lexaflow.config.json')
+    writeFileSync(configFile, JSON.stringify({
+      targetLocales: ['de'],
+      sourceFiles: ['src/**/*.json'],
+      outputFormat: 'vue-i18n',
+      adapter: 'ai',
+      ai: { provider: 'google', apiKey: 'k' },
+    }))
+
+    try {
+      expect(await translateHandler({ config: configFile, aiProvider: 'nope' })).toBe(2)
+      expect(loggerError).toHaveBeenCalledWith(expect.stringMatching(/^AI_PROVIDER_UNKNOWN: .*"nope"/))
+      expect(mockCreateEngine).not.toHaveBeenCalled()
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('shows the resolved provider and tier in the usage report', async () => {
+    mockLoadConfig.mockResolvedValue({ ai: { provider: 'anthropic', tier: 'paid' } } as LexaflowConfig)
+    const measured = {
+      requests: 1,
+      inputTokens: 10,
+      outputTokens: 5,
+      costUsd: 0.001,
+      paidEquivalentUsd: 0.001,
+      model: 'claude-x',
+    }
+    mockCreateEngine.mockReturnValue(mockEngine({
+      translate: vi.fn(async () => successResult({ usage: { perLocale: { de: measured }, total: measured } })),
+    }))
+
+    await translateHandler({ aiProvider: 'anthropic' })
+
+    expect(loggerLog).toHaveBeenCalledWith(expect.stringContaining('Usage (anthropic/claude-x, tier: paid)'))
+  })
+
+  describe('subscription run without price data and --max-cost', () => {
+    const row = {
+      requests: 1,
+      inputTokens: 10,
+      outputTokens: 5,
+      costUsd: 0,
+      paidEquivalentUsd: null,
+      model: 'claude-future',
+      billing: 'subscription' as const,
+    }
+
+    function cliOutput(): string[] {
+      return [...loggerLog.mock.calls, ...loggerWarn.mock.calls, ...loggerError.mock.calls].map(call => String(call[0]))
+    }
+
+    beforeEach(() => {
+      mockLoadConfig.mockResolvedValue({ ai: { provider: 'claude-code' } } as LexaflowConfig)
+    })
+
+    it('reports tier: subscription and adds no budget line to a real run', async () => {
+      mockCreateEngine.mockReturnValue(mockEngine({
+        translate: vi.fn(async () => successResult({ usage: { perLocale: { de: row }, total: row } })),
+      }))
+
+      await translateHandler({ maxCost: '1' })
+
+      expect(cliOutput()).toContainEqual(expect.stringContaining('Usage (claude-code/claude-future, tier: subscription)'))
+      expect(cliOutput().filter(line => /Budget|maxCost|not applied/.test(line))).toEqual([])
+    })
+
+    it('adds no second notice to a dry run', async () => {
+      mockCreateEngine.mockReturnValue(mockEngine({
+        translate: vi.fn(async () => successResult({ pending: 1, estimate: { perLocale: { de: row }, total: row } })),
+      }))
+
+      await translateHandler({ dry: true, maxCost: '1' })
+
+      expect(cliOutput()).toContainEqual(expect.stringContaining('Estimate (claude-code/claude-future, tier: subscription)'))
+      expect(cliOutput().filter(line => /Budget|maxCost|not applied/.test(line))).toEqual([])
+    })
+  })
+
   it('exit code 1 in CI mode with errors', async () => {
     const engine = mockEngine({
       translate: vi.fn(async () =>
@@ -302,5 +412,88 @@ describe('translateHandler', () => {
     mockCreateEngine.mockReturnValue(engine)
 
     expect(await translateHandler({})).toBe(3)
+  })
+})
+
+describe('translateHandler provider picker', () => {
+  const detections: ProviderDetection[] = [
+    { provider: 'claude-code', kind: 'subscription', label: 'Claude subscription', state: 'ready' },
+  ]
+  const ttyState = { stdin: process.stdin.isTTY, stdout: process.stdout.isTTY }
+
+  function setTty(stdin: boolean, stdout: boolean): void {
+    Object.defineProperty(process.stdin, 'isTTY', { value: stdin, configurable: true })
+    Object.defineProperty(process.stdout, 'isTTY', { value: stdout, configurable: true })
+  }
+
+  async function unresolvedLoader(options: LoadConfigOptions = {}): Promise<LexaflowConfig> {
+    const picked = await options.onUnresolvedAiProvider?.(detections, { configDir: '/project/config' })
+    if (picked === undefined) throw configError('AI_PROVIDER_UNRESOLVED: no AI provider selected.')
+    return { adapter: 'ai', ai: { provider: picked } } as LexaflowConfig
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockLoadConfig.mockImplementation(unresolvedLoader)
+  })
+
+  afterEach(() => {
+    setTty(ttyState.stdin, ttyState.stdout)
+  })
+
+  it('shows the picker in a TTY and continues with the chosen provider', async () => {
+    setTty(true, true)
+    pickAiProvider.mockResolvedValue('claude-code')
+    const engine = mockEngine()
+    mockCreateEngine.mockReturnValue(engine)
+
+    expect(await translateHandler({ dry: true })).toBe(0)
+    expect(pickAiProvider).toHaveBeenCalledWith(detections, { cwd: '/project/config' })
+    expect(mockCreateEngine).toHaveBeenCalledWith(expect.objectContaining({ ai: { provider: 'claude-code' } }))
+    expect(engine.translate).toHaveBeenCalled()
+  })
+
+  it.each([
+    ['stdin is not a TTY', false, true],
+    ['stdout is not a TTY', true, false],
+  ])('exits 2 with AI_PROVIDER_UNRESOLVED when %s', async (_name, stdin, stdout) => {
+    setTty(stdin, stdout)
+
+    expect(await translateHandler({})).toBe(2)
+    expect(mockLoadConfig.mock.calls[0]![0]).not.toHaveProperty('onUnresolvedAiProvider')
+    expect(pickAiProvider).not.toHaveBeenCalled()
+    expect(loggerError).toHaveBeenCalledWith(expect.stringMatching(/^AI_PROVIDER_UNRESOLVED/))
+  })
+
+  it('exits 2 without a picker in --ci mode even in a TTY', async () => {
+    setTty(true, true)
+
+    expect(await translateHandler({ ci: true })).toBe(2)
+    expect(pickAiProvider).not.toHaveBeenCalled()
+  })
+
+  it('exits 130 when the picker is cancelled', async () => {
+    setTty(true, true)
+    pickAiProvider.mockResolvedValue(undefined)
+    const engine = mockEngine()
+    mockCreateEngine.mockReturnValue(engine)
+
+    expect(await translateHandler({})).toBe(130)
+    expect(engine.translate).not.toHaveBeenCalled()
+    expect(loggerError).not.toHaveBeenCalled()
+  })
+
+  it('picks before the watcher starts in watch mode', async () => {
+    setTty(true, true)
+    const order: string[] = []
+    pickAiProvider.mockImplementation(async () => {
+      order.push('picker')
+      return 'claude-code'
+    })
+    const engine = mockEngine({ watch: vi.fn(async () => { order.push('watch') }) })
+    mockCreateEngine.mockReturnValue(engine)
+
+    expect(await translateHandler({ watch: true })).toBe(0)
+    expect(order).toEqual(['picker', 'watch'])
   })
 })

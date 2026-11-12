@@ -2,6 +2,7 @@ import { writeFileSync, mkdirSync, existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { createLogger, defineConfig, detectFramework } from '@bosdev/lexaflow-library'
 import type { GlobalOptions } from '../../options.js'
+import { ensureLocalConfigIgnored } from '../provider-picker.js'
 
 const logger = createLogger('cli')
 
@@ -54,17 +55,29 @@ export default defineConfig({
   deepl: {
     apiKey: '$DEEPL_API_KEY',
   },
-  // To use Google Gemini, change adapter above to 'ai' and uncomment:
+  // To translate with an AI model, change adapter above to 'ai' (the deepl block can stay) and uncomment:
   // ai: {
-  //   provider: 'google',
-  //   apiKey: '$GOOGLE_AI_TOKEN',
+  //   // provider may be omitted so each developer chooses (picker, --ai-provider,
+  //   // LEXAFLOW_AI_PROVIDER or lexaflow.config.local.json); or set a team default:
+  //   // provider: 'google',
+  //   providers: {
+  //     'google': { model: 'gemini-3.6-flash', apiKey: '$GOOGLE_AI_TOKEN', tier: 'free' },
+  //     'mistral': { model: 'mistral-small-latest', apiKey: '$MISTRAL_AI_TOKEN' },
+  //     'anthropic': { model: 'claude-haiku-5-5', apiKey: '$ANTHROPIC_API_KEY' },
+  //     'openai': { model: 'gpt-6-luna', apiKey: '$OPENAI_API_KEY' },
+  //     // Experimental: runs your own logged-in Claude Code / Codex CLI
+  //     'claude-code': { model: 'claude-haiku-5-5' },
+  //     'codex': { model: 'gpt-6-luna' },
+  //   },
+  //   review: true,
+  //   formality: 'prefer_more',
   // },
-  // For Mistral, use provider: 'mistral' and apiKey: '$MISTRAL_AI_TOKEN'.
 })
 `
 
   writeFileSync(configPath, configContent)
   logger.info('Created config: lexaflow.config.ts')
+  ensureLocalConfigIgnored(cwd)
   logger.info('Run `lexaflow translate` to start translating')
 
   return 0

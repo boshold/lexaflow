@@ -1,6 +1,6 @@
 # lexaflow
 
-lexaflow translates source locale files with DeepL, Google Gemini, or Mistral. It supports JSON, JSON5, and YAML sources and emits vue-i18n, i18next, or nuxt-i18n JSON.
+lexaflow translates source locale files with DeepL or an AI model from Google, Mistral, Anthropic, or OpenAI. It can also run your own logged-in Claude Code or Codex CLI (experimental). It supports JSON, JSON5, and YAML sources and emits vue-i18n, i18next, or nuxt-i18n JSON.
 
 ## Install
 
@@ -16,7 +16,7 @@ pnpm add -D @bosdev/lexaflow @bosdev/lexaflow-library
 pnpm exec lexaflow init
 ```
 
-`init` creates `lexaflow.config.ts` and `locales/source/common.json`. It does not create or change an environment file.
+`init` creates `lexaflow.config.ts` and `locales/source/common.json`. The config contains commented examples for all AI providers. In a git repo, `init` also adds `lexaflow.config.local.*` to `.gitignore`. It does not create or change an environment file.
 
 ## CLI basics
 
@@ -29,7 +29,7 @@ pnpm exec lexaflow status
 pnpm exec lexaflow validate
 ```
 
-`translate` also accepts `--force`, `--prune`, `--provider <name>`, `--max-cost <usd>`, `--ci`, `--verbose`, `--quiet`, and `--config <path>`. `import` imports an existing vue-i18n, i18next, or nuxt-i18n file. Run `pnpm exec lexaflow --help` or `pnpm exec lexaflow <command> --help` for the full syntax.
+`translate` also accepts `--force`, `--prune`, `--provider <name>` (adapter), `--ai-provider <name>`, `--ai-model <id>`, `--max-cost <usd>`, `--ci`, `--verbose`, `--quiet`, and `--config <path>`. `provider` chooses or lists AI providers. `import` imports an existing vue-i18n, i18next, or nuxt-i18n file. Run `pnpm exec lexaflow --help` or `pnpm exec lexaflow <command> --help` for the full syntax.
 
 ## DeepL
 
@@ -61,7 +61,18 @@ The DeepL adapter also supports `freeApi`, `modelType`, `formality`, `formalityP
 
 ## AI quick start
 
-For Google Gemini, put this in `.env`:
+The `ai` adapter can use six providers. Four call a vendor API with your API key. The other two, `claude-code` and `codex`, are experimental: they run your own logged-in Claude Code / Codex CLI on your machine (see [Subscription providers](#subscription-providers-experimental)).
+
+| Provider | Kind | Credential | Default model | Install |
+| --- | --- | --- | --- | --- |
+| `google` | API | `GOOGLE_AI_TOKEN` | `gemini-3.6-flash` | included |
+| `mistral` | API | `MISTRAL_AI_TOKEN` | `mistral-small-latest` | included |
+| `anthropic` | API | `ANTHROPIC_API_KEY` | `claude-haiku-5-5` | included |
+| `openai` | API | `OPENAI_API_KEY` | `gpt-6-luna` | included |
+| `claude-code` | Subscription | Claude Code login (Claude subscription) | `claude-haiku-5-5` | `pnpm add -D @anthropic-ai/claude-agent-sdk` |
+| `codex` | Subscription | Codex login (ChatGPT subscription) | `gpt-6-luna` | `pnpm add -D @openai/codex-sdk` |
+
+For Google Gemini, put the key in `.env`:
 
 ```dotenv
 GOOGLE_AI_TOKEN=your-key
@@ -88,25 +99,112 @@ export default defineConfig({
 
 Run `pnpm exec lexaflow translate --dry` to inspect the request, token, and list-price estimate without an API call or file write. Then run `pnpm exec lexaflow translate`.
 
-For Mistral, set `MISTRAL_AI_TOKEN` in `.env` and change the adapter block:
-
-```ts
-ai: {
-  provider: 'mistral',
-  apiKey: '$MISTRAL_AI_TOKEN',
-},
-```
+The other API providers work the same way. Set the provider's variable from the table and change `provider` and `apiKey`, for example `provider: 'anthropic'` with `apiKey: '$ANTHROPIC_API_KEY'`. If you leave `apiKey` out, lexaflow reads the provider's variable from the environment.
 
 Environment references must match `$NAME`. An unset reference is a config error. Use `$$NAME` when the literal value must be `$NAME`.
+
+### Settings per provider
+
+When a team uses more than one provider, put each provider's settings in `ai.providers` in the shared config and leave `ai.provider` out. Every developer then picks a provider for themselves (see [Choosing a provider](#choosing-a-provider)), and only that provider's settings are used.
+
+```ts
+// lexaflow.config.ts (shared, committed)
+export default defineConfig({
+  // ...
+  adapter: 'ai',
+  ai: {
+    // provider omitted: every developer chooses; or set a team default here
+    providers: {
+      'google': { model: 'gemini-3.6-flash', apiKey: '$GOOGLE_AI_TOKEN', tier: 'free' },
+      'mistral': { model: 'mistral-small-latest', apiKey: '$MISTRAL_AI_TOKEN' },
+      'anthropic': { model: 'claude-haiku-5-5', apiKey: '$ANTHROPIC_API_KEY' },
+      'openai': { model: 'gpt-6-luna', apiKey: '$OPENAI_API_KEY' },
+      'claude-code': { model: 'claude-haiku-5-5' },
+      'codex': { model: 'gpt-6-luna' },
+    },
+    review: true,
+    formality: 'prefer_more',
+  },
+})
+```
+
+Each entry accepts `model`, `reviewModel`, `apiKey`, `tier`, `reasoning`, `reviewReasoning`, `rateLimit`, and `batchSize`. Settings outside `providers`, such as `review`, `formality`, or `glossary`, apply to every provider. Only the selected provider's environment references are resolved, so a teammate's unset key does not break your run.
+
+The flat shape from earlier versions is still valid. `ai: { provider: 'google', model: 'gemini-3.6-flash', apiKey: '$GOOGLE_AI_TOKEN', tier: 'free' }` is the same as `providers.google = { model, apiKey, tier }` with `google` selected.
+
+The Nuxt module and `createEngine` read `ai.providers` and the provider's key variable the same way. They never show the picker, so set `ai.provider` or `LEXAFLOW_AI_PROVIDER`.
+
+### Choosing a provider
+
+lexaflow takes the first of these that is set:
+
+1. `--ai-provider <name>` on the command line
+2. The `LEXAFLOW_AI_PROVIDER` environment variable
+3. `ai.provider` in a local config, `lexaflow.config.local.*` (`.json`, `.ts`, `.mts`, `.js`, or `.mjs`; the picker writes `.json`)
+4. `ai.provider` in the shared `lexaflow.config.ts`
+5. The interactive picker, in a terminal only
+
+The model follows the same idea: `--ai-model <id>`, then `LEXAFLOW_AI_MODEL`, then `ai.providers.<name>.model` (local over shared), then the provider default.
+
+```sh
+pnpm exec lexaflow translate --ai-provider anthropic
+LEXAFLOW_AI_PROVIDER=openai LEXAFLOW_AI_MODEL=gpt-6-luna pnpm exec lexaflow translate
+```
+
+`lexaflow.config.local.json` sits next to the shared config and is meant for one developer. It is merged over the shared config, so it can also override other settings:
+
+```json
+{ "ai": { "provider": "claude-code" } }
+```
+
+When no provider is set and the command runs in a terminal, `translate` shows a picker with every provider and what lexaflow found on your machine: API keys in the environment, installed SDKs, and CLI logins. Detection never sends a translation request. The picker can save your choice to `lexaflow.config.local.json`, and in a git repo it adds `lexaflow.config.local.*` to `.gitignore` if the file is not ignored yet. `lexaflow init` adds the same entry.
+
+Run the picker again, or list what was detected without a prompt:
+
+```sh
+pnpm exec lexaflow provider
+pnpm exec lexaflow provider --list
+pnpm exec lexaflow provider --list --json
+```
+
+Without a terminal, or with `--ci`, there is no picker. If nothing selects a provider, the run fails with `AI_PROVIDER_UNRESOLVED` and exit code 2. In CI, set `LEXAFLOW_AI_PROVIDER` or pass `--ai-provider`, and use an API provider. `status` and `validate` never need a provider.
+
+Switching providers does not retranslate existing strings. The lock file tracks source text, not which provider translated it.
+
+### Subscription providers (experimental)
+
+`claude-code` and `codex` run your own logged-in Claude Code / Codex CLI through the vendor's agent SDK. They are meant for local use by a developer who already has a Claude or ChatGPT subscription. CI should use an API provider with an API key.
+
+1. Install the SDK in your project. Users of the other providers do not need it.
+   ```sh
+   pnpm add -D @anthropic-ai/claude-agent-sdk   # claude-code
+   pnpm add -D @openai/codex-sdk                # codex
+   ```
+2. Log in once with the vendor CLI. For Claude Code, run `claude` and log in with your Claude subscription. For Codex, run `codex login` and sign in with ChatGPT. A login that uses an API key instead of a subscription is rejected with `AI_NOT_LOGGED_IN`.
+3. Select the provider, for example with `pnpm exec lexaflow provider` or `--ai-provider claude-code`.
+
+Before the first request, lexaflow checks that the SDK can be imported, that the CLI starts, and that you are logged in. Failures stop the run with `AI_SDK_MISSING`, `AI_CLI_MISSING`, or `AI_NOT_LOGGED_IN` and exit code 2, and the message names the install or login command. lexaflow never reads or stores your login tokens. The vendor CLI handles them.
+
+Your translation content goes to Anthropic or OpenAI under your own account's terms, and consumer subscriptions can have different data-use defaults than API accounts. Read the vendor's terms before you use a subscription this way:
+
+- Claude Code: https://code.claude.com/docs/en/legal-and-compliance
+- Codex: https://learn.chatgpt.com/docs/auth
+
+The agent runs locked down. All tools are disabled and it works in a new, empty temporary directory. Claude Code loads no project settings, hooks, MCP servers or memory files. Codex runs with a read-only sandbox and no network or web search. Both CLIs get a clean environment with only `PATH`, `HOME`, `LANG` and, for Claude Code, a few fixed switches, so no API key or other shell variable reaches them. If a response still contains tool activity, the run aborts with `AI_AGENT_TOOL_USE` and nothing from that batch is used.
+
+Subscription runs send at most two requests at a time. The usage report shows `tier: subscription` and a cost of $0, with the list price of the same tokens next to it when lexaflow has a price for the model (otherwise `n/a`). `--max-cost` and `translation.maxCost` still apply to that list price when lexaflow has a price for the model. Without a price, lexaflow warns once and runs without the cap. Codex adds a fixed overhead of about 12,000 input tokens to every request, so `codex` uses batches of 80 items by default. When the plan's usage limit is reached, the run stops like a quota stop: completed translations are saved and the command exits with code 4.
+
+If you have Claude Max, Ultra, or Team, your plan's monthly API credits work with the `anthropic` provider and a Console API key. See https://support.claude.com/en/articles/17154008-monthly-api-credits-for-max-ultra-and-team-plans.
 
 ### AI settings
 
 | Field | Default | Purpose |
 | --- | --- | --- |
-| `provider` | required | `google` or `mistral` |
-| `model` | provider default | Google: `gemini-3.6-flash`. Mistral: `mistral-small-latest` |
-| `apiKey` | required | Key value or an environment reference |
-| `tier` | `free` | `free` or `paid`; selects rate-limit defaults and billed-cost reporting |
+| `provider` | none | `google`, `mistral`, `anthropic`, `openai`, `claude-code`, or `codex`. Optional; see [Choosing a provider](#choosing-a-provider) |
+| `providers` | none | Settings per provider; see [Settings per provider](#settings-per-provider) |
+| `model` | provider default | See the provider table |
+| `apiKey` | provider variable | Key value or an environment reference. Falls back to the provider's environment variable. Not used by subscription providers |
+| `tier` | provider default | `free` or `paid`; selects rate-limit defaults and billed-cost reporting. Defaults to `free` for Google and Mistral and `paid` for Anthropic and OpenAI. Subscription runs always report `subscription` |
 | `reasoning` | `none` | Translation reasoning: `provider-default`, `none`, `minimal`, `low`, `medium`, or `high` |
 | `review` | `true` | Runs a second pass that returns corrections only |
 | `reviewModel` | translation model | Optional separate model for review |
@@ -117,7 +215,7 @@ Environment references must match `$NAME`. An unset reference is a config error.
 | `glossary` | `{}` | Source-to-target term map by target locale |
 | `customInstructions` | `[]` | Product or style instructions added to the prompt |
 | `includeKeyContext` | `true` | Sends the translation key path as context |
-| `batchSize` | `40` | Items per request, from 1 to 100 |
+| `batchSize` | `40` (`80` for `codex`) | Items per request, from 1 to 100 |
 | `rateLimit` | provider and tier defaults | Optional `rpm`, `tpm`, and `rpd` limits |
 
 Example with every setting:
@@ -152,15 +250,15 @@ translation: {
 
 `gemini-3.6-flash` is the Google default. Use `gemini-3.7-flash` for a quality upgrade. `mistral-small-latest` is the Mistral default. Use `mistral-medium-latest` for a quality upgrade.
 
-The translation pass requests no reasoning by default. A model can raise this to its supported minimum. The review pass uses low reasoning and the same model unless `reviewModel` is set. Disable the extra request with `review: false` if request count matters more than the review pass.
+The translation pass requests no reasoning by default. A model can raise this to its supported minimum. Claude Code has no "none" level, so `claude-code` maps `none`, `minimal` and `low` to its lowest effort, and `codex` maps `none` to `minimal`. For `anthropic` and `openai`, the assumption that the default models accept no reasoning has not been tested against the live APIs yet. The review pass uses low reasoning and the same model unless `reviewModel` is set. Disable the extra request with `review: false` if request count matters more than the review pass.
 
 ### Rate limits, stops, and budgets
 
-The built-in limits are approximate. Current free-tier defaults are 5 RPM and 250,000 TPM for the default Google model, and 60 RPM and 500,000 TPM for Mistral. Paid defaults are 150 RPM and 1,000,000 TPM for Google, and 300 RPM and 2,000,000 TPM for Mistral. Provider 429 responses remain authoritative. Set `ai.rateLimit.rpm`, `tpm`, or `rpd` to use limits from your account.
+The built-in limits are approximate. Current free-tier defaults are 5 RPM and 250,000 TPM for the default Google model, and 60 RPM and 500,000 TPM for Mistral. Paid defaults are 150 RPM and 1,000,000 TPM for Google, and 300 RPM and 2,000,000 TPM for Mistral. Anthropic defaults to 50 RPM and 50,000 TPM, OpenAI to 500 RPM and 200,000 TPM. Subscription providers have no built-in rate limit; their plan limits apply. Provider 429 responses remain authoritative. Set `ai.rateLimit.rpm`, `tpm`, or `rpd` to use limits from your account.
 
 When a daily quota, persistent rate limit, or budget stops a run, lexaflow writes completed translations and its lock file. It leaves unfinished items pending. Run the same command later to continue. A stopped run exits with code 4. In `--ci` mode it still exits with code 4.
 
-Set `translation.maxCost` or pass `--max-cost <usd>` to cap a run. The CLI flag overrides the config value. The cap always uses provider list price, including on the free tier. If price data is missing, lexaflow stops instead of running without a cap. `--dry` compares its offline estimate with the same cap.
+Set `translation.maxCost` or pass `--max-cost <usd>` to cap a run. The CLI flag overrides the config value. The cap always uses provider list price, including on the free tier. If price data is missing, lexaflow stops instead of running without a cap. Subscription runs are the exception, see [Subscription providers](#subscription-providers-experimental). `--dry` compares its offline estimate with the same cap.
 
 ### Source hints
 
@@ -233,7 +331,7 @@ Development mode watches source files when `watchOnDev` is true. Production buil
 
 ## Privacy
 
-lexaflow sends source strings and prompt context to the selected provider. API keys are not logged. Google may use content submitted through the Gemini free tier to improve its products. Use a paid tier key for confidential strings and set `tier: 'paid'` so rate limits and billed-cost reports match it.
+lexaflow sends source strings and prompt context to the selected provider. API keys are not logged. With `claude-code` or `codex`, the content goes to Anthropic or OpenAI under your own subscription's terms; see [Subscription providers](#subscription-providers-experimental). Google may use content submitted through the Gemini free tier to improve its products. Use a paid tier key for confidential strings and set `tier: 'paid'` so rate limits and billed-cost reports match it.
 
 ## Exit codes
 
@@ -241,6 +339,7 @@ lexaflow sends source strings and prompt context to the selected provider. API k
 | --- | --- |
 | 0 | Success |
 | 1 | CI error result (reserved; translation failures use code 3) |
-| 2 | Invalid config, unset environment reference, or invalid `--max-cost` |
+| 2 | Invalid config, unset environment reference, invalid `--max-cost`, no or unknown AI provider, missing API key, or a subscription setup error (`AI_SDK_MISSING`, `AI_CLI_MISSING`, `AI_NOT_LOGGED_IN`) |
 | 3 | Translation or command failed |
-| 4 | Run stopped by quota or budget, including an estimate over budget or missing price data with a cap |
+| 4 | Run stopped by quota, plan limit, or budget, including an estimate over budget or missing price data with a cap |
+| 130 | Provider picker cancelled |

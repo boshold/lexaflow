@@ -1,5 +1,7 @@
+import { createAnthropic } from '@ai-sdk/anthropic'
 import { createGoogle } from '@ai-sdk/google'
 import { createMistral } from '@ai-sdk/mistral'
+import { createOpenAI } from '@ai-sdk/openai'
 import { loadDotenv } from 'c12'
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -35,15 +37,17 @@ const ReviewPayloadSchema = z.object({
 })
 
 interface ModelCase {
-  provider: 'google' | 'mistral'
+  provider: 'google' | 'mistral' | 'anthropic' | 'openai'
   model: string
-  tokenName: 'GOOGLE_AI_TOKEN' | 'MISTRAL_AI_TOKEN'
+  tokenName: 'GOOGLE_AI_TOKEN' | 'MISTRAL_AI_TOKEN' | 'ANTHROPIC_API_KEY' | 'OPENAI_API_KEY'
 }
 
 const modelCases: ModelCase[] = [
   { provider: 'google', model: 'gemini-3.6-flash', tokenName: 'GOOGLE_AI_TOKEN' },
   { provider: 'google', model: 'gemini-3.7-flash', tokenName: 'GOOGLE_AI_TOKEN' },
   { provider: 'mistral', model: 'mistral-small-latest', tokenName: 'MISTRAL_AI_TOKEN' },
+  { provider: 'anthropic', model: 'claude-haiku-5-5', tokenName: 'ANTHROPIC_API_KEY' },
+  { provider: 'openai', model: 'gpt-6-luna', tokenName: 'OPENAI_API_KEY' },
 ]
 
 const locales = ['de', 'pl', 'ja']
@@ -85,9 +89,8 @@ function reviewRecorder(initials: Map<string, Map<string, string>>): LanguageMod
 }
 
 function models(provider: ModelCase['provider'], model: string, apiKey: string, initials: Map<string, Map<string, string>>): { model: LanguageModel; reviewModel: LanguageModel } {
-  const base = provider === 'google'
-    ? createGoogle({ apiKey })(model)
-    : createMistral({ apiKey })(model)
+  const factories = { google: createGoogle, mistral: createMistral, anthropic: createAnthropic, openai: createOpenAI }
+  const base = factories[provider]({ apiKey })(model)
   return {
     model: base,
     reviewModel: wrapLanguageModel({ model: base, middleware: reviewRecorder(initials) }),
@@ -99,7 +102,6 @@ function aiConfig(testCase: ModelCase, apiKey: string): AiConfig {
     provider: testCase.provider,
     model: testCase.model,
     apiKey,
-    tier: 'free',
     review: true,
     batchSize: 40,
     glossary: {

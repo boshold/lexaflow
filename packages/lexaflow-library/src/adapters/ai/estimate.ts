@@ -1,6 +1,7 @@
-import type { AdapterEstimate, TranslateBatchRequest } from '../../types/adapter.js'
+import type { AdapterEstimate, TranslateBatchRequest, UsageBilling } from '../../types/adapter.js'
 import type { AiConfig } from '../../types/config.js'
 import { buildBatches } from './batcher.js'
+import { effectiveTier, PROVIDER_INFO } from './provider-info.js'
 import type { AiBatch } from './batcher.js'
 import { buildInstructions, buildReviewInstructions, buildReviewPayload, buildUserPayload } from './prompt.js'
 import { countTokens } from './tokens.js'
@@ -35,20 +36,27 @@ export async function estimateAiRequest(
     maxTokens: Number.MAX_SAFE_INTEGER,
     countTokens: measure,
   })
-  const translation = await estimateTranslations(batches, request, options.config, measure)
+  const info = PROVIDER_INFO[options.config.provider]
+  const overhead = info.requestOverheadTokens ?? 0
+  const translation = withOverhead(await estimateTranslations(batches, request, options.config, measure), overhead)
   const review = options.config.review
-    ? await estimateReviews(batches, request, options.config, measure)
+    ? withOverhead(await estimateReviews(batches, request, options.config, measure), overhead)
     : emptyTotals()
+  const billing: UsageBilling = info.kind === 'subscription' ? 'subscription' : effectiveTier(options.config)
+  const provider = {
+    name: options.config.provider,
+    pricingProviderId: info.pricingProviderId,
+  }
   const translationMeter = new UsageMeter(
-    options.config.provider,
+    provider,
     options.model,
-    options.config.tier,
+    billing,
     options.priceLookup,
   )
   const reviewMeter = new UsageMeter(
-    options.config.provider,
+    provider,
     options.reviewModel ?? options.model,
-    options.config.tier,
+    billing,
     options.priceLookup,
   )
   const translationPrice = translationMeter.priceOf(translation)
@@ -59,9 +67,10 @@ export async function estimateAiRequest(
     requests: translation.requests + review.requests,
     inputTokens: translation.inputTokens + review.inputTokens,
     outputTokens: translation.outputTokens + review.outputTokens,
-    costUsd: listPrice === null ? null : options.config.tier === 'free' ? 0 : listPrice,
+    costUsd: billing === 'subscription' ? 0 : listPrice === null ? null : billing === 'free' ? 0 : listPrice,
     paidEquivalentUsd: listPrice,
     model: `${options.config.provider}/${options.model}`,
+    billing,
   }
 }
 
@@ -121,6 +130,10 @@ async function sumItemTokens(
 ): Promise<number> {
   const tokens = await Promise.all(batch.items.map(item => measure(item.value)))
   return tokens.reduce((total, value) => total + value, 0)
+}
+
+function withOverhead(totals: TokenTotals, overhead: number): TokenTotals {
+  return { ...totals, inputTokens: totals.inputTokens + totals.requests * overhead }
 }
 
 function emptyTotals(): TokenTotals {

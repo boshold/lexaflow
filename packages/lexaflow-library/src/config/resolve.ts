@@ -1,31 +1,93 @@
 import type { LexaflowConfig } from '../types/config.js'
 import { ConfigError } from '../core/errors.js'
+import { z } from 'zod'
 import { resolveEnvVars } from '../utils/env.js'
 import { LexaflowConfigSchema } from './schema.js'
 
-const RESOLVED_CONFIG = Symbol('resolvedConfig')
+const RecordSchema = z.record(z.string(), z.unknown())
 
-function isResolvedConfig(input: unknown): boolean {
+const RESOLVED_CONFIG = Symbol('resolvedConfig')
+const AI_PROVIDER_SELECTED = Symbol('aiProviderSelected')
+
+function hasMarker(input: unknown, marker: symbol): boolean {
   return typeof input === 'object'
     && input !== null
-    && RESOLVED_CONFIG in input
-    && input[RESOLVED_CONFIG] === true
+    && Object.getOwnPropertyDescriptor(input, marker)?.value === true
 }
 
-export function resolveConfig(input: unknown): LexaflowConfig {
-  const resolved = isResolvedConfig(input) ? input : resolveEnvVars(input)
-  const result = LexaflowConfigSchema.safeParse(resolved)
+function isResolvedConfig(input: unknown): boolean {
+  return hasMarker(input, RESOLVED_CONFIG)
+}
+
+/** True when `config.ai` is already a flat config for the provider the loader selected. */
+export function isAiProviderSelected(config: LexaflowConfig): boolean {
+  return hasMarker(config, AI_PROVIDER_SELECTED)
+}
+
+export type IssuePathFormatter = (path: readonly PropertyKey[]) => string
+
+function defaultPathFormatter(path: readonly PropertyKey[]): string {
+  return path.map(String).join('.')
+}
+
+function parseConfig(
+  input: unknown,
+  formatPath: IssuePathFormatter = defaultPathFormatter,
+  aiProviderSelected = hasMarker(input, AI_PROVIDER_SELECTED),
+): LexaflowConfig {
+  const result = LexaflowConfigSchema.safeParse(input)
 
   if (!result.success) {
     const issues = result.error.issues
-      .map((issue) => `  - ${issue.path.join('.')}: ${issue.message}`)
+      .map((issue) => `  - ${formatPath(issue.path)}: ${issue.message}`)
       .join('\n')
     throw new ConfigError(`Invalid lexaflow config:\n${issues}`)
   }
 
-  Object.defineProperty(result.data, RESOLVED_CONFIG, {
-    value: true,
-    enumerable: true,
-  })
+  Object.defineProperty(result.data, RESOLVED_CONFIG, { value: true, enumerable: true })
+  if (aiProviderSelected) Object.defineProperty(result.data, AI_PROVIDER_SELECTED, { value: true, enumerable: true })
   return result.data
+}
+
+/** Resolves `$ENV` references in an unused `deepl` section only when the adapter is `deepl`. */
+export function resolveDeeplEnv(adapter: unknown, deepl: unknown): unknown {
+  return adapter === undefined || adapter === 'deepl' ? resolveEnvVars(deepl, ['deepl']) : deepl
+}
+
+/** Resolves `$ENV` references in `ai`, except for the keys listed, which provider selection resolves later. */
+export function resolveAiEnv(ai: unknown, deferredKeys: ReadonlySet<string>): unknown {
+  const parsed = RecordSchema.safeParse(ai)
+  if (!parsed.success) return ai
+  return Object.fromEntries(Object.entries(parsed.data).map(([key, value]) => [
+    key,
+    deferredKeys.has(key) ? value : resolveEnvVars(value, ['ai', key]),
+  ]))
+}
+
+/** `ai` keys that provider selection resolves later, and only for the selected provider. */
+export const DEFERRED_AI_KEYS: ReadonlySet<string> = new Set(['providers', 'model', 'reviewModel', 'apiKey', 'tier'])
+
+function resolveInputEnv(input: unknown): unknown {
+  const parsed = RecordSchema.safeParse(input)
+  if (!parsed.success) return resolveEnvVars(input)
+  const { ai, deepl, ...rest } = parsed.data
+  const resolved = resolveEnvVars(rest)
+  return {
+    ...resolved,
+    ...(deepl !== undefined && { deepl: resolveDeeplEnv(resolved.adapter, deepl) }),
+    ...(ai !== undefined && { ai: resolveAiEnv(ai, DEFERRED_AI_KEYS) }),
+  }
+}
+
+export function resolveConfig(input: unknown): LexaflowConfig {
+  return parseConfig(isResolvedConfig(input) ? input : resolveInputEnv(input))
+}
+
+/** For input whose env references were already resolved; marks the result so later parses skip env resolution. */
+export function parseEnvResolvedConfig(
+  input: unknown,
+  formatPath?: IssuePathFormatter,
+  options: { aiProviderSelected?: boolean } = {},
+): LexaflowConfig {
+  return parseConfig(input, formatPath, options.aiProviderSelected ?? false)
 }

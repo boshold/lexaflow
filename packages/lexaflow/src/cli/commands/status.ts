@@ -11,6 +11,7 @@ export async function statusHandler(opts: StatusCliOptions): Promise<number> {
   try {
     const config = await loadLexaflowConfig({
       configFile: opts.config,
+      requireAiProvider: false,
     })
 
     const engine = createEngine(config)

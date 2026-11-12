@@ -50,6 +50,14 @@ describe('validateHandler', () => {
     expect(code).toBe(0)
   })
 
+  it('loads the config without requiring an AI provider', async () => {
+    mockCreateEngine.mockReturnValue(mockEngine({ isValid: true, errors: [], warnings: [] }))
+
+    await validateHandler({})
+
+    expect(mockLoadConfig).toHaveBeenCalledWith({ configFile: undefined, requireAiProvider: false })
+  })
+
   it('returns exit code 2 when validation has errors', async () => {
     const engine = mockEngine({
       isValid: false,

@@ -1,0 +1,91 @@
+import { ConfigError } from '../../core/errors.js'
+import type { AiConfig, AiProvider, AiTier } from '../../types/config.js'
+
+export interface ProviderInfo {
+  kind: 'api' | 'subscription'
+  label: string
+  apiKeyEnv?: string
+  sdkPackage?: string
+  defaultTier: AiTier
+  defaultModel: string
+  pricingProviderId: string
+  maxConcurrency?: number
+  defaultBatchSize?: number
+  requestOverheadTokens?: number
+}
+
+export const PROVIDER_INFO: Record<AiProvider, ProviderInfo> = {
+  google: {
+    kind: 'api',
+    label: 'Gemini API',
+    apiKeyEnv: 'GOOGLE_AI_TOKEN',
+    defaultTier: 'free',
+    defaultModel: 'gemini-3.6-flash',
+    pricingProviderId: 'google',
+  },
+  mistral: {
+    kind: 'api',
+    label: 'Mistral API',
+    apiKeyEnv: 'MISTRAL_AI_TOKEN',
+    defaultTier: 'free',
+    defaultModel: 'mistral-small-latest',
+    pricingProviderId: 'mistral',
+  },
+  anthropic: {
+    kind: 'api',
+    label: 'Anthropic API',
+    apiKeyEnv: 'ANTHROPIC_API_KEY',
+    defaultTier: 'paid',
+    defaultModel: 'claude-haiku-5-5',
+    pricingProviderId: 'anthropic',
+  },
+  openai: {
+    kind: 'api',
+    label: 'OpenAI API',
+    apiKeyEnv: 'OPENAI_API_KEY',
+    defaultTier: 'paid',
+    defaultModel: 'gpt-6-luna',
+    pricingProviderId: 'openai',
+  },
+  'claude-code': {
+    kind: 'subscription',
+    label: 'Claude subscription',
+    sdkPackage: '@anthropic-ai/claude-agent-sdk',
+    defaultTier: 'paid',
+    defaultModel: 'claude-haiku-5-5',
+    pricingProviderId: 'anthropic',
+    maxConcurrency: 2,
+    requestOverheadTokens: 1300,
+  },
+  'codex': {
+    kind: 'subscription',
+    label: 'ChatGPT subscription',
+    sdkPackage: '@openai/codex-sdk',
+    defaultTier: 'paid',
+    defaultModel: 'gpt-6-luna',
+    pricingProviderId: 'openai',
+    maxConcurrency: 2,
+    defaultBatchSize: 80,
+    requestOverheadTokens: 12000,
+  },
+}
+
+export function isAiProvider(value: string): value is AiProvider {
+  return Object.hasOwn(PROVIDER_INFO, value)
+}
+
+export function effectiveTier(config: Pick<AiConfig, 'provider' | 'tier'>): AiTier {
+  return config.tier ?? PROVIDER_INFO[config.provider].defaultTier
+}
+
+export function aiKeyMissingError(provider: AiProvider, configuredValue?: string): ConfigError {
+  if (configuredValue !== undefined) {
+    return new ConfigError(
+      `AI_KEY_MISSING: ai.providers.${provider}.apiKey ("${configuredValue}") resolved to an empty value`,
+    )
+  }
+  const env = PROVIDER_INFO[provider].apiKeyEnv
+  return new ConfigError(
+    `AI_KEY_MISSING: no API key for provider "${provider}"${env ? `; set ${env} or ai.providers.${provider}.apiKey` : ''}`,
+  )
+}

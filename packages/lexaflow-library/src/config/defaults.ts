@@ -36,8 +36,7 @@ export const DEFAULT_VALIDATION: ValidationConfig = {
   consistentInterpolation: true,
 }
 
-export const DEFAULT_AI: Omit<AiConfig, 'provider' | 'model' | 'apiKey' | 'reviewModel' | 'rateLimit'> = {
-  tier: 'free',
+export const DEFAULT_AI: Omit<AiConfig, 'provider' | 'model' | 'apiKey' | 'tier' | 'reviewModel' | 'rateLimit'> = {
   reasoning: 'none',
   review: true,
   reviewReasoning: 'low',

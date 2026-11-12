@@ -8,6 +8,8 @@ import { validateHandler } from './commands/validate.js'
 import { statusHandler } from './commands/status.js'
 import type { StatusCliOptions } from './commands/status.js'
 import { initHandler } from './commands/init.js'
+import { providerHandler } from './commands/provider.js'
+import type { ProviderCliOptions } from './commands/provider.js'
 import { importHandler } from './commands/import.js'
 import type { ImportCliOptions } from './commands/import.js'
 import type { TranslateCliOptions } from '../options.js'
@@ -44,6 +46,8 @@ program
   .option('--dry', 'Dry run (no writes, no API calls)')
   .option('--max-cost <usd>', 'Maximum run cost in USD')
   .option('--provider <name>', 'Adapter override')
+  .option('--ai-provider <name>', 'AI provider for this run')
+  .option('--ai-model <id>', 'AI model for this run')
   .option('--verbose', 'Verbose output')
   .option('--quiet', 'Minimal output')
   .option('--locales <locales>', 'Comma-separated locale filter')
@@ -54,7 +58,7 @@ program
   .action(async (opts: TranslateCliOptions) => {
     setLogLevel(toLogLevel(opts))
     const code = await translateHandler(opts)
-    if (!opts.watch) process.exit(code)
+    if (!opts.watch || code !== 0) process.exit(code)
   })
 
 program
@@ -73,6 +77,17 @@ program
   .option('--json', 'Machine-readable JSON output')
   .action(async (opts: StatusCliOptions) => {
     const code = await statusHandler(opts)
+    process.exit(code)
+  })
+
+program
+  .command('provider')
+  .description('Choose the AI provider for this project or list detected providers')
+  .option('--config <path>', 'Config file path override')
+  .option('--list', 'Print detected providers and the current selection without prompting')
+  .option('--json', 'Machine-readable JSON output (with --list)')
+  .action(async (opts: ProviderCliOptions) => {
+    const code = await providerHandler(opts)
     process.exit(code)
   })
 

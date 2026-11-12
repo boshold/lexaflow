@@ -2,8 +2,19 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { resolve, join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { detectFramework, loadLexaflowConfig } from '../../../src/config/loader.js'
+const detection = vi.hoisted(() => ({
+  detectAiProviders: vi.fn(async () => [
+    { provider: 'google', kind: 'api', label: 'Gemini API', state: 'missing-key', hint: 'set GOOGLE_AI_TOKEN' },
+  ]),
+}))
+
+vi.mock('../../../src/adapters/ai/detect.js', () => detection)
+
+import { detectFramework, loadAiProviderStatus, loadLexaflowConfig } from '../../../src/config/loader.js'
 import { createEngine } from '../../../src/api/engine.js'
+import { ConfigError } from '../../../src/core/errors.js'
+import { resolveConfig } from '../../../src/config/resolve.js'
+import { resolveAdapter } from '../../../src/adapters/registry.js'
 
 function makeTmpDir(): string {
   const dir = resolve(tmpdir(), `lexaflow-config-test-${Date.now()}-${Math.random().toString(36).slice(2)}`)
@@ -190,6 +201,53 @@ describe('loadLexaflowConfig', () => {
     )
   })
 
+  it('leaves deepl env references unresolved when the adapter is not deepl', async () => {
+    delete process.env.UNSET_DEEPL_KEY
+    writeFileSync(join(tmpDir, 'lexaflow.config.json'), JSON.stringify({
+      targetLocales: ['de'],
+      sourceFiles: ['src/**/*.json'],
+      outputFormat: 'vue-i18n',
+      adapter: 'ai',
+      deepl: { apiKey: '$UNSET_DEEPL_KEY' },
+      ai: { provider: 'google', apiKey: 'test-key' },
+    }))
+
+    const config = await loadLexaflowConfig({ cwd: tmpDir })
+
+    expect(config.adapter).toBe('ai')
+    expect(config.deepl?.apiKey).toBe('$UNSET_DEEPL_KEY')
+  })
+
+  it('resolves deepl env references when the adapter is deepl', async () => {
+    process.env.SET_DEEPL_KEY = 'deepl-secret'
+    writeFileSync(join(tmpDir, 'lexaflow.config.json'), JSON.stringify({
+      targetLocales: ['de'],
+      sourceFiles: ['src/**/*.json'],
+      outputFormat: 'vue-i18n',
+      adapter: 'deepl',
+      deepl: { apiKey: '$SET_DEEPL_KEY' },
+    }))
+
+    const config = await loadLexaflowConfig({ cwd: tmpDir })
+
+    expect(config.deepl?.apiKey).toBe('deepl-secret')
+  })
+
+  it('throws on an unset deepl env reference when the adapter is deepl', async () => {
+    delete process.env.UNSET_DEEPL_KEY
+    writeFileSync(join(tmpDir, 'lexaflow.config.json'), JSON.stringify({
+      targetLocales: ['de'],
+      sourceFiles: ['src/**/*.json'],
+      outputFormat: 'vue-i18n',
+      adapter: 'deepl',
+      deepl: { apiKey: '$UNSET_DEEPL_KEY' },
+    }))
+
+    await expect(loadLexaflowConfig({ cwd: tmpDir })).rejects.toThrow(
+      /deepl\.apiKey: environment variable "UNSET_DEEPL_KEY" is not set/,
+    )
+  })
+
   it('throws actionable error for invalid config', async () => {
     writeFileSync(join(tmpDir, 'lexaflow.config.json'), JSON.stringify({
       targetLocales: 'not-an-array',
@@ -243,5 +301,380 @@ describe('loadLexaflowConfig', () => {
 
     expect(config.sourceLocale).toBe('en')
     expect(config.targetLocales).toEqual(['de'])
+  })
+})
+
+describe('loadLexaflowConfig with ai providers', () => {
+  let tmpDir: string
+  const originalEnv = process.env
+  const base = {
+    targetLocales: ['de'],
+    sourceFiles: ['src/**/*.json'],
+    outputFormat: 'vue-i18n',
+    adapter: 'ai',
+  }
+
+  function writeShared(config: Record<string, unknown>): void {
+    writeFileSync(join(tmpDir, 'lexaflow.config.json'), JSON.stringify({ ...base, ...config }))
+  }
+
+  function writeLocal(config: Record<string, unknown>, file = 'lexaflow.config.local.json'): void {
+    writeFileSync(join(tmpDir, file), file.endsWith('.json') ? JSON.stringify(config) : `export default ${JSON.stringify(config)}\n`)
+  }
+
+  beforeEach(() => {
+    tmpDir = makeTmpDir()
+    process.env = { ...originalEnv }
+    delete process.env.LEXAFLOW_AI_PROVIDER
+    delete process.env.LEXAFLOW_AI_MODEL
+    process.env.GOOGLE_AI_TOKEN = 'g-key'
+    process.env.ANTHROPIC_API_KEY = 'a-key'
+    delete process.env.OPENAI_API_KEY
+  })
+
+  afterEach(() => {
+    rmSync(tmpDir, { recursive: true, force: true })
+    process.env = originalEnv
+  })
+
+  it('produces the same flat ai config for a legacy config as before', async () => {
+    writeShared({ ai: { provider: 'google', model: 'gemini-x', apiKey: '$GOOGLE_AI_TOKEN', tier: 'free', review: false } })
+
+    const config = await loadLexaflowConfig({ cwd: tmpDir })
+
+    expect(config.ai).toEqual({
+      provider: 'google',
+      model: 'gemini-x',
+      apiKey: 'g-key',
+      tier: 'free',
+      reasoning: 'none',
+      review: false,
+      reviewReasoning: 'low',
+      temperature: 0.2,
+      formality: 'prefer_more',
+      formalityPerLocale: {},
+      glossary: {},
+      customInstructions: [],
+      includeKeyContext: true,
+      batchSize: 40,
+    })
+  })
+
+  it.each(['lexaflow.config.local.json', 'lexaflow.config.local.ts', 'lexaflow.config.local.mts', 'lexaflow.config.local.js', 'lexaflow.config.local.mjs'])(
+    'lets %s override the provider without inheriting the shared shorthand',
+    async (file) => {
+      writeShared({ ai: { provider: 'google', model: 'gemini-x', apiKey: '$GOOGLE_AI_TOKEN' } })
+      writeLocal({ ai: { provider: 'anthropic' } }, file)
+
+      const config = await loadLexaflowConfig({ cwd: tmpDir })
+
+      expect(config.ai).toMatchObject({ provider: 'anthropic', apiKey: 'a-key' })
+      expect(config.ai).not.toHaveProperty('model')
+    },
+  )
+
+  it('deep-merges local config over shared config and replaces arrays', async () => {
+    writeShared({
+      targetLocales: ['de', 'fr'],
+      translation: { concurrency: 3, retries: 5, maxCost: 2 },
+      ai: {
+        provider: 'google',
+        temperature: 0.5,
+        customInstructions: ['shared'],
+        glossary: { de: { cart: 'Warenkorb' } },
+        providers: { anthropic: { model: 'claude-x', batchSize: 10 } },
+      },
+    })
+    writeLocal({
+      targetLocales: ['it'],
+      translation: { concurrency: 2 },
+      ai: {
+        provider: 'anthropic',
+        customInstructions: ['local'],
+        glossary: { fr: { cart: 'Panier' } },
+        providers: { anthropic: { reasoning: 'low' } },
+      },
+    })
+
+    const config = await loadLexaflowConfig({ cwd: tmpDir })
+
+    expect(config.targetLocales).toEqual(['it'])
+    expect(config.translation).toEqual({ concurrency: 2, retries: 5, maxCost: 2, failureMode: 'continue' })
+    expect(config.ai).toMatchObject({
+      provider: 'anthropic',
+      model: 'claude-x',
+      batchSize: 10,
+      reasoning: 'low',
+      temperature: 0.5,
+      customInstructions: ['local'],
+      glossary: { de: { cart: 'Warenkorb' }, fr: { cart: 'Panier' } },
+    })
+  })
+
+  it('does not resolve env references of unused providers', async () => {
+    delete process.env.UNSET_OPENAI_KEY
+    writeShared({ ai: { provider: 'google', providers: { openai: { apiKey: '$UNSET_OPENAI_KEY' } } } })
+
+    const config = await loadLexaflowConfig({ cwd: tmpDir })
+
+    expect(config.ai).toMatchObject({ provider: 'google', apiKey: 'g-key' })
+  })
+
+  it('resolves env references in provider-independent ai fields', async () => {
+    process.env.FORMALITY = 'less'
+    writeShared({ ai: { provider: 'google', formality: '$FORMALITY' } })
+
+    const config = await loadLexaflowConfig({ cwd: tmpDir })
+
+    expect(config.ai).toMatchObject({ formality: 'less' })
+  })
+
+  it('applies aiProvider and aiModel options', async () => {
+    writeShared({ ai: { provider: 'google' } })
+
+    const config = await loadLexaflowConfig({ cwd: tmpDir, aiProvider: 'anthropic', aiModel: 'claude-y' })
+
+    expect(config.ai).toMatchObject({ provider: 'anthropic', model: 'claude-y' })
+  })
+
+  it('throws AI_PROVIDER_UNRESOLVED when no provider is set', async () => {
+    writeShared({ ai: { providers: { google: { model: 'x' } } } })
+
+    const load = loadLexaflowConfig({ cwd: tmpDir })
+    await expect(load).rejects.toThrow(ConfigError)
+    await expect(loadLexaflowConfig({ cwd: tmpDir })).rejects.toThrow(
+      /^AI_PROVIDER_UNRESOLVED: [\s\S]*--ai-provider[\s\S]*LEXAFLOW_AI_PROVIDER[\s\S]*lexaflow\.config\.local\.json\.\n  Run "lexaflow provider" in a terminal to choose interactively\.$/,
+    )
+  })
+
+  it('uses onUnresolvedAiProvider when no provider is set', async () => {
+    writeShared({ ai: {} })
+    const onUnresolvedAiProvider = vi.fn(async () => 'anthropic' as const)
+
+    const config = await loadLexaflowConfig({ cwd: tmpDir, onUnresolvedAiProvider })
+
+    expect(onUnresolvedAiProvider).toHaveBeenCalledOnce()
+    expect(config.ai).toMatchObject({ provider: 'anthropic', apiKey: 'a-key' })
+  })
+
+  it('passes provider detections to onUnresolvedAiProvider', async () => {
+    writeShared({ ai: {} })
+    detection.detectAiProviders.mockClear()
+    const onUnresolvedAiProvider = vi.fn(async () => 'anthropic' as const)
+
+    await loadLexaflowConfig({ cwd: tmpDir, onUnresolvedAiProvider })
+
+    expect(detection.detectAiProviders).toHaveBeenCalledWith(expect.any(Object), process.env, { cwd: tmpDir })
+    expect(onUnresolvedAiProvider).toHaveBeenCalledWith(
+      [expect.objectContaining({ provider: 'google', state: 'missing-key' })],
+      { configDir: tmpDir },
+    )
+  })
+
+  it('skips detection when no onUnresolvedAiProvider is given', async () => {
+    writeShared({ ai: {} })
+    detection.detectAiProviders.mockClear()
+
+    await expect(loadLexaflowConfig({ cwd: tmpDir })).rejects.toThrow(/^AI_PROVIDER_UNRESOLVED/)
+    expect(detection.detectAiProviders).not.toHaveBeenCalled()
+  })
+
+  it('throws AI_PROVIDER_UNRESOLVED when onUnresolvedAiProvider returns nothing', async () => {
+    writeShared({ ai: {} })
+
+    await expect(loadLexaflowConfig({ cwd: tmpDir, onUnresolvedAiProvider: async () => undefined }))
+      .rejects.toThrow(/^AI_PROVIDER_UNRESOLVED/)
+  })
+
+  describe('loadAiProviderStatus', () => {
+    it('returns null selection, the config dir and detections from the merged ai config with keys', async () => {
+      writeShared({ ai: { providers: { openai: { apiKey: '$UNSET_FOR_CONTEXT', model: 'gpt-x' } } } })
+      detection.detectAiProviders.mockClear()
+
+      const status = await loadAiProviderStatus({ cwd: tmpDir })
+
+      expect(status).toEqual({
+        configDir: tmpDir,
+        selection: null,
+        detections: [expect.objectContaining({ provider: 'google', state: 'missing-key' })],
+      })
+      expect(detection.detectAiProviders).toHaveBeenCalledWith(
+        { providers: { openai: { apiKey: '$UNSET_FOR_CONTEXT', model: 'gpt-x' } } },
+        process.env,
+        { cwd: tmpDir },
+      )
+    })
+
+    it('keeps detections and reports the error for an unknown provider', async () => {
+      writeShared({ ai: {} })
+      process.env.LEXAFLOW_AI_PROVIDER = 'nope'
+
+      const status = await loadAiProviderStatus({ cwd: tmpDir })
+
+      expect(status.selection).toBeNull()
+      expect(status.selectionError).toMatch(/^AI_PROVIDER_UNKNOWN: .*"nope"/)
+      expect(status.detections).toHaveLength(1)
+    })
+
+    it('reports the local selection without resolving keys', async () => {
+      writeShared({ ai: { provider: 'openai' } })
+      writeLocal({ ai: { provider: 'mistral' } })
+
+      const context = await loadAiProviderStatus({ cwd: tmpDir })
+
+      expect(context.selection).toEqual({ provider: 'mistral', source: 'local', modelSource: 'default' })
+    })
+
+    it('reports env and shared sources', async () => {
+      writeShared({ ai: { provider: 'openai', model: 'gpt-x' } })
+      expect((await loadAiProviderStatus({ cwd: tmpDir })).selection)
+        .toEqual({ provider: 'openai', source: 'shared', modelSource: 'config' })
+
+      process.env.LEXAFLOW_AI_PROVIDER = 'codex'
+      expect((await loadAiProviderStatus({ cwd: tmpDir })).selection)
+        .toEqual({ provider: 'codex', source: 'env', modelSource: 'default' })
+    })
+
+    it('uses the directory of --config', async () => {
+      const nested = join(tmpDir, 'nested')
+      mkdirSync(nested)
+      writeFileSync(join(nested, 'custom.config.json'), JSON.stringify({ ...base, ai: {} }))
+      writeFileSync(join(nested, 'lexaflow.config.local.json'), JSON.stringify({ ai: { provider: 'google' } }))
+
+      const context = await loadAiProviderStatus({ cwd: tmpDir, configFile: 'nested/custom.config.json' })
+
+      expect(context.configDir).toBe(nested)
+      expect(context.selection).toMatchObject({ provider: 'google', source: 'local' })
+    })
+  })
+
+  it('returns a key-less file config with requireAiProvider: false', async () => {
+    delete process.env.UNSET_KEY
+    writeShared({ ai: { providers: { google: { apiKey: '$UNSET_KEY', model: 'gemini-x' }, openai: { apiKey: 'literal' } } } })
+
+    const config = await loadLexaflowConfig({ cwd: tmpDir, requireAiProvider: false })
+
+    expect(config.ai).toEqual({ providers: { google: { model: 'gemini-x' }, openai: {} } })
+    expect(() => createEngine(config)).not.toThrow()
+  })
+
+  it('throws a ConfigError naming the local file for invalid content', async () => {
+    writeShared({ ai: { provider: 'google' } })
+    writeFileSync(join(tmpDir, 'lexaflow.config.local.json'), '{bad')
+
+    await expect(loadLexaflowConfig({ cwd: tmpDir })).rejects.toThrow(ConfigError)
+    await expect(loadLexaflowConfig({ cwd: tmpDir })).rejects.toThrow(/lexaflow\.config\.local/)
+  })
+
+  it('throws a ConfigError naming the local file for an invalid ai section', async () => {
+    writeShared({ ai: { provider: 'google' } })
+    writeLocal({ ai: { providers: { cohere: {} } } })
+
+    await expect(loadLexaflowConfig({ cwd: tmpDir })).rejects.toThrow(/lexaflow\.config\.local\.json: .*\n.*Unknown provider "cohere"/)
+  })
+
+  it('keeps the resolved flat ai unchanged through createEngine and does not resolve keys twice', async () => {
+    process.env.LITERAL = 'should-not-be-used'
+    process.env.KEY_WITH_DOLLAR = '$LITERAL'
+    writeShared({ ai: { provider: 'google', providers: { google: { apiKey: '$KEY_WITH_DOLLAR' }, anthropic: { apiKey: '$$LITERAL' } } } })
+
+    const config = await loadLexaflowConfig({ cwd: tmpDir })
+    expect(config.ai).toMatchObject({ apiKey: '$LITERAL' })
+    const before = structuredClone(config.ai)
+
+    expect(() => createEngine(config)).not.toThrow()
+    expect(resolveConfig(config).ai).toEqual(before)
+    expect(config.ai).toEqual(before)
+  })
+
+  it('keeps an escaped $$ key as a literal through createEngine', async () => {
+    writeShared({ ai: { provider: 'anthropic', apiKey: '$$LITERAL' } })
+    process.env.LITERAL = 'should-not-be-used'
+
+    const config = await loadLexaflowConfig({ cwd: tmpDir })
+
+    expect(config.ai).toMatchObject({ apiKey: '$LITERAL' })
+    expect(resolveConfig(config).ai).toMatchObject({ apiKey: '$LITERAL' })
+  })
+
+  describe('without an ai block', () => {
+    it('resolves the provider from LEXAFLOW_AI_PROVIDER', async () => {
+      writeShared({})
+      process.env.LEXAFLOW_AI_PROVIDER = 'anthropic'
+
+      const config = await loadLexaflowConfig({ cwd: tmpDir })
+
+      expect(config.ai).toMatchObject({ provider: 'anthropic', apiKey: 'a-key' })
+    })
+
+    it('resolves the provider from the aiProvider option', async () => {
+      writeShared({})
+
+      const config = await loadLexaflowConfig({ cwd: tmpDir, aiProvider: 'google' })
+
+      expect(config.ai).toMatchObject({ provider: 'google', apiKey: 'g-key' })
+    })
+
+    it('throws AI_PROVIDER_UNRESOLVED and calls onUnresolvedAiProvider', async () => {
+      writeShared({})
+
+      await expect(loadLexaflowConfig({ cwd: tmpDir })).rejects.toThrow(/^AI_PROVIDER_UNRESOLVED/)
+      const onUnresolvedAiProvider = vi.fn(async () => 'google' as const)
+      const config = await loadLexaflowConfig({ cwd: tmpDir, onUnresolvedAiProvider })
+      expect(onUnresolvedAiProvider).toHaveBeenCalledOnce()
+      expect(config.ai).toMatchObject({ provider: 'google' })
+    })
+
+    it('returns an empty ai section with requireAiProvider: false', async () => {
+      writeShared({})
+
+      const config = await loadLexaflowConfig({ cwd: tmpDir, requireAiProvider: false })
+
+      expect(config.ai).toEqual({})
+      expect(() => createEngine(config)).not.toThrow()
+    })
+
+    it('keeps ai undefined for other adapters', async () => {
+      writeShared({ adapter: 'deepl', deepl: { apiKey: 'd' } })
+
+      const config = await loadLexaflowConfig({ cwd: tmpDir })
+
+      expect(config.ai).toBeUndefined()
+    })
+  })
+
+  it('names the local file for invalid non-ai fields set there', async () => {
+    writeShared({ ai: { provider: 'google' } })
+    writeLocal({ outputFormat: 'unknown-format' })
+
+    await expect(loadLexaflowConfig({ cwd: tmpDir })).rejects.toThrow(/outputFormat \(.*lexaflow\.config\.local\.json\):/)
+  })
+
+  it('strips keys and skips resolution when the adapter is not ai', async () => {
+    delete process.env.UNSET_KEY
+    writeShared({ adapter: 'deepl', deepl: { apiKey: 'd' }, ai: { provider: 'google', apiKey: '$UNSET_KEY' } })
+
+    const config = await loadLexaflowConfig({ cwd: tmpDir })
+
+    expect(config.ai).toEqual({ provider: 'google', providers: { google: {} } })
+  })
+})
+
+describe('resolveConfig with a flat ai section', () => {
+  it('accepts a flat ai config passed directly', () => {
+    process.env.DIRECT_KEY = 'direct'
+    const config = resolveConfig({
+      targetLocales: ['de'],
+      sourceFiles: ['src/**/*.json'],
+      outputFormat: 'vue-i18n',
+      adapter: 'ai',
+      ai: { provider: 'google', apiKey: '$DIRECT_KEY', model: 'gemini-x' },
+    })
+
+    // Key and model resolve with provider selection, when the adapter is built.
+    expect(config.ai).toEqual({ provider: 'google', apiKey: '$DIRECT_KEY', model: 'gemini-x' })
+    expect(() => createEngine(config)).not.toThrow()
+    expect(() => resolveAdapter('ai', config)).not.toThrow()
+    delete process.env.DIRECT_KEY
   })
 })

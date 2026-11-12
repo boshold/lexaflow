@@ -91,6 +91,50 @@ describe('LexaflowConfigSchema', () => {
     if (!result.success) expect(result.error.issues[0]?.path).toEqual(['deepl'])
   })
 
+  it('requires ai config when ai adapter is selected', () => {
+    const result = LexaflowConfigSchema.safeParse({ ...validMinimalConfig, adapter: 'ai' })
+
+    expect(result.success).toBe(false)
+    if (!result.success) expect(result.error.issues[0]?.path).toEqual(['ai'])
+  })
+
+  it('validates ai with the file-level schema', () => {
+    const ai = {
+      provider: 'claude-code',
+      providers: { google: { apiKey: 'secret', model: 'gemini-x' }, codex: { batchSize: 80 } },
+    }
+    const result = LexaflowConfigSchema.parse({ ...validMinimalConfig, adapter: 'ai', ai })
+
+    expect(result.ai).toEqual(ai)
+  })
+
+  it('accepts an ai section without provider or apiKey', () => {
+    const result = LexaflowConfigSchema.safeParse({ ...validMinimalConfig, adapter: 'ai', ai: {} })
+
+    expect(result.success).toBe(true)
+  })
+
+  it('rejects unknown keys under ai.providers', () => {
+    const result = LexaflowConfigSchema.safeParse({
+      ...validMinimalConfig,
+      adapter: 'ai',
+      ai: { providers: { cohere: {} } },
+    })
+
+    expect(result.success).toBe(false)
+    if (!result.success) {
+      expect(result.error.issues[0]?.path).toEqual(['ai', 'providers'])
+      expect(result.error.issues[0]?.message).toMatch(/"cohere".*google, mistral, anthropic, openai, claude-code, codex/)
+    }
+  })
+
+  it('passes a flat resolved ai config unchanged', () => {
+    const ai = { provider: 'google', model: 'gemini-x', reviewModel: 'gemini-y', apiKey: 'secret', tier: 'paid' }
+    const result = LexaflowConfigSchema.parse({ ...validMinimalConfig, adapter: 'ai', ai })
+
+    expect(result.ai).toEqual(ai)
+  })
+
   it('rejects invalid watch debounce below minimum', () => {
     expect(() => LexaflowConfigSchema.parse({
       ...validMinimalConfig,

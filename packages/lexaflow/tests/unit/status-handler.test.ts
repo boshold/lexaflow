@@ -58,6 +58,14 @@ describe('statusHandler', () => {
     expect(code).toBe(0)
   })
 
+  it('loads the config without requiring an AI provider', async () => {
+    mockCreateEngine.mockReturnValue(mockEngine(sampleStatus))
+
+    await statusHandler({ config: 'custom.json' })
+
+    expect(mockLoadConfig).toHaveBeenCalledWith({ configFile: 'custom.json', requireAiProvider: false })
+  })
+
   it('--json outputs JSON to stdout', async () => {
     const engine = mockEngine(sampleStatus)
     mockCreateEngine.mockReturnValue(engine)

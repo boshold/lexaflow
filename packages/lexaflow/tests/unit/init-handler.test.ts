@@ -1,9 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { mkdirSync, rmSync, existsSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, rmSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 
-vi.mock('@bosdev/lexaflow-library', () => ({
+vi.mock('@bosdev/lexaflow-library', async importOriginal => ({
+  ...await importOriginal<typeof import('@bosdev/lexaflow-library')>(),
   defineConfig: vi.fn((c: LexaflowConfig) => c),
   detectFramework: vi.fn(() => 'vue-i18n'),
   createLogger: vi.fn(() => ({
@@ -15,7 +17,7 @@ vi.mock('@bosdev/lexaflow-library', () => ({
 }))
 
 import type { LexaflowConfig } from '@bosdev/lexaflow-library'
-import { detectFramework } from '@bosdev/lexaflow-library'
+import { LexaflowConfigSchema, detectFramework } from '@bosdev/lexaflow-library'
 import { initHandler } from '../../src/cli/commands/init.js'
 
 let testDir: string
@@ -49,13 +51,51 @@ describe('initHandler', () => {
   it('includes commented AI provider config', async () => {
     await initHandler({})
 
-    const { readFileSync } = await import('node:fs')
     const config = readFileSync(resolve(testDir, 'lexaflow.config.ts'), 'utf-8')
-    expect(config).toContain("change adapter above to 'ai'")
-    expect(config).toContain("//   provider: 'google'")
-    expect(config).toContain("//   apiKey: '$GOOGLE_AI_TOKEN'")
+    expect(config).toContain("change adapter above to 'ai' (the deepl block can stay)")
+    expect(config).toContain('provider may be omitted so each developer chooses')
+    for (const provider of ['google', 'mistral', 'anthropic', 'openai', 'claude-code', 'codex']) {
+      expect(config).toContain(`//     '${provider}': {`)
+    }
+    expect(config).toContain("apiKey: '$GOOGLE_AI_TOKEN'")
     expect(config).toContain("apiKey: '$MISTRAL_AI_TOKEN'")
+    expect(config).toContain("apiKey: '$ANTHROPIC_API_KEY'")
+    expect(config).toContain("apiKey: '$OPENAI_API_KEY'")
     expect(existsSync(resolve(testDir, '.env.example'))).toBe(false)
+  })
+
+  it('passes schema validation once the ai block is uncommented', async () => {
+    await initHandler({})
+
+    const source = readFileSync(resolve(testDir, 'lexaflow.config.ts'), 'utf-8')
+    const uncommented = source
+      .replace(/^ {2}\/\/ (?!To translate)/gm, '  ')
+      .replace("adapter: 'deepl'", "adapter: 'ai'")
+      .replace(/^import .*$/m, '')
+      .replace('export default defineConfig(', 'return (')
+    const config: unknown = new Function(uncommented)()
+
+    const result = LexaflowConfigSchema.safeParse(config)
+    expect(result.error).toBeUndefined()
+    expect(result.data?.adapter).toBe('ai')
+    expect(Object.keys(result.data?.ai?.providers ?? {})).toEqual(['google', 'mistral', 'anthropic', 'openai', 'claude-code', 'codex'])
+    expect(result.data?.ai?.provider).toBeUndefined()
+  })
+
+  it('git-ignores the local config once in a git repo', async () => {
+    execFileSync('git', ['init', '-q'], { cwd: testDir })
+
+    expect(await initHandler({})).toBe(0)
+    rmSync(resolve(testDir, 'lexaflow.config.ts'))
+    expect(await initHandler({})).toBe(0)
+
+    const lines = readFileSync(resolve(testDir, '.gitignore'), 'utf-8').split('\n')
+    expect(lines.filter(line => line === 'lexaflow.config.local.*')).toHaveLength(1)
+  })
+
+  it('does not create .gitignore outside a git repo', async () => {
+    await initHandler({})
+    expect(existsSync(resolve(testDir, '.gitignore'))).toBe(false)
   })
 
   it('auto-detects framework', async () => {
@@ -64,13 +104,11 @@ describe('initHandler', () => {
     const code = await initHandler({})
     expect(code).toBe(0)
 
-    const { readFileSync } = await import('node:fs')
     const config = readFileSync(resolve(testDir, 'lexaflow.config.ts'), 'utf-8')
     expect(config).toContain("outputFormat: 'i18next'")
   })
 
   it('errors if config already exists', async () => {
-    const { writeFileSync } = await import('node:fs')
     writeFileSync(resolve(testDir, 'lexaflow.config.ts'), 'existing')
 
     const code = await initHandler({})

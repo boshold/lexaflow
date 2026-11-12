@@ -269,7 +269,9 @@ export async function runPipeline(
     : 0
 
   if (maxCost !== undefined && totalEstimate) {
-    if (totalEstimate.paidEquivalentUsd === null) {
+    if (totalEstimate.paidEquivalentUsd === null && totalEstimate.billing === 'subscription') {
+      logger.warn(`Cannot enforce maxCost: no price data for ${totalEstimate.model}; continuing (subscription run)`)
+    } else if (totalEstimate.paidEquivalentUsd === null) {
       stopped = {
         reason: 'budget',
         message: `Cannot enforce maxCost: no price data for ${totalEstimate.model}`,
@@ -528,6 +530,7 @@ function sumEstimate(a: AdapterEstimate, b: AdapterEstimate): AdapterEstimate {
       ? null
       : a.paidEquivalentUsd + b.paidEquivalentUsd,
     model: b.model,
+    ...(b.billing ?? a.billing ? { billing: b.billing ?? a.billing } : {}),
   }
 }
 

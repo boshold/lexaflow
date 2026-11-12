@@ -1,8 +1,7 @@
 import { calcPrice } from '@pydantic/genai-prices'
 import { NoObjectGeneratedError } from 'ai'
 import type { LanguageModelUsage } from 'ai'
-import type { AdapterUsage, TranslateBatchRequest } from '../../types/adapter.js'
-import type { AiTier } from '../../types/config.js'
+import type { AdapterUsage, TranslateBatchRequest, UsageBilling } from '../../types/adapter.js'
 
 export interface UsageTokens {
   inputTokens: number
@@ -22,27 +21,33 @@ export function priceLookup(tokens: UsageTokens, modelId: string, providerId: st
 
 type UsageSource = unknown
 
+export type UsageProvider = string | { name: string; pricingProviderId: string }
+
 export class UsageMeter {
   private usage: AdapterUsage
   private currentModelId: string
+  private readonly providerName: string
+  private readonly pricingProviderId: string
 
   constructor(
-    private readonly providerId: string,
+    provider: UsageProvider,
     private readonly configuredModelId: string,
-    private readonly tier: AiTier,
+    private readonly billing: UsageBilling,
     private readonly lookup: PriceLookup = priceLookup,
   ) {
+    this.providerName = typeof provider === 'string' ? provider : provider.name
+    this.pricingProviderId = typeof provider === 'string' ? provider : provider.pricingProviderId
     this.currentModelId = configuredModelId
     this.usage = this.empty()
   }
 
-  add(source: UsageSource, modelId = this.configuredModelId): void {
+  add(source: UsageSource, modelId = this.configuredModelId, listPriceUsd?: number): void {
     const failed = NoObjectGeneratedError.isInstance(source) ? source : undefined
     const result = this.isUsageResult(source) ? source : undefined
     const usage = failed?.usage ?? result?.usage
     const datedModelId = failed?.response?.modelId ?? result?.response?.modelId ?? modelId
     const tokens = this.tokens(usage)
-    const price = this.priceOf(tokens, datedModelId)
+    const price = listPriceUsd ?? this.priceOf(tokens, datedModelId)
 
     const firstRequest = this.usage.requests === 0
     this.usage.requests++
@@ -50,11 +55,11 @@ export class UsageMeter {
     this.usage.outputTokens += tokens.outputTokens
     this.usage.cacheReadTokens = (this.usage.cacheReadTokens ?? 0) + (tokens.cacheReadTokens ?? 0)
     this.usage.paidEquivalentUsd = firstRequest ? price : this.addPrice(this.usage.paidEquivalentUsd, price)
-    this.usage.costUsd = this.tier === 'free'
+    this.usage.costUsd = this.billing !== 'paid'
       ? 0
       : firstRequest ? price : this.addPrice(this.usage.costUsd, price)
     this.currentModelId = datedModelId
-    this.usage.model = `${this.providerId}/${datedModelId}`
+    this.usage.model = `${this.providerName}/${datedModelId}`
   }
 
   get modelId(): string {
@@ -66,7 +71,7 @@ export class UsageMeter {
   }
 
   priceOf(tokens: UsageTokens, modelId = this.configuredModelId): number | null {
-    return this.lookup(tokens, modelId, this.providerId)
+    return this.lookup(tokens, modelId, this.pricingProviderId)
   }
 
   canAfford(estimatedUsd: number | null, budget: TranslateBatchRequest['budget']): boolean {
@@ -82,9 +87,10 @@ export class UsageMeter {
       inputTokens: 0,
       outputTokens: 0,
       cacheReadTokens: 0,
-      costUsd: this.tier === 'free' ? 0 : zeroPrice === null ? null : 0,
+      costUsd: this.billing !== 'paid' ? 0 : zeroPrice === null ? null : 0,
       paidEquivalentUsd: zeroPrice === null ? null : 0,
-      model: `${this.providerId}/${this.configuredModelId}`,
+      model: `${this.providerName}/${this.configuredModelId}`,
+      billing: this.billing,
     }
   }
 

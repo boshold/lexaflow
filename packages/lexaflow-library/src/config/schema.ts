@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import type { TranslationAdapter } from '../types/adapter.js'
-import { AiConfigSchema } from '../adapters/ai/schema.js'
+import { AiConfigSchema, AiFileConfigSchema } from '../adapters/ai/schema.js'
 
 export const DeepLConfigSchema = z.object({
   apiKey: z.string(),
@@ -53,7 +53,7 @@ export const LexaflowConfigSchema = z.object({
   }).prefault({}),
   adapter: z.union([z.string(), z.custom<TranslationAdapter>()]).default('deepl'),
   deepl: DeepLConfigSchema.optional(),
-  ai: AiConfigSchema.optional(),
+  ai: AiFileConfigSchema.optional(),
 }).superRefine((config, ctx) => {
   if (config.adapter === 'deepl' && config.deepl === undefined) {
     ctx.addIssue({
@@ -71,7 +71,7 @@ export const LexaflowConfigSchema = z.object({
   }
 })
 
-export { AiConfigSchema }
+export { AiConfigSchema, AiFileConfigSchema }
 
 export const ReservedDollarKeys = z.enum([
   '$value', '$context', '$contextOverride', '$example', '$raw',

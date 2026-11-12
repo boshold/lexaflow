@@ -1,4 +1,4 @@
-import type { AdapterEstimate, TranslateResult } from '@bosdev/lexaflow-library'
+import type { AdapterEstimate, TranslateResult, UsageBilling } from '@bosdev/lexaflow-library'
 
 type UsageReport = NonNullable<TranslateResult['usage']>
 type EstimateReport = NonNullable<TranslateResult['estimate']>
@@ -15,6 +15,7 @@ interface ReportRow {
   costUsd: number | null
   paidEquivalentUsd: number | null
   model: string
+  billing?: UsageBilling
 }
 
 function formatNumber(value: number): string {
@@ -63,8 +64,10 @@ export function renderEstimate(report: EstimateReport, context: ReportContext): 
   return renderTable('Estimate', report.perLocale, report.total, context)
 }
 
-export function renderBudgetLine(maxCost: number, estimate: AdapterEstimate): string {
+// Undefined when the engine already warned that the cap is not applied.
+export function renderBudgetLine(maxCost: number, estimate: AdapterEstimate): string | undefined {
   const estimatedCost = estimate.paidEquivalentUsd
+  if (estimatedCost === null && estimate.billing === 'subscription') return undefined
   const status = estimatedCost !== null && estimatedCost <= maxCost ? 'fits' : 'exceeds budget'
   const cost = estimatedCost === null ? 'n/a' : `$${estimatedCost.toFixed(2)}`
   return `Budget: $${maxCost.toFixed(2)}, estimate ${cost} at list price, ${status}`

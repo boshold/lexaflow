@@ -1,10 +1,11 @@
 export type { TranslationEntry, TranslatedEntry, PluralForm, ContextVariant } from './entry.js'
-export type { LexaflowConfig, DeepLConfig, AiConfig, AiProvider, AiTier, ReasoningLevel, ValidationConfig, InterpolationConfig, OutputConfig, WatchConfig, TranslationConfig } from './config.js'
+export type { LexaflowConfig, DeepLConfig, AiConfig, AiFileConfig, AiProviderSettings, AiProvider, AiTier, ProviderSelection, ProviderDetection, ReasoningLevel, ValidationConfig, InterpolationConfig, OutputConfig, WatchConfig, TranslationConfig } from './config.js'
 export type {
   AdapterCapabilities,
   AdapterEstimate,
   AdapterStatus,
   AdapterUsage,
+  UsageBilling,
   TranslationAdapter,
   TranslateBatchRequest,
   TranslateBatchResult,

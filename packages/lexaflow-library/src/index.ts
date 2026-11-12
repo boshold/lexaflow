@@ -7,7 +7,11 @@ export type {
   LexaflowConfig,
   DeepLConfig,
   AiConfig,
+  AiFileConfig,
+  AiProviderSettings,
   AiProvider,
+  ProviderSelection,
+  ProviderDetection,
   AiTier,
   ReasoningLevel,
   ValidationConfig,
@@ -22,6 +26,7 @@ export type {
   AdapterEstimate,
   AdapterStatus,
   AdapterUsage,
+  UsageBilling,
   OutputEmitter,
   OutputInterpolationConfig,
   LexaflowEngine,
@@ -39,6 +44,7 @@ export {
   LexaflowConfigSchema,
   DeepLConfigSchema,
   AiConfigSchema,
+  AiFileConfigSchema,
   TranslationLockSchema,
   TranslationLockV1Schema,
   TranslationLockV2Schema,
@@ -64,6 +70,11 @@ export { defineConfig } from './api/define-config.js'
 export { createEngine } from './api/engine.js'
 export { ConfigError, RunStoppedError } from './core/errors.js'
 export { resolveConfig } from './config/resolve.js'
+export { normalizeAiFileConfig } from './config/ai-normalize.js'
+export { resolveAiProvider, selectAiProvider } from './config/ai-provider.js'
+export type { AiProviderResolution, AiProviderSelectionInput } from './config/ai-provider.js'
+export { detectAiProviders } from './adapters/ai/detect.js'
+export type { DetectAiProvidersOptions } from './adapters/ai/detect.js'
 
 // Parsers
 export { parseJson, parseJson5, parseYaml, parseSourceFile } from './parsers/index.js'
@@ -80,12 +91,25 @@ export { runPipeline } from './core/engine.js'
 export { requiredPluralForms, expectedForms } from './core/plurals.js'
 export { sumUsage } from './core/usage.js'
 export { UsageMeter, priceLookup } from './adapters/ai/usage.js'
-export type { PriceLookup, UsageTokens } from './adapters/ai/usage.js'
+export type { PriceLookup, UsageProvider, UsageTokens } from './adapters/ai/usage.js'
 export type { EngineContext } from './core/engine.js'
 
 // Adapters
-export { AiAdapter, DeepLAdapter, groupByContext, createBatches, resolveAdapter, resolveProvider } from './adapters/index.js'
-export type { ProviderMeta, ProviderLimits, FatalProviderError } from './adapters/index.js'
+export {
+  AiAdapter,
+  DeepLAdapter,
+  groupByContext,
+  createBatches,
+  resolveAdapter,
+  resolveProvider,
+  getProviderDefinition,
+  PROVIDER_INFO,
+  effectiveTier,
+  isAiProvider,
+  AiProviderSettingsSchema,
+  AI_PROVIDER_NAMES,
+} from './adapters/index.js'
+export type { ProviderMeta, ProviderLimits, FatalProviderError, ProviderDefinition, ProviderInfo } from './adapters/index.js'
 
 // Emitters
 export { VueI18nEmitter, I18nextEmitter, NuxtI18nEmitter, resolveEmitter } from './emitters/index.js'
@@ -95,8 +119,8 @@ export { hash, LockManager } from './lock/index.js'
 export type { TranslationLock } from './lock/index.js'
 
 // Config loader
-export { loadLexaflowConfig, detectFramework } from './config/loader.js'
-export type { LoadConfigOptions } from './config/loader.js'
+export { loadLexaflowConfig, loadAiProviderStatus, detectFramework, LOCAL_CONFIG_EXTENSIONS } from './config/loader.js'
+export type { LoadConfigOptions, AiProviderStatus } from './config/loader.js'
 
 // Watch
 export { createWatcher, createDebounce } from './watch/index.js'

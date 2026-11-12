@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { mapConcurrent } from '../../../src/utils/concurrency.js'
+import { createSemaphore, mapConcurrent } from '../../../src/utils/concurrency.js'
 
 describe('mapConcurrent', () => {
   it('returns settled results in input order', async () => {
@@ -58,5 +58,29 @@ describe('mapConcurrent', () => {
       { status: 'rejected', reason: error },
       { status: 'rejected', reason: error },
     ])
+  })
+})
+
+describe('createSemaphore', () => {
+  it('runs at most limit tasks at once and releases slots on failure', async () => {
+    const semaphore = createSemaphore(2)
+    let active = 0
+    let peak = 0
+    const task = (fail: boolean) => semaphore.run(async () => {
+      active++
+      peak = Math.max(peak, active)
+      await new Promise(resolve => setTimeout(resolve, 1))
+      active--
+      if (fail) throw new Error('failed')
+      return 'ok'
+    })
+
+    const results = await Promise.allSettled([task(true), task(false), task(true), task(false), task(false)])
+    expect(results.map(result => result.status)).toEqual(['rejected', 'fulfilled', 'rejected', 'fulfilled', 'fulfilled'])
+    expect(peak).toBe(2)
+  })
+
+  it('rejects a non-positive limit', () => {
+    expect(() => createSemaphore(0)).toThrow(RangeError)
   })
 })

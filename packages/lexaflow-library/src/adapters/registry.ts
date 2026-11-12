@@ -1,7 +1,24 @@
 import type { TranslationAdapter } from '../types/adapter.js'
-import type { LexaflowConfig } from '../types/config.js'
+import type { AiConfig, LexaflowConfig } from '../types/config.js'
 import { DeepLAdapter } from './deepl/adapter.js'
+import { ConfigError } from '../core/errors.js'
+import { resolveAiProvider } from '../config/ai-provider.js'
+import { isAiProviderSelected } from '../config/resolve.js'
 import { AiAdapter } from './ai/adapter.js'
+import { AiConfigSchema } from './ai/schema.js'
+
+function resolvedAiConfig(config: LexaflowConfig): AiConfig {
+  if (isAiProviderSelected(config)) {
+    const parsed = AiConfigSchema.safeParse(config.ai)
+    if (!parsed.success) throw new ConfigError(`Invalid AI config: ${parsed.error.message}`)
+    return parsed.data
+  }
+  const result = resolveAiProvider(config.ai ?? {})
+  if (!result.resolved) {
+    throw new ConfigError('AI_PROVIDER_UNRESOLVED: no AI provider selected. Set ai.provider or LEXAFLOW_AI_PROVIDER.')
+  }
+  return result.config
+}
 
 const BUILTIN_ADAPTERS: Record<string, (config: LexaflowConfig) => TranslationAdapter> = {
   deepl: (config) => {
@@ -10,14 +27,7 @@ const BUILTIN_ADAPTERS: Record<string, (config: LexaflowConfig) => TranslationAd
     }
     return new DeepLAdapter(config.deepl, config.translation)
   },
-  ai: (config) => {
-    if (!config.ai) {
-      throw new Error('AI adapter requires "ai" configuration section')
-    }
-    const adapter = new AiAdapter(config.ai, config.translation, { interpolation: config.interpolation })
-    adapter.validateConfig(config.ai)
-    return adapter
-  },
+  ai: config => new AiAdapter(resolvedAiConfig(config), config.translation, { interpolation: config.interpolation }),
 }
 
 export function resolveAdapter(

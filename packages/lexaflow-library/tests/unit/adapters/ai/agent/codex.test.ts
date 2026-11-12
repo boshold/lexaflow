@@ -1,0 +1,399 @@
+import { existsSync } from 'node:fs'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  buildCodexEnv,
+  CODEX_DISABLED_FEATURES,
+  checkLoginStatus,
+  codexReasoningEffort,
+  createCodexRunner,
+  parseResetAt,
+  resolveCodexBinary,
+} from '../../../../../src/adapters/ai/agent/codex.js'
+import { AgentError } from '../../../../../src/adapters/ai/agent/errors.js'
+import type { AgentRunRequest } from '../../../../../src/adapters/ai/agent/language-model.js'
+
+interface CodexCall {
+  options: { env: Record<string, string>; config: Record<string, unknown> }
+  threads: { options: Record<string, unknown> & { workingDirectory: string }; runs: { prompt: string; turn: Record<string, unknown> }[] }[]
+}
+
+const sdk = vi.hoisted(() => ({
+  calls: [] as CodexCall[],
+  results: [] as (unknown[] | Error)[],
+  cwdExistedDuringRun: false,
+  eventsAfterAbort: 0,
+}))
+
+vi.mock('@openai/codex-sdk', async () => {
+  const { existsSync: exists } = await import('node:fs')
+  class Codex {
+    private readonly call: CodexCall
+    constructor(options: CodexCall['options']) {
+      this.call = { options, threads: [] }
+      sdk.calls.push(this.call)
+    }
+    startThread(options: CodexCall['threads'][number]['options']) {
+      const thread: CodexCall['threads'][number] = { options, runs: [] }
+      this.call.threads.push(thread)
+      return {
+        runStreamed: async (prompt: string, turn: Record<string, unknown> & { signal?: AbortSignal }) => {
+          thread.runs.push({ prompt, turn })
+          sdk.cwdExistedDuringRun = exists(options.workingDirectory)
+          const result = sdk.results.shift()
+          if (!result) throw new Error('no scripted result')
+          if (result instanceof Error) throw result
+          const scripted = result
+          async function* events() {
+            for (const event of scripted) {
+              if (turn.signal?.aborted) sdk.eventsAfterAbort++
+              yield event
+            }
+          }
+          return { events: events() }
+        },
+      }
+    }
+  }
+  return { Codex }
+})
+
+const FINAL = JSON.stringify({ items: [{ id: '1', text: 'Hallo' }] })
+const schema = { type: 'object', properties: { items: { type: 'array' } } }
+
+function completed(item: Record<string, unknown>): Record<string, unknown> {
+  return { type: 'item.completed', item }
+}
+
+const USAGE = {
+  input_tokens: 12_000,
+  cached_input_tokens: 11_000,
+  cache_write_input_tokens: 0,
+  output_tokens: 50,
+  reasoning_output_tokens: 10,
+}
+
+function turn(options: { finalResponse?: string; usage?: unknown; items?: Record<string, unknown>[] } = {}): unknown[] {
+  const items = options.items ?? [
+    { id: 'e', type: 'error', message: 'Code Mode is unavailable because code-mode host is disabled' },
+    { id: 'r', type: 'reasoning', text: 'thinking' },
+    { id: 'm', type: 'agent_message', text: options.finalResponse ?? FINAL },
+  ]
+  return [
+    { type: 'thread.started', thread_id: 't' },
+    { type: 'turn.started' },
+    ...items.map(completed),
+    ...(options.usage === null ? [] : [{ type: 'turn.completed', usage: options.usage ?? USAGE }]),
+  ]
+}
+
+function request(overrides: Partial<AgentRunRequest> = {}): AgentRunRequest {
+  return {
+    instructions: 'Translate.',
+    prompt: '{"items":[]}',
+    jsonSchema: schema,
+    model: 'gpt-6-luna',
+    reasoning: 'low',
+    ...overrides,
+  }
+}
+
+function lastCall(): CodexCall {
+  const call = sdk.calls.at(-1)
+  if (!call) throw new Error('Codex was not constructed')
+  return call
+}
+
+function lastThread(): CodexCall['threads'][number] {
+  const thread = lastCall().threads.at(-1)
+  if (!thread) throw new Error('no thread started')
+  return thread
+}
+
+beforeEach(() => {
+  sdk.calls.length = 0
+  sdk.results = []
+  sdk.cwdExistedDuringRun = false
+  sdk.eventsAfterAbort = 0
+})
+
+afterEach(() => {
+  vi.unstubAllEnvs()
+})
+
+describe('CODEX_DISABLED_FEATURES', () => {
+  it('is frozen and matches the spec list', () => {
+    expect(Object.isFrozen(CODEX_DISABLED_FEATURES)).toBe(true)
+    expect(CODEX_DISABLED_FEATURES).toEqual(
+      'shell_tool unified_exec unified_exec_tty multi_agent multi_agent_v2 apps tool_suggest image_generation fast_mode ultrafast_mode realtime_conversation goals cli_daybreak guardian_approval guardian_reuse_parent_compaction computer_use browser_use browser_use_external browser_use_full_cdp_access browser_annotation_api in_app_browser code_mode_host code_mode_interrupt code_mode_only_strict_3p_tools hooks shell_snapshot view_image sleep_tool skill_mcp_dependency_install skill_search mentions_v2 remote_plugin plugin_sharing daemon_auto_start in_app_local_automation in_app_chat in_app_dictation in_app_updates in_app_voice worktrees workspace_dependencies auth_elicitation tool_call_mcp_elicitation unbounded_connection_retries'.split(
+        ' ',
+      ),
+    )
+  })
+})
+
+describe('codex runner run()', () => {
+  it('returns the final response and usage', async () => {
+    sdk.results = [turn()]
+    const result = await createCodexRunner().run(request())
+    expect(result).toEqual({
+      text: FINAL,
+      usage: { inputTokens: 12_000, outputTokens: 50, cacheReadTokens: 11_000 },
+      modelId: 'gpt-6-luna',
+    })
+  })
+
+  it('passes the exact lockdown config and thread options', async () => {
+    sdk.results = [turn()]
+    const controller = new AbortController()
+    await createCodexRunner().run(request({ abortSignal: controller.signal }))
+    const { options } = lastCall()
+    expect(options.config).toEqual({
+      features: Object.fromEntries(CODEX_DISABLED_FEATURES.map(name => [name, false])),
+      agents: { enabled: false },
+      allow_login_shell: false,
+      notify: [],
+      web_search: 'disabled',
+      developer_instructions: 'Translate.',
+    })
+    expect(Object.keys(options).sort()).toEqual(['config', 'env'])
+    const thread = lastThread()
+    const { workingDirectory, ...rest } = thread.options
+    expect(rest).toEqual({
+      model: 'gpt-6-luna',
+      sandboxMode: 'read-only',
+      approvalPolicy: 'never',
+      networkAccessEnabled: false,
+      webSearchMode: 'disabled',
+      skipGitRepoCheck: true,
+      modelReasoningEffort: 'low',
+    })
+    expect(workingDirectory).toMatch(/lexaflow-codex-/)
+    expect(sdk.cwdExistedDuringRun).toBe(true)
+    expect(existsSync(workingDirectory)).toBe(false)
+    expect(thread.runs).toEqual([{ prompt: '{"items":[]}', turn: { outputSchema: schema, signal: expect.any(AbortSignal) } }])
+    const signal = thread.runs[0]?.turn.signal
+    expect(signal instanceof AbortSignal && signal.aborted).toBe(false)
+    controller.abort()
+    expect(signal instanceof AbortSignal && signal.aborted).toBe(false)
+  })
+
+  it('calls beforeCleanup with the still-existing working directory, then removes it', async () => {
+    sdk.results = [new Error('boom')]
+    const seen: Array<{ cwd: string; existed: boolean }> = []
+    await createCodexRunner({ beforeCleanup: cwd => void seen.push({ cwd, existed: existsSync(cwd) }) })
+      .run(request())
+      .catch(() => undefined)
+    expect(seen).toEqual([{ cwd: lastThread().options.workingDirectory, existed: true }])
+    expect(existsSync(seen[0]?.cwd ?? '')).toBe(false)
+  })
+
+  it('builds the env from scratch and forwards CODEX_HOME', async () => {
+    vi.stubEnv('OPENAI_API_KEY', 'sk-secret')
+    vi.stubEnv('CODEX_API_KEY', 'sk-secret')
+    vi.stubEnv('CODEX_HOME', '/elsewhere')
+    sdk.results = [turn()]
+    await createCodexRunner().run(request())
+    const env = lastCall().options.env
+    expect(env).toMatchObject({ CODEX_HOME: '/elsewhere' })
+    expect(env).not.toHaveProperty('OPENAI_API_KEY')
+    expect(env).not.toHaveProperty('CODEX_API_KEY')
+  })
+
+  it('omits developer instructions, model and effort when not given', async () => {
+    sdk.results = [turn()]
+    await createCodexRunner().run(request({ instructions: '', model: undefined, reasoning: 'provider-default' }))
+    expect(lastCall().options.config).not.toHaveProperty('developer_instructions')
+    expect(lastThread().options).not.toHaveProperty('model')
+    expect(lastThread().options).not.toHaveProperty('modelReasoningEffort')
+  })
+
+  it('maps null usage to zeros', async () => {
+    sdk.results = [turn({ usage: null })]
+    const result = await createCodexRunner().run(request({ model: undefined }))
+    expect(result).toEqual({ text: FINAL, usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 } })
+  })
+
+  it.each([
+    ['item.started', 'command_execution'],
+    ['item.updated', 'file_change'],
+    ['item.completed', 'mcp_tool_call'],
+    ['item.started', 'web_search'],
+  ])('aborts and throws tool-use on %s of a %s item', async (eventType, type) => {
+    sdk.results = [
+      [
+        { type: 'turn.started' },
+        { type: eventType, item: { id: 'x', type } },
+        completed({ id: 'm', type: 'agent_message', text: FINAL }),
+        { type: 'turn.completed', usage: USAGE },
+      ],
+    ]
+    const error = await createCodexRunner().run(request()).catch((caught: unknown) => caught)
+    expect(error).toBeInstanceOf(AgentError)
+    expect(error).toMatchObject({ kind: 'tool-use' })
+    const signal = lastThread().runs[0]?.turn.signal
+    expect(signal instanceof AbortSignal && signal.aborted).toBe(true)
+    expect(sdk.eventsAfterAbort).toBe(0)
+  })
+
+  it('reports tool-use rather than a retryable failure when the turn fails after tool activity', async () => {
+    sdk.results = [
+      [
+        { type: 'item.started', item: { id: 'x', type: 'command_execution', command: 'id' } },
+        { type: 'turn.failed', error: { message: 'stream disconnected' } },
+      ],
+    ]
+    await expect(createCodexRunner().run(request())).rejects.toMatchObject({ kind: 'tool-use' })
+  })
+
+  it('maps a failed turn to a classified error', async () => {
+    sdk.results = [[{ type: 'turn.failed', error: { message: "You've hit your usage limit." } }]]
+    await expect(createCodexRunner().run(request())).rejects.toMatchObject({ kind: 'plan-limit' })
+  })
+
+  it('maps an empty final response to invalid-output', async () => {
+    sdk.results = [turn({ finalResponse: '  ' })]
+    await expect(createCodexRunner().run(request())).rejects.toMatchObject({ kind: 'invalid-output' })
+  })
+
+  it('maps a usage limit to plan-limit with a parsed reset time', async () => {
+    sdk.results = [new Error("You've hit your usage limit. Upgrade to Pro or try again at Nov 13th, 2026 3:45 PM.")]
+    const error = await createCodexRunner().run(request()).catch((caught: unknown) => caught)
+    expect(error).toMatchObject({ kind: 'plan-limit', resetAt: new Date(2026, 10, 13, 15, 45).getTime() })
+  })
+
+  it('maps a usage limit without a time to plan-limit without resetAt', async () => {
+    sdk.results = [new Error("You've hit your usage limit.")]
+    const error = await createCodexRunner().run(request()).catch((caught: unknown) => caught)
+    expect(error).toMatchObject({ kind: 'plan-limit' })
+    expect(error instanceof AgentError && error.resetAt).toBeUndefined()
+  })
+
+  it.each([
+    'Not logged in. Please run codex login',
+    'Codex Exec exited with code 1: unexpected status 401 Unauthorized',
+  ])('maps "%s" to auth', async message => {
+    sdk.results = [new Error(message)]
+    await expect(createCodexRunner().run(request())).rejects.toMatchObject({ kind: 'auth' })
+  })
+
+  it('maps an unknown model to model and names the setting', async () => {
+    sdk.results = [new Error("The 'gpt-nope' model is not supported when using Codex with a ChatGPT account.")]
+    const error = await createCodexRunner().run(request()).catch((caught: unknown) => caught)
+    expect(error).toMatchObject({ kind: 'model' })
+    expect(error instanceof Error && error.message).toContain('ai.providers.codex.model')
+  })
+
+  it.each([
+    'stream disconnected before completion',
+    'model returned invalid JSON',
+    'stream error from model: unknown error',
+  ])('maps "%s" to transient', async message => {
+    sdk.results = [new Error(message)]
+    await expect(createCodexRunner().run(request())).rejects.toMatchObject({ kind: 'transient' })
+  })
+
+  it('rethrows the original error when the request was aborted', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    const aborted = new Error('aborted')
+    sdk.results = [aborted]
+    await expect(createCodexRunner().run(request({ abortSignal: controller.signal }))).rejects.toBe(aborted)
+  })
+
+  it('retries once with low effort when minimal is rejected', async () => {
+    sdk.results = [new Error("Unsupported value: 'minimal' is not supported for reasoning.effort with this model."), turn()]
+    await createCodexRunner().run(request({ reasoning: 'none' }))
+    expect(sdk.calls.map(call => call.threads[0]?.options.modelReasoningEffort)).toEqual(['minimal', 'low'])
+  })
+
+  it('maps a missing SDK module to sdk-missing', async () => {
+    const missing = Object.assign(new Error("Cannot find package '@openai/codex-sdk'"), { code: 'ERR_MODULE_NOT_FOUND' })
+    const runner = createCodexRunner({ importSdk: () => Promise.reject(missing) })
+    const error = await runner.run(request()).catch((caught: unknown) => caught)
+    expect(error).toMatchObject({ kind: 'sdk-missing' })
+    expect(error instanceof Error && error.message).toContain('pnpm add -D @openai/codex-sdk')
+    await expect(runner.preflight()).rejects.toMatchObject({ kind: 'sdk-missing' })
+  })
+})
+
+describe('codex runner preflight()', () => {
+  it('passes for a ChatGPT login', async () => {
+    const runner = createCodexRunner({ loginStatus: async () => ({ exitCode: 0, output: 'Logged in using ChatGPT\n' }) })
+    await expect(runner.preflight()).resolves.toBeUndefined()
+  })
+
+  it.each([
+    [{ exitCode: 1, output: 'Not logged in\n' }],
+    [{ exitCode: 0, output: 'Logged in using an API key - sk-***\n' }],
+    [{ exitCode: 0, output: 'something else\n' }],
+  ])('fails with auth for %o', async outcome => {
+    const runner = createCodexRunner({ loginStatus: async () => outcome })
+    await expect(runner.preflight()).rejects.toMatchObject({ kind: 'auth' })
+  })
+
+  it('treats a killed status command as transient', () => {
+    expect(() => checkLoginStatus({ exitCode: null, output: '' })).toThrow(
+      expect.objectContaining({ kind: 'transient' }),
+    )
+  })
+
+  it('resolves the bundled codex binary from the SDK package', () => {
+    const binary = resolveCodexBinary()
+    expect(binary).toMatch(/@openai[\\/]codex[\\/]bin[\\/]codex\.js$/)
+    expect(existsSync(binary)).toBe(true)
+  })
+})
+
+describe('buildCodexEnv', () => {
+  it('copies the login location and network settings, never API keys', () => {
+    expect(buildCodexEnv({
+      PATH: '/bin',
+      HOME: '/h',
+      OPENAI_API_KEY: 'x',
+      CODEX_API_KEY: 'y',
+      CODEX_HOME: '/c',
+      HTTPS_PROXY: 'http://proxy:3128',
+      NODE_EXTRA_CA_CERTS: '/ca.pem',
+      LANG: 'de_DE.UTF-8',
+    })).toEqual({
+      PATH: '/bin',
+      HOME: '/h',
+      CODEX_HOME: '/c',
+      HTTPS_PROXY: 'http://proxy:3128',
+      NODE_EXTRA_CA_CERTS: '/ca.pem',
+      LANG: 'de_DE.UTF-8',
+    })
+  })
+})
+
+describe('codexReasoningEffort', () => {
+  it.each([
+    ['none', 'minimal'],
+    ['minimal', 'minimal'],
+    ['low', 'low'],
+    ['medium', 'medium'],
+    ['high', 'high'],
+    ['xhigh', 'xhigh'],
+    ['max', 'max'],
+    ['provider-default', undefined],
+  ] as const)('maps %s to %s', (reasoning, effort) => {
+    expect(codexReasoningEffort(reasoning)).toBe(effort)
+  })
+})
+
+describe('parseResetAt', () => {
+  const now = new Date(2026, 10, 12, 14, 0)
+
+  it('parses a clock time later today', () => {
+    expect(parseResetAt('Try again at 3:45 PM.', now)).toBe(new Date(2026, 10, 12, 15, 45).getTime())
+  })
+
+  it('rolls a past clock time to tomorrow', () => {
+    expect(parseResetAt('try again at 9:15 AM', now)).toBe(new Date(2026, 10, 13, 9, 15).getTime())
+  })
+
+  it('returns undefined for unparseable text', () => {
+    expect(parseResetAt('try again later', now)).toBeUndefined()
+    expect(parseResetAt('try again at some point', now)).toBeUndefined()
+  })
+})

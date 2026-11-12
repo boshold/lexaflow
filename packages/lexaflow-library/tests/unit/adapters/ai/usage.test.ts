@@ -1,7 +1,7 @@
 import { NoObjectGeneratedError } from 'ai'
 import type { LanguageModelUsage } from 'ai'
 import { describe, expect, it, vi } from 'vitest'
-import { UsageMeter } from '../../../../src/adapters/ai/usage.js'
+import { priceLookup, UsageMeter } from '../../../../src/adapters/ai/usage.js'
 import type { PriceLookup } from '../../../../src/adapters/ai/usage.js'
 
 function usage(inputTokens: number, outputTokens: number, cacheReadTokens = 0): LanguageModelUsage {
@@ -83,5 +83,42 @@ describe('UsageMeter', () => {
 
     expect(lookup).toHaveBeenLastCalledWith(expect.any(Object), 'mistral-small-latest', 'mistral')
     expect(meter.snapshot().model).toBe('mistral/mistral-small-latest')
+  })
+
+  it('reports subscription usage at zero cost with a list-price equivalent', () => {
+    const lookup = vi.fn(fixturePrice)
+    const meter = new UsageMeter({ name: 'claude-code', pricingProviderId: 'anthropic' }, 'claude-haiku-5-5', 'subscription', lookup)
+
+    expect(meter.snapshot()).toMatchObject({ costUsd: 0, paidEquivalentUsd: 0, billing: 'subscription' })
+    meter.add({ usage: usage(100, 20), response: { modelId: 'claude-haiku-5-5' } })
+
+    expect(meter.snapshot()).toMatchObject({
+      costUsd: 0,
+      model: 'claude-code/claude-haiku-5-5',
+      billing: 'subscription',
+    })
+    expect(meter.snapshot().paidEquivalentUsd).toBeCloseTo(0.00014)
+    expect(lookup).toHaveBeenCalledWith(expect.any(Object), 'claude-haiku-5-5', 'anthropic')
+  })
+
+  it('uses an explicit request list price instead of the price table', () => {
+    const lookup = vi.fn(fixturePrice)
+    const meter = new UsageMeter('mistral', 'mistral-small-latest', 'paid', lookup)
+    lookup.mockClear()
+
+    meter.add({ usage: usage(100, 20) }, 'mistral-small-latest', 0.5)
+    meter.add({ usage: usage(100, 20) }, 'mistral-small-latest', 0.25)
+
+    expect(meter.snapshot()).toMatchObject({ costUsd: 0.75, paidEquivalentUsd: 0.75, billing: 'paid' })
+    expect(lookup).not.toHaveBeenCalled()
+  })
+})
+
+describe('priceLookup', () => {
+  it.each([
+    ['claude-haiku-5-5', 'anthropic'],
+    ['gpt-6-luna', 'openai'],
+  ])('prices %s from the bundled price table', (model, provider) => {
+    expect(priceLookup({ inputTokens: 1_000, outputTokens: 1_000 }, model, provider)).not.toBeNull()
   })
 })

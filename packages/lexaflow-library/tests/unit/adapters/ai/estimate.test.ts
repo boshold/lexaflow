@@ -51,6 +51,7 @@ describe('estimateAiRequest', () => {
 
     expect(result).toMatchInlineSnapshot(`
       {
+        "billing": "paid",
         "costUsd": 0.000334,
         "inputTokens": 324,
         "model": "google/translation-model",

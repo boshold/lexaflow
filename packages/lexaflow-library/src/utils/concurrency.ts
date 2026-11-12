@@ -35,3 +35,28 @@ export async function mapConcurrent<T, R>(
   }
   return results
 }
+
+export interface Semaphore {
+  run<T>(task: () => Promise<T>): Promise<T>
+}
+
+export function createSemaphore(limit: number): Semaphore {
+  if (!Number.isInteger(limit) || limit < 1) {
+    throw new RangeError('Concurrency limit must be a positive integer')
+  }
+  let active = 0
+  const waiting: Array<() => void> = []
+  return {
+    async run(task) {
+      if (active >= limit) await new Promise<void>(resolve => waiting.push(resolve))
+      else active++
+      try {
+        return await task()
+      } finally {
+        const next = waiting.shift()
+        if (next) next()
+        else active--
+      }
+    },
+  }
+}

@@ -16,6 +16,8 @@ export interface TranslateCliOptions extends GlobalOptions {
   prune?: boolean
   watch?: boolean
   maxCost?: string
+  aiProvider?: string
+  aiModel?: string
 }
 
 export function toLogLevel(opts: GlobalOptions): number {

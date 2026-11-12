@@ -1,36 +1,207 @@
-import { loadConfig } from 'c12'
+import { SUPPORTED_EXTENSIONS, loadConfig } from 'c12'
+import { createDefu } from 'defu'
 import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
-import type { LexaflowConfig } from '../types/config.js'
-import { buildDefaultConfig } from './defaults.js'
-import { resolveConfig } from './resolve.js'
+import { dirname, resolve } from 'node:path'
+import { z } from 'zod'
+import { ConfigError } from '../core/errors.js'
+import type {
+  AiConfig,
+  AiFileConfig,
+  AiProvider,
+  LexaflowConfig,
+  ProviderDetection,
+  ProviderSelection,
+} from '../types/config.js'
+import { resolveEnvVars } from '../utils/env.js'
 import { createLogger } from '../utils/logger.js'
+import { normalizeAiFileConfig } from './ai-normalize.js'
+import { resolveAiProvider, selectAiProvider } from './ai-provider.js'
+import type { AiProviderSelectionInput } from './ai-provider.js'
+import { buildDefaultConfig } from './defaults.js'
+import { DEFERRED_AI_KEYS, parseEnvResolvedConfig, resolveAiEnv, resolveDeeplEnv } from './resolve.js'
 
 const logger = createLogger('config')
+
+const LOCAL_CONFIG_NAME = 'lexaflow.config.local'
+/** Extensions c12 tries for `lexaflow.config.local.*`, in lookup order. */
+export const LOCAL_CONFIG_EXTENSIONS: readonly string[] = SUPPORTED_EXTENSIONS
+const RecordSchema = z.record(z.string(), z.unknown())
+
+// Arrays replace instead of concatenating.
+const mergeReplacingArrays = createDefu((target, key, value) => {
+  if (Array.isArray(value)) {
+    target[key] = value
+    return true
+  }
+})
 
 export interface LoadConfigOptions {
   configFile?: string
   overrides?: Partial<LexaflowConfig>
   cwd?: string
+  aiProvider?: string
+  aiModel?: string
+  requireAiProvider?: boolean
+  onUnresolvedAiProvider?: (
+    detections: ProviderDetection[],
+    context: { configDir: string },
+  ) => Promise<AiProvider | undefined>
 }
 
-export async function loadLexaflowConfig(options: LoadConfigOptions = {}): Promise<LexaflowConfig> {
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+async function loadLocalConfig(dir: string): Promise<{ config: Record<string, unknown>; file?: string }> {
+  let loaded
+  try {
+    loaded = await loadConfig({
+      name: 'lexaflow',
+      cwd: dir,
+      configFile: LOCAL_CONFIG_NAME,
+      rcFile: false,
+      globalRc: false,
+      packageJson: false,
+      dotenv: false,
+      extend: false,
+    })
+  } catch (error) {
+    throw new ConfigError(`Invalid local config ${resolve(dir, LOCAL_CONFIG_NAME)}.*: ${errorMessage(error)}`)
+  }
+  const file = loaded._configFile
+  const parsed = RecordSchema.safeParse(loaded.config ?? {})
+  if (!parsed.success) throw new ConfigError(`Invalid local config ${file ?? dir}: expected an object`)
+  return { config: parsed.data, file }
+}
+
+
+function normalizeFileAi(ai: unknown, file: string | undefined): AiFileConfig | undefined {
+  try {
+    return normalizeAiFileConfig(resolveAiEnv(ai, DEFERRED_AI_KEYS))
+  } catch (error) {
+    if (error instanceof ConfigError && file !== undefined) throw new ConfigError(`${file}: ${error.message}`)
+    throw error
+  }
+}
+
+function stripApiKeys(ai: AiFileConfig): AiFileConfig {
+  if (ai.providers === undefined) return ai
+  const providers = Object.fromEntries(
+    Object.entries(ai.providers).map(([name, { apiKey: _apiKey, ...settings }]) => [name, settings]),
+  )
+  return { ...ai, providers }
+}
+
+function unresolvedError(): ConfigError {
+  return new ConfigError(
+    'AI_PROVIDER_UNRESOLVED: no AI provider selected.\n'
+    + '  Set one with --ai-provider <name>, LEXAFLOW_AI_PROVIDER, or ai.provider in lexaflow.config.local.json.\n'
+    + '  Run "lexaflow provider" in a terminal to choose interactively.',
+  )
+}
+
+async function resolveLoadedAi(
+  adapter: unknown,
+  ai: AiFileConfig | undefined,
+  options: LoadConfigOptions,
+  sources: AiProviderSelectionInput['sources'],
+  configDir: string,
+): Promise<AiFileConfig | AiConfig | undefined> {
+  if (adapter !== 'ai') return ai === undefined ? undefined : stripApiKeys(ai)
+  if (ai === undefined) return resolveLoadedAi(adapter, {}, options, sources, configDir)
+  if (options.requireAiProvider === false) return stripApiKeys(ai)
+
+  const input: AiProviderSelectionInput = { provider: options.aiProvider, model: options.aiModel, sources }
+  const result = resolveAiProvider(ai, input)
+  if (result.resolved) {
+    logger.debug(`AI provider: ${result.selection.provider} (${result.selection.source})`)
+    return result.config
+  }
+
+  if (options.onUnresolvedAiProvider === undefined) throw unresolvedError()
+  const { detectAiProviders } = await import('../adapters/ai/detect.js')
+  const detections = await detectAiProviders(ai, process.env, { cwd: configDir })
+  const picked = await options.onUnresolvedAiProvider(detections, { configDir })
+  if (picked === undefined) throw unresolvedError()
+  const pickedResult = resolveAiProvider(ai, { ...input, provider: picked, providerSource: 'picker' })
+  if (!pickedResult.resolved) throw unresolvedError()
+  logger.debug(`AI provider: ${picked} (${pickedResult.selection.source})`)
+  return pickedResult.config
+}
+
+async function loadConfigSources(options: Pick<LoadConfigOptions, 'configFile' | 'cwd' | 'overrides'>) {
   const cwd = options.cwd ?? process.cwd()
 
-  const { config: fileConfig } = await loadConfig<Partial<LexaflowConfig>>({
+  const { config: fileConfig, _configFile: sharedFile } = await loadConfig<Partial<LexaflowConfig>>({
     name: 'lexaflow',
     cwd,
     configFile: options.configFile,
     dotenv: true,
   })
 
-  const merged = {
-    ...buildDefaultConfig(),
-    ...fileConfig,
+  const sharedDir = sharedFile !== undefined
+    ? dirname(sharedFile)
+    : options.configFile !== undefined ? dirname(resolve(cwd, options.configFile)) : cwd
+  const local = await loadLocalConfig(sharedDir)
+
+  const sharedAi = normalizeFileAi(fileConfig?.ai, sharedFile)
+  const localAi = normalizeFileAi(local.config.ai, local.file)
+  const overridesAi = normalizeFileAi(options.overrides?.ai, undefined)
+  const mergedAi = sharedAi === undefined && localAi === undefined && overridesAi === undefined
+    ? undefined
+    : normalizeAiFileConfig(mergeReplacingArrays({}, overridesAi, localAi, sharedAi))
+
+  return { fileConfig, local, sharedDir, sharedAi, localAi, mergedAi }
+}
+
+export interface AiProviderStatus {
+  configDir: string
+  selection: ProviderSelection | null
+  selectionError?: string
+  detections: ProviderDetection[]
+}
+
+export async function loadAiProviderStatus(
+  options: Pick<LoadConfigOptions, 'configFile' | 'cwd'> = {},
+): Promise<AiProviderStatus> {
+  const { sharedDir, sharedAi, localAi, mergedAi } = await loadConfigSources(options)
+  const { detectAiProviders } = await import('../adapters/ai/detect.js')
+  const detections = await detectAiProviders(mergedAi, process.env, { cwd: sharedDir })
+  try {
+    const selection = selectAiProvider(mergedAi ?? {}, { sources: { local: localAi, shared: sharedAi } })
+    return { configDir: sharedDir, selection: selection ?? null, detections }
+  } catch (error) {
+    if (!(error instanceof ConfigError)) throw error
+    return { configDir: sharedDir, selection: null, selectionError: error.message, detections }
+  }
+}
+
+export async function loadLexaflowConfig(options: LoadConfigOptions = {}): Promise<LexaflowConfig> {
+  const { fileConfig, local, sharedDir, sharedAi, localAi, mergedAi } = await loadConfigSources(options)
+
+  const { ai: _ai, deepl, ...rest } = {
+    ...mergeReplacingArrays({}, local.config, fileConfig ?? {}, buildDefaultConfig()),
     ...options.overrides,
   }
+  const resolvedBase = resolveEnvVars(rest)
+  // Unused deepl sections keep their env references, so a missing DeepL key does not block other adapters.
+  const resolvedRest = deepl === undefined
+    ? resolvedBase
+    : { ...resolvedBase, deepl: resolveDeeplEnv(resolvedBase.adapter, deepl) }
+  const ai = await resolveLoadedAi(resolvedRest.adapter, mergedAi, options, { local: localAi, shared: sharedAi }, sharedDir)
 
-  return resolveConfig(merged)
+  const overriddenKeys = new Set(Object.keys(options.overrides ?? {}))
+  const formatPath = (path: readonly PropertyKey[]): string => {
+    const joined = path.map(String).join('.')
+    const [key] = path
+    const fromLocal = local.file !== undefined && typeof key === 'string'
+      && Object.hasOwn(local.config, key) && !overriddenKeys.has(key)
+    return fromLocal ? `${joined} (${local.file})` : joined
+  }
+
+  return parseEnvResolvedConfig({ ...resolvedRest, ...(ai !== undefined && { ai }) }, formatPath, {
+    aiProviderSelected: resolvedRest.adapter === 'ai' && options.requireAiProvider !== false,
+  })
 }
 
 /**

@@ -28,7 +28,9 @@
   },
   "dependencies": {
     "@bosdev/lexaflow-library": "workspace:*",
-    "commander": "^15.1.0"
+    "commander": "^15.1.0",
+    "consola": "^3.4.2",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^26.6.6"

@@ -23,6 +23,18 @@ describe('resolveConfig', () => {
     expect(config.deepl?.apiKey).toBe('secret-key')
   })
 
+  it('keeps env references in unused deepl and ai.providers sections for the ai adapter', () => {
+    delete process.env.TEST_DEEPL_KEY
+    const config = resolveConfig({
+      ...baseConfig,
+      adapter: 'ai',
+      deepl: { apiKey: '$TEST_DEEPL_KEY' },
+      ai: { provider: 'codex', providers: { openai: { apiKey: '$TEST_UNSET_OPENAI_KEY' } } },
+    })
+    expect(config.deepl?.apiKey).toBe('$TEST_DEEPL_KEY')
+    expect(config.ai?.providers?.openai?.apiKey).toBe('$TEST_UNSET_OPENAI_KEY')
+  })
+
   it('formats validation issues as ConfigError', () => {
     const resolve = () => resolveConfig({ ...baseConfig, deepl: { apiKey: 'key' }, translation: { maxCost: 0 } })
     expect(resolve).toThrowError(ConfigError)

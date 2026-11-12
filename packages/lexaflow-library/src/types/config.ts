@@ -15,18 +15,20 @@ export interface LexaflowConfig {
   validation: ValidationConfig
   adapter: string | TranslationAdapter
   deepl?: DeepLConfig
-  ai?: AiConfig
+  ai?: AiFileConfig
 }
 
-export type AiProvider = 'google' | 'mistral'
+export type AiProvider = 'google' | 'mistral' | 'anthropic' | 'openai' | 'claude-code' | 'codex'
 export type AiTier = 'free' | 'paid'
+/** `$VAR` reference, resolved when the provider is selected. */
+export type EnvReference = `$${string}`
 export type ReasoningLevel = 'provider-default' | 'none' | 'minimal' | 'low' | 'medium' | 'high'
 
 export interface AiConfig {
   provider: AiProvider
   model?: string
-  apiKey: string
-  tier: AiTier
+  apiKey?: string
+  tier?: AiTier
   reasoning: ReasoningLevel
   review: boolean
   reviewModel?: string
@@ -38,11 +40,58 @@ export interface AiConfig {
   customInstructions: string[]
   includeKeyContext: boolean
   batchSize: number
-  rateLimit?: {
-    rpm?: number
-    tpm?: number
-    rpd?: number
-  }
+  rateLimit?: AiRateLimit
+}
+
+export interface ProviderSelection {
+  provider: AiProvider
+  source: 'flag' | 'env' | 'local' | 'shared' | 'picker'
+  modelSource: 'flag' | 'env' | 'config' | 'default'
+}
+
+export interface ProviderDetection {
+  provider: AiProvider
+  kind: 'api' | 'subscription'
+  state: 'ready' | 'missing-key' | 'missing-sdk' | 'missing-cli' | 'not-logged-in' | 'unknown'
+  hint?: string
+  label: string
+}
+
+export interface AiRateLimit {
+  rpm?: number
+  tpm?: number
+  rpd?: number
+}
+
+export interface AiProviderSettings {
+  model?: string
+  reviewModel?: string
+  apiKey?: string
+  tier?: AiTier | EnvReference
+  reasoning?: ReasoningLevel
+  reviewReasoning?: ReasoningLevel
+  rateLimit?: AiRateLimit
+  batchSize?: number
+}
+
+export interface AiFileConfig {
+  provider?: AiProvider
+  providers?: Partial<Record<AiProvider, AiProviderSettings>>
+  model?: string
+  apiKey?: string
+  tier?: AiTier | EnvReference
+  reasoning?: ReasoningLevel
+  review?: boolean
+  reviewModel?: string
+  reviewReasoning?: ReasoningLevel
+  temperature?: number
+  formality?: AiConfig['formality']
+  formalityPerLocale?: Record<string, string>
+  glossary?: Record<string, Record<string, string>>
+  customInstructions?: string[]
+  includeKeyContext?: boolean
+  batchSize?: number
+  rateLimit?: AiRateLimit
 }
 
 export interface InterpolationConfig {
