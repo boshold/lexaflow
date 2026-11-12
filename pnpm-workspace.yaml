@@ -1,2 +1,7 @@
 packages:
   - "packages/*"
+
+peerDependencyRules:
+  # ai-tokenizer declares ai@^5 but works with ai@7.
+  allowedVersions:
+    ai-tokenizer>ai: "7"

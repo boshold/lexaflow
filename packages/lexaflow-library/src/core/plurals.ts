@@ -1,8 +1,12 @@
 import type { PluralForm, TranslationEntry } from '../types/entry.js'
 import { entryId } from '../utils/composite-key.js'
 
+const CLDR_ORDER: PluralForm[] = ['zero', 'one', 'two', 'few', 'many', 'other']
+
+// Category order differs between V8 versions
 export function requiredPluralForms(locale: string): PluralForm[] {
-  return new Intl.PluralRules(locale).resolvedOptions().pluralCategories
+  const categories = new Set(new Intl.PluralRules(locale).resolvedOptions().pluralCategories)
+  return CLDR_ORDER.filter(form => categories.has(form))
 }
 
 export function expectedForms(

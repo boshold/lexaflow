@@ -12,6 +12,8 @@
 
 ### Changed
 
+- Node.js 22 now requires 22.22 or newer (chokidar 6). Node.js 24.11+ and 26 are unchanged.
+- Updated all dependencies, including chokidar 6 and @pydantic/genai-prices 0.2.
 - The packages are now `@bosdev/lexaflow`, `@bosdev/lexaflow-library` and `@bosdev/lexaflow-nuxt`, published to the npm registry. Update imports and the Nuxt `modules` entry. The CLI command is still `lexaflow`.
 - Adapter results now join request items by `id`. Custom adapters should return `id`; a unique runtime `key` still works for one minor release and logs a deprecation warning.
 - Lock files migrate from version 2 to version 3. Plural and variant keys are translated once after migration, then tracked per form.

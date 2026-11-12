@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "type": "module",
   "engines": {
-    "node": "^22.18.0 || ^24.11.0 || >=26.0.0"
+    "node": "^22.22.0 || ^24.11.0 || >=26.0.0"
   },
   "exports": {
     ".": {
@@ -24,10 +24,10 @@
     "lint": "echo \"no linter configured\""
   },
   "dependencies": {
-    "@nuxt/kit": "^4.5.2",
-    "@bosdev/lexaflow-library": "workspace:*"
+    "@bosdev/lexaflow-library": "workspace:*",
+    "@nuxt/kit": "^4.6.4"
   },
   "devDependencies": {
-    "@nuxt/schema": "^4.5.2"
+    "@nuxt/schema": "^4.6.4"
   }
 }

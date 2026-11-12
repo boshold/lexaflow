@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "type": "module",
   "engines": {
-    "node": "^22.18.0 || ^24.11.0 || >=26.0.0"
+    "node": "^22.22.0 || ^24.11.0 || >=26.0.0"
   },
   "main": "dist/index.cjs",
   "types": "dist/index.d.ts",
@@ -31,22 +31,22 @@
     "lint": "echo \"no linter configured\""
   },
   "dependencies": {
-    "@ai-sdk/google": "^4.0.68",
-    "@ai-sdk/mistral": "^4.0.43",
-    "@pydantic/genai-prices": "^0.1.6",
-    "ai": "^7.0.98",
-    "ai-tokenizer": "1.0.6",
+    "@ai-sdk/google": "^4.0.117",
+    "@ai-sdk/mistral": "^4.0.84",
+    "@pydantic/genai-prices": "^0.2.3",
+    "ai": "^7.0.169",
+    "ai-tokenizer": "1.0.7",
     "c12": "^3.3.4",
-    "chokidar": "^5.0.0",
+    "chokidar": "^6.0.0",
     "consola": "^3.4.2",
-    "deepl-node": "^1.28.0",
+    "deepl-node": "^1.29.0",
     "json5": "^2.2.3",
     "micromatch": "^4.0.8",
-    "yaml": "^2.9.0",
-    "zod": "^4.6.2"
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/micromatch": "^4.0.10",
-    "@types/node": "^26.5.1"
+    "@types/node": "^26.6.6"
   }
 }
