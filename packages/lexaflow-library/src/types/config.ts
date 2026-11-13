@@ -1,5 +1,6 @@
 import type { PluralForm } from './entry.js'
 import type { TranslationAdapter } from './adapter.js'
+import type { QaConfig } from './qa.js'
 
 export interface LexaflowConfig {
   sourceLocale: string
@@ -15,6 +16,7 @@ export interface LexaflowConfig {
   watch: WatchConfig
   translation: TranslationConfig
   validation: ValidationConfig
+  qa?: QaConfig
   adapter: string | TranslationAdapter
   deepl?: DeepLConfig
   ai?: AiFileConfig

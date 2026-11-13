@@ -10,6 +10,13 @@ describe('LexaflowConfigSchema', () => {
     deepl: { apiKey: 'test-key' },
   }
 
+  it('accepts an optional qa section and rejects unknown checks', () => {
+    const qa = { lengthRatio: { min: 0.5, max: 2 }, unchangedAllowlist: ['OK'], severity: { unchanged: 'off', glossary: 'error' } }
+    expect(LexaflowConfigSchema.parse({ ...validMinimalConfig, qa }).qa).toEqual(qa)
+    expect(LexaflowConfigSchema.parse(validMinimalConfig).qa).toBeUndefined()
+    expect(LexaflowConfigSchema.safeParse({ ...validMinimalConfig, qa: { severity: { spelling: 'error' } } }).success).toBe(false)
+  })
+
   it('parses valid minimal config with defaults applied', () => {
     const result = LexaflowConfigSchema.parse(validMinimalConfig)
 

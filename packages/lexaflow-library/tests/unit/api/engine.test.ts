@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mkdirSync, writeFileSync, rmSync, readFileSync, existsSync, readdirSync, statSync } from 'node:fs'
-import { resolve, join } from 'node:path'
+import { resolve, join, dirname } from 'node:path'
+import { VueI18nEmitter } from '../../../src/emitters/vue-i18n.js'
 import { tmpdir } from 'node:os'
 import { hash } from '../../../src/lock/hasher.js'
 import { createEngine } from '../../../src/api/engine.js'
@@ -195,6 +196,41 @@ describe('createEngine', () => {
     await expect(engine.translate({ keys: 'nothing.*' })).resolves.toMatchObject({ translated: 0, failed: 0 })
     await expect(engine.translate({ check: true })).resolves.toMatchObject({ pending: 1 })
     await expect(engine.translate()).rejects.toThrow(/^AI_PROVIDER_UNRESOLVED/)
+  })
+
+  it('qa checks every namespace offline, without a provider, and filters by locale and key', async () => {
+    writeSource(testDir, 'common.json', { greeting: 'Hello {name}', save: 'Save' })
+    writeSource(testDir, 'admin.json', { orders: { title: 'Invoice list' } })
+    const { adapter: _adapter, ...withoutAdapter } = baseConfig(testDir)
+    const config: Partial<LexaflowConfig> = {
+      ...withoutAdapter,
+      adapter: 'ai',
+      ai: { glossary: { de: { Invoice: 'Rechnung' } } },
+      output: { namespaceMode: 'separate', indent: 2, sortKeys: true, flatKeys: false },
+      targetLocales: ['de', 'fr'],
+      interpolation: { prefix: '{', suffix: '}' },
+    }
+    const emitter = new VueI18nEmitter({ namespaceMode: 'separate' })
+    const write = (locale: string, namespace: string, values: Record<string, string>) => {
+      const path = emitter.getOutputPath(join(testDir, 'output'), locale, namespace)
+      mkdirSync(dirname(path), { recursive: true })
+      const entries = Object.entries(values).map(([key, value]) => ({ key, baseKey: key, namespace, value: '', translatedValue: value, targetLocale: locale }))
+      writeFileSync(path, emitter.emit(entries, locale, namespace))
+    }
+    write('de', 'common', { greeting: 'Hallo', save: 'Speichern' })
+    write('de', 'admin', { 'orders.title': 'Faktura-Liste' })
+    write('fr', 'common', { greeting: 'Bonjour {name}' })
+
+    const engine = createEngine(config)
+    const result = await engine.qa()
+    expect(result.findings.map(finding => [finding.locale, finding.namespace, finding.key, finding.check])).toEqual([
+      ['de', 'admin', 'orders.title', 'glossary'],
+      ['de', 'common', 'greeting', 'placeholders'],
+    ])
+    expect(result).toMatchObject({ errors: 1, warnings: 1, checked: { de: 3, fr: 1 }, missing: { de: 0, fr: 2 } })
+
+    expect((await engine.qa({ locales: ['de'], keys: 'orders.*' })).findings.map(finding => finding.key)).toEqual(['orders.title'])
+    await expect(engine.qa({ locales: ['es'] })).rejects.toThrow('qa: not a target locale: es')
   })
 
   it('suggestGlossary validates its options and drafts entries from the config glossary', async () => {

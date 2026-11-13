@@ -1,0 +1,208 @@
+import { describe, expect, it } from 'vitest'
+import { checkLocale, checkValue } from '../../../src/core/qa.js'
+import type { QaValueContext } from '../../../src/core/qa.js'
+import { VueI18nEmitter } from '../../../src/emitters/vue-i18n.js'
+import { I18nextEmitter } from '../../../src/emitters/i18next.js'
+import type { TranslationEntry } from '../../../src/types/entry.js'
+
+const vue = new VueI18nEmitter().getInterpolationConfig()
+
+function ctx(overrides: Partial<QaValueContext> = {}): QaValueContext {
+  return {
+    sourceLocale: 'en',
+    targetLocale: 'de',
+    sourceInterpolation: { prefix: '{', suffix: '}' },
+    output: vue,
+    pipePlurals: 'source',
+    glossary: {},
+    qa: {},
+    ...overrides,
+  }
+}
+
+function entry(value: string, overrides: Partial<TranslationEntry> = {}): TranslationEntry {
+  return { key: 'orders.title', namespace: 'admin', value, ...overrides }
+}
+
+function checks(source: string, target: string, context: QaValueContext = ctx(), overrides: Partial<TranslationEntry> = {}): string[] {
+  return checkValue(entry(source, overrides), target, context).map(finding => `${finding.check}: ${finding.message}`)
+}
+
+describe('checkValue', () => {
+  it('passes a clean translation', () => {
+    expect(checks('Hello {name}, you have @:common.items.', 'Hallo {name}, du hast @:common.items.')).toEqual([])
+  })
+
+  it('placeholders: missing, extra and renamed placeholders, linked messages and tags', () => {
+    expect(checks('Hello {name}', 'Hallo')).toEqual(['placeholders: placeholder {name} missing'])
+    expect(checks('Hello {name}', 'Hallo {name} {count}')).toEqual(['placeholders: placeholder {count} extra'])
+    expect(checks('See @:common.date-format', 'Siehe @:common.date')).toEqual([
+      'placeholders: linked message @:common.date-format missing; linked message @:common.date extra',
+    ])
+    expect(checks('<b>Total</b> {sum}', 'Summe {sum}')).toEqual(['placeholders: tag <b> missing; tag </b> missing'])
+  })
+
+  it('placeholders: accepts reordered placeholders and source interpolation in another syntax', () => {
+    expect(checks('{a} of {b} items', '{b} Elemente, davon {a}')).toEqual([])
+    expect(checks('Hello {{ name }}', 'Hallo {name}', ctx({ sourceInterpolation: { prefix: '{{', suffix: '}}' } }))).toEqual([])
+  })
+
+  it('literal: flags invented vue-i18n literals but not brace escapes written by the emitter', () => {
+    expect(checks('Email: name@example.com', "E-Mail: name{'@'}example.com")).toEqual([
+      "literal: literal {'@'} is not in the source",
+    ])
+    expect(checks("Price {'{'}net{'}'}", 'Preis netto')).toEqual([
+      "literal: literal {'{'} missing; literal {'}'} missing",
+    ])
+    const braces = ctx({ sourceInterpolation: { prefix: '{{', suffix: '}}' } })
+    expect(checks('Use {braces} here', "Verwende {'{'}braces{'}'} hier", braces)).toEqual([])
+  })
+
+  it('pipe-plurals: source mode keeps the source count', () => {
+    expect(checks('one item | {count} items', 'ein Element | {count} Elemente')).toEqual([])
+    expect(checks('one item | {count} items', '{count} Elemente', ctx())).toEqual(['pipe-plurals: expected 2 plural form(s), got 1'])
+    expect(checks('one item | {count} items', 'jeden | {count} | {count}', ctx({ targetLocale: 'pl' }))).toEqual([
+      'pipe-plurals: expected 2 plural form(s), got 3',
+    ])
+  })
+
+  it('pipe-plurals: cldr mode expects the target locale categories', () => {
+    const polish = ctx({ targetLocale: 'pl', pipePlurals: 'cldr' })
+    expect(checks('one item | {count} items', 'jeden | {count} elementy | {count} elementów', polish)).toEqual([])
+    expect(checks('one item | {count} items', 'jeden | {count} elementów', polish)).toEqual([
+      'pipe-plurals: expected 3 plural form(s) (one | few | many), got 2',
+    ])
+    expect(checks('no items | one item | {count} items', 'brak | jeden | {count} elementy | {count} elementów', polish)).toEqual([])
+    expect(checks('one item | {count} items', 'un article | {count} articles', ctx({ targetLocale: 'fr', pipePlurals: 'cldr', pluralForms: { fr: ['one', 'many', 'other'] } })))
+      .toEqual(['pipe-plurals: expected 3 plural form(s) (one | many | other), got 2'])
+  })
+
+  it('pipe-plurals: a pipe inside a literal is not a form separator, and i18next has no pipe check', () => {
+    expect(checks("A {'|'} B", "A {'|'} B ok")).toEqual([])
+    const i18next = ctx({ output: new I18nextEmitter().getInterpolationConfig(), sourceInterpolation: { prefix: '{{', suffix: '}}' } })
+    expect(checks('a | b', 'a', i18next)).toEqual([])
+  })
+
+  it('max-length and empty', () => {
+    expect(checks('Save', 'Speichern', ctx(), { maxLength: 6 })).toEqual(['max-length: 9 characters, limit is 6'])
+    expect(checks('Save', '  ')).toEqual(['empty: value is empty'])
+  })
+
+  it('glossary: a source term whose translation is missing in the target', () => {
+    const glossary = { de: { invoice: 'Rechnung', 'delivery note': 'Lieferschein' } }
+    expect(checks('Print the invoice', 'Rechnung drucken', ctx({ glossary }))).toEqual([])
+    expect(checks('Print the invoice', 'Faktura drucken', ctx({ glossary }))).toEqual(['glossary: "invoice" should be "Rechnung"'])
+    expect(checks('Invoices', 'Rechnungen', ctx({ glossary }))).toEqual([])
+  })
+
+  it('glossary: plural and other suffix inflections of the expected translation count as present', () => {
+    const glossary = { es: { tire: 'neumático', 'forklift truck': 'carretilla elevadora', invoice: 'factura' } }
+    const spanish = ctx({ targetLocale: 'es', glossary })
+    expect(checks('Tire pressure', 'Presión de los neumáticos', spanish)).toEqual([])
+    expect(checks('Tire', 'Neumáticos', spanish)).toEqual([])
+    expect(checks('Rent a forklift truck', 'Alquilar carretillas elevadoras', spanish)).toEqual([])
+    expect(checks('Rent a forklift truck', 'Alquilar  Carretilla   elevadora', spanish)).toEqual([])
+    // true negatives: other word, more than three extra letters, words in another order, word fragment
+    expect(checks('Rent a forklift truck', 'Alquilar una apiladora', spanish)).toEqual(['glossary: "forklift truck" should be "carretilla elevadora"'])
+    expect(checks('Rent a forklift truck', 'Alquilar elevadora carretilla', spanish)).toEqual(['glossary: "forklift truck" should be "carretilla elevadora"'])
+    expect(checks('Open invoice', 'Abrir facturación', spanish)).toEqual(['glossary: "invoice" should be "factura"'])
+    expect(checks('Open invoice', 'Abrir prefactura', spanish)).toEqual(['glossary: "invoice" should be "factura"'])
+  })
+
+  it('glossary: ending replacements of Slavic and Romance inflection count as present', () => {
+    const glossary = {
+      pl: { invoice: 'faktura', 'delivery note': 'dokument dostawy' },
+      ru: { order: 'заказ' },
+      cs: { cart: 'vozík' },
+      es: { invoicing: 'facturación' },
+    }
+    const at = (targetLocale: string) => ctx({ targetLocale, glossary })
+    expect(checks('Open invoice', 'Otwórz fakturę', at('pl'))).toEqual([])
+    expect(checks('No invoice', 'Brak faktury', at('pl'))).toEqual([])
+    expect(checks('In the invoice', 'W fakturze', at('pl'))).toEqual([])
+    expect(checks('Print delivery note', 'Drukuj dokumentu dostawy', at('pl'))).toEqual([])
+    expect(checks('Order number', 'Номер заказа', at('ru'))).toEqual([])
+    expect(checks('Order', 'Заказы', at('ru'))).toEqual([])
+    expect(checks('Add to cart', 'Přidat do vozíku', at('cs'))).toEqual([])
+    expect(checks('Invoicing runs', 'Ejecuciones de facturaciones', at('es'))).toEqual([])
+
+    // true negatives
+    expect(checks('Open invoice', 'Otwórz rachunek', at('pl'))).toEqual(['glossary: "invoice" should be "faktura"'])
+    expect(checks('Open invoice', 'Otwórz prefakturę', at('pl'))).toEqual(['glossary: "invoice" should be "faktura"'])
+    expect(checks('Open invoice', 'Otwórz fakturowanie', at('pl'))).toEqual(['glossary: "invoice" should be "faktura"'])
+    expect(checks('Print delivery note', 'Drukuj dostawy dokument', at('pl'))).toEqual(['glossary: "delivery note" should be "dokument dostawy"'])
+    expect(checks('Order number', 'Номер покупки', at('ru'))).toEqual(['glossary: "order" should be "заказ"'])
+    expect(checks('Add to cart', 'Přidat do košíku', at('cs'))).toEqual(['glossary: "cart" should be "vozík"'])
+  })
+
+  it('unchanged: non-trivial values equal to the source, with an allowlist', () => {
+    expect(checks('Customer account', 'Customer account')).toEqual(['unchanged: same as the source'])
+    expect(checks('OK', 'OK')).toEqual([])
+    expect(checks('{count} ×', '{count} ×')).toEqual([])
+    expect(checks('Lexaflow Cloud', 'Lexaflow Cloud', ctx({ qa: { unchangedAllowlist: ['Lexaflow Cloud'] } }))).toEqual([])
+  })
+
+  it('length: ratio outside the configured range, only for longer sources', () => {
+    expect(checks('Open the settings page', 'Öffnen')).toEqual(['length: length ratio 0.27 outside 0.3 to 3'])
+    expect(checks('Open the settings page', 'Öffnen', ctx({ qa: { lengthRatio: { min: 0.2, max: 3 } } }))).toEqual([])
+    expect(checks('Yes', 'Selbstverständlich ja')).toEqual([])
+  })
+
+  it('capitalization: first letter case differs, ignoring placeholders and caseless scripts', () => {
+    expect(checks('Delivery note', 'albarán')).toEqual(['capitalization: starts with lower case, the source with upper case'])
+    expect(checks('{count} items selected', '{count} Elemente ausgewählt')).toEqual([])
+    expect(checks('<b>Delivery</b> note', '<b>albarán</b>')).toEqual(['capitalization: starts with lower case, the source with upper case'])
+    expect(checks('Delivery note', '納品書', ctx({ targetLocale: 'ja', qa: { lengthRatio: { min: 0.1, max: 3 } } }))).toEqual([])
+  })
+
+  it('encoding: mis-decoded UTF-8 without false positives on words starting with Â or Ã', () => {
+    expect(checks('Size', 'GrÃ¶ÃŸe')).toEqual(['encoding: mis-decoded characters "Ã¶"'])
+    expect(checks('Price', 'Preis�')).toEqual(['encoding: mis-decoded characters "�"'])
+    expect(checks('Age', 'Âge', ctx({ targetLocale: 'fr' }))).toEqual([])
+    expect(checks('Scope', 'Âmbito', ctx({ targetLocale: 'pt' }))).toEqual([])
+    expect(checks('Heart', 'CORAÇÃO', ctx({ targetLocale: 'pt' }))).toEqual([])
+  })
+
+  it('encoding: mis-decoded Latin Extended and C1 controls', () => {
+    expect(checks('Car', 'SamochÃ³d')).toEqual(['encoding: mis-decoded characters "Ã³"'])
+    expect(checks('Pallet', 'PaÅ‚eta')).toEqual(['encoding: mis-decoded characters "Å‚"'])
+    expect(checks('Rent', 'PronÃ¡jem vÄ›ci')).toEqual(['encoding: mis-decoded characters "Ã¡"'])
+    expect(checks('Rent', 'Pron vÄ›ci')).toEqual(['encoding: mis-decoded characters "Ä›"'])
+    expect(checks('Bike', 'RuÅ¾a')).toEqual(['encoding: mis-decoded characters "Å¾"'])
+    expect(checks('Price', 'Cena\u0085')).toEqual(['encoding: mis-decoded characters "\u0085"'])
+  })
+
+  it.each([
+    ['cs', 'Příliš žluťoučký kůň úpěl ďábelské ódy'],
+    ['pl', 'Zażółć gęślą jaźń, Łódź, Śląsk'],
+    ['sk', 'Ďatelina, ľalia, ťava, ôsmy, Žilina'],
+    ['ro', 'Șase școli în țară, Ăsta, Înapoi, Âmbii'],
+    ['tr', 'Çığ ışık şoförü, İstanbul, Ödeme, Ürün'],
+    ['sv', 'Åsa är här, Århus, Ängel'],
+    ['de', 'Änderung „Ärger“ — Übersicht…'],
+    ['fr', 'Âge « Être » – Élément'],
+  ])('encoding: real %s text stays clean', (targetLocale, text) => {
+    expect(checks('Some text here', text, ctx({ targetLocale, qa: { lengthRatio: { min: 0.1, max: 10 } } })).filter(finding => finding.startsWith('encoding'))).toEqual([])
+  })
+})
+
+describe('checkLocale', () => {
+  it('reports location fields, applies severities and counts missing outputs', () => {
+    const entries: TranslationEntry[] = [
+      entry('Hello {name}', { key: 'greeting' }),
+      entry('Customer account', { key: 'account' }),
+      entry('Not translated yet', { key: 'later' }),
+      entry('<raw>', { key: 'raw', isRaw: true }),
+    ]
+    const outputs = new Map([['admin::greeting::::', 'Hallo'], ['admin::account::::', 'Customer account'], ['admin::raw::::', '<raw>']])
+    const result = checkLocale(entries, outputs, ctx({ qa: { severity: { unchanged: 'error' } } }))
+
+    expect(result).toMatchObject({ checked: 2, missing: 1 })
+    expect(result.findings).toEqual([
+      expect.objectContaining({ locale: 'de', namespace: 'admin', key: 'greeting', id: 'admin::greeting::::', check: 'placeholders', severity: 'error' }),
+      expect.objectContaining({ key: 'account', check: 'unchanged', severity: 'error', source: 'Customer account', target: 'Customer account' }),
+    ])
+    expect(checkLocale(entries, outputs, ctx({ qa: { severity: { unchanged: 'off', placeholders: 'warning' } } })).findings)
+      .toEqual([expect.objectContaining({ check: 'placeholders', severity: 'warning' })])
+  })
+})

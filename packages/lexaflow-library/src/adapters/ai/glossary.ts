@@ -2,7 +2,7 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-function containsWholeTerm(text: string, term: string): boolean {
+export function containsWholeTerm(text: string, term: string): boolean {
   if (term.length === 0) return false
   return new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegExp(term)}(?![\\p{L}\\p{N}_])`, 'iu').test(text)
 }

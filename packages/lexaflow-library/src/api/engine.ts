@@ -7,6 +7,9 @@ import type { ValidationResult } from '../types/validation.js'
 import { runPipeline, resolveAndParse } from '../core/engine.js'
 import type { LazyAdapter } from '../core/engine.js'
 import { suggestGlossary } from '../core/glossary.js'
+import { checkLocale } from '../core/qa.js'
+import type { QaOptions, QaResult } from '../types/qa.js'
+import { matchKeys } from '../utils/glob.js'
 import type { SuggestGlossaryOptions, SuggestGlossaryResult } from '../core/glossary.js'
 import { validate } from '../core/validator.js'
 import { diff, detectDrift } from '../core/differ.js'
@@ -117,6 +120,44 @@ export function createEngine(configOverrides?: Partial<LexaflowConfig>): Lexaflo
       let adapter: TranslationAdapter | undefined
       const getAdapter = (): TranslationAdapter => adapter ??= lazy.resolve()
       return suggestGlossary({ sourceLocale: config.sourceLocale, entries, glossary, getAdapter }, options)
+    },
+
+    async qa(options: QaOptions = {}): Promise<QaResult> {
+      const unknown = options.locales?.filter(locale => !config.targetLocales.includes(locale)) ?? []
+      if (unknown.length > 0) throw new UsageError(`qa: not a target locale: ${unknown.join(', ')}`)
+      const { entries } = resolveAndParse(config, cwd)
+      const emitter = resolveEmitter(config.outputFormat, config.output)
+      const expandPlurals = shouldExpandPlurals(config, adapterCapabilities(config.adapter))
+      const namespaces = [...new Set(entries.map(entry => entry.namespace))]
+      const result: QaResult = { findings: [], checked: {}, missing: {}, errors: 0, warnings: 0 }
+      for (const locale of options.locales ?? config.targetLocales) {
+        let localeEntries = entriesForLocale(entries, locale, expandPlurals)
+        if (options.keys) {
+          const matched = new Set(matchKeys(localeEntries.map(entry => entry.key), options.keys))
+          localeEntries = localeEntries.filter(entry => matched.has(entry.key))
+        }
+        const outputs = new Map<string, string>()
+        for (const ns of namespaces) {
+          const sourceEntries = localeEntries.filter(entry => entry.namespace === ns)
+          for (const [id, value] of readExistingOutput(emitter, config.outputDir, locale, ns, sourceEntries)) outputs.set(id, value)
+        }
+        const checked = checkLocale(localeEntries, outputs, {
+          sourceLocale: config.sourceLocale,
+          targetLocale: locale,
+          sourceInterpolation: config.interpolation,
+          output: emitter.getInterpolationConfig(),
+          pipePlurals: config.output.pipePlurals ?? 'source',
+          ...(config.output.pluralForms ? { pluralForms: config.output.pluralForms } : {}),
+          glossary: config.ai?.glossary ?? {},
+          qa: config.qa ?? {},
+        })
+        result.findings.push(...checked.findings)
+        result.checked[locale] = checked.checked
+        result.missing[locale] = checked.missing
+      }
+      result.errors = result.findings.filter(finding => finding.severity === 'error').length
+      result.warnings = result.findings.length - result.errors
+      return result
     },
 
     async adopt(options: AdoptOptions): Promise<AdoptResult> {

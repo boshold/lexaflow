@@ -1,3 +1,4 @@
+import { QA_CHECKS } from '../types/qa.js'
 import { z } from 'zod'
 import type { TranslationAdapter } from '../types/adapter.js'
 import { AiConfigSchema, AiFileConfigSchema } from '../adapters/ai/schema.js'
@@ -71,6 +72,11 @@ export const LexaflowConfigSchema = z.object({
     dollarCheck: z.boolean().default(true),
     consistentInterpolation: z.boolean().default(true),
   }).prefault({}),
+  qa: z.object({
+    lengthRatio: z.object({ min: z.number().positive(), max: z.number().positive() }).optional(),
+    unchangedAllowlist: z.array(z.string()).optional(),
+    severity: z.partialRecord(z.enum(QA_CHECKS), z.enum(['error', 'warning', 'off'])).optional(),
+  }).optional(),
   adapter: z.union([z.string(), z.custom<TranslationAdapter>()]).default('deepl'),
   deepl: DeepLConfigSchema.optional(),
   ai: AiFileConfigSchema.optional(),

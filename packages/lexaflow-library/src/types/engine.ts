@@ -1,3 +1,4 @@
+import type { QaOptions, QaResult } from './qa.js'
 import type { SuggestGlossaryOptions, SuggestGlossaryResult } from '../core/glossary.js'
 import type { ValidationResult } from './validation.js'
 import type { AdapterEstimate, AdapterUsage } from './adapter.js'
@@ -7,6 +8,8 @@ export interface LexaflowEngine {
   validate(): Promise<ValidationResult>
   status(options?: StatusOptions): Promise<StatusResult>
   adopt(options: AdoptOptions): Promise<AdoptResult>
+  /** Offline checks of the output against the source; reads files only */
+  qa(options?: QaOptions): Promise<QaResult>
   /** Draft glossary entries for target locales; never writes files */
   suggestGlossary(options: SuggestGlossaryOptions): Promise<SuggestGlossaryResult>
   /** Copy entries of older lock files into this config's lock under a new namespace */

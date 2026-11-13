@@ -7,6 +7,7 @@ const cliMocks = vi.hoisted(() => ({
   adoptHandler: vi.fn(async () => 0),
   lockMergeHandler: vi.fn(async () => 0),
   glossarySuggestHandler: vi.fn(async () => 0),
+  qaHandler: vi.fn(async () => 1),
 }))
 
 vi.mock('@bosdev/lexaflow-library', () => ({
@@ -21,6 +22,7 @@ vi.mock('../../src/cli/commands/adopt.js', () => ({ adoptHandler: cliMocks.adopt
 vi.mock('../../src/cli/commands/lock.js', () => ({ lockMergeHandler: cliMocks.lockMergeHandler }))
 vi.mock('../../src/cli/commands/init.js', () => ({ initHandler: vi.fn() }))
 vi.mock('../../src/cli/commands/import.js', () => ({ importHandler: vi.fn() }))
+vi.mock('../../src/cli/commands/qa.js', () => ({ qaHandler: cliMocks.qaHandler }))
 vi.mock('../../src/cli/commands/glossary.js', () => ({ glossarySuggestHandler: cliMocks.glossarySuggestHandler }))
 vi.mock('../../src/cli/commands/provider.js', () => ({ providerHandler: cliMocks.providerHandler }))
 
@@ -206,5 +208,20 @@ describe('glossary suggest CLI', () => {
       maxCost: '0.5',
       dry: true,
     }))
+  })
+})
+
+describe('qa CLI', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('passes its options to the handler and exits with its code', async () => {
+    vi.spyOn(process, 'exit').mockImplementation((code) => {
+      throw new Error(`exit:${String(code)}`)
+    })
+
+    await expect(program.parseAsync(['node', 'lexaflow', 'qa', '--locales', 'es', '--keys', 'orders.*', '--json'])).rejects.toThrow('exit:1')
+    expect(cliMocks.qaHandler).toHaveBeenLastCalledWith(expect.objectContaining({ locales: 'es', keys: 'orders.*', json: true }))
   })
 })

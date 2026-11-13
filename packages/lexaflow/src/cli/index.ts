@@ -7,6 +7,8 @@ import { translateHandler } from './commands/translate.js'
 import { validateHandler } from './commands/validate.js'
 import { statusHandler } from './commands/status.js'
 import type { StatusCliOptions } from './commands/status.js'
+import { qaHandler } from './commands/qa.js'
+import type { QaCliOptions } from './commands/qa.js'
 import { glossarySuggestHandler } from './commands/glossary.js'
 import type { GlossarySuggestCliOptions } from './commands/glossary.js'
 import { adoptHandler } from './commands/adopt.js'
@@ -99,6 +101,18 @@ program
   .option('--reset-lock', 'Ignore the existing lock file and start from an empty lock')
   .action(async (opts: AdoptCliOptions) => {
     const code = await adoptHandler(opts)
+    process.exit(code)
+  })
+
+program
+  .command('qa')
+  .description('Check the output against the source offline (placeholders, plurals, glossary, encoding, ...)')
+  .option('--locales <locales>', 'Comma-separated target locales (default: all)')
+  .option('--keys <pattern>', 'Key glob filter')
+  .option('--json', 'Machine-readable JSON output')
+  .option('--config <path>', 'Config file path override')
+  .action(async (opts: QaCliOptions) => {
+    const code = await qaHandler(opts)
     process.exit(code)
   })
 

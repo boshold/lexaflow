@@ -1,0 +1,262 @@
+import { filterGlossary } from '../adapters/ai/glossary.js'
+import type { InterpolationConfig } from '../types/config.js'
+import type { OutputInterpolationConfig } from '../types/emitter.js'
+import type { PluralForm, TranslationEntry } from '../types/entry.js'
+import type { QaCheck, QaConfig, QaFinding, QaSeverity } from '../types/qa.js'
+import { entryId } from '../utils/composite-key.js'
+import { pipePluralTarget } from './plurals.js'
+import type { PipePluralMode } from './plurals.js'
+import { countPipePluralForms, detectLinkedMessages, parseTokens, tokenize } from './tokenizer.js'
+
+export const DEFAULT_SEVERITY: Record<QaCheck, QaSeverity> = {
+  'placeholders': 'error',
+  'literal': 'error',
+  'pipe-plurals': 'error',
+  'max-length': 'error',
+  'empty': 'error',
+  'glossary': 'warning',
+  'unchanged': 'warning',
+  'length': 'warning',
+  'capitalization': 'warning',
+  'encoding': 'warning',
+}
+
+export const DEFAULT_LENGTH_RATIO = { min: 0.3, max: 3 }
+const MIN_LENGTH_FOR_RATIO = 10
+const MIN_LETTERS_FOR_UNCHANGED = 4
+
+const VUE_LITERAL = /^\{'(?:[^'\\]|\\.)*'\}$/
+const MARKUP = /<\/?[A-Za-z][^<>]*>/g
+// UTF-8 read as Windows-1252: a lead byte Â Ã Ä Å (U+0080 to U+017F: Latin-1 and Latin Extended-A)
+// followed by a continuation byte, shown as U+0080-U+00BF or the cp1252 characters of 0x80-0x9F
+// ("Ã¶", "Å‚", "Ä›", "Å¾"). Also "â€" (punctuation), C1 controls and U+FFFD.
+// "Âge" or "Åsa" have a letter after the capital, not a continuation byte.
+const CP1252_CONTINUATION = '\\u0080-\\u00BF\\u20AC\\u201A\\u0192\\u201E\\u2026\\u2020\\u2021\\u02C6\\u2030\\u0160\\u2039\\u0152\\u017D\\u2018\\u2019\\u201C\\u201D\\u2022\\u2013\\u2014\\u02DC\\u2122\\u0161\\u203A\\u0153\\u017E\\u0178'
+const MOJIBAKE = new RegExp(`[\\u00C2-\\u00C5][${CP1252_CONTINUATION}]|\\u00E2\\u20AC|[\\u0080-\\u009F]|\\uFFFD`)
+
+export interface QaValueContext {
+  sourceLocale: string
+  targetLocale: string
+  /** Source file interpolation (`config.interpolation`) */
+  sourceInterpolation: InterpolationConfig
+  /** Output format interpolation and vue-i18n handling */
+  output: OutputInterpolationConfig
+  pipePlurals: PipePluralMode
+  pluralForms?: Record<string, PluralForm[]>
+  glossary: Record<string, Record<string, string>>
+  qa: QaConfig
+}
+
+interface ValueParts {
+  variables: string[]
+  literals: string[]
+  links: string[]
+  markup: string[]
+  pipeForms: number
+  /** Text without placeholders, literals, links and markup */
+  plain: string
+  /** First letter when the value starts with text (not with a placeholder) */
+  leadingLetter?: string
+}
+
+function parts(value: string, interpolation: InterpolationConfig, protect: boolean): ValueParts {
+  const { tokenized, tokens } = tokenize(value, interpolation, { protectVueI18nSyntax: protect })
+  const variables = [...tokens.values()]
+  const protectedTexts = parseTokens(tokenized)
+    .filter(token => !tokens.has(Number(token.id)))
+    .map(token => token.name.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&'))
+  const withMarkers = tokenized.replace(/<x id="\d+">[^<]*<\/x>/g, '\u0000')
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
+  const plainWithMarkup = withMarkers.replace(/\u0000/g, ' ')
+  const lead = withMarkers.replace(MARKUP, '').replace(/^[\s\p{P}\p{S}]+/u, '')[0]
+  return {
+    variables,
+    literals: protectedTexts.filter(text => VUE_LITERAL.test(text)),
+    links: detectLinkedMessages(value).map(link => link.raw),
+    markup: plainWithMarkup.match(MARKUP) ?? [],
+    pipeForms: countPipePluralForms(tokenized),
+    plain: plainWithMarkup.replace(MARKUP, ' '),
+    ...(lead !== undefined && /\p{L}/u.test(lead) && { leadingLetter: lead }),
+  }
+}
+
+/** Items of `left` not matched one-to-one in `right`. */
+function difference(left: readonly string[], right: readonly string[]): string[] {
+  const counts = new Map<string, number>()
+  for (const item of right) counts.set(item, (counts.get(item) ?? 0) + 1)
+  return left.filter((item) => {
+    const count = counts.get(item) ?? 0
+    if (count === 0) return true
+    counts.set(item, count - 1)
+    return false
+  })
+}
+
+const INFLECTION_LETTERS = 3
+const DROPPED_LETTERS = 2
+const MIN_STEM = 4
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/** Word pattern: the word minus up to two final letters (stem of at least four), then up to three letters. */
+function inflectedWord(word: string): string {
+  const letters = [...word]
+  const stemLength = letters.length >= MIN_STEM + 1 ? Math.max(MIN_STEM, letters.length - DROPPED_LETTERS) : letters.length
+  const dropped = letters.length - stemLength
+  return `${escapeRegExp(letters.slice(0, stemLength).join(''))}\\p{L}{0,${dropped + INFLECTION_LETTERS}}`
+}
+
+/**
+ * Whole-word match, case-insensitive, that accepts suffix inflections: each word of `term` may end
+ * differently (words of five or more letters may lose up to two final letters) and carry up to three
+ * more ("neumático" matches "Neumáticos", "faktura" matches "fakturze", "заказ" matches "заказа").
+ */
+export function containsInflected(text: string, term: string): boolean {
+  const words = term.trim().split(/\s+/).filter(Boolean)
+  if (words.length === 0) return false
+  const body = words.map(inflectedWord).join('\\s+')
+  return new RegExp(`(?<![\\p{L}\\p{N}_])${body}(?![\\p{L}\\p{N}_])`, 'iu').test(text)
+}
+
+function letterCase(letter: string): 'upper' | 'lower' | undefined {
+  if (letter.toUpperCase() === letter.toLowerCase()) return undefined
+  return letter === letter.toUpperCase() ? 'upper' : 'lower'
+}
+
+/** Findings for one output value, without location fields. */
+export function checkValue(
+  entry: TranslationEntry,
+  target: string,
+  ctx: QaValueContext,
+): Array<{ check: QaCheck; message: string }> {
+  const findings: Array<{ check: QaCheck; message: string }> = []
+  const protect = ctx.output.protectVueI18nSyntax === true
+  const source = parts(entry.value, ctx.sourceInterpolation, protect)
+  const output = parts(target, ctx.output, protect)
+
+  if (target.trim().length === 0) {
+    findings.push({ check: 'empty', message: 'value is empty' })
+    return findings
+  }
+
+  // Sets, not counts: plural forms may repeat or leave out a placeholder
+  const unique = (items: string[]): string[] => [...new Set(items)]
+  const placeholderIssues = [
+    ...difference(unique(source.variables), output.variables).map(name => `placeholder {${name}} missing`),
+    ...difference(unique(output.variables), source.variables).map(name => `placeholder {${name}} extra`),
+    ...difference(unique(source.links), output.links).map(link => `linked message ${link} missing`),
+    ...difference(unique(output.links), source.links).map(link => `linked message ${link} extra`),
+    ...difference(source.markup, output.markup).map(tag => `tag ${tag} missing`),
+    ...difference(output.markup, source.markup).map(tag => `tag ${tag} extra`),
+  ]
+  if (placeholderIssues.length > 0) findings.push({ check: 'placeholders', message: placeholderIssues.join('; ') })
+
+  if (protect) {
+    const escape = ctx.output.escapeLiteral
+    // Brace escapes the emitter writes itself (`{'{'}`) are not invented literals
+    const isEmitterEscape = (literal: string): boolean => escape !== undefined && escape(literal.slice(2, -2)) === literal
+    const invented = difference(output.literals, source.literals).filter(literal => !isEmitterEscape(literal))
+    const missing = difference(source.literals, output.literals)
+    const issues = [
+      ...invented.map(literal => `literal ${literal} is not in the source`),
+      ...missing.map(literal => `literal ${literal} missing`),
+    ]
+    if (issues.length > 0) findings.push({ check: 'literal', message: issues.join('; ') })
+  }
+
+  if (ctx.output.pipePlurals && entry.pluralForm === undefined) {
+    const expected = pipePluralTarget(source.pipeForms, {
+      mode: ctx.pipePlurals,
+      sourceLocale: ctx.sourceLocale,
+      targetLocale: ctx.targetLocale,
+      ...(ctx.pluralForms ? { overrides: ctx.pluralForms } : {}),
+    })
+    if (output.pipeForms !== expected.forms) {
+      const categories = expected.categories ? ` (${expected.categories.join(' | ')})` : ''
+      findings.push({ check: 'pipe-plurals', message: `expected ${expected.forms} plural form(s)${categories}, got ${output.pipeForms}` })
+    }
+  }
+
+  if (entry.maxLength !== undefined && target.length > entry.maxLength) {
+    findings.push({ check: 'max-length', message: `${target.length} characters, limit is ${entry.maxLength}` })
+  }
+
+  const terms = filterGlossary(ctx.glossary, ctx.targetLocale, [source.plain])
+  const absent = Object.entries(terms).filter(([, translation]) => !containsInflected(output.plain, translation))
+  if (absent.length > 0) {
+    findings.push({ check: 'glossary', message: absent.map(([term, translation]) => `"${term}" should be "${translation}"`).join('; ') })
+  }
+
+  const allowlist = ctx.qa.unchangedAllowlist ?? []
+  const letters = source.plain.match(/\p{L}/gu)?.length ?? 0
+  if (target === entry.value && letters >= MIN_LETTERS_FOR_UNCHANGED && !allowlist.includes(entry.value)) {
+    findings.push({ check: 'unchanged', message: 'same as the source' })
+  }
+
+  const sourceLength = source.plain.trim().length
+  if (sourceLength >= MIN_LENGTH_FOR_RATIO) {
+    const ratio = output.plain.trim().length / sourceLength
+    const { min, max } = ctx.qa.lengthRatio ?? DEFAULT_LENGTH_RATIO
+    if (ratio < min || ratio > max) {
+      findings.push({ check: 'length', message: `length ratio ${ratio.toFixed(2)} outside ${min} to ${max}` })
+    }
+  }
+
+  const sourceLetter = source.leadingLetter
+  const targetLetter = output.leadingLetter
+  if (sourceLetter !== undefined && targetLetter !== undefined) {
+    const expected = letterCase(sourceLetter)
+    const actual = letterCase(targetLetter)
+    if (expected !== undefined && actual !== undefined && expected !== actual) {
+      findings.push({ check: 'capitalization', message: `starts with ${actual} case, the source with ${expected} case` })
+    }
+  }
+
+  const mojibake = MOJIBAKE.exec(target)
+  if (mojibake && !MOJIBAKE.test(entry.value)) {
+    findings.push({ check: 'encoding', message: `mis-decoded characters "${mojibake[0]}"` })
+  }
+
+  return findings
+}
+
+/** Checks every entry that has an output value; returns findings with their severity. */
+export function checkLocale(
+  entries: readonly TranslationEntry[],
+  outputs: ReadonlyMap<string, string>,
+  ctx: QaValueContext,
+): { findings: QaFinding[]; checked: number; missing: number } {
+  const findings: QaFinding[] = []
+  let checked = 0
+  let missing = 0
+  for (const entry of entries) {
+    if (entry.isRaw) continue
+    const id = entryId(entry)
+    const target = outputs.get(id)
+    if (target === undefined) {
+      missing++
+      continue
+    }
+    checked++
+    for (const finding of checkValue(entry, target, ctx)) {
+      const severity = ctx.qa.severity?.[finding.check] ?? DEFAULT_SEVERITY[finding.check]
+      if (severity === 'off') continue
+      findings.push({
+        locale: ctx.targetLocale,
+        namespace: entry.namespace,
+        key: entry.key,
+        id,
+        ...(entry.pluralForm !== undefined && { pluralForm: entry.pluralForm }),
+        ...(entry.contextVariant !== undefined && { contextVariant: entry.contextVariant }),
+        check: finding.check,
+        severity,
+        message: finding.message,
+        source: entry.value,
+        target,
+      })
+    }
+  }
+  return { findings, checked, missing }
+}

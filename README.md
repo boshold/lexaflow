@@ -28,6 +28,7 @@ pnpm exec lexaflow translate --watch
 pnpm exec lexaflow translate --check
 pnpm exec lexaflow status --locales de
 pnpm exec lexaflow validate
+pnpm exec lexaflow qa --locales de
 pnpm exec lexaflow adopt --locales de
 ```
 
@@ -445,6 +446,45 @@ Switching an existing project to `'cldr'` does not change source hashes, so exis
 
 With vue-i18n syntax protection, literals such as `{'@'}` and linked messages such as `@:common.date-format` are sent as protected tokens. A translation that adds a literal of its own (for example `{'{'}count{'}'}`) fails the check and is retried.
 
+## Checking the output
+
+`qa` compares every output value with its source, offline. It reads only the source and output files and needs no provider or API key, so it runs in CI next to `translate --check`.
+
+```sh
+pnpm exec lexaflow qa
+pnpm exec lexaflow qa --locales es,fr --keys 'orders.*'
+pnpm exec lexaflow qa --json > qa.json
+```
+
+| Check | Default | Finds |
+| --- | --- | --- |
+| `placeholders` | error | A placeholder, linked message (`@:key`) or HTML tag of the source is missing in the output, or the output has one the source does not |
+| `literal` | error | vue-i18n and nuxt-i18n: a literal such as `{'@'}` that is not in the source (brace escapes the emitter writes, `{'{'}`, are fine), or a source literal that is missing |
+| `pipe-plurals` | error | vue-i18n and nuxt-i18n: the number of `|` forms differs from the expected count for `output.pipePlurals` (`'source'`: the source count; `'cldr'`: the target locale's categories) |
+| `max-length` | error | The output is longer than the source's `$maxLength` |
+| `empty` | error | The output is empty |
+| `glossary` | warning | A source value contains an `ai.glossary` term for the locale, but the output does not contain its translation. Case-insensitive, whole words; each word of the translation may end differently: words of five or more letters may lose up to two final letters (the stem keeps at least four), and any word may then carry up to three more letters. So plurals and case endings count (`neumático` matches `Neumáticos`, `carretilla elevadora` matches `carretillas elevadoras`, `faktura` matches `fakturze`, `заказ` matches `заказа`). Changes inside the stem, such as `dowód` to `dowodu`, are still reported |
+| `unchanged` | warning | The output equals the source, for values with at least four letters |
+| `length` | warning | Output to source length ratio outside 0.3 to 3, for sources of 10 or more characters |
+| `capitalization` | warning | The output starts with an upper case letter where the source starts lower case, or the other way round (values that start with a placeholder and scripts without case are skipped) |
+| `encoding` | warning | UTF-8 read as Windows-1252 or Latin-1: `Â`, `Ã`, `Ä` or `Å` followed by a continuation byte (`Ã¶`, `Å‚`, `Ä›`, `Å¾`), `â€`, C1 control characters (U+0080 to U+009F), or the replacement character U+FFFD. Real text such as `Âge`, `Åsa` or Czech, Polish, Slovak, Romanian and Turkish letters is not flagged |
+
+Values that have no output yet are counted but not checked (`status` reports them), and `$raw` values are skipped. The text output groups findings by check. `--json` prints `{ findings, checked, missing, errors, warnings }`; each finding has `locale`, `namespace`, `key`, `id` (with plural form and variant), `check`, `severity`, `message`, `source` and `target`. For example, rerun the keys with glossary warnings:
+
+```sh
+pnpm exec lexaflow qa --locales es --json | jq -r '[.findings[] | select(.check == "glossary") | .key] | unique | join(",")'
+```
+
+The command exits with 1 when there are errors and 0 when there are only warnings. Tune the checks in the config:
+
+```ts
+qa: {
+  lengthRatio: { min: 0.2, max: 4 },
+  unchangedAllowlist: ['OK', 'Lexaflow'],
+  severity: { capitalization: 'off', glossary: 'error' },
+},
+```
+
 ## Namespaces and file layout
 
 Each source file is one namespace. Entry ids in the lock carry the namespace (`shop::cart.title::::`), so one lock file serves all namespaces of a config.
@@ -534,7 +574,7 @@ lexaflow sends source strings and prompt context to the selected provider. API k
 | Code | Meaning |
 | --- | --- |
 | 0 | Success |
-| 1 | CI error result (reserved; translation failures use code 3) |
+| 1 | `qa` found errors; CI error result (translation failures use code 3) |
 | 2 | Invalid config, unset environment reference, invalid `--max-cost`, no or unknown AI provider, missing API key, or a subscription setup error (`AI_SDK_MISSING`, `AI_CLI_MISSING`, `AI_NOT_LOGGED_IN`) |
 | 3 | Translation or command failed; `--check` with pending translations |
 | 4 | Run stopped by quota, plan limit, or budget, including an estimate over budget or missing price data with a cap |
