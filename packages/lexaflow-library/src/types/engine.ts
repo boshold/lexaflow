@@ -5,6 +5,7 @@ export interface LexaflowEngine {
   translate(options?: TranslateOptions): Promise<TranslateResult>
   validate(): Promise<ValidationResult>
   status(): Promise<StatusResult>
+  adopt(options: AdoptOptions): Promise<AdoptResult>
   watch(options?: TranslateOptions): Promise<void>
   stopWatch(): void
 }
@@ -49,4 +50,27 @@ export interface LocaleStatus {
   outdated: number
   drifted: number
   coverage: number
+}
+
+export interface AdoptOptions {
+  locales: string[]
+  dry?: boolean
+}
+
+export interface AdoptLocaleResult {
+  locale: string
+  /** Output values written to the lock as the new baseline */
+  adopted: number
+  /** Output values that already match the lock */
+  unchanged: number
+  /** Source entries without a value in the output file */
+  missing: number
+}
+
+export interface AdoptResult {
+  locales: AdoptLocaleResult[]
+  /** Target hashes of other locales removed because the source changed */
+  cleared: number
+  /** Whether the lock file was written */
+  written: boolean
 }

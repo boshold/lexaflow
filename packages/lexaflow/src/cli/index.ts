@@ -7,6 +7,8 @@ import { translateHandler } from './commands/translate.js'
 import { validateHandler } from './commands/validate.js'
 import { statusHandler } from './commands/status.js'
 import type { StatusCliOptions } from './commands/status.js'
+import { adoptHandler } from './commands/adopt.js'
+import type { AdoptCliOptions } from './commands/adopt.js'
 import { initHandler } from './commands/init.js'
 import { providerHandler } from './commands/provider.js'
 import type { ProviderCliOptions } from './commands/provider.js'
@@ -77,6 +79,17 @@ program
   .option('--json', 'Machine-readable JSON output')
   .action(async (opts: StatusCliOptions) => {
     const code = await statusHandler(opts)
+    process.exit(code)
+  })
+
+program
+  .command('adopt')
+  .description('Accept the current output values as the lock baseline (writes only the lock)')
+  .requiredOption('--locales <locales>', 'Comma-separated locales to adopt')
+  .option('--config <path>', 'Config file path override')
+  .option('--dry', 'Print counts, write nothing')
+  .action(async (opts: AdoptCliOptions) => {
+    const code = await adoptHandler(opts)
     process.exit(code)
   })
 

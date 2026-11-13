@@ -27,9 +27,29 @@ pnpm exec lexaflow translate --locales de,fr --keys 'checkout.*'
 pnpm exec lexaflow translate --watch
 pnpm exec lexaflow status
 pnpm exec lexaflow validate
+pnpm exec lexaflow adopt --locales de
 ```
 
 `translate` also accepts `--force`, `--prune`, `--provider <name>` (adapter), `--ai-provider <name>`, `--ai-model <id>`, `--max-cost <usd>`, `--ci`, `--verbose`, `--quiet`, and `--config <path>`. `provider` chooses or lists AI providers. `import` imports an existing vue-i18n, i18next, or nuxt-i18n file. Run `pnpm exec lexaflow --help` or `pnpm exec lexaflow <command> --help` for the full syntax.
+
+## Adopting existing translations
+
+`translate` treats every key without a lock entry as new and every output value that differs from the lock as drift, and translates both. To keep translations you already have, or hand edits made later, run `adopt` first:
+
+```sh
+pnpm exec lexaflow adopt --locales en
+pnpm exec lexaflow adopt --locales en --dry
+```
+
+`adopt` reads the current output files for the given locales and writes only the lock file. For each source key that has a value in the output:
+
+- no lock entry, or a different target hash: the value is accepted as translated for the current source text
+- target hash already matches: the entry stays as it is, so a key whose source text changed is still retranslated
+- keys without a value in the output are left alone and get translated by the next `translate`
+
+When `adopt` accepts a value for a key whose source text changed, the targets of the other locales of that key are removed from the lock, so they get retranslated too.
+
+The command prints one line per locale with the number of adopted, unchanged and missing keys. `--dry` prints the same counts and writes nothing. `adopt` never needs an AI provider or API key. Running it before each `translate` makes hand edits permanent.
 
 ## DeepL
 

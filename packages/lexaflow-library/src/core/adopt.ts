@@ -1,0 +1,70 @@
+import type { TranslationEntry } from '../types/entry.js'
+import type { AdoptLocaleResult } from '../types/engine.js'
+import type { TranslationLock } from '../lock/manager.js'
+import { hash } from '../lock/hasher.js'
+import { entryId } from '../utils/composite-key.js'
+
+export interface AdoptLockResult {
+  locales: AdoptLocaleResult[]
+  /** Targets of other locales removed because the entry's source hash moved. */
+  cleared: number
+  changed: boolean
+}
+
+/**
+ * Accept existing output values as the lock baseline. Mutates `lock`.
+ *
+ * Per locale and entry with a value in the output: adopt it when the lock has no
+ * entry or a different target hash. Matching hashes stay untouched so a changed
+ * source still triggers retranslation. When adopting moves `sourceHash`, targets
+ * of all non-adopted locales are removed, so they count as missing.
+ */
+export function adoptLock(
+  entriesByLocale: Map<string, TranslationEntry[]>,
+  lock: TranslationLock,
+  outputsByLocale: Map<string, Map<string, string>>,
+): AdoptLockResult {
+  const locales = [...entriesByLocale.keys()]
+  const results = new Map<string, AdoptLocaleResult>(
+    locales.map(locale => [locale, { locale, adopted: 0, unchanged: 0, missing: 0 }]),
+  )
+  const entriesById = new Map<string, TranslationEntry>()
+  const adoptById = new Map<string, Record<string, string>>()
+
+  // Decide against the lock as it was before this run, so locale order does not matter
+  for (const [locale, entries] of entriesByLocale) {
+    const result = results.get(locale)!
+    const outputs = outputsByLocale.get(locale)
+    for (const entry of entries) {
+      const id = entryId(entry)
+      const fileValue = outputs?.get(id)
+      if (fileValue === undefined) {
+        result.missing++
+        continue
+      }
+      const fileHash = hash(fileValue)
+      if (lock.entries[id]?.targets[locale] === fileHash) {
+        result.unchanged++
+        continue
+      }
+      result.adopted++
+      entriesById.set(id, entry)
+      adoptById.set(id, { ...adoptById.get(id), [locale]: fileHash })
+    }
+  }
+
+  let cleared = 0
+  const now = new Date().toISOString()
+  for (const [id, adopted] of adoptById) {
+    const sourceHash = hash(entriesById.get(id)!.value)
+    const existing = lock.entries[id]
+    let targets: Record<string, string> = { ...existing?.targets }
+    if (existing && existing.sourceHash !== sourceHash) {
+      cleared += Object.keys(targets).filter(locale => !(locale in adopted)).length
+      targets = {}
+    }
+    lock.entries[id] = { sourceHash, translatedAt: now, targets: { ...targets, ...adopted } }
+  }
+
+  return { locales: locales.map(locale => results.get(locale)!), cleared, changed: adoptById.size > 0 }
+}

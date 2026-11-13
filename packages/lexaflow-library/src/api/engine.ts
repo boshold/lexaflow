@@ -1,9 +1,11 @@
 import type { LexaflowConfig } from '../types/config.js'
-import type { LexaflowEngine, TranslateOptions, TranslateResult, StatusResult } from '../types/engine.js'
+import type { LexaflowEngine, TranslateOptions, TranslateResult, StatusResult, AdoptOptions, AdoptResult } from '../types/engine.js'
 import type { ValidationResult } from '../types/validation.js'
 import { runPipeline, resolveAndParse } from '../core/engine.js'
 import { validate } from '../core/validator.js'
 import { diff, detectDrift } from '../core/differ.js'
+import { adoptLock } from '../core/adopt.js'
+import { expectedForms } from '../core/plurals.js'
 import { readExistingOutput } from '../core/engine.js'
 import { LockManager } from '../lock/manager.js'
 import { resolveAdapter } from '../adapters/registry.js'
@@ -80,6 +82,39 @@ export function createEngine(configOverrides?: Partial<LexaflowConfig>): Lexaflo
       })
 
       return { locales, totalKeys }
+    },
+
+    async adopt(options: AdoptOptions): Promise<AdoptResult> {
+      if (options.locales.length === 0) throw new Error('adopt: at least one locale is required')
+      if (options.locales.includes(config.sourceLocale)) {
+        throw new Error(`adopt: "${config.sourceLocale}" is the source locale`)
+      }
+      const { entries } = resolveAndParse(config, cwd)
+      const emitter = resolveEmitter(config.outputFormat, config.output)
+      const lockManager = new LockManager(config.lockFile)
+      const lock = await lockManager.read()
+      const fillPluralForms = config.translation.fillPluralForms ?? config.outputFormat === 'i18next'
+      const namespaces = [...new Set(entries.map(e => e.namespace))]
+
+      const entriesByLocale = new Map<string, typeof entries>()
+      const outputsByLocale = new Map<string, Map<string, string>>()
+      for (const locale of options.locales) {
+        const localeEntries = fillPluralForms ? expectedForms(entries, locale) : entries
+        const outputs = new Map<string, string>()
+        for (const ns of namespaces) {
+          const sourceEntries = localeEntries.filter(entry => entry.namespace === ns)
+          for (const [id, value] of readExistingOutput(emitter, config.outputDir, locale, ns, sourceEntries)) {
+            outputs.set(id, value)
+          }
+        }
+        entriesByLocale.set(locale, localeEntries)
+        outputsByLocale.set(locale, outputs)
+      }
+
+      const result = adoptLock(entriesByLocale, lock, outputsByLocale)
+      const write = !options.dry && (result.changed || lockManager.hasPendingMigration())
+      if (write) await lockManager.write(lock)
+      return { locales: result.locales, cleared: result.cleared, written: write }
     },
 
     async watch(options?: TranslateOptions): Promise<void> {

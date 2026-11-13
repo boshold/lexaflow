@@ -34,6 +34,9 @@ export type {
   TranslateResult,
   StatusResult,
   LocaleStatus,
+  AdoptOptions,
+  AdoptResult,
+  AdoptLocaleResult,
   DiffResult,
   ValidationResult,
   ValidationIssue,
@@ -83,6 +86,8 @@ export { parseJson, parseJson5, parseYaml, parseSourceFile } from './parsers/ind
 export { normalizeSource } from './core/normalizer.js'
 export { resolveContexts } from './core/context-resolver.js'
 export { diff } from './core/differ.js'
+export { adoptLock } from './core/adopt.js'
+export type { AdoptLockResult } from './core/adopt.js'
 export { validate } from './core/validator.js'
 export { tokenize, detokenize, detectLinkedMessages } from './core/tokenizer.js'
 export type { TokenizedValue, TokenizeOptions, LinkedMessage } from './core/tokenizer.js'

@@ -4,6 +4,7 @@ const cliMocks = vi.hoisted(() => ({
   setLogLevel: vi.fn(),
   translateHandler: vi.fn(async () => 0),
   providerHandler: vi.fn(async () => 0),
+  adoptHandler: vi.fn(async () => 0),
 }))
 
 vi.mock('@bosdev/lexaflow-library', () => ({
@@ -14,6 +15,7 @@ vi.mock('../../src/cli/commands/translate.js', () => ({
 }))
 vi.mock('../../src/cli/commands/validate.js', () => ({ validateHandler: vi.fn() }))
 vi.mock('../../src/cli/commands/status.js', () => ({ statusHandler: vi.fn() }))
+vi.mock('../../src/cli/commands/adopt.js', () => ({ adoptHandler: cliMocks.adoptHandler }))
 vi.mock('../../src/cli/commands/init.js', () => ({ initHandler: vi.fn() }))
 vi.mock('../../src/cli/commands/import.js', () => ({ importHandler: vi.fn() }))
 vi.mock('../../src/cli/commands/provider.js', () => ({ providerHandler: cliMocks.providerHandler }))
@@ -97,5 +99,37 @@ describe('provider CLI command', () => {
     expect(cliMocks.providerHandler).toHaveBeenLastCalledWith(
       expect.objectContaining({ list: true, json: true, config: 'custom.json' }),
     )
+  })
+})
+
+describe('adopt CLI', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('passes --locales, --config and --dry to the handler', async () => {
+    vi.spyOn(process, 'exit').mockImplementation((code) => {
+      throw new Error(`exit:${String(code)}`)
+    })
+
+    await expect(program.parseAsync([
+      'node', 'lexaflow', 'adopt', '--locales', 'en,fr', '--config', 'custom.config.ts', '--dry',
+    ])).rejects.toThrow('exit:0')
+
+    expect(cliMocks.adoptHandler).toHaveBeenLastCalledWith(
+      expect.objectContaining({ locales: 'en,fr', config: 'custom.config.ts', dry: true }),
+    )
+  })
+
+  it('requires --locales', async () => {
+    vi.spyOn(process, 'exit').mockImplementation((code) => {
+      throw new Error(`exit:${String(code)}`)
+    })
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    cliMocks.adoptHandler.mockClear()
+
+    await expect(program.parseAsync(['node', 'lexaflow', 'adopt'])).rejects.toThrow('exit:1')
+
+    expect(cliMocks.adoptHandler).not.toHaveBeenCalled()
   })
 })

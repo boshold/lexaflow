@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { mkdirSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdirSync, writeFileSync, rmSync, readFileSync, existsSync, readdirSync } from 'node:fs'
 import { resolve, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { hash } from '../../../src/lock/hasher.js'
@@ -63,6 +63,7 @@ describe('createEngine', () => {
     expect(engine.translate).toBeTypeOf('function')
     expect(engine.validate).toBeTypeOf('function')
     expect(engine.status).toBeTypeOf('function')
+    expect(engine.adopt).toBeTypeOf('function')
     expect(engine.watch).toBeTypeOf('function')
     expect(engine.stopWatch).toBeTypeOf('function')
   })
@@ -230,5 +231,90 @@ describe('public exports', () => {
     const mod = await import('../../../src/index.js')
     expect(mod.createEngine).toBeTypeOf('function')
     expect(mod.defineConfig).toBeTypeOf('function')
+  })
+})
+
+describe('engine.adopt', () => {
+  const source = { nav: { home: 'Startseite', about: 'Über uns' }, save: 'Speichern' }
+  const existingDe = '{\n  "nav": {\n    "home": "Home page"\n  },\n  "save": "Save it"\n}\n'
+
+  beforeEach(() => {
+    testDir = setup()
+    vi.spyOn(process, 'cwd').mockReturnValue(testDir)
+    writeSource(testDir, 'common.json', source)
+    writeFileSync(join(testDir, 'output', 'de.json'), existingDe)
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    rmSync(testDir, { recursive: true, force: true })
+  })
+
+  function config(adapter?: TranslationAdapter): Partial<LexaflowConfig> {
+    return { ...baseConfig(testDir, adapter), sourceLocale: 'de', targetLocales: ['en'] }
+  }
+
+  function writeEn(values: Record<string, unknown>) {
+    writeFileSync(join(testDir, 'output', 'en.json'), JSON.stringify(values, null, 2) + '\n')
+  }
+
+  it('adopts existing output so that only absent keys are pending', async () => {
+    writeEn({ nav: { home: 'Home' }, save: 'Save' })
+    const engine = createEngine(config())
+
+    const result = await engine.adopt({ locales: ['en'] })
+
+    expect(result).toEqual({
+      locales: [{ locale: 'en', adopted: 2, unchanged: 0, missing: 1 }],
+      cleared: 0,
+      written: true,
+    })
+    const dry = await engine.translate({ locales: ['en'], dry: true })
+    expect(dry.pending).toBe(1)
+  })
+
+  it('writes only the lock file', async () => {
+    const en = '{\n  "save": "Save"\n}\n'
+    writeFileSync(join(testDir, 'output', 'en.json'), en)
+
+    await createEngine(config()).adopt({ locales: ['en'] })
+
+    expect(readdirSync(join(testDir, 'output')).sort()).toEqual(['de.json', 'en.json'])
+    expect(readFileSync(join(testDir, 'output', 'en.json'), 'utf-8')).toBe(en)
+    expect(readFileSync(join(testDir, 'output', 'de.json'), 'utf-8')).toBe(existingDe)
+    expect(existsSync(join(testDir, '.lexaflow-lock.json'))).toBe(true)
+  })
+
+  it('writes nothing with dry', async () => {
+    writeEn({ save: 'Save' })
+
+    const result = await createEngine(config()).adopt({ locales: ['en'], dry: true })
+
+    expect(result.locales[0]).toMatchObject({ adopted: 1, missing: 2 })
+    expect(result.written).toBe(false)
+    expect(existsSync(join(testDir, '.lexaflow-lock.json'))).toBe(false)
+  })
+
+  it('keeps hand edits and gap-fills missing keys on the next translate', async () => {
+    writeEn({ nav: { home: 'Home' }, save: 'Save' })
+    const adapter = mockAdapter()
+    const engine = createEngine(config(adapter))
+    await engine.adopt({ locales: ['en'] })
+    await engine.translate({ locales: ['en'] })
+
+    writeEn({ nav: { home: 'Home', about: '[DE] Über uns' }, save: 'Save now' })
+    const second = await engine.adopt({ locales: ['en'] })
+    expect(second.locales[0]).toEqual({ locale: 'en', adopted: 1, unchanged: 2, missing: 0 })
+
+    vi.mocked(adapter.translateBatch).mockClear()
+    const result = await engine.translate({ locales: ['en'] })
+    expect(result.translated).toBe(0)
+    expect(adapter.translateBatch).not.toHaveBeenCalled()
+    const en = JSON.parse(readFileSync(join(testDir, 'output', 'en.json'), 'utf-8')) as unknown
+    expect(en).toEqual({ nav: { home: 'Home', about: '[DE] Über uns' }, save: 'Save now' })
+  })
+
+  it('rejects the source locale', async () => {
+    await expect(createEngine(config()).adopt({ locales: ['de'] })).rejects.toThrow('source locale')
   })
 })
