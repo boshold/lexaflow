@@ -20,7 +20,8 @@ import { diff, detectDrift } from '../core/differ.js'
 import { adoptLock } from '../core/adopt.js'
 import { entriesForLocale, shouldExpandPlurals } from '../core/plurals.js'
 import { UsageError } from '../core/errors.js'
-import { readExistingOutput } from '../core/engine.js'
+import { parseOutputContent, readExistingOutput } from '../core/engine.js'
+import { GitRefReader } from '../core/git.js'
 import { LockManager } from '../lock/manager.js'
 import { mergeLockEntries } from '../lock/merge.js'
 import { adapterCapabilities, resolveAdapter } from '../adapters/registry.js'
@@ -129,6 +130,7 @@ export function createEngine(configOverrides?: Partial<LexaflowConfig>): Lexaflo
     async qa(options: QaOptions = {}): Promise<QaResult> {
       const unknown = options.locales?.filter(locale => !config.targetLocales.includes(locale)) ?? []
       if (unknown.length > 0) throw new UsageError(`qa: not a target locale: ${unknown.join(', ')}`)
+      const gitRef = options.since === undefined ? undefined : GitRefReader.open(cwd, options.since, 'qa')
       const { entries } = resolveAndParse(config, cwd)
       const emitter = resolveEmitter(config.outputFormat, config.output)
       const expandPlurals = shouldExpandPlurals(config, adapterCapabilities(config.adapter))
@@ -171,6 +173,18 @@ export function createEngine(configOverrides?: Partial<LexaflowConfig>): Lexaflo
           otherTargets,
         }, reportIds)
         result.findings.push(...checked.findings)
+        if (gitRef && options.since !== undefined) {
+          const previous = new Map<string, string>()
+          for (const ns of namespaces) {
+            const path = emitter.getOutputPath(config.outputDir, locale, ns)
+            const content = gitRef.read(path)
+            if (content === undefined) continue
+            const sourceEntries = localeEntries.filter(entry => entry.namespace === ns)
+            for (const [id, value] of parseOutputContent(emitter, () => content, locale, ns, sourceEntries)) previous.set(id, value)
+          }
+          result.since = options.since
+          result.newFindings = [...result.newFindings ?? [], ...checked.findings.filter(finding => previous.get(finding.id) !== finding.target)]
+        }
         result.checked[locale] = checked.checked
         result.missing[locale] = checked.missing
       }

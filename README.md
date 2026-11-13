@@ -555,6 +555,7 @@ pnpm exec lexaflow qa --json > qa.json
 pnpm exec lexaflow qa --all
 pnpm exec lexaflow qa --write-baseline qa-baseline.txt
 pnpm exec lexaflow qa --baseline qa-baseline.txt
+pnpm exec lexaflow qa --since origin/main
 ```
 
 | Check | Default | Finds |
@@ -591,7 +592,18 @@ glossary (warning, 23)
 QA: 1840 value(s) checked, 0 without output, 1 error(s), 28 warning(s), 78 info
 ```
 
-`--json` prints `{ findings, checked, missing, errors, warnings, infos }` with every finding; each finding has `locale`, `namespace`, `key`, `id` (with plural form and variant), `check`, `severity`, `message`, `source` and `target`. For example, rerun the keys with glossary warnings:
+With `leftover` findings, the summary is followed by the ten most frequent leftover words. Inflected forms count as one word (`Lieferung` and `Lieferungen`), shown as first seen:
+
+```text
+Most frequent leftover words (add a glossary term or a qa.leftover.ignore entry):
+  word       findings  locales
+  Lieferung        31  es, fr, it
+  Gabel             9  fr
+```
+
+One word behind many findings is usually a missing glossary term: add it to `ai.glossary` so the next translation uses it (and `lexaflow review` can repair the existing values), or to `qa.leftover.ignore` when the word is correct in those languages. With `--baseline`, the list counts only new findings.
+
+`--json` prints `{ findings, checked, missing, errors, warnings, infos, leftoverWords }` with every finding; each finding has `locale`, `namespace`, `key`, `id` (with plural form and variant), `check`, `severity`, `message`, `source` and `target`, and `leftover` findings also have `words`. `leftoverWords` lists every word as `{ word, findings, locales }`, sorted like the text list. For example, rerun the keys with glossary warnings:
 
 ```sh
 pnpm exec lexaflow qa --locales es --json | jq -r '[.findings[] | select(.check == "glossary") | .key] | unique | join(",")'
@@ -600,6 +612,18 @@ pnpm exec lexaflow qa --locales es --json | jq -r '[.findings[] | select(.check 
 The command exits with 1 when there are errors and 0 when there are only warnings.
 
 A baseline lets CI fail only on new findings. `--write-baseline <file>` writes one line per finding (locale, check, a hash of the output value and the entry id, tab separated, sorted), so the file diffs well in git. `--baseline <file>` then hides the known findings and exits with 1 when a new error or warning appears. A changed output value counts as new. Write the baseline again after you fixed or accepted findings. `--write-baseline` writes the file before any comparison and always exits with 0; together with `--baseline` on the same file, every finding is therefore known. With `--json` and `--baseline`, the output has an extra `newFindings` array next to the full `findings`.
+
+`--since <git-ref>` gates on changed values without a baseline file. For every output file of the checked locales, `qa` reads the file as it was at the ref (`git show <ref>:<path>`) and keeps only findings whose value is new or differs from the value at the ref. A key that did not exist at the ref, or an output file that did not exist, counts as changed. All checks still run on every value (the `leftover` word set needs them); only the list and the exit code are filtered. As with `--baseline`, the command exits with 1 when a kept finding is an error or a warning, and the summary says how many older findings are not shown. `--json` adds `since` and `newFindings`. An error on a value that did not change is not reported, so run plain `qa` too for the full error gate.
+
+`--since` exits with 2 outside a git repository, for an unknown ref, and together with `--baseline` or `--write-baseline`. CI checkouts are often shallow and have only the current commit; fetch the ref first (`git fetch origin main`, or `fetch-depth: 0` in `actions/checkout`).
+
+```yaml
+- uses: actions/checkout@v4
+  with:
+    fetch-depth: 0
+- run: pnpm exec lexaflow qa # errors on every value
+- run: pnpm exec lexaflow qa --since origin/main # errors and warnings on changed values
+```
 
 `unchangedAllowlist` entries are compared with the source value as written in the source file, also in the flagged review pass, so entries with placeholders such as `{count} PDF` work.
 
@@ -613,6 +637,21 @@ qa: {
   leftover: { minLength: 6, ignore: ['Palettenwagen'] },
 },
 ```
+
+`unchangedAllowlist` and `leftover.ignore` take a plain list for every target locale, or a map with `'*'` for every locale plus lists per target locale. A value that stays the same in some languages but must be translated in others goes under those locales only:
+
+```ts
+qa: {
+  unchangedAllowlist: {
+    '*': ['IBAN', 'E-Mail'],
+    pl: ['Kran'],
+    cs: ['Kran'],
+  },
+  leftover: { ignore: { '*': ['Gabelstapler'], fr: ['Kran'] } },
+},
+```
+
+A target locale gets the `'*'` entries plus its own. Keys that are not target locales are ignored. The echo check in `translate`, the flagged review pass, and the `unchanged` and `leftover` checks of `qa` all use the same list for the locale.
 
 ### Source-language leftovers
 

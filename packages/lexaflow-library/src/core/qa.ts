@@ -1,11 +1,13 @@
 import { filterGlossary } from '../adapters/ai/glossary.js'
+import { localeListFor } from './locale-list.js'
+import { escapeRegExp, inflectedTermPattern } from './term-patterns.js'
 import type { InterpolationConfig } from '../types/config.js'
 import type { OutputInterpolationConfig } from '../types/emitter.js'
 import type { PluralForm, TranslationEntry } from '../types/entry.js'
-import type { QaCheck, QaConfig, QaFinding, QaSeverity } from '../types/qa.js'
+import type { LeftoverWordCount, QaCheck, QaConfig, QaFinding, QaSeverity } from '../types/qa.js'
 import { entryId } from '../utils/composite-key.js'
 import { isExactEcho } from './echo.js'
-import { LeftoverIndex } from './leftover.js'
+import { LeftoverIndex, normalizeWord, stemWord } from './leftover.js'
 import { pipePluralTarget } from './plurals.js'
 import type { PluralDecimals } from './plurals.js'
 import type { PipePluralMode } from './plurals.js'
@@ -118,10 +120,6 @@ const INFLECTION_LETTERS = 3
 const DROPPED_LETTERS = 2
 const MIN_STEM = 4
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
-
 /** Word pattern: the word minus up to two final letters (stem of at least four), then up to three letters. */
 function inflectedWord(word: string): string {
   const letters = [...word]
@@ -136,10 +134,7 @@ function inflectedWord(word: string): string {
  * more ("neumático" matches "Neumáticos", "faktura" matches "fakturze", "заказ" matches "заказа").
  */
 export function containsInflected(text: string, term: string): boolean {
-  const words = term.trim().split(/\s+/).filter(Boolean)
-  if (words.length === 0) return false
-  const body = words.map(inflectedWord).join('\\s+')
-  return new RegExp(`(?<![\\p{L}\\p{N}_])${body}(?![\\p{L}\\p{N}_])`, 'iu').test(text)
+  return inflectedTermPattern(term, inflectedWord)?.test(text) ?? false
 }
 
 function letterCase(letter: string): 'upper' | 'lower' | undefined {
@@ -172,7 +167,7 @@ function textWarnings(
     findings.push({ check: 'glossary', message: absent.map(([term, translation]) => `"${term}" should be "${translation}"`).join('; ') })
   }
 
-  const allowlist = ctx.qa.unchangedAllowlist ?? []
+  const allowlist = localeListFor(ctx.qa.unchangedAllowlist, ctx.targetLocale)
   if (isExactEcho(source.plain, output.plain) && !allowlist.includes(rawSource)) {
     findings.push({ check: 'unchanged', message: 'same as the source' })
   }
@@ -246,8 +241,8 @@ export function checkValue(
   target: string,
   ctx: QaValueContext,
   parsed?: { source: ValueParts; output: ValueParts },
-): Array<{ check: QaCheck; message: string }> {
-  const findings: Array<{ check: QaCheck; message: string }> = []
+): Array<{ check: QaCheck; message: string; words?: string[] }> {
+  const findings: Array<{ check: QaCheck; message: string; words?: string[] }> = []
   const protect = ctx.output.protectVueI18nSyntax === true
   const source = parsed?.source ?? parts(entry.value, ctx.sourceInterpolation, protect)
   const output = parsed?.output ?? parts(target, ctx.output, protect)
@@ -304,7 +299,7 @@ export function checkValue(
 
   if (ctx.leftover && !isExactEcho(source.plain, output.plain)) {
     const words = ctx.leftover.find(source.plain, output.plain, ctx.otherTargets?.(entryId(entry)))
-    if (words.length > 0) findings.push({ check: 'leftover', message: `source-language words: ${words.join(', ')}` })
+    if (words.length > 0) findings.push({ check: 'leftover', message: `source-language words: ${words.join(', ')}`, words })
   }
 
   return findings
@@ -336,8 +331,11 @@ function buildLeftoverIndex(
 ): LeftoverIndex {
   return LeftoverIndex.build(values, {
     sourceLocale: ctx.sourceLocale,
-    ...(ctx.qa.leftover && { options: ctx.qa.leftover }),
-    ...(ctx.qa.unchangedAllowlist && { allowlist: ctx.qa.unchangedAllowlist }),
+    options: {
+      ...(ctx.qa.leftover?.minLength !== undefined && { minLength: ctx.qa.leftover.minLength }),
+      ignore: localeListFor(ctx.qa.leftover?.ignore, ctx.targetLocale),
+    },
+    allowlist: localeListFor(ctx.qa.unchangedAllowlist, ctx.targetLocale),
     glossary: ctx.glossary[ctx.targetLocale] ?? {},
   })
 }
@@ -388,10 +386,32 @@ export function checkLocale(
         check: finding.check,
         severity,
         message: finding.message,
+        ...(finding.words && { words: finding.words }),
         source: entry.value,
         target,
       })
     }
   }
   return { findings, checked, missing }
+}
+
+/** Words behind `leftover` findings, inflected forms together; most findings first, then by word. */
+export function leftoverWordCounts(findings: readonly QaFinding[], sourceLocale: string): LeftoverWordCount[] {
+  const counts = new Map<string, { word: string; findings: number; locales: Set<string> }>()
+  for (const finding of findings) {
+    if (finding.check !== 'leftover') continue
+    const seen = new Set<string>()
+    for (const word of finding.words ?? []) {
+      const key = stemWord(normalizeWord(word), sourceLocale)
+      if (seen.has(key)) continue
+      seen.add(key)
+      const count = counts.get(key) ?? { word, findings: 0, locales: new Set<string>() }
+      count.findings++
+      count.locales.add(finding.locale)
+      counts.set(key, count)
+    }
+  }
+  return [...counts.values()]
+    .map(({ word, findings: total, locales }) => ({ word, findings: total, locales: [...locales].sort() }))
+    .sort((a, b) => b.findings - a.findings || a.word.localeCompare(b.word))
 }

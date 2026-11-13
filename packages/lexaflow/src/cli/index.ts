@@ -137,6 +137,7 @@ program
   .option('--all', 'List every finding')
   .option('--baseline <file>', 'Report and fail only on findings not in this baseline file')
   .option('--write-baseline <file>', 'Write the current findings to a baseline file')
+  .option('--since <ref>', 'Report and fail only on findings for values that are new or changed since this git ref')
   .option('--config <path>', 'Config file path override')
   .action(async (opts: QaCliOptions) => {
     const code = await qaHandler(opts)

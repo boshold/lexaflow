@@ -1,3 +1,5 @@
+import { identityTermPatterns } from './term-patterns.js'
+
 /** Sources with fewer letters may stay unchanged (codes, units, short labels) */
 export const MIN_LETTERS_FOR_UNCHANGED = 4
 export const DEFAULT_ECHO_THRESHOLD = 0.8
@@ -29,10 +31,6 @@ function letterCount(plain: string): number {
   return plain.match(/\p{L}/gu)?.length ?? 0
 }
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
-
 export function localeLanguage(locale: string): string {
   return (locale.split(/[-_]/)[0] ?? locale).toLowerCase()
 }
@@ -60,9 +58,7 @@ export function unchangedWordShare(sourcePlain: string, targetPlain: string): nu
 export function detectEcho(sourcePlain: string, targetPlain: string, options: EchoOptions): EchoResult | undefined {
   if (localeLanguage(options.sourceLocale) === localeLanguage(options.targetLocale)) return undefined
   if (options.allowlist.includes(options.rawSource)) return undefined
-  const identityTerms = Object.entries(options.glossary)
-    .filter(([term, translation]) => normalize(term) === normalize(translation) && term.trim().length > 0)
-    .map(([term]) => new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegExp(term.trim())}(?![\\p{L}\\p{N}_])`, 'giu'))
+  const identityTerms = identityTermPatterns(options.glossary, (term, translation) => normalize(term) === normalize(translation))
   const strip = (text: string): string => identityTerms.reduce((result, pattern) => result.replace(pattern, ' '), text)
   const source = strip(sourcePlain)
   const target = strip(targetPlain)

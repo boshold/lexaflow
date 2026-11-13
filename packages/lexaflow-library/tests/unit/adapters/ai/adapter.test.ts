@@ -366,6 +366,20 @@ describe('AiAdapter', () => {
     expect(result.errors?.[0]?.error).toMatch(/^verify: placeholder <x id="1">count<\/x> missing; echo: .* after 2 attempts$/)
   })
 
+  it('accepts an echo allowed for the target locale only', async () => {
+    const qa = { unchangedAllowlist: { '*': ['IBAN'], pl: ['Kran'] } }
+    const texts = [{ id: 'app::crane', key: 'crane', value: 'Kran' }]
+    const plModel = scriptedModel([output('Kran')])
+    const pl = await new AiAdapter(config('google'), translation, { model: plModel, qa }).translateBatch({ sourceLocale: 'de', targetLocale: 'pl', texts })
+    expect(pl.translations).toEqual([{ id: 'app::crane', translatedValue: 'Kran' }])
+    expect(plModel.doGenerateCalls).toHaveLength(1)
+
+    const esModel = scriptedModel([output('Kran'), output('Grúa')])
+    const es = await new AiAdapter(config('google'), translation, { model: esModel, qa }).translateBatch({ sourceLocale: 'de', targetLocale: 'es', texts })
+    expect(es.translations).toEqual([{ id: 'app::crane', translatedValue: 'Grúa' }])
+    expect(esModel.doGenerateCalls).toHaveLength(2)
+  })
+
   it('lists the ids of accepted echoes', async () => {
     const model = scriptedModel([output('Diesel', 'Levantar horquilla'), output('Diesel')])
     const adapter = new AiAdapter(config('google', { batchSize: 10 }), translation, { model })

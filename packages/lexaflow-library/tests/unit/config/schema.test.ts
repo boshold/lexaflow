@@ -11,6 +11,8 @@ describe('LexaflowConfigSchema', () => {
   }
 
   it('accepts an optional qa section and rejects unknown checks', () => {
+    const perLocale = LexaflowConfigSchema.safeParse({ ...validMinimalConfig, qa: { unchangedAllowlist: { '*': ['IBAN'], pl: ['Kran'] }, leftover: { ignore: { es: ['Gabel'] } } } })
+    expect(perLocale.success).toBe(true)
     const qa = { lengthRatio: { min: 0.5, max: 2 }, unchangedAllowlist: ['OK'], leftover: { minLength: 6, ignore: ['Kran'] }, severity: { unchanged: 'off', glossary: 'error', capitalization: 'info' } }
     expect(LexaflowConfigSchema.parse({ ...validMinimalConfig, qa }).qa).toEqual(qa)
     expect(LexaflowConfigSchema.parse(validMinimalConfig).qa).toBeUndefined()

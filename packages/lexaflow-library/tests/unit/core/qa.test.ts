@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { checkLocale, checkValue, flagTranslation } from '../../../src/core/qa.js'
+import { checkLocale, checkValue, flagTranslation, leftoverWordCounts } from '../../../src/core/qa.js'
+import { qaFindingFingerprint } from '../../../src/core/qa-baseline.js'
+import type { QaFinding } from '../../../src/types/qa.js'
 import type { QaValueContext } from '../../../src/core/qa.js'
 import { LeftoverIndex } from '../../../src/core/leftover.js'
 import { VueI18nEmitter } from '../../../src/emitters/vue-i18n.js'
@@ -152,6 +154,13 @@ describe('checkValue', () => {
     expect(checks('Lexaflow Cloud', 'Lexaflow Cloud', ctx({ qa: { unchangedAllowlist: ['Lexaflow Cloud'] } }))).toEqual([])
   })
 
+  it('unchanged: an allowlist map applies "*" and the target locale\'s own entries', () => {
+    const qa = { unchangedAllowlist: { '*': ['IBAN Konto'], pl: ['Kran Station'], xx: ['Kran Station'] } }
+    expect(checks('Kran Station', 'Kran Station', ctx({ targetLocale: 'pl', qa }))).toEqual([])
+    expect(checks('Kran Station', 'Kran Station', ctx({ targetLocale: 'es', qa }))).toEqual(['unchanged: same as the source'])
+    expect(checks('IBAN Konto', 'IBAN Konto', ctx({ targetLocale: 'es', qa }))).toEqual([])
+  })
+
   it('length: ratio outside the configured range, only for longer sources', () => {
     expect(checks('Open the settings page', 'Öffnen')).toEqual(['length: length ratio 0.27 outside 0.3 to 3'])
     expect(checks('Open the settings page', 'Öffnen', ctx({ qa: { lengthRatio: { min: 0.2, max: 3 } } }))).toEqual([])
@@ -224,6 +233,27 @@ describe('checkLocale leftover', () => {
     expect(checkLocale(entries, outputs, ctx({ ...de, qa: { leftover: { ignore: ['Lieferung'] } } })).findings).toEqual([])
     expect(checkLocale(entries, outputs, ctx({ ...de, qa: { leftover: { minLength: 10 } } })).findings).toEqual([])
     expect(checkLocale(entries, outputs, ctx({ ...de, qa: { severity: { leftover: 'off' } } })).findings).toEqual([])
+  })
+
+  it('reads qa.leftover.ignore and the allowlist per locale', () => {
+    const entries = [entry('Lieferung bearbeiten', { key: 'edit' })]
+    const outputs = new Map([['admin::edit::::', 'Modifier la Lieferung']])
+    const ignore = { '*': ['Gabel'], fr: ['Lieferung'] }
+    expect(checkLocale(entries, outputs, ctx({ ...de, qa: { leftover: { ignore } } })).findings).toEqual([])
+    expect(checkLocale(entries, outputs, ctx({ ...de, targetLocale: 'es', qa: { leftover: { ignore } } })).findings).toHaveLength(1)
+    expect(checkLocale(entries, outputs, ctx({ ...de, qa: { unchangedAllowlist: { fr: ['Lieferung'] } } })).findings).toEqual([])
+  })
+
+  it('ignores map keys that are not the target locale', () => {
+    const entries = [entry('Lieferung bearbeiten', { key: 'edit' }), entry('Kran Station', { key: 'crane' })]
+    const outputs = new Map([['admin::edit::::', 'Modifier la Lieferung'], ['admin::crane::::', 'Kran Station']])
+    const plain = checkLocale(entries, outputs, de).findings
+    const withOtherKey = checkLocale(entries, outputs, ctx({
+      ...de,
+      qa: { unchangedAllowlist: { xx: ['Kran Station', 'Lieferung'] }, leftover: { ignore: { xx: ['Lieferung'] } } },
+    })).findings
+    expect(plain.map(finding => finding.check)).toEqual(['leftover', 'unchanged'])
+    expect(withOtherKey).toEqual(plain)
   })
 })
 
@@ -298,5 +328,37 @@ describe('checkLocale', () => {
     ])
     expect(checkLocale(entries, outputs, ctx({ qa: { severity: { unchanged: 'off', placeholders: 'warning' } } })).findings)
       .toEqual([expect.objectContaining({ check: 'placeholders', severity: 'warning' })])
+  })
+})
+
+describe('leftoverWordCounts', () => {
+  function leftover(locale: string, key: string, words: string[]): QaFinding {
+    return { locale, namespace: 'admin', key, id: `admin::${key}::::`, check: 'leftover', severity: 'info', message: `source-language words: ${words.join(', ')}`, words, source: '', target: '' }
+  }
+
+  it('counts inflected forms of one word together, sorted by findings, then word', () => {
+    const findings: QaFinding[] = [
+      leftover('fr', 'a', ['Lieferung']),
+      leftover('fr', 'b', ['Lieferungen', 'Gabel']),
+      leftover('es', 'c', ['Lieferung']),
+      leftover('es', 'd', ['Kran']),
+      leftover('es', 'e', ['Gabeln']),
+      { ...leftover('es', 'f', []), check: 'unchanged', words: undefined },
+    ]
+    expect(leftoverWordCounts(findings, 'de')).toEqual([
+      { word: 'Lieferung', findings: 3, locales: ['es', 'fr'] },
+      { word: 'Gabel', findings: 2, locales: ['es', 'fr'] },
+      { word: 'Kran', findings: 1, locales: ['es'] },
+    ])
+  })
+
+  it('carries the words on checkLocale findings, while the baseline fingerprint ignores them', () => {
+    const entries = [entry('Lieferung bearbeiten', { key: 'edit' })]
+    const outputs = new Map([['admin::edit::::', 'Modifier la Lieferung']])
+    const [finding] = checkLocale(entries, outputs, ctx({ sourceLocale: 'de', targetLocale: 'fr' })).findings
+    expect(finding).toMatchObject({ check: 'leftover', words: ['Lieferung'] })
+    const { words: _words, ...withoutWords } = finding!
+    expect(qaFindingFingerprint(finding!)).toBe(qaFindingFingerprint(withoutWords))
+    expect(qaFindingFingerprint(finding!)).toBe(qaFindingFingerprint({ ...finding!, message: 'other message' }))
   })
 })

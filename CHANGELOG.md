@@ -21,6 +21,7 @@
 
 ### Changed
 
+- Type change for readers of `QaConfig`: `unchangedAllowlist` and `leftover.ignore` are now `LocaleList`; use `localeListFor(list, locale)`. Configs that pass a plain list keep working.
 - Node.js 22 now requires 22.22 or newer (chokidar 6). Node.js 24.11+ and 26 are unchanged.
 - Updated all dependencies, including chokidar 6 and @pydantic/genai-prices 0.2.
 - The packages are now `@bosdev/lexaflow`, `@bosdev/lexaflow-library` and `@bosdev/lexaflow-nuxt`, published to the npm registry. Update imports and the Nuxt `modules` entry. The CLI command is still `lexaflow`.

@@ -16,13 +16,16 @@ export type QaCheck = typeof QA_CHECKS[number]
 /** `info` findings are shown but never fail a run */
 export type QaSeverity = 'error' | 'warning' | 'info'
 
+/** A list for every target locale, or `'*'` for every locale plus lists per target locale */
+export type LocaleList = string[] | Record<string, string[]>
+
 export interface QaConfig {
   /** Allowed target/source length ratio; default 0.3 to 3, for sources of 10 or more characters */
   lengthRatio?: { min: number; max: number }
   /** Source values that may stay unchanged (brand names, codes) */
-  unchangedAllowlist?: string[]
+  unchangedAllowlist?: LocaleList
   /** `leftover` check: shortest source word (default 5 letters) and words never reported */
-  leftover?: { minLength?: number; ignore?: string[] }
+  leftover?: { minLength?: number; ignore?: LocaleList }
   /** Severity per check; `off` disables it */
   severity?: Partial<Record<QaCheck, QaSeverity | 'off'>>
 }
@@ -38,8 +41,18 @@ export interface QaFinding {
   check: QaCheck
   severity: QaSeverity
   message: string
+  /** `leftover` findings: the source-language words, as written in the output */
+  words?: string[]
   source: string
   target: string
+}
+
+/** A source-language word behind `leftover` findings; inflected forms count as one word */
+export interface LeftoverWordCount {
+  /** First form seen */
+  word: string
+  findings: number
+  locales: string[]
 }
 
 export interface QaOptions {
@@ -47,6 +60,11 @@ export interface QaOptions {
   locales?: string[]
   /** Key glob */
   keys?: string
+  /**
+   * Git ref: `newFindings` keeps only findings whose value is new or changed since that ref.
+   * Every value is still checked.
+   */
+  since?: string
 }
 
 export interface QaResult {
@@ -58,4 +76,8 @@ export interface QaResult {
   errors: number
   warnings: number
   infos: number
+  /** With `since`: the ref */
+  since?: string
+  /** With `since`: findings whose output value did not exist at the ref or differs from it */
+  newFindings?: QaFinding[]
 }

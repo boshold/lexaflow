@@ -1,4 +1,5 @@
 import { APICallError, NoObjectGeneratedError, NoOutputGeneratedError, Output, RetryError, generateText } from 'ai'
+import { localeListFor } from '../../core/locale-list.js'
 import type { LanguageModel, LanguageModelUsage, ProviderMetadata } from 'ai'
 import type {
   AdapterCapabilities,
@@ -707,7 +708,7 @@ export class AiAdapter implements TranslationAdapter {
       sourceLocale: request.sourceLocale,
       targetLocale: request.targetLocale,
       threshold: this.config.echoThreshold,
-      allowlist: this.qa.unchangedAllowlist ?? [],
+      allowlist: localeListFor(this.qa.unchangedAllowlist, request.targetLocale),
       glossary: this.config.glossary[request.targetLocale] ?? {},
       rawSource: detokenize(item.value, this.interpolation),
     }

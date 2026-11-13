@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { LexaflowConfig, LexaflowEngine, QaFinding, QaOptions, QaResult } from '@bosdev/lexaflow-library'
+import type { LexaflowEngine, QaFinding, QaOptions, QaResult } from '@bosdev/lexaflow-library'
 
 const loggerLog = vi.hoisted(() => vi.fn())
 const loggerError = vi.hoisted(() => vi.fn())
@@ -12,6 +12,8 @@ vi.mock('@bosdev/lexaflow-library', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@bosdev/lexaflow-library')>()
   return {
     QA_CHECKS: actual.QA_CHECKS,
+    resolveConfig: actual.resolveConfig,
+    leftoverWordCounts: actual.leftoverWordCounts,
     newQaFindings: actual.newQaFindings,
     parseQaBaseline: actual.parseQaBaseline,
     serializeQaBaseline: actual.serializeQaBaseline,
@@ -21,7 +23,7 @@ vi.mock('@bosdev/lexaflow-library', async (importOriginal) => {
   }
 })
 
-import { createEngine, loadLexaflowConfig } from '@bosdev/lexaflow-library'
+import { createEngine, loadLexaflowConfig, resolveConfig } from '@bosdev/lexaflow-library'
 import { qaHandler } from '../../src/cli/commands/qa.js'
 
 const mockLoadConfig = vi.mocked(loadLexaflowConfig)
@@ -93,7 +95,14 @@ describe('qaHandler', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
-    mockLoadConfig.mockResolvedValue({ adapter: 'ai' } as LexaflowConfig)
+    mockLoadConfig.mockResolvedValue(resolveConfig({
+      sourceLocale: 'de',
+      targetLocales: ['es', 'fr'],
+      sourceFiles: ['i18n/de.json'],
+      outputFormat: 'i18next',
+      adapter: 'ai',
+      ai: { provider: 'google', apiKey: 'not-a-real-key' },
+    }))
   })
 
   it('loads the config without a provider and passes locales and keys', async () => {
@@ -207,6 +216,54 @@ describe('qaHandler', () => {
     engineReturning(withError)
     expect(await qaHandler({ json: true, writeBaseline: tempFile('other.txt') })).toBe(0)
     write.mockRestore()
+  })
+
+  it('lists the most frequent leftover words after the summary, only with leftover findings', async () => {
+    const leftover = (locale: string, key: string, words: string[]): QaFinding => finding({
+      locale, key, id: `admin::${key}::::`, check: 'leftover', severity: 'info', message: `source-language words: ${words.join(', ')}`, words,
+    })
+    const findings = [leftover('es', 'a', ['Lieferung']), leftover('fr', 'b', ['Lieferungen', 'Gabel']), leftover('es', 'c', ['Gabel'])]
+    engineReturning({ ...warningsOnly, findings, warnings: 0, infos: 3 })
+    expect(await qaHandler({})).toBe(0)
+    const lines = loggerLog.mock.calls.map(([line]) => String(line))
+    const start = lines.indexOf('Most frequent leftover words (add a glossary term or a qa.leftover.ignore entry):')
+    expect(start).toBeGreaterThan(0)
+    expect(lines.slice(start + 1, start + 4)).toEqual([
+      '  word       findings  locales',
+      '  Gabel             2  es, fr',
+      '  Lieferung         2  es, fr',
+    ])
+
+    loggerLog.mockClear()
+    engineReturning(warningsOnly)
+    await qaHandler({})
+    expect(loggerLog.mock.calls.flat().some(line => String(line).startsWith('Most frequent leftover words'))).toBe(false)
+
+    const write = vi.spyOn(process.stdout, 'write').mockReturnValue(true)
+    engineReturning({ ...warningsOnly, findings, warnings: 0, infos: 3 })
+    await qaHandler({ json: true })
+    const parsed = z.object({ leftoverWords: z.array(z.object({ word: z.string(), findings: z.number(), locales: z.array(z.string()) })) })
+      .parse(JSON.parse(String(write.mock.calls[0]![0])))
+    expect(parsed.leftoverWords).toEqual([
+      { word: 'Gabel', findings: 2, locales: ['es', 'fr'] },
+      { word: 'Lieferung', findings: 2, locales: ['es', 'fr'] },
+    ])
+    write.mockRestore()
+  })
+
+  it('counts only new leftover findings with --baseline', async () => {
+    const file = tempFile('qa-baseline.txt')
+    const known = finding({ key: 'a', id: 'admin::a::::', check: 'leftover', severity: 'info', target: 'Abrir Kran', words: ['Kran'] })
+    engineReturning({ ...warningsOnly, findings: [known], warnings: 0, infos: 1 })
+    expect(await qaHandler({ writeBaseline: file })).toBe(0)
+
+    const added = finding({ key: 'b', id: 'admin::b::::', check: 'leftover', severity: 'info', target: 'Abrir Gabel', words: ['Gabel'] })
+    engineReturning({ ...warningsOnly, findings: [known, added], warnings: 0, infos: 2 })
+    loggerLog.mockClear()
+    expect(await qaHandler({ baseline: file })).toBe(0)
+    const lines = loggerLog.mock.calls.map(([line]) => String(line))
+    expect(lines).toContain('  Gabel         1  es')
+    expect(lines.some(line => line.includes('Kran '))).toBe(false)
   })
 
   it('exits 2 for a usage error', async () => {

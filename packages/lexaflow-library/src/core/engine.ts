@@ -129,12 +129,21 @@ export function readExistingOutput(
   sourceEntries: TranslationEntry[] = [],
 ): Map<string, string> {
   const outputPath = emitter.getOutputPath(outputDir, locale, namespace)
+  if (!existsSync(outputPath)) return new Map()
+  return parseOutputContent(emitter, () => readFileSync(outputPath, 'utf-8'), locale, namespace, sourceEntries)
+}
+
+/** Output values of one namespace from file content, by entry id; empty when it cannot be read or parsed. */
+export function parseOutputContent(
+  emitter: OutputEmitter,
+  content: () => string,
+  locale: string,
+  namespace: string,
+  sourceEntries: TranslationEntry[] = [],
+): Map<string, string> {
   const map = new Map<string, string>()
-  if (!existsSync(outputPath)) return map
   try {
-    const content = readFileSync(outputPath, 'utf-8')
-    const entries = emitter.parse(content, locale, sourceEntries)
-    for (const entry of entries) {
+    for (const entry of emitter.parse(content(), locale, sourceEntries)) {
       map.set(entryId({ ...entry, namespace, key: entry.baseKey }), entry.value)
     }
   } catch {

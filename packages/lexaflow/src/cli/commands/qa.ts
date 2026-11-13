@@ -1,13 +1,14 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { createEngine, createLogger, loadLexaflowConfig, newQaFindings, parseQaBaseline, QA_CHECKS, serializeQaBaseline } from '@bosdev/lexaflow-library'
-import type { QaCheck, QaFinding, QaResult } from '@bosdev/lexaflow-library'
+import { createEngine, createLogger, leftoverWordCounts, loadLexaflowConfig, newQaFindings, parseQaBaseline, QA_CHECKS, serializeQaBaseline } from '@bosdev/lexaflow-library'
+import type { LeftoverWordCount, QaCheck, QaFinding, QaResult } from '@bosdev/lexaflow-library'
 import type { GlobalOptions } from '../../options.js'
 import { isUserError } from '../user-error.js'
 
 const logger = createLogger('cli')
 
 export const DEFAULT_QA_LIMIT = 20
+export const LEFTOVER_WORDS_LIMIT = 10
 
 export interface QaCliOptions extends GlobalOptions {
   locales?: string
@@ -17,6 +18,7 @@ export interface QaCliOptions extends GlobalOptions {
   all?: boolean
   baseline?: string
   writeBaseline?: string
+  since?: string
 }
 
 function location(finding: QaFinding): string {
@@ -38,6 +40,20 @@ export function renderQaSummary(findings: readonly QaFinding[], locales: readonl
     [''.padEnd(width), ...checks].join('  '),
     ...locales.map(locale => row(locale, checks.map(check => count(locale, check)))),
     row('Total', checks.map(check => count(undefined, check))),
+  ]
+}
+
+/** Top leftover words; empty without leftover findings. */
+export function renderLeftoverWords(words: readonly LeftoverWordCount[]): string[] {
+  if (words.length === 0) return []
+  const top = words.slice(0, LEFTOVER_WORDS_LIMIT)
+  const width = Math.max(4, ...top.map(({ word }) => word.length))
+  const countWidth = 'findings'.length
+  return [
+    'Most frequent leftover words (add a glossary term or a qa.leftover.ignore entry):',
+    `  ${'word'.padEnd(width)}  findings  locales`,
+    ...top.map(({ word, findings, locales }) => `  ${word.padEnd(width)}  ${String(findings).padStart(countWidth)}  ${locales.join(', ')}`),
+    ...(words.length > top.length ? [`  ... ${words.length - top.length} more (--json lists them)`] : []),
   ]
 }
 
@@ -66,8 +82,8 @@ function printFindings(findings: readonly QaFinding[], limit: number | 'all'): v
   }
 }
 
-function failed(result: QaResult, findings: readonly QaFinding[], baseline: boolean): boolean {
-  if (!baseline) return result.errors > 0
+function failed(result: QaResult, findings: readonly QaFinding[], filtered: boolean): boolean {
+  if (!filtered) return result.errors > 0
   return findings.some(finding => finding.severity === 'error' || finding.severity === 'warning')
 }
 
@@ -76,6 +92,10 @@ export async function qaHandler(opts: QaCliOptions): Promise<number> {
     const limit = opts.all ? 'all' : parseLimit(opts.limit)
     if (limit === undefined) {
       logger.error('Invalid --limit: expected a whole number of 0 or more')
+      return 2
+    }
+    if (opts.since !== undefined && (opts.baseline || opts.writeBaseline)) {
+      logger.error('--since cannot be combined with --baseline or --write-baseline')
       return 2
     }
     if (opts.baseline && !existsSync(resolve(opts.baseline))) {
@@ -87,17 +107,21 @@ export async function qaHandler(opts: QaCliOptions): Promise<number> {
     const result = await createEngine(config).qa({
       ...(locales && locales.length > 0 ? { locales } : {}),
       ...(opts.keys ? { keys: opts.keys } : {}),
+      ...(opts.since !== undefined && { since: opts.since }),
     })
 
     if (opts.writeBaseline) {
       writeFileSync(resolve(opts.writeBaseline), serializeQaBaseline(result.findings))
     }
     const baseline = opts.baseline ? parseQaBaseline(readFileSync(resolve(opts.baseline), 'utf8')) : undefined
-    const findings = baseline ? newQaFindings(result.findings, baseline) : result.findings
-    const code = opts.writeBaseline || !failed(result, findings, baseline !== undefined) ? 0 : 1
+    const findings = baseline ? newQaFindings(result.findings, baseline) : result.newFindings ?? result.findings
+    const filtered = baseline !== undefined || result.newFindings !== undefined
+    const code = opts.writeBaseline || !failed(result, findings, filtered) ? 0 : 1
+
+    const leftoverWords = leftoverWordCounts(findings, config.sourceLocale)
 
     if (opts.json) {
-      process.stdout.write(`${JSON.stringify(baseline ? { ...result, newFindings: findings } : result, null, 2)}\n`)
+      process.stdout.write(`${JSON.stringify({ ...result, ...(filtered && { newFindings: findings }), leftoverWords }, null, 2)}\n`)
       return code
     }
 
@@ -106,10 +130,18 @@ export async function qaHandler(opts: QaCliOptions): Promise<number> {
       for (const line of summary) logger.log(line)
       logger.log('')
     }
+    const words = renderLeftoverWords(leftoverWords)
+    if (words.length > 0) {
+      for (const line of words) logger.log(line)
+      logger.log('')
+    }
     printFindings(findings, limit)
     logger.log(`QA: ${sum(result.checked)} value(s) checked, ${sum(result.missing)} without output, ${result.errors} error(s), ${result.warnings} warning(s), ${result.infos} info`)
     if (baseline) {
       logger.log(`Baseline: ${findings.length} new finding(s), ${result.findings.length - findings.length} known`)
+    }
+    if (result.since !== undefined) {
+      logger.log(`Since ${result.since}: ${findings.length} finding(s) on new or changed values, ${result.findings.length - findings.length} older finding(s) not shown`)
     }
     if (opts.writeBaseline) logger.log(`Baseline: wrote ${result.findings.length} finding(s) to ${opts.writeBaseline}`)
     return code

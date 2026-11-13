@@ -14,6 +14,8 @@ function pathPattern(allowed: string[]) {
   })
 }
 
+const LocaleListSchema = z.union([z.array(z.string()), z.record(z.string(), z.array(z.string()))])
+
 export const DeepLConfigSchema = z.object({
   apiKey: z.string(),
   freeApi: z.boolean().default(false),
@@ -75,10 +77,10 @@ export const LexaflowConfigSchema = z.object({
   }).prefault({}),
   qa: z.object({
     lengthRatio: z.object({ min: z.number().positive(), max: z.number().positive() }).optional(),
-    unchangedAllowlist: z.array(z.string()).optional(),
+    unchangedAllowlist: LocaleListSchema.optional(),
     leftover: z.object({
       minLength: z.number().int().min(2).optional(),
-      ignore: z.array(z.string()).optional(),
+      ignore: LocaleListSchema.optional(),
     }).optional(),
     severity: z.partialRecord(z.enum(QA_CHECKS), z.enum(['error', 'warning', 'info', 'off'])).optional(),
   }).optional(),
