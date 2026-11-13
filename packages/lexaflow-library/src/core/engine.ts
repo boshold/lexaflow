@@ -27,7 +27,7 @@ import { resolveSourceFiles, matchKeys } from '../utils/glob.js'
 import { createLogger } from '../utils/logger.js'
 import { ConfigError, RunStoppedError } from './errors.js'
 import { matchNamespace } from '../utils/path-pattern.js'
-import { sumUsage } from './usage.js'
+import { sumEstimate, sumUsage } from './usage.js'
 import { entriesForLocale, pipePluralTarget, requiredPluralForms, shouldExpandPlurals } from './plurals.js'
 import type { PipePluralOptions } from './plurals.js'
 
@@ -585,20 +585,6 @@ function pipePluralField(
   return {
     pipePluralForms: target.forms,
     ...(target.categories ? { pipePluralCategories: target.categories } : {}),
-  }
-}
-
-function sumEstimate(a: AdapterEstimate, b: AdapterEstimate): AdapterEstimate {
-  return {
-    requests: a.requests + b.requests,
-    inputTokens: a.inputTokens + b.inputTokens,
-    outputTokens: a.outputTokens + b.outputTokens,
-    costUsd: a.costUsd === null || b.costUsd === null ? null : a.costUsd + b.costUsd,
-    paidEquivalentUsd: a.paidEquivalentUsd === null || b.paidEquivalentUsd === null
-      ? null
-      : a.paidEquivalentUsd + b.paidEquivalentUsd,
-    model: b.model,
-    ...(b.billing ?? a.billing ? { billing: b.billing ?? a.billing } : {}),
   }
 }
 

@@ -7,6 +7,7 @@ export type {
   LexaflowConfig,
   DeepLConfig,
   AiConfig,
+  CustomInstructions,
   AiFileConfig,
   AiProviderSettings,
   AiProvider,
@@ -91,6 +92,8 @@ export { normalizeSource } from './core/normalizer.js'
 export { resolveContexts } from './core/context-resolver.js'
 export { diff } from './core/differ.js'
 export { adoptLock } from './core/adopt.js'
+export { extractGlossaryTerms, suggestGlossary, DEFAULT_MAX_TERMS } from './core/glossary.js'
+export type { Glossary, SuggestGlossaryOptions, SuggestGlossaryResult, SuggestGlossaryContext } from './core/glossary.js'
 export type { AdoptLockResult } from './core/adopt.js'
 export { validate } from './core/validator.js'
 export { tokenize, detokenize, detectLinkedMessages } from './core/tokenizer.js'

@@ -157,4 +157,12 @@ describe('estimateAiRequest', () => {
     expect(model.doGenerateCalls).toHaveLength(0)
     expect(fetch).not.toHaveBeenCalled()
   })
+
+  it('counts the target locale\'s own custom instructions', async () => {
+    const perLocale = config({ customInstructions: { '*': ['Global rule.'], pl: ['A long Polish-only rule about noun forms after numbers.'] } })
+    const options = { config: perLocale, model: 'translation-model', priceLookup: price, countTokens: measure }
+    const polish = await estimateAiRequest({ ...request(), targetLocale: 'pl' }, options)
+    const french = await estimateAiRequest({ ...request(), targetLocale: 'fr' }, options)
+    expect(polish.inputTokens).toBeGreaterThan(french.inputTokens)
+  })
 })

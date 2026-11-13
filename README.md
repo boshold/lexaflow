@@ -267,7 +267,7 @@ If you have Claude Max, Ultra, or Team, your plan's monthly API credits work wit
 | `formality` | `prefer_more` | `default`, `more`, `less`, `prefer_more`, or `prefer_less` |
 | `formalityPerLocale` | `{}` | Formality override by target locale |
 | `glossary` | `{}` | Source-to-target term map by target locale |
-| `customInstructions` | `[]` | Product or style instructions added to the prompt |
+| `customInstructions` | `[]` | Product or style instructions added to the prompt; a list for every locale, or a map with `'*'` plus lists per target locale |
 | `includeKeyContext` | `true` | Sends the translation key path as context |
 | `batchSize` | `40` (`80` for `codex`) | Items per request, from 1 to 100 |
 | `rateLimit` | provider and tier defaults | Optional `rpm`, `tpm`, and `rpd` limits |
@@ -301,6 +301,45 @@ translation: {
   fillPluralForms: true,
 },
 ```
+
+### Custom instructions per locale
+
+`customInstructions` also accepts a map. The `'*'` list goes to every locale; a locale's own list is added after it, only in requests for that locale:
+
+```ts
+customInstructions: {
+  '*': ['Keep the tone short and neutral.'],
+  es: ['Keep the capital letter of glossary terms that form a whole label.'],
+  pl: ['After numbers, use the noun form that fits the number.'],
+},
+```
+
+The list form is unchanged. With per-locale entries, each locale gets its own instructions and prompt cache key, in the translation and review passes and in the `--dry` estimate.
+
+### Drafting a glossary
+
+`ai.glossary` maps source terms to target terms per locale; only terms that occur in a batch are sent. `glossary suggest` drafts these entries into a file for review:
+
+```sh
+pnpm exec lexaflow glossary suggest --locales es,fr --out i18n/glossary.json --from-glossary de
+pnpm exec lexaflow glossary suggest --locales es,fr --out i18n/glossary.json --max-terms 80 --dry
+```
+
+- With `--from-glossary <locale>`, the terms are the keys of that locale's `ai.glossary`, and its reviewed translation is passed along as a note. This is the usual case: one reviewed list, carried over to the other locales.
+- Without it, the terms are extracted from the source: short labels (up to three words, no placeholders) that occur in at least two source values, as the whole value or inside a longer one. The most frequent come first, up to `--max-terms` (default 50).
+- The terms are translated once per locale with the configured adapter, with a source value that uses the term as a note. All terms of a locale share batches (`batchSize` items per request). Custom instructions, formality and the review pass apply as for normal translations.
+- Existing entries are kept: entries of `ai.glossary` and of the output file are never overwritten; only missing terms are added. Other locales in the file are kept too.
+- The output is JSON, JSON5 or YAML (by extension) in the shape `{ "<locale>": { "<term>": "<translation>" } }`. The command never edits the config. Review the file, then import it:
+
+```ts
+import glossary from './i18n/glossary.json'
+
+export default defineConfig({
+  ai: { glossary },
+})
+```
+
+`--dry` prints the term count and the estimate and sends nothing. `--max-cost <usd>` stops before sending when the estimate is above the cap, and caps the requests as in `translate`. Exit codes match `translate`: 2 for usage or config errors, 3 when some terms failed, 4 when a budget or quota stopped the run.
 
 `gemini-3.6-flash` is the Google default. Use `gemini-3.7-flash` for a quality upgrade. `mistral-small-latest` is the Mistral default. Use `mistral-medium-latest` for a quality upgrade.
 

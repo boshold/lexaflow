@@ -20,7 +20,8 @@ import type { AiBatch, AiBatchItem } from './batcher.js'
 import { estimateAiRequest, REVIEW_OUTPUT_FACTOR, REVIEW_THINKING_ALLOWANCE } from './estimate.js'
 import type { AgentError } from './agent/errors.js'
 import { BudgetExhaustedError, QuotaExhaustedError } from './errors.js'
-import { buildInstructions, buildReviewInstructions, buildReviewPayload, buildUserPayload } from './prompt.js'
+import { buildInstructions, buildReviewInstructions, buildReviewPayload, buildUserPayload, hasLocaleInstructions } from './prompt.js'
+import type { InstructionOptions } from './prompt.js'
 import { acceptsTemperature, effectiveTier, PROVIDER_INFO } from './provider-info.js'
 import type { ProviderInfo } from './provider-info.js'
 import { resolveProvider } from './providers/index.js'
@@ -144,6 +145,8 @@ export class AiAdapter implements TranslationAdapter {
   private readonly modelName: string
   private readonly instructions: string
   private readonly reviewInstructions: string
+  private readonly instructionOptions: InstructionOptions
+  private readonly localeInstructions = new Map<string, { translation: string; review: string }>()
   private readonly interpolation: InterpolationConfig
   private readonly protectVueI18nSyntax: boolean
   private readonly clock: RateLimitClock
@@ -177,10 +180,11 @@ export class AiAdapter implements TranslationAdapter {
     else if (!acceptsTemperature(this.modelName)) {
       logger.debug(`temperature is not supported by ${this.modelName}; not sent`)
     }
-    this.instructions = buildInstructions(this.config, {
+    this.instructionOptions = {
       pipePlurals: models?.pipePlurals,
       pipePluralCategories: models?.pipePluralCategories,
-    })
+    }
+    this.instructions = buildInstructions(this.config, this.instructionOptions)
     this.protectVueI18nSyntax = models?.protectVueI18nSyntax ?? false
     this.reviewInstructions = buildReviewInstructions(this.config)
     this.interpolation = models?.interpolation ?? { prefix: '{{', suffix: '}}' }
@@ -339,11 +343,12 @@ export class AiAdapter implements TranslationAdapter {
       config: this.config,
     })
     const prompt = context ? retryPayload(basePrompt, context) : basePrompt
+    const instructions = this.instructionsFor(request.targetLocale).translation
     logger.debug(`Request ${request.sourceLocale} → ${request.targetLocale}: ${batch.items.length} item(s)`)
     let result: Awaited<ReturnType<typeof generateText>>
     try {
       const [instructionTokens, promptTokens, itemTokens] = await Promise.all([
-        countTokens(this.instructions),
+        countTokens(instructions),
         countTokens(prompt),
         Promise.all(batch.items.map(item => countTokens(item.value))),
       ])
@@ -356,13 +361,13 @@ export class AiAdapter implements TranslationAdapter {
           request.budget,
           () => generateText({
             model: this.model,
-            instructions: this.instructions,
+            instructions,
             prompt,
             ...this.temperatureOption(),
             reasoning: clampReasoning(this.config.reasoning, this.meta.minReasoning(this.modelName)),
             maxRetries: 0,
             output: Output.object({ schema: TranslationResponseSchema }),
-            providerOptions: this.meta.providerOptions({ instructionsHash: hash(this.instructions) }),
+            providerOptions: this.meta.providerOptions({ instructionsHash: hash(instructions) }),
           }),
         ),
         {
@@ -635,8 +640,9 @@ export class AiAdapter implements TranslationAdapter {
       targetPluralForms: request.targetPluralForms,
       config: this.config,
     }, new Map(items.map(item => [item.item.id, item.translation])))
+    const reviewInstructions = this.instructionsFor(request.targetLocale).review
     const [instructionTokens, promptTokens, itemTokens] = await Promise.all([
-      countTokens(this.reviewInstructions),
+      countTokens(reviewInstructions),
       countTokens(prompt),
       Promise.all(items.map(item => countTokens(item.item.value))),
     ])
@@ -654,7 +660,7 @@ export class AiAdapter implements TranslationAdapter {
           request.budget,
           () => generateText({
             model: this.reviewModel,
-            instructions: this.reviewInstructions,
+            instructions: reviewInstructions,
             prompt,
             ...this.temperatureOption(reviewModelName),
             reasoning: clampReasoning(
@@ -663,7 +669,7 @@ export class AiAdapter implements TranslationAdapter {
             ),
             maxRetries: 0,
             output: Output.object({ schema: ReviewResponseSchema }),
-            providerOptions: this.meta.providerOptions({ instructionsHash: hash(this.reviewInstructions) }),
+            providerOptions: this.meta.providerOptions({ instructionsHash: hash(reviewInstructions) }),
           }),
         ),
         {
@@ -689,6 +695,22 @@ export class AiAdapter implements TranslationAdapter {
       if (this.meta.classifyFatal(error) === 'tool-use') throw this.providerError(error)
       throw this.quotaError(error)
     }
+  }
+
+  /** Instructions with the locale's own custom instructions; one build and cache key per locale */
+  private instructionsFor(locale: string): { translation: string; review: string } {
+    if (!hasLocaleInstructions(this.config.customInstructions)) {
+      return { translation: this.instructions, review: this.reviewInstructions }
+    }
+    let built = this.localeInstructions.get(locale)
+    if (!built) {
+      built = {
+        translation: buildInstructions(this.config, { ...this.instructionOptions, targetLocale: locale }),
+        review: buildReviewInstructions(this.config, locale),
+      }
+      this.localeInstructions.set(locale, built)
+    }
+    return built
   }
 
   private temperatureOption(model = this.modelName): { temperature?: number } {

@@ -112,3 +112,13 @@ describe('AiFileConfigSchema', () => {
     expect(AiFileConfigSchema.parse(resolved)).toEqual(resolved)
   })
 })
+
+describe('customInstructions', () => {
+  it('accepts a list or a per-locale map with a global key', () => {
+    const map = { '*': ['Keep the tone neutral.'], pl: ['Use the noun form that fits the number.'] }
+    expect(AiConfigSchema.parse({ provider: 'google', apiKey: 'k', customInstructions: map }).customInstructions).toEqual(map)
+    expect(AiConfigSchema.parse({ provider: 'google', apiKey: 'k', customInstructions: ['a'] }).customInstructions).toEqual(['a'])
+    expect(AiFileConfigSchema.parse({ customInstructions: map }).customInstructions).toEqual(map)
+    expect(AiConfigSchema.safeParse({ provider: 'google', apiKey: 'k', customInstructions: { pl: 'not a list' } }).success).toBe(false)
+  })
+})

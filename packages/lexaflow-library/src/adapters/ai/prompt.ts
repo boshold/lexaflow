@@ -1,5 +1,5 @@
 import type { PluralForm } from '../../types/entry.js'
-import type { AiConfig } from '../../types/config.js'
+import type { AiConfig, CustomInstructions } from '../../types/config.js'
 import type { AiBatch } from './batcher.js'
 import { filterGlossary } from './glossary.js'
 
@@ -22,11 +22,29 @@ function formalityInstruction(formality: AiConfig['formality']): string {
   return 'Follow the formality value in the payload; when it is null, use the natural UI default.'
 }
 
+/** Global instructions followed by those of the target locale */
+export function customInstructionsFor(instructions: CustomInstructions, locale?: string): string[] {
+  if (Array.isArray(instructions)) return instructions
+  return [...instructions['*'] ?? [], ...(locale === undefined ? [] : instructions[locale] ?? [])]
+}
+
+/** True when some target locale gets instructions beyond the global ones */
+export function hasLocaleInstructions(instructions: CustomInstructions): boolean {
+  return !Array.isArray(instructions) && Object.entries(instructions).some(([locale, list]) => locale !== '*' && list.length > 0)
+}
+
+function customSection(config: AiConfig, locale: string | undefined): string {
+  const custom = customInstructionsFor(config.customInstructions, locale)
+  return custom.length > 0 ? custom.join('\n') : 'No additional instructions.'
+}
+
 export interface InstructionOptions {
   /** Output format uses vue-i18n pipe plurals. */
   pipePlurals?: boolean
   /** Pipe plurals follow the target locale's plural categories (`output.pipePlurals: 'cldr'`). */
   pipePluralCategories?: boolean
+  /** Adds this target locale's custom instructions to the global ones */
+  targetLocale?: string
 }
 
 const PIPE_PLURAL_RULE = 'In this format, " | " separates the plural forms of one message (vue-i18n pipe plurals). When an item has pipeForms n, return exactly that many forms separated by " | ", in the same order as the source, even if the target language has more plural categories. Never add, merge, or drop forms. Items without pipeForms must not contain a raw " | ". Keep each <x id="n">…</x> tag in the form where it appears. Write braces as plain text, never as escapes such as {\'{\'}.'
@@ -39,9 +57,7 @@ function pipeRule(options: InstructionOptions): string {
 }
 
 export function buildInstructions(config: AiConfig, options: InstructionOptions = {}): string {
-  const custom = config.customInstructions.length > 0
-    ? config.customInstructions.join('\n')
-    : 'No additional instructions.'
+  const custom = customSection(config, options.targetLocale)
 
   return [
     '1. Role\nYou are a professional software localizer translating user-interface strings.',
@@ -53,10 +69,8 @@ export function buildInstructions(config: AiConfig, options: InstructionOptions 
   ].join('\n\n')
 }
 
-export function buildReviewInstructions(config: AiConfig): string {
-  const custom = config.customInstructions.length > 0
-    ? config.customInstructions.join('\n')
-    : 'No additional instructions.'
+export function buildReviewInstructions(config: AiConfig, targetLocale?: string): string {
+  const custom = customSection(config, targetLocale)
 
   return [
     '1. Role\nYou are a cautious senior software localization reviewer.',

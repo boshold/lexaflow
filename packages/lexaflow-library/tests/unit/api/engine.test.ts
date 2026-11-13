@@ -197,6 +197,30 @@ describe('createEngine', () => {
     await expect(engine.translate()).rejects.toThrow(/^AI_PROVIDER_UNRESOLVED/)
   })
 
+  it('suggestGlossary validates its options and drafts entries from the config glossary', async () => {
+    writeSource(testDir, 'common.json', { title: 'Invoice' })
+    const adapter: TranslationAdapter = {
+      name: 'mock',
+      translateBatch: vi.fn(async request => ({
+        translations: request.texts.map(text => ({ id: text.id, translatedValue: `[${request.targetLocale}] ${text.value}` })),
+      })),
+      checkStatus: vi.fn(async () => ({ available: true })),
+      validateConfig: vi.fn(),
+    }
+    const engine = createEngine({
+      ...baseConfig(testDir, adapter),
+      targetLocales: ['de', 'fr'],
+      ai: { glossary: { de: { Invoice: 'Rechnung' } } },
+    })
+
+    await expect(engine.suggestGlossary({ locales: [] })).rejects.toThrow('at least one locale is required')
+    await expect(engine.suggestGlossary({ locales: ['en'] })).rejects.toThrow('"en" is the source locale')
+    await expect(engine.suggestGlossary({ locales: ['fr'], fromGlossary: 'es' })).rejects.toThrow('ai.glossary has no entries for "es"')
+
+    const result = await engine.suggestGlossary({ locales: ['fr'], fromGlossary: 'de' })
+    expect(result.glossary).toEqual({ fr: { Invoice: '[fr] Invoice' } })
+  })
+
   it('status detects drifted output', async () => {
     writeSource(testDir, 'common.json', { 'nav.home': 'Home' })
 

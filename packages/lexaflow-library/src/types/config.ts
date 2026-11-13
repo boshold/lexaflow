@@ -26,6 +26,9 @@ export type AiTier = 'free' | 'paid'
 export type EnvReference = `$${string}`
 export type ReasoningLevel = 'provider-default' | 'none' | 'minimal' | 'low' | 'medium' | 'high'
 
+/** A list for every locale, or a map with `'*'` for every locale plus entries per target locale */
+export type CustomInstructions = string[] | Record<string, string[]>
+
 export interface AiConfig {
   provider: AiProvider
   model?: string
@@ -39,7 +42,7 @@ export interface AiConfig {
   formality: 'default' | 'more' | 'less' | 'prefer_more' | 'prefer_less'
   formalityPerLocale: Record<string, string>
   glossary: Record<string, Record<string, string>>
-  customInstructions: string[]
+  customInstructions: CustomInstructions
   includeKeyContext: boolean
   batchSize: number
   rateLimit?: AiRateLimit
@@ -90,7 +93,7 @@ export interface AiFileConfig {
   formality?: AiConfig['formality']
   formalityPerLocale?: Record<string, string>
   glossary?: Record<string, Record<string, string>>
-  customInstructions?: string[]
+  customInstructions?: CustomInstructions
   includeKeyContext?: boolean
   batchSize?: number
   rateLimit?: AiRateLimit

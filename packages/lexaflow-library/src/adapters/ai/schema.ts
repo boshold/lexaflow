@@ -53,6 +53,8 @@ const AiProvidersSchema = z.strictObject(
   },
 )
 
+const CustomInstructionsSchema = z.union([z.array(z.string()), z.record(z.string(), z.array(z.string()))])
+
 export const AiFileConfigSchema = z.object({
   provider: z.enum(AI_PROVIDER_NAMES).optional(),
   providers: AiProvidersSchema.optional(),
@@ -67,7 +69,7 @@ export const AiFileConfigSchema = z.object({
   formality: FormalitySchema.optional(),
   formalityPerLocale: z.record(z.string(), z.string()).optional(),
   glossary: z.record(z.string(), z.record(z.string(), z.string())).optional(),
-  customInstructions: z.array(z.string()).optional(),
+  customInstructions: CustomInstructionsSchema.optional(),
   includeKeyContext: z.boolean().optional(),
   batchSize: BatchSizeSchema.optional(),
   rateLimit: RateLimitSchema.optional(),
@@ -86,7 +88,7 @@ export const AiConfigSchema = z.object({
   formality: FormalitySchema.default('prefer_more'),
   formalityPerLocale: z.record(z.string(), z.string()).default({}),
   glossary: z.record(z.string(), z.record(z.string(), z.string())).default({}),
-  customInstructions: z.array(z.string()).default([]),
+  customInstructions: CustomInstructionsSchema.default([]),
   includeKeyContext: z.boolean().default(true),
   batchSize: BatchSizeSchema.default(40),
   rateLimit: RateLimitSchema.optional(),

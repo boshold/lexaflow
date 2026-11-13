@@ -1,10 +1,13 @@
 import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import type { LexaflowConfig } from '../types/config.js'
+import type { TranslationAdapter } from '../types/adapter.js'
 import type { LexaflowEngine, TranslateOptions, TranslateResult, StatusOptions, StatusResult, AdoptOptions, AdoptResult, MergeLocksOptions, MergeLocksResult } from '../types/engine.js'
 import type { ValidationResult } from '../types/validation.js'
 import { runPipeline, resolveAndParse } from '../core/engine.js'
 import type { LazyAdapter } from '../core/engine.js'
+import { suggestGlossary } from '../core/glossary.js'
+import type { SuggestGlossaryOptions, SuggestGlossaryResult } from '../core/glossary.js'
 import { validate } from '../core/validator.js'
 import { diff, detectDrift } from '../core/differ.js'
 import { adoptLock } from '../core/adopt.js'
@@ -98,6 +101,22 @@ export function createEngine(configOverrides?: Partial<LexaflowConfig>): Lexaflo
       })
 
       return { locales, totalKeys }
+    },
+
+    async suggestGlossary(options: SuggestGlossaryOptions): Promise<SuggestGlossaryResult> {
+      if (options.locales.length === 0) throw new UsageError('glossary suggest: at least one locale is required (--locales)')
+      if (options.locales.includes(config.sourceLocale)) {
+        throw new UsageError(`glossary suggest: "${config.sourceLocale}" is the source locale; pass target locales only`)
+      }
+      const glossary = config.ai?.glossary ?? {}
+      if (options.fromGlossary !== undefined && Object.keys(glossary[options.fromGlossary] ?? {}).length === 0) {
+        throw new UsageError(`glossary suggest: ai.glossary has no entries for "${options.fromGlossary}"`)
+      }
+      const { entries } = resolveAndParse(config, cwd)
+      const lazy = lazyAdapter(config)
+      let adapter: TranslationAdapter | undefined
+      const getAdapter = (): TranslationAdapter => adapter ??= lazy.resolve()
+      return suggestGlossary({ sourceLocale: config.sourceLocale, entries, glossary, getAdapter }, options)
     },
 
     async adopt(options: AdoptOptions): Promise<AdoptResult> {

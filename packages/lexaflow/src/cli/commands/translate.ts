@@ -1,27 +1,13 @@
-import { adapterCapabilities, createEngine, createLogger, effectiveTier, isAiProvider, loadLexaflowConfig } from '@bosdev/lexaflow-library'
-import type { AiProvider, LexaflowConfig, LoadConfigOptions, ProviderDetection, TranslateResult, TranslationAdapter, UsageBilling } from '@bosdev/lexaflow-library'
+import { createEngine, createLogger, loadLexaflowConfig } from '@bosdev/lexaflow-library'
+import type { AiProvider, LexaflowConfig, LoadConfigOptions, ProviderDetection, TranslateResult } from '@bosdev/lexaflow-library'
 import type { TranslateCliOptions } from '../../options.js'
 import { toTranslateOptions } from '../../options.js'
 import { EXIT_CANCELLED, pickAiProvider } from '../provider-picker.js'
-import { renderBudgetLine, renderEstimate, renderStop, renderUsage } from '../report.js'
+import { renderBudgetLine, renderEstimate, renderStop, renderUsage, reportContext } from '../report.js'
 import { isUserError } from '../user-error.js'
+import { DEFERRABLE_AI_ERROR, deferredAdapter } from '../deferred-adapter.js'
 
 const logger = createLogger('cli')
-
-const DEFERRABLE_AI_ERROR = /^AI_(?:PROVIDER_UNRESOLVED|KEY_MISSING)\b/
-
-/** Stands in for an adapter that could not be built; fails only when a request is actually needed. */
-function deferredAdapter(config: LexaflowConfig, error: Error): TranslationAdapter {
-  const fail = (): Promise<never> => Promise.reject(error)
-  return {
-    name: typeof config.adapter === 'string' ? config.adapter : config.adapter.name,
-    capabilities: adapterCapabilities(config.adapter),
-    translateBatch: fail,
-    estimate: fail,
-    checkStatus: fail,
-    validateConfig: () => { throw error },
-  }
-}
 
 function isInteractive(opts: TranslateCliOptions): boolean {
   return !opts.ci && !opts.nonInteractive && !opts.check && process.stdin.isTTY === true && process.stdout.isTTY === true
@@ -141,36 +127,6 @@ function printReports(result: TranslateResult, config?: LexaflowConfig, maxCost?
     : undefined
   if (budgetLine !== undefined) logger.log(budgetLine)
   if (result.stopped) logger.log(renderStop(result))
-}
-
-function reportContext(
-  config: LexaflowConfig | undefined,
-  model: string,
-  billing: UsageBilling | undefined,
-): { provider: string; tier: string } {
-  const ai = config === undefined ? undefined : readRecord(config, 'ai')
-  const provider = readString(ai, 'provider') ?? inferProvider(model)
-  if (billing !== undefined) return { provider, tier: billing }
-  const tier = readString(ai, 'tier')
-  if (tier !== undefined) return { provider, tier }
-  return { provider, tier: isAiProvider(provider) ? effectiveTier({ provider }) : 'free' }
-}
-
-function readRecord(value: object, key: string): Record<string, unknown> | undefined {
-  const property = Reflect.get(value, key)
-  return typeof property === 'object' && property !== null ? property : undefined
-}
-
-function readString(value: Record<string, unknown> | undefined, key: string): string | undefined {
-  const property = value?.[key]
-  return typeof property === 'string' ? property : undefined
-}
-
-function inferProvider(model: string): string {
-  const separator = model.indexOf('/')
-  if (separator > 0) return model.slice(0, separator)
-  if (model.startsWith('mistral')) return 'mistral'
-  return 'google'
 }
 
 function isRunStoppedError(error: unknown): error is Error & { result: TranslateResult } {

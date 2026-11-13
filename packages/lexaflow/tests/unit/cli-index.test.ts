@@ -6,6 +6,7 @@ const cliMocks = vi.hoisted(() => ({
   providerHandler: vi.fn(async () => 0),
   adoptHandler: vi.fn(async () => 0),
   lockMergeHandler: vi.fn(async () => 0),
+  glossarySuggestHandler: vi.fn(async () => 0),
 }))
 
 vi.mock('@bosdev/lexaflow-library', () => ({
@@ -20,6 +21,7 @@ vi.mock('../../src/cli/commands/adopt.js', () => ({ adoptHandler: cliMocks.adopt
 vi.mock('../../src/cli/commands/lock.js', () => ({ lockMergeHandler: cliMocks.lockMergeHandler }))
 vi.mock('../../src/cli/commands/init.js', () => ({ initHandler: vi.fn() }))
 vi.mock('../../src/cli/commands/import.js', () => ({ importHandler: vi.fn() }))
+vi.mock('../../src/cli/commands/glossary.js', () => ({ glossarySuggestHandler: cliMocks.glossarySuggestHandler }))
 vi.mock('../../src/cli/commands/provider.js', () => ({ providerHandler: cliMocks.providerHandler }))
 
 import { program } from '../../src/cli/index.js'
@@ -177,6 +179,31 @@ describe('lock merge CLI', () => {
     expect(cliMocks.lockMergeHandler).toHaveBeenLastCalledWith(expect.objectContaining({
       sources: ['main.lock.json=', 'shop.lock.json=shop'],
       config: 'lexaflow.config.ts',
+      dry: true,
+    }))
+  })
+})
+
+describe('glossary suggest CLI', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('passes its options to the handler', async () => {
+    vi.spyOn(process, 'exit').mockImplementation((code) => {
+      throw new Error(`exit:${String(code)}`)
+    })
+
+    await expect(program.parseAsync([
+      'node', 'lexaflow', 'glossary', 'suggest', '--locales', 'es,fr', '--out', 'glossary.json', '--from-glossary', 'de', '--max-cost', '0.5', '--dry',
+    ])).rejects.toThrow('exit:0')
+
+    expect(cliMocks.glossarySuggestHandler).toHaveBeenLastCalledWith(expect.objectContaining({
+      locales: 'es,fr',
+      out: 'glossary.json',
+      fromGlossary: 'de',
+      maxTerms: '50',
+      maxCost: '0.5',
       dry: true,
     }))
   })

@@ -1,3 +1,4 @@
+import type { SuggestGlossaryOptions, SuggestGlossaryResult } from '../core/glossary.js'
 import type { ValidationResult } from './validation.js'
 import type { AdapterEstimate, AdapterUsage } from './adapter.js'
 
@@ -6,6 +7,8 @@ export interface LexaflowEngine {
   validate(): Promise<ValidationResult>
   status(options?: StatusOptions): Promise<StatusResult>
   adopt(options: AdoptOptions): Promise<AdoptResult>
+  /** Draft glossary entries for target locales; never writes files */
+  suggestGlossary(options: SuggestGlossaryOptions): Promise<SuggestGlossaryResult>
   /** Copy entries of older lock files into this config's lock under a new namespace */
   mergeLocks(options: MergeLocksOptions): Promise<MergeLocksResult>
   watch(options?: TranslateOptions): Promise<void>

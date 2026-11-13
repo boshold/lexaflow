@@ -7,6 +7,8 @@ import { translateHandler } from './commands/translate.js'
 import { validateHandler } from './commands/validate.js'
 import { statusHandler } from './commands/status.js'
 import type { StatusCliOptions } from './commands/status.js'
+import { glossarySuggestHandler } from './commands/glossary.js'
+import type { GlossarySuggestCliOptions } from './commands/glossary.js'
 import { adoptHandler } from './commands/adopt.js'
 import type { AdoptCliOptions } from './commands/adopt.js'
 import { lockMergeHandler } from './commands/lock.js'
@@ -97,6 +99,25 @@ program
   .option('--reset-lock', 'Ignore the existing lock file and start from an empty lock')
   .action(async (opts: AdoptCliOptions) => {
     const code = await adoptHandler(opts)
+    process.exit(code)
+  })
+
+const glossary = program
+  .command('glossary')
+  .description('Draft and maintain AI glossaries')
+
+glossary
+  .command('suggest')
+  .description('Draft glossary entries for target locales into a reviewable file (keeps existing entries)')
+  .option('--locales <locales>', 'Comma-separated target locales (required)')
+  .option('--out <file>', 'Glossary file to create or extend (.json, .json5, .yaml) (required)')
+  .option('--from-glossary <locale>', 'Use the terms of this locale\'s ai.glossary instead of extracting them from the source')
+  .option('--max-terms <n>', 'Most terms extracted from the source', '50')
+  .option('--max-cost <usd>', 'Maximum cost in USD')
+  .option('--dry', 'Estimate only; send nothing, write nothing')
+  .option('--config <path>', 'Config file path override')
+  .action(async (opts: GlossarySuggestCliOptions) => {
+    const code = await glossarySuggestHandler(opts)
     process.exit(code)
   })
 

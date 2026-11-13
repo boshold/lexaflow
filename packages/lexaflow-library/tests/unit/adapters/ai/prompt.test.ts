@@ -5,7 +5,9 @@ import {
   buildReviewInstructions,
   buildReviewPayload,
   buildUserPayload,
+  customInstructionsFor,
   formalityFor,
+  hasLocaleInstructions,
 } from '../../../../src/adapters/ai/prompt.js'
 import type { AiConfig } from '../../../../src/types/config.js'
 import type { AiBatch } from '../../../../src/adapters/ai/batcher.js'
@@ -38,6 +40,34 @@ describe('AI prompt builder', () => {
     const forPolish = buildInstructions(resolved)
 
     expect(forGerman).toBe(forPolish)
+  })
+
+  it('adds per-locale custom instructions after the global ones', () => {
+    const resolved = config({
+      customInstructions: {
+        '*': ['Keep the tone short and neutral.'],
+        pl: ['After numbers, use the noun form that fits the number.'],
+        es: ['Keep the capital letter of glossary terms that form a whole label.'],
+      },
+    })
+
+    const polish = buildInstructions(resolved, { targetLocale: 'pl' })
+    expect(polish).toContain('5. Custom instructions\nKeep the tone short and neutral.\nAfter numbers, use the noun form that fits the number.\n\n6. Output')
+    expect(polish).not.toContain('capital letter')
+    expect(buildInstructions(resolved, { targetLocale: 'fr' })).toContain('5. Custom instructions\nKeep the tone short and neutral.\n\n6. Output')
+    expect(buildReviewInstructions(resolved, 'es')).toContain('Keep the tone short and neutral.\nKeep the capital letter')
+    expect(buildInstructions(config({ customInstructions: { de: ['Only German.'] } }), { targetLocale: 'fr' }))
+      .toContain('5. Custom instructions\nNo additional instructions.')
+  })
+
+  it('keeps the list form identical for every locale', () => {
+    const resolved = config({ customInstructions: ['Use concise verbs.'] })
+    expect(buildInstructions(resolved, { targetLocale: 'pl' })).toBe(buildInstructions(resolved))
+    expect(customInstructionsFor(['a'], 'pl')).toEqual(['a'])
+    expect(hasLocaleInstructions(['a'])).toBe(false)
+    expect(hasLocaleInstructions({ '*': ['a'] })).toBe(false)
+    expect(hasLocaleInstructions({ '*': ['a'], pl: [] })).toBe(false)
+    expect(hasLocaleInstructions({ pl: ['b'] })).toBe(true)
   })
 
   it('maps formality and applies locale overrides', () => {

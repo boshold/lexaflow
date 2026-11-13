@@ -269,6 +269,25 @@ describe('AiAdapter', () => {
     expect(model.doGenerateCalls[0]!.providerOptions?.mistral?.promptCacheKey).toEqual(expect.any(String))
   })
 
+  it('builds instructions and prompt cache keys per locale for per-locale custom instructions', async () => {
+    const model = scriptedModel([output('Witaj'), output('Hola'), output('Witaj')])
+    const adapter = new AiAdapter(config('mistral', {
+      customInstructions: { '*': ['Global rule.'], pl: ['Polish rule.'] },
+    }), translation, { model })
+    await adapter.translateBatch({ ...request(), targetLocale: 'pl' })
+    await adapter.translateBatch({ ...request(), targetLocale: 'es' })
+    await adapter.translateBatch({ ...request(['Hello again']), targetLocale: 'pl' })
+
+    const system = model.doGenerateCalls.map(call => call.prompt.find(message => message.role === 'system')?.content)
+    const keys = model.doGenerateCalls.map(call => call.providerOptions?.mistral?.promptCacheKey)
+    expect(system[0]).toContain('Global rule.\nPolish rule.')
+    expect(system[1]).toContain('Global rule.')
+    expect(system[1]).not.toContain('Polish rule.')
+    expect(system[2]).toBe(system[0])
+    expect(keys[0]).not.toBe(keys[1])
+    expect(keys[2]).toBe(keys[0])
+  })
+
   it('raises reasoning to the model minimum', async () => {
     const model = scriptedModel([output('Hallo')])
     const adapter = new AiAdapter(

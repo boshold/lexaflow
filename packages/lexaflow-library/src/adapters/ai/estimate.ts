@@ -83,7 +83,7 @@ async function estimateTranslations(
   measure: TokenCounter,
 ): Promise<TokenTotals[]> {
   const requests: TokenTotals[] = []
-  const instructionTokens = await measure(buildInstructions(config))
+  const instructionTokens = await measure(buildInstructions(config, { targetLocale: request.targetLocale }))
   const responseWrapperTokens = await measure(JSON.stringify({ items: [] }))
   for (const batch of batches) {
     const payload = buildUserPayload(batch, {
@@ -110,7 +110,7 @@ async function estimateReviews(
   measure: TokenCounter,
 ): Promise<TokenTotals[]> {
   const requests: TokenTotals[] = []
-  const instructionTokens = await measure(buildReviewInstructions(config))
+  const instructionTokens = await measure(buildReviewInstructions(config, request.targetLocale))
   for (const batch of batches) {
     const translations = new Map(batch.items.map(item => [item.id, item.value]))
     const payload = buildReviewPayload(batch, {
