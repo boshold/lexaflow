@@ -12,4 +12,6 @@ export interface OutputInterpolationConfig {
   prefix: string
   suffix: string
   escapeLiteral?: (text: string) => string
+  /** Send vue-i18n literals (`{'@'}`) and linked messages (`@:key`) as protected tokens. */
+  protectVueI18nSyntax?: boolean
 }

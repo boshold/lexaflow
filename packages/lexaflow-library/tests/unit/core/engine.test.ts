@@ -13,6 +13,8 @@ vi.mock('../../../src/utils/logger.js', () => {
 import { runPipeline, assertUniqueEntryIds } from '../../../src/core/engine.js'
 import { RunStoppedError } from '../../../src/core/errors.js'
 import { createLogger } from '../../../src/utils/logger.js'
+import { VueI18nEmitter } from '../../../src/emitters/vue-i18n.js'
+import { NuxtI18nEmitter } from '../../../src/emitters/nuxt-i18n.js'
 import type { EngineContext } from '../../../src/core/engine.js'
 import type { TranslationAdapter, TranslateBatchRequest, TranslateBatchResult } from '../../../src/types/adapter.js'
 import type { OutputEmitter, OutputInterpolationConfig } from '../../../src/types/emitter.js'
@@ -1027,4 +1029,38 @@ describe('engine (runPipeline)', () => {
       estimate: { total: { requests: 2, inputTokens: 20, paidEquivalentUsd: 0.4 } },
     })
   })
+})
+
+describe('engine: vue-i18n syntax in translated output', () => {
+  beforeEach(() => {
+    testDir = createTestDir()
+  })
+
+  afterEach(() => {
+    rmSync(testDir, { recursive: true, force: true })
+  })
+
+  const source = {
+    contact: "Schreib uns an support{'@'}example.com",
+    welcome: "Willkommen bei @:{'app_name'}",
+    height: 'Höhe (@:unit.mm)',
+    price: '{amount} @:unit.eur',
+    app_name: 'Example App',
+  }
+
+  for (const emitter of [new VueI18nEmitter({ flatKeys: true }), new NuxtI18nEmitter({ flatKeys: true, namespaceMode: 'merge' })]) {
+    it(`${emitter.name}: identity translation keeps literals and linked messages`, async () => {
+      writeSourceFile(testDir, 'de.json', source)
+      const adapter = createMockAdapter(texts => ({
+        translations: texts.map(text => ({ id: text.id, translatedValue: text.value })),
+      }))
+      const ctx = createCtx(testDir, adapter, emitter, { sourceLocale: 'de', targetLocales: ['en'], interpolation: { prefix: '{', suffix: '}' } })
+
+      const result = await runPipeline(ctx)
+
+      expect(result.errors).toHaveLength(0)
+      const output = JSON.parse(readFileSync(emitter.getOutputPath(join(testDir, 'output'), 'en', ''), 'utf-8')) as Record<string, string>
+      expect(output).toEqual(source)
+    })
+  }
 })

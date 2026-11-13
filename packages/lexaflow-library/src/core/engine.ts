@@ -206,7 +206,7 @@ export async function runPipeline(
     const tokenized = normalEntries.map((entry) => ({
       entry,
       id: entryId(entry),
-      tokenized: tokenize(entry.value, config.interpolation).tokenized,
+      tokenized: tokenize(entry.value, config.interpolation, { protectVueI18nSyntax: emitterInterp.protectVueI18nSyntax }).tokenized,
     }))
     const request: TranslateBatchRequest = {
       texts: tokenized.map((item) => ({

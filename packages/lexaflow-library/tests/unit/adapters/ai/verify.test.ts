@@ -110,3 +110,18 @@ describe('AI translation verifier', () => {
       })
   })
 })
+
+describe('AI translation verifier with protected vue-i18n tokens', () => {
+  it('fails when a protected literal token is dropped', () => {
+    const result = verify("Mail an max<x id=\"1\">{'@'}</x>example.com", 'Write to max@example.com')
+    expect(result).toEqual({
+      ok: false,
+      failures: [{ code: 'tag_missing', reason: "placeholder <x id=\"1\">{'@'}</x> missing" }],
+    })
+  })
+
+  it('restores the raw text of a protected token the model changed', () => {
+    const result = verify('Willkommen im <x id="1">@:{\'app_name\'}</x>', 'Welcome to <x id="1">@:{\'appName\'}</x>')
+    expect(result).toEqual({ ok: true, text: 'Welcome to <x id="1">@:{\'app_name\'}</x>' })
+  })
+})

@@ -44,6 +44,7 @@ export class NuxtI18nEmitter implements OutputEmitter {
       prefix: '{',
       suffix: '}',
       escapeLiteral: (text) => text.replace(/[{}]/g, (ch) => ch === '{' ? "{'{'}" : "{'}'}"),
+      protectVueI18nSyntax: true,
     }
   }
 }

@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest'
 import { tokenize, detokenize, detectLinkedMessages, parseTokens } from '../../../src/core/tokenizer.js'
 import type { InterpolationConfig } from '../../../src/types/config.js'
+import { VueI18nEmitter } from '../../../src/emitters/vue-i18n.js'
+import { NuxtI18nEmitter } from '../../../src/emitters/nuxt-i18n.js'
 
 const DEFAULT_CONFIG: InterpolationConfig = { prefix: '{{', suffix: '}}' }
 const VUE_CONFIG: InterpolationConfig = { prefix: '{', suffix: '}' }
@@ -189,5 +191,87 @@ describe('property-based', () => {
     const input = 'Use {{ and }} for <x id="1">name</x>'
     const result = detokenize(input, DEFAULT_CONFIG)
     expect(result).toBe('Use {{ and }} for {{name}}')
+  })
+})
+
+describe('vue-i18n syntax protection', () => {
+  const VUE_SYNTAX = { protectVueI18nSyntax: true }
+
+  const roundTripInputs = [
+    "max{'@'}example.com",
+    "Willkommen im @:{'app_name'}",
+    "@:{'app_operator'} Bestellbestätigung Auftrag {offerId}",
+    'Höhe (@:unit.mm)',
+    '{amount} @:unit.eur',
+    '@.lower:some.key',
+    "@.upper:{'some.key'} und {'{'}",
+    "Kontakt: {name} <{email}> oder support{'@'}example.com & Co.",
+  ]
+
+  for (const emitter of [new VueI18nEmitter(), new NuxtI18nEmitter()]) {
+    describe(emitter.name, () => {
+      const outputConfig = emitter.getInterpolationConfig()
+
+      it('enables the protection in the emitter config', () => {
+        expect(outputConfig.protectVueI18nSyntax).toBe(true)
+      })
+
+      it.each(roundTripInputs)('round-trips %s unchanged', (original) => {
+        const { tokenized } = tokenize(original, VUE_CONFIG, VUE_SYNTAX)
+        expect(detokenize(tokenized, outputConfig)).toBe(original)
+      })
+
+      it('still escapes literal braces added in plain text', () => {
+        const { tokenized } = tokenize("Mail an support{'@'}example.com", VUE_CONFIG, VUE_SYNTAX)
+        const translated = `${tokenized.replace('Mail an', 'Write to')} {or}`
+        expect(detokenize(translated, outputConfig))
+          .toBe("Write to support{'@'}example.com {'{'}or{'}'}")
+      })
+    })
+  }
+
+  it('replaces literals and linked messages with protected tokens in occurrence order', () => {
+    const result = tokenize("@:{'app_operator'} Auftrag {offerId} an max{'@'}example.com, @.lower:unit.mm.", VUE_CONFIG, VUE_SYNTAX)
+    expect(result.tokenized).toBe(
+      '<x id="1">@:{\'app_operator\'}</x> Auftrag <x id="2">offerId</x> an max<x id="3">{\'@\'}</x>example.com, <x id="4">@.lower:unit.mm</x>.',
+    )
+    expect(result.tokens.get(2)).toBe('offerId')
+    expect(result.tokens.size).toBe(1)
+  })
+
+  it('XML-escapes protected token content', () => {
+    const original = "Pfeil {'<'} & {'>'}"
+    const { tokenized } = tokenize(original, VUE_CONFIG, VUE_SYNTAX)
+    expect(tokenized).toBe('Pfeil <x id="1">{\'&lt;\'}</x> &amp; <x id="2">{\'&gt;\'}</x>')
+    expect(detokenize(tokenized, new VueI18nEmitter().getInterpolationConfig())).toBe(original)
+  })
+
+  it('reports protected tokens through parseTokens', () => {
+    const { tokenized } = tokenize("Hallo @:{'app_name'} {name}", VUE_CONFIG, VUE_SYNTAX)
+    expect(parseTokens(tokenized)).toEqual([
+      { id: '1', name: "@:{'app_name'}" },
+      { id: '2', name: 'name' },
+    ])
+  })
+
+  it('leaves vue-i18n syntax as plain text without the option', () => {
+    const result = tokenize("max{'@'}example.com @:app.name", VUE_CONFIG)
+    expect(result.tokenized).toBe("max{'@'}example.com @:app.name")
+  })
+
+  it('leaves i18next output untouched', () => {
+    const result = tokenize('Hello {{name}}, see $t(help.page)', DEFAULT_CONFIG)
+    expect(result.tokenized).toBe('Hello <x id="1">name</x>, see $t(help.page)')
+    expect(detokenize(result.tokenized, DEFAULT_CONFIG)).toBe('Hello {{name}}, see $t(help.page)')
+  })
+})
+
+describe('detectLinkedMessages with bracketed keys', () => {
+  it("detects @:{'key'} and @.mod:{'key'}", () => {
+    const messages = detectLinkedMessages("Willkommen im @:{'app_name'} und @.lower:{'unit.mm'}")
+    expect(messages).toEqual([
+      { type: 'vue-i18n', raw: "@:{'app_name'}", key: 'app_name' },
+      { type: 'vue-i18n', raw: "@.lower:{'unit.mm'}", key: 'unit.mm', modifier: 'lower' },
+    ])
   })
 })

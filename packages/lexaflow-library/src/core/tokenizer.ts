@@ -13,7 +13,15 @@ export interface TokenizedValue {
   linkedMessages: LinkedMessage[]
 }
 
-const TOKEN_PATTERN = /<x id="(\d+)">([\w]+)<\/x>/g
+export interface TokenizeOptions {
+  /** Protect vue-i18n literal interpolation and linked messages as verbatim tokens. */
+  protectVueI18nSyntax?: boolean
+}
+
+const TOKEN_PATTERN = /<x id="(\d+)">([^<]+)<\/x>/g
+const VARIABLE_NAME = /^\w+$/
+const VUE_LITERAL = String.raw`\{'(?:[^'\\]|\\.)*'\}`
+const VUE_LINKED = String.raw`@(?:\.\w+)?:(?:${VUE_LITERAL}|\w+(?:\.\w+)*)`
 
 function escapeRegex(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -23,13 +31,16 @@ function escapeXml(str: string): string {
   return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
 
-export function tokenize(value: string, config: InterpolationConfig): TokenizedValue {
+export function tokenize(value: string, config: InterpolationConfig, options: TokenizeOptions = {}): TokenizedValue {
   const tokens = new Map<number, string>()
   const linkedMessages = detectLinkedMessages(value)
 
   const prefix = escapeRegex(config.prefix)
   const suffix = escapeRegex(config.suffix)
-  const pattern = new RegExp(`${prefix}\\s*(\\w+)\\s*${suffix}`, 'g')
+  const variable = `${prefix}\\s*(\\w+)\\s*${suffix}`
+  const pattern = options.protectVueI18nSyntax
+    ? new RegExp(`(${VUE_LINKED}|${VUE_LITERAL})|${variable}`, 'g')
+    : new RegExp(variable, 'g')
 
   // Split by interpolation tokens, XML-escape text segments, then reassemble with <x> tags
   const parts: string[] = []
@@ -39,9 +50,15 @@ export function tokenize(value: string, config: InterpolationConfig): TokenizedV
     if (match.index > lastIndex) {
       parts.push(escapeXml(value.slice(lastIndex, match.index)))
     }
-    const varName = match[1]!
-    tokens.set(id, varName)
-    parts.push(`<x id="${id}">${varName}</x>`)
+    const verbatim = options.protectVueI18nSyntax ? match[1] : undefined
+    if (verbatim !== undefined) {
+      parts.push(`<x id="${id}">${escapeXml(verbatim)}</x>`)
+    }
+    else {
+      const varName = options.protectVueI18nSyntax ? match[2]! : match[1]!
+      tokens.set(id, varName)
+      parts.push(`<x id="${id}">${varName}</x>`)
+    }
     id++
     lastIndex = match.index + match[0].length
   }
@@ -59,9 +76,12 @@ function unescapeXml(str: string): string {
 export function detokenize(tokenized: string, targetConfig: InterpolationConfig & { escapeLiteral?: (text: string) => string }): string {
   // Step 1: Replace XML tokens with unique placeholders
   const placeholders = new Map<string, string>()
-  let result = tokenized.replace(TOKEN_PATTERN, (_match, id: string, varName: string) => {
+  let result = tokenized.replace(TOKEN_PATTERN, (_match, id: string, content: string) => {
     const placeholder = `__LEXAFLOW_${id}__`
-    placeholders.set(placeholder, `${targetConfig.prefix}${varName}${targetConfig.suffix}`)
+    // Variable tokens get the target syntax; protected tokens carry their raw text
+    placeholders.set(placeholder, VARIABLE_NAME.test(content)
+      ? `${targetConfig.prefix}${content}${targetConfig.suffix}`
+      : unescapeXml(content))
     return placeholder
   })
 
@@ -75,7 +95,7 @@ export function detokenize(tokenized: string, targetConfig: InterpolationConfig 
 
   // Step 4: Restore interpolation tokens
   for (const [placeholder, interpolation] of placeholders) {
-    result = result.replace(placeholder, interpolation)
+    result = result.replace(placeholder, () => interpolation)
   }
 
   return result
@@ -97,10 +117,10 @@ export function detectLinkedMessages(value: string): LinkedMessage[] {
     messages.push({ type: 'i18next', raw: match[0], key: match[1]! })
   }
 
-  // vue-i18n: @.modifier:key.path or @:key.path
-  const vuePattern = /@(?:\.(\w+))?:([\w.]+)/g
+  // vue-i18n: @.modifier:key.path, @:key.path or @:{'key.path'}
+  const vuePattern = /@(?:\.(\w+))?:(?:\{'([^']*)'\}|([\w.]+))/g
   for (const match of value.matchAll(vuePattern)) {
-    const msg: LinkedMessage = { type: 'vue-i18n', raw: match[0], key: match[2]! }
+    const msg: LinkedMessage = { type: 'vue-i18n', raw: match[0], key: (match[2] ?? match[3])! }
     if (match[1]) msg.modifier = match[1]
     messages.push(msg)
   }
