@@ -1,5 +1,7 @@
+import { existsSync } from 'node:fs'
+import { resolve } from 'node:path'
 import type { LexaflowConfig } from '../types/config.js'
-import type { LexaflowEngine, TranslateOptions, TranslateResult, StatusResult, AdoptOptions, AdoptResult } from '../types/engine.js'
+import type { LexaflowEngine, TranslateOptions, TranslateResult, StatusResult, AdoptOptions, AdoptResult, MergeLocksOptions, MergeLocksResult } from '../types/engine.js'
 import type { ValidationResult } from '../types/validation.js'
 import { runPipeline, resolveAndParse } from '../core/engine.js'
 import { validate } from '../core/validator.js'
@@ -9,6 +11,7 @@ import { entriesForLocale, shouldExpandPlurals } from '../core/plurals.js'
 import { UsageError } from '../core/errors.js'
 import { readExistingOutput } from '../core/engine.js'
 import { LockManager } from '../lock/manager.js'
+import { mergeLockEntries } from '../lock/merge.js'
 import { adapterCapabilities, resolveAdapter } from '../adapters/registry.js'
 import { resolveEmitter } from '../emitters/registry.js'
 import { createWatcher } from '../watch/watcher.js'
@@ -116,6 +119,24 @@ export function createEngine(configOverrides?: Partial<LexaflowConfig>): Lexaflo
       const write = !options.dry && (result.changed || lockManager.hasPendingMigration())
       if (write) await lockManager.write(lock)
       return { locales: result.locales, cleared: result.cleared, written: write }
+    },
+
+    async mergeLocks(options: MergeLocksOptions): Promise<MergeLocksResult> {
+      if (options.sources.length === 0) throw new UsageError('lock merge: at least one source lock is required')
+      const target = resolve(cwd, config.lockFile)
+      const inputs = []
+      for (const source of options.sources) {
+        const file = resolve(cwd, source.file)
+        if (file === target) throw new UsageError(`lock merge: ${source.file} is this config's own lock file`)
+        if (!existsSync(file)) throw new UsageError(`lock merge: ${source.file} does not exist`)
+        inputs.push({ lock: await new LockManager(file).read(), namespace: source.namespace })
+      }
+      const lockManager = new LockManager(config.lockFile)
+      const lock = await lockManager.read()
+      const counts = mergeLockEntries(lock, inputs)
+      const write = !options.dry && (counts.added > 0 || lockManager.hasPendingMigration())
+      if (write) await lockManager.write(lock)
+      return { ...counts, written: write }
     },
 
     async watch(options?: TranslateOptions): Promise<void> {

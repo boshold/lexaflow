@@ -1,10 +1,13 @@
 import type { TranslatedEntry, TranslationEntry, PluralForm, ContextVariant } from '../types/entry.js'
 import type { OutputEmitter, OutputInterpolationConfig } from '../types/emitter.js'
 import { setNestedKey, sortObjectKeys, flattenObject } from './utils.js'
+import { OUTPUT_PATH_PRESETS, renderPathPattern } from '../utils/path-pattern.js'
 
 interface I18nextEmitterOptions {
   indent?: number
   namespaceMode?: 'merge' | 'separate'
+  /** Output path pattern; overrides the `namespaceMode` preset */
+  path?: string
   sortKeys?: boolean
 }
 
@@ -53,11 +56,13 @@ export class I18nextEmitter implements OutputEmitter {
   readonly name = 'i18next'
   private readonly indent: number
   private readonly namespaceMode: 'merge' | 'separate'
+  private readonly pathPattern: string
   private readonly sortKeys: boolean
 
   constructor(options: I18nextEmitterOptions = {}) {
     this.indent = options.indent ?? 2
     this.namespaceMode = options.namespaceMode ?? 'merge'
+    this.pathPattern = options.path ?? OUTPUT_PATH_PRESETS[this.namespaceMode]
     this.sortKeys = options.sortKeys ?? true
   }
 
@@ -107,10 +112,7 @@ export class I18nextEmitter implements OutputEmitter {
   }
 
   getOutputPath(outputDir: string, locale: string, namespace: string): string {
-    if (this.namespaceMode === 'separate') {
-      return `${outputDir}/${locale}/${namespace}.json`
-    }
-    return `${outputDir}/${locale}.json`
+    return renderPathPattern(this.pathPattern, { outputDir, locale, namespace })
   }
 
   getInterpolationConfig(): OutputInterpolationConfig {

@@ -30,7 +30,7 @@ pnpm exec lexaflow validate
 pnpm exec lexaflow adopt --locales de
 ```
 
-`translate` also accepts `--force`, `--include-adopted`, `--reset-lock`, `--prune`, `--provider <name>` (adapter), `--ai-provider <name>`, `--ai-model <id>`, `--max-cost <usd>`, `--ci`, `--verbose`, `--quiet`, and `--config <path>`. `provider` chooses or lists AI providers. `import` imports an existing vue-i18n, i18next, or nuxt-i18n file. Run `pnpm exec lexaflow --help` or `pnpm exec lexaflow <command> --help` for the full syntax.
+`translate` also accepts `--force`, `--include-adopted`, `--reset-lock`, `--prune`, `--provider <name>` (adapter), `--ai-provider <name>`, `--ai-model <id>`, `--max-cost <usd>`, `--ci`, `--verbose`, `--quiet`, and `--config <path>`. `provider` chooses or lists AI providers. `lock merge` copies older lock files into the current one (see "Namespaces and file layout"). `import` imports an existing vue-i18n, i18next, or nuxt-i18n file. Run `pnpm exec lexaflow --help` or `pnpm exec lexaflow <command> --help` for the full syntax.
 
 ## Adopting existing translations
 
@@ -338,6 +338,55 @@ export default defineI18nConfig(() => ({
   },
 }))
 ```
+
+## Namespaces and file layout
+
+Each source file is one namespace. Entry ids in the lock carry the namespace (`shop::cart.title::::`), so one lock file serves all namespaces of a config.
+
+By default the namespace is the file basename (`locales/source/common.json` is `common`), and `output.namespaceMode` picks one of two output layouts:
+
+| `namespaceMode` | Output path pattern |
+| --- | --- |
+| `merge` (default) | `{outputDir}/{locale}.json`, all namespaces in one file per locale |
+| `separate` | `{outputDir}/{locale}/{namespace}.json` |
+
+`output.path` sets the pattern directly and overrides `namespaceMode`. Placeholders: `{outputDir}`, `{namespace}`, `{locale}` (required). A path segment that is only placeholders and comes out empty is dropped, so the root namespace (empty name) of `{outputDir}/{namespace}/{locale}.json` is written to `{outputDir}/{locale}.json`.
+
+For one folder per namespace, also name namespaces by folder with `source.path` (placeholders `{namespace}` and `{locale}`, the source locale). The pattern is relative to the working directory, like `sourceFiles`. `{namespace}` matches exactly one path segment; nested folders such as `admin/users` are not supported. A file directly in the folder is the root namespace:
+
+```ts
+export default defineConfig({
+  sourceLocale: 'de',
+  targetLocales: ['en', 'fr'],
+  sourceFiles: ['i18n/source/**/de.json5'],
+  source: { path: 'i18n/source/{namespace}/{locale}.json5' },
+  outputDir: 'i18n/locales',
+  output: { path: '{outputDir}/{namespace}/{locale}.json' },
+  // ...
+})
+```
+
+```
+i18n/source/de.json5         ->  i18n/locales/en.json         (root namespace)
+i18n/source/admin/de.json5   ->  i18n/locales/admin/en.json
+i18n/source/shop/de.json5    ->  i18n/locales/shop/en.json
+```
+
+All namespaces go through one run: one request set per locale, one usage summary, and `--max-cost` applies to the total. `sourceFiles` still selects the files; a selected file that does not match `source.path` is an error, and so are two files with the same namespace (for example several `de.json5` without `source.path`). When several namespaces share one output file (`merge`), their keys are written together; `validation.crossFileCollisions` warns about keys defined in more than one of them.
+
+### Moving from one config per namespace
+
+Before `output.path`, a layout like the one above needed one config and one lock file per folder, and every namespace was named after the file (`de`). In a single config the ids change (`de::save` becomes `::save`, `shop::cart`). Two ways to carry the old locks over:
+
+- `lexaflow lock merge <old lock>=<namespace> ...` copies each old lock into the new one and renames the namespace of its entries. Source hashes, translation hashes and adopted hand edits are kept, so a changed source is still retranslated and `--force` still keeps hand edits. Use an empty namespace for the root (`main.lock.json=`). Each old lock should hold one namespace: all its entries get the namespace given for it, so entries from different namespaces in one lock would end up under the same one. Entries already in the new lock are kept and reported as conflicts. `--dry` prints the counts only.
+
+  ```sh
+  pnpm exec lexaflow lock merge i18n/main.lock.json= i18n/admin.lock.json=admin i18n/shop.lock.json=shop
+  ```
+
+- `lexaflow adopt --locales ...` accepts the current output as a baseline instead. Nothing is marked as a hand edit, and a value whose source changed since its last translation is accepted as up to date.
+
+Delete the old configs and locks afterwards.
 
 ## Nuxt module
 

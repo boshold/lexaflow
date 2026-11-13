@@ -1,6 +1,6 @@
 import { readFileSync, existsSync } from 'node:fs'
 import { writeFile, rename, unlink, mkdir } from 'node:fs/promises'
-import { basename, dirname, extname } from 'node:path'
+import { basename, dirname, extname, relative, sep } from 'node:path'
 import type { LexaflowConfig } from '../types/config.js'
 import type { TranslateOptions, TranslateResult } from '../types/engine.js'
 import type { TranslationEntry, TranslatedEntry } from '../types/entry.js'
@@ -24,7 +24,8 @@ import { hash } from '../lock/hasher.js'
 import { entryId } from '../utils/composite-key.js'
 import { resolveSourceFiles, matchKeys } from '../utils/glob.js'
 import { createLogger } from '../utils/logger.js'
-import { RunStoppedError } from './errors.js'
+import { ConfigError, RunStoppedError } from './errors.js'
+import { matchNamespace } from '../utils/path-pattern.js'
 import { sumUsage } from './usage.js'
 import { entriesForLocale, requiredPluralForms, shouldExpandPlurals } from './plurals.js'
 
@@ -59,9 +60,17 @@ export function resolveAndParse(
   const sourceFiles = resolveSourceFiles(config.sourceFiles, cwd)
   const allEntries: TranslationEntry[] = []
   const parsedSources = new Map<string, Record<string, unknown>>()
+  const fileByNamespace = new Map<string, string>()
   for (const filePath of sourceFiles) {
     const content = readFileSync(filePath, 'utf-8')
-    const namespace = basename(filePath, extname(filePath))
+    const namespace = sourceNamespace(config, cwd, filePath)
+    const previous = fileByNamespace.get(namespace)
+    if (previous !== undefined) {
+      throw new ConfigError(
+        `Source files ${previous} and ${filePath} both map to namespace "${namespace}". Use source.path (for example "src/{namespace}/{locale}.json") to name namespaces by folder.`,
+      )
+    }
+    fileByNamespace.set(namespace, filePath)
     const parsed = parseSourceFile(filePath, content)
     parsedSources.set(namespace, parsed)
     let entries = normalizeSource(parsed, namespace)
@@ -69,6 +78,36 @@ export function resolveAndParse(
     allEntries.push(...entries)
   }
   return { entries: allEntries, parsedSources }
+}
+
+/** Namespace of a source file: from `source.path` when set, else the file basename. */
+export function sourceNamespace(config: LexaflowConfig, cwd: string, filePath: string): string {
+  const pattern = config.source?.path
+  if (pattern === undefined) return basename(filePath, extname(filePath))
+  const relativePath = relative(cwd, filePath).split(sep).join('/')
+  const namespace = matchNamespace(pattern, { locale: config.sourceLocale }, relativePath)
+  if (namespace === undefined) {
+    throw new ConfigError(`Source file ${relativePath} does not match source.path "${pattern}"`)
+  }
+  return namespace
+}
+
+/**
+ * Namespaces grouped by the file they are written to for `locale`. Patterns without
+ * `{namespace}` (`namespaceMode: 'merge'`) put several namespaces into one file.
+ */
+export function namespacesByOutputPath(
+  emitter: OutputEmitter,
+  outputDir: string,
+  locale: string,
+  namespaces: string[],
+): Map<string, string[]> {
+  const groups = new Map<string, string[]>()
+  for (const namespace of namespaces) {
+    const path = emitter.getOutputPath(outputDir, locale, namespace)
+    groups.set(path, [...(groups.get(path) ?? []), namespace])
+  }
+  return groups
 }
 
 export function readExistingOutput(
@@ -445,13 +484,10 @@ export async function runPipeline(
       orphanedKeys: work.localeDiff.orphanedKeys,
     })
 
-    for (const ns of namespaces) {
-      const localeEntries = localeMerged.filter((entry) => entry.namespace === ns)
+    for (const [outputPath, group] of namespacesByOutputPath(emitter, config.outputDir, locale, namespaces)) {
+      const localeEntries = localeMerged.filter((entry) => group.includes(entry.namespace))
       if (localeEntries.length === 0) continue
-
-      const output = emitter.emit(localeEntries, locale, ns)
-      const outputPath = emitter.getOutputPath(config.outputDir, locale, ns)
-      await atomicWrite(outputPath, output)
+      await atomicWrite(outputPath, emitter.emit(localeEntries, locale, group[0]!))
     }
 
     // Update lock for this locale
@@ -471,16 +507,15 @@ export async function runPipeline(
   }
 
   // Source locale generation
-  for (const ns of namespaces) {
-    const nsEntries = allEntries.filter((entry) => entry.namespace === ns)
-    const sourceTranslated: TranslatedEntry[] = nsEntries.map((entry) => ({
-      ...entry,
-      translatedValue: entry.value,
-      targetLocale: config.sourceLocale,
-    }))
-    const output = emitter.emit(sourceTranslated, config.sourceLocale, ns)
-    const outputPath = emitter.getOutputPath(config.outputDir, config.sourceLocale, ns)
-    await atomicWrite(outputPath, output)
+  for (const [outputPath, group] of namespacesByOutputPath(emitter, config.outputDir, config.sourceLocale, namespaces)) {
+    const sourceTranslated: TranslatedEntry[] = allEntries
+      .filter((entry) => group.includes(entry.namespace))
+      .map((entry) => ({
+        ...entry,
+        translatedValue: entry.value,
+        targetLocale: config.sourceLocale,
+      }))
+    await atomicWrite(outputPath, emitter.emit(sourceTranslated, config.sourceLocale, group[0]!))
   }
 
   // Prune orphaned keys from lock

@@ -6,6 +6,8 @@ export interface LexaflowEngine {
   validate(): Promise<ValidationResult>
   status(): Promise<StatusResult>
   adopt(options: AdoptOptions): Promise<AdoptResult>
+  /** Copy entries of older lock files into this config's lock under a new namespace */
+  mergeLocks(options: MergeLocksOptions): Promise<MergeLocksResult>
   watch(options?: TranslateOptions): Promise<void>
   stopWatch(): void
 }
@@ -79,6 +81,27 @@ export interface AdoptResult {
   locales: AdoptLocaleResult[]
   /** Target hashes of other locales removed because the source changed */
   cleared: number
+  /** Whether the lock file was written */
+  written: boolean
+}
+
+export interface MergeLocksOptions {
+  sources: Array<{
+    /** Path of an older lock file (any lock version) */
+    file: string
+    /** Namespace its entries get in this config ('' for the root namespace) */
+    namespace: string
+  }>
+  dry?: boolean
+}
+
+export interface MergeLocksResult {
+  /** Entries copied into the lock */
+  added: number
+  /** Entries already present with the same content */
+  unchanged: number
+  /** Entry ids already present with different content; the existing entry is kept */
+  conflicts: string[]
   /** Whether the lock file was written */
   written: boolean
 }

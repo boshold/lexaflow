@@ -5,6 +5,7 @@ import { VueI18nEmitter } from './vue-i18n.js'
 interface NuxtI18nEmitterOptions {
   indent?: number
   namespaceMode?: 'merge' | 'separate'
+  path?: string
   sortKeys?: boolean
   flatKeys?: boolean
 }
@@ -19,6 +20,7 @@ export class NuxtI18nEmitter implements OutputEmitter {
     this.delegate = new VueI18nEmitter({
       indent: options.indent,
       namespaceMode: this.namespaceMode,
+      ...(options.path === undefined ? {} : { path: options.path }),
       sortKeys: options.sortKeys,
       flatKeys: options.flatKeys,
     })
@@ -33,10 +35,7 @@ export class NuxtI18nEmitter implements OutputEmitter {
   }
 
   getOutputPath(outputDir: string, locale: string, namespace: string): string {
-    if (this.namespaceMode === 'separate') {
-      return `${outputDir}/${locale}/${namespace}.json`
-    }
-    return `${outputDir}/${locale}.json`
+    return this.delegate.getOutputPath(outputDir, locale, namespace)
   }
 
   getInterpolationConfig(): OutputInterpolationConfig {

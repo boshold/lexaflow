@@ -12,6 +12,7 @@ export function resolveEmitter(format: string, output?: Partial<OutputConfig>): 
       return new VueI18nEmitter({
         indent: output?.indent,
         namespaceMode: output?.namespaceMode,
+        path: output?.path,
         sortKeys: output?.sortKeys,
         flatKeys: output?.flatKeys,
       })
@@ -19,12 +20,14 @@ export function resolveEmitter(format: string, output?: Partial<OutputConfig>): 
       return new I18nextEmitter({
         indent: output?.indent,
         namespaceMode: output?.namespaceMode,
+        path: output?.path,
         sortKeys: output?.sortKeys,
       })
     case 'nuxt-i18n':
       return new NuxtI18nEmitter({
         indent: output?.indent,
         namespaceMode: output?.namespaceMode,
+        path: output?.path,
         sortKeys: output?.sortKeys,
         flatKeys: output?.flatKeys,
       })

@@ -4,6 +4,7 @@ export interface LexaflowConfig {
   sourceLocale: string
   targetLocales: string[]
   sourceFiles: string[]
+  source?: SourceConfig
   outputFormat: 'vue-i18n' | 'i18next' | 'nuxt-i18n'
   outputDir: string
   lockFile: string
@@ -99,8 +100,15 @@ export interface InterpolationConfig {
   suffix: string
 }
 
+export interface SourceConfig {
+  /** Source path pattern with `{namespace}` and `{locale}`; names namespaces by folder instead of file basename */
+  path?: string
+}
+
 export interface OutputConfig {
   namespaceMode: 'merge' | 'separate'
+  /** Output path pattern with `{outputDir}`, `{namespace}`, `{locale}`; overrides the `namespaceMode` preset */
+  path?: string
   indent: number
   sortKeys: boolean
   flatKeys: boolean

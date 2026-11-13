@@ -5,6 +5,7 @@ const cliMocks = vi.hoisted(() => ({
   translateHandler: vi.fn(async () => 0),
   providerHandler: vi.fn(async () => 0),
   adoptHandler: vi.fn(async () => 0),
+  lockMergeHandler: vi.fn(async () => 0),
 }))
 
 vi.mock('@bosdev/lexaflow-library', () => ({
@@ -16,6 +17,7 @@ vi.mock('../../src/cli/commands/translate.js', () => ({
 vi.mock('../../src/cli/commands/validate.js', () => ({ validateHandler: vi.fn() }))
 vi.mock('../../src/cli/commands/status.js', () => ({ statusHandler: vi.fn() }))
 vi.mock('../../src/cli/commands/adopt.js', () => ({ adoptHandler: cliMocks.adoptHandler }))
+vi.mock('../../src/cli/commands/lock.js', () => ({ lockMergeHandler: cliMocks.lockMergeHandler }))
 vi.mock('../../src/cli/commands/init.js', () => ({ initHandler: vi.fn() }))
 vi.mock('../../src/cli/commands/import.js', () => ({ importHandler: vi.fn() }))
 vi.mock('../../src/cli/commands/provider.js', () => ({ providerHandler: cliMocks.providerHandler }))
@@ -155,5 +157,27 @@ describe('adopt CLI', () => {
     await expect(program.parseAsync(['node', 'lexaflow', 'adopt', '--locales', 'en', '--reset-lock'])).rejects.toThrow('exit:0')
 
     expect(cliMocks.adoptHandler).toHaveBeenLastCalledWith(expect.objectContaining({ locales: 'en', resetLock: true }))
+  })
+})
+
+describe('lock merge CLI', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('passes the sources, --config and --dry to the handler', async () => {
+    vi.spyOn(process, 'exit').mockImplementation((code) => {
+      throw new Error(`exit:${String(code)}`)
+    })
+
+    await expect(program.parseAsync([
+      'node', 'lexaflow', 'lock', 'merge', 'main.lock.json=', 'shop.lock.json=shop', '--config', 'lexaflow.config.ts', '--dry',
+    ])).rejects.toThrow('exit:0')
+
+    expect(cliMocks.lockMergeHandler).toHaveBeenLastCalledWith(expect.objectContaining({
+      sources: ['main.lock.json=', 'shop.lock.json=shop'],
+      config: 'lexaflow.config.ts',
+      dry: true,
+    }))
   })
 })

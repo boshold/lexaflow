@@ -37,6 +37,8 @@ export type {
   AdoptOptions,
   AdoptResult,
   AdoptLocaleResult,
+  MergeLocksOptions,
+  MergeLocksResult,
   DiffResult,
   ValidationResult,
   ValidationIssue,

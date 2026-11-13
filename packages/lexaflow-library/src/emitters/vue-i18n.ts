@@ -1,10 +1,13 @@
 import type { TranslatedEntry, TranslationEntry, PluralForm } from '../types/entry.js'
 import type { OutputEmitter, OutputInterpolationConfig } from '../types/emitter.js'
 import { setNestedKey, sortObjectKeys, flattenObject } from './utils.js'
+import { OUTPUT_PATH_PRESETS, renderPathPattern } from '../utils/path-pattern.js'
 
 interface VueI18nEmitterOptions {
   indent?: number
   namespaceMode?: 'merge' | 'separate'
+  /** Output path pattern; overrides the `namespaceMode` preset */
+  path?: string
   sortKeys?: boolean
   flatKeys?: boolean
 }
@@ -15,12 +18,14 @@ export class VueI18nEmitter implements OutputEmitter {
   readonly name = 'vue-i18n'
   private readonly indent: number
   private readonly namespaceMode: 'merge' | 'separate'
+  private readonly pathPattern: string
   private readonly sortKeys: boolean
   private readonly flatKeys: boolean
 
   constructor(options: VueI18nEmitterOptions = {}) {
     this.indent = options.indent ?? 2
     this.namespaceMode = options.namespaceMode ?? 'merge'
+    this.pathPattern = options.path ?? OUTPUT_PATH_PRESETS[this.namespaceMode]
     this.sortKeys = options.sortKeys ?? true
     this.flatKeys = options.flatKeys ?? false
   }
@@ -142,10 +147,7 @@ export class VueI18nEmitter implements OutputEmitter {
   }
 
   getOutputPath(outputDir: string, locale: string, namespace: string): string {
-    if (this.namespaceMode === 'separate') {
-      return `${outputDir}/${locale}/${namespace}.json`
-    }
-    return `${outputDir}/${locale}.json`
+    return renderPathPattern(this.pathPattern, { outputDir, locale, namespace })
   }
 
   getInterpolationConfig(): OutputInterpolationConfig {

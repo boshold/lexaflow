@@ -9,6 +9,7 @@ import { statusHandler } from './commands/status.js'
 import type { StatusCliOptions } from './commands/status.js'
 import { adoptHandler } from './commands/adopt.js'
 import type { AdoptCliOptions } from './commands/adopt.js'
+import { lockMergeHandler } from './commands/lock.js'
 import { initHandler } from './commands/init.js'
 import { providerHandler } from './commands/provider.js'
 import type { ProviderCliOptions } from './commands/provider.js'
@@ -93,6 +94,21 @@ program
   .option('--reset-lock', 'Ignore the existing lock file and start from an empty lock')
   .action(async (opts: AdoptCliOptions) => {
     const code = await adoptHandler(opts)
+    process.exit(code)
+  })
+
+const lock = program
+  .command('lock')
+  .description('Maintain the lock file')
+
+lock
+  .command('merge')
+  .description('Copy entries of older lock files into this config\'s lock under a new namespace')
+  .argument('<sources...>', 'Older lock files as <file>=<namespace> (empty namespace for the root)')
+  .option('--config <path>', 'Config file path override')
+  .option('--dry', 'Print counts, write nothing')
+  .action(async (sources: string[], opts: GlobalOptions) => {
+    const code = await lockMergeHandler({ ...opts, sources })
     process.exit(code)
   })
 

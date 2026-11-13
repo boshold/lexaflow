@@ -2,6 +2,17 @@ import { z } from 'zod'
 import type { TranslationAdapter } from '../types/adapter.js'
 import { AiConfigSchema, AiFileConfigSchema } from '../adapters/ai/schema.js'
 
+function pathPattern(allowed: string[]) {
+  return z.string().min(1).superRefine((value, ctx) => {
+    for (const match of value.matchAll(/\{(\w*)\}/g)) {
+      const name = match[1] ?? ''
+      if (!allowed.includes(name)) {
+        ctx.addIssue({ code: 'custom', message: `unknown placeholder {${name}}; allowed: ${allowed.map(item => `{${item}}`).join(', ')}` })
+      }
+    }
+  })
+}
+
 export const DeepLConfigSchema = z.object({
   apiKey: z.string(),
   freeApi: z.boolean().default(false),
@@ -19,6 +30,9 @@ export const LexaflowConfigSchema = z.object({
   sourceLocale: z.string().default('en'),
   targetLocales: z.array(z.string()),
   sourceFiles: z.array(z.string()),
+  source: z.object({
+    path: pathPattern(['namespace', 'locale']).optional(),
+  }).optional(),
   outputFormat: z.enum(['vue-i18n', 'i18next', 'nuxt-i18n']),
   outputDir: z.string().default('locales'),
   lockFile: z.string().default('.lexaflow-lock.json'),
@@ -29,6 +43,10 @@ export const LexaflowConfigSchema = z.object({
   contextSeparator: z.string().default(' > '),
   output: z.object({
     namespaceMode: z.enum(['merge', 'separate']).default('merge'),
+    path: pathPattern(['outputDir', 'namespace', 'locale']).refine(
+      value => value.includes('{locale}'),
+      'must contain {locale}',
+    ).optional(),
     indent: z.number().min(0).default(2),
     sortKeys: z.boolean().default(true),
     flatKeys: z.boolean().default(false),
