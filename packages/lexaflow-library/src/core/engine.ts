@@ -19,14 +19,14 @@ import { validate } from './validator.js'
 import { diff, detectDrift } from './differ.js'
 import { tokenize, detokenize, countPipePluralForms } from './tokenizer.js'
 import { merge } from './merger.js'
-import { LockManager } from '../lock/manager.js'
+import { LockManager, withTranslations } from '../lock/manager.js'
 import { hash } from '../lock/hasher.js'
 import { entryId } from '../utils/composite-key.js'
 import { resolveSourceFiles, matchKeys } from '../utils/glob.js'
 import { createLogger } from '../utils/logger.js'
 import { RunStoppedError } from './errors.js'
 import { sumUsage } from './usage.js'
-import { expectedForms, requiredPluralForms } from './plurals.js'
+import { entriesForLocale, requiredPluralForms, shouldExpandPlurals } from './plurals.js'
 
 const logger = createLogger('engine')
 
@@ -118,7 +118,7 @@ export async function runPipeline(
   logger.info(`Loaded ${allEntries.length} keys from ${parsedSources.size} source file(s)`)
 
   // 5. Read lock + validate
-  const lockManager = new LockManager(config.lockFile)
+  const lockManager = new LockManager(config.lockFile, { reset: options.resetLock })
   const lock = await lockManager.read()
 
   const plainEntryIds = new Set(
@@ -134,19 +134,14 @@ export async function runPipeline(
   }
 
   const targetLocales = options.locales ?? config.targetLocales
-  const fillPluralForms = config.translation.fillPluralForms ?? config.outputFormat === 'i18next'
-  const expandPlurals = fillPluralForms && adapter.capabilities?.pluralGeneration === true
+  const expandPlurals = shouldExpandPlurals(config, adapter.capabilities)
   const expectedByLocale = new Map(
-    targetLocales.map(locale => [
-      locale,
-      expandPlurals ? expectedForms(allEntries, locale) : allEntries,
-    ]),
+    targetLocales.map(locale => [locale, entriesForLocale(allEntries, locale, expandPlurals)]),
   )
   const lockExpectedLocales = new Set([...config.targetLocales, ...targetLocales])
   const allExpectedById = new Map<string, TranslationEntry>()
   for (const locale of lockExpectedLocales) {
-    const entries = expandPlurals ? expectedForms(allEntries, locale) : allEntries
-    for (const entry of entries) allExpectedById.set(entryId(entry), entry)
+    for (const entry of entriesForLocale(allEntries, locale, expandPlurals)) allExpectedById.set(entryId(entry), entry)
   }
 
   const allExpectedEntries = [...allExpectedById.values()]
@@ -167,18 +162,25 @@ export async function runPipeline(
     }
   }
 
-  const diffResult = diff(allExpectedEntries, lock, targetLocales, { force: options.force })
+  const diffOptions = { force: options.force, includeAdopted: options.includeAdopted }
+  const diffResult = diff(allExpectedEntries, lock, targetLocales, diffOptions)
   logger.info(`${diffResult.newKeys.length} new, ${diffResult.changedKeys.length} changed, ${diffResult.unchangedKeys.length} unchanged for ${targetLocales.length} locale(s)`)
 
   const emitterInterp = emitter.getInterpolationConfig()
   const namespaces = [...new Set(allEntries.map((entry) => entry.namespace))]
   const localeWork = targetLocales.map((locale) => {
     const expectedEntries = expectedByLocale.get(locale) ?? allEntries
-    const localeDiff = diff(expectedEntries, lock, [locale], { force: options.force })
+    const localeDiff = diff(expectedEntries, lock, [locale], diffOptions)
     let toTranslate = [...localeDiff.newKeys, ...localeDiff.changedKeys]
+    let keptAdopted = localeDiff.keptAdopted
     if (options.keys) {
       const matchedKeys = new Set(matchKeys(toTranslate.map((entry) => entry.key), options.keys))
       toTranslate = toTranslate.filter((entry) => matchedKeys.has(entry.key))
+      const matchedAdopted = new Set(matchKeys(keptAdopted.map((entry) => entry.key), options.keys))
+      keptAdopted = keptAdopted.filter((entry) => matchedAdopted.has(entry.key))
+    }
+    if (keptAdopted.length > 0) {
+      logger.info(`${locale}: kept ${keptAdopted.length} adopted value(s); pass --include-adopted to retranslate them`)
     }
     const toTranslateKeySet = new Set(toTranslate.map(entryId))
     const missingForLocale = localeDiff.missingPerLocale.get(locale) ?? []
@@ -456,15 +458,9 @@ export async function runPipeline(
     if (localeTranslated.length > 0) {
       for (const entry of localeTranslated) {
         const id = entryId(entry)
-        const lockEntry = lock.entries[id] ?? {
-          sourceHash: '',
-          translatedAt: new Date().toISOString(),
-          targets: {},
-        }
-        lockEntry.sourceHash = hash(entry.value)
-        lockEntry.targets[entry.targetLocale] = hash(entry.translatedValue)
-        lockEntry.translatedAt = new Date().toISOString()
-        lock.entries[id] = lockEntry
+        lock.entries[id] = withTranslations(lock.entries[id], hash(entry.value), {
+          [entry.targetLocale]: hash(entry.translatedValue),
+        })
       }
       await lockManager.write(lock)
     }

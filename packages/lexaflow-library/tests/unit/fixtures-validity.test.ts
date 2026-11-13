@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import JSON5 from 'json5'
 import yaml from 'yaml'
-import { TranslationLockSchema } from '../../src/config/schema.js'
+import { TranslationLockSchema, TranslationLockV3Schema } from '../../src/config/schema.js'
 
 const fixturesDir = resolve(import.meta.dirname, '../fixtures')
 
@@ -94,6 +94,12 @@ describe('fixture file validity', () => {
     const content = await readFile(resolve(fixturesDir, 'log-sample.json'), 'utf-8')
     const parsed = JSON.parse(content)
     const result = TranslationLockSchema.safeParse(parsed)
+    expect(result.success).toBe(true)
+  })
+
+  it('lock-v3-sample.json validates against TranslationLockV3Schema', async () => {
+    const content = await readFile(resolve(fixturesDir, 'lock-v3-sample.json'), 'utf-8')
+    const result = TranslationLockV3Schema.safeParse(JSON.parse(content))
     expect(result.success).toBe(true)
   })
 

@@ -5,10 +5,11 @@ import { runPipeline, resolveAndParse } from '../core/engine.js'
 import { validate } from '../core/validator.js'
 import { diff, detectDrift } from '../core/differ.js'
 import { adoptLock } from '../core/adopt.js'
-import { expectedForms } from '../core/plurals.js'
+import { entriesForLocale, shouldExpandPlurals } from '../core/plurals.js'
+import { UsageError } from '../core/errors.js'
 import { readExistingOutput } from '../core/engine.js'
 import { LockManager } from '../lock/manager.js'
-import { resolveAdapter } from '../adapters/registry.js'
+import { adapterCapabilities, resolveAdapter } from '../adapters/registry.js'
 import { resolveEmitter } from '../emitters/registry.js'
 import { createWatcher } from '../watch/watcher.js'
 import { createLogger } from '../utils/logger.js'
@@ -85,21 +86,21 @@ export function createEngine(configOverrides?: Partial<LexaflowConfig>): Lexaflo
     },
 
     async adopt(options: AdoptOptions): Promise<AdoptResult> {
-      if (options.locales.length === 0) throw new Error('adopt: at least one locale is required')
+      if (options.locales.length === 0) throw new UsageError('adopt: at least one locale is required (--locales)')
       if (options.locales.includes(config.sourceLocale)) {
-        throw new Error(`adopt: "${config.sourceLocale}" is the source locale`)
+        throw new UsageError(`adopt: "${config.sourceLocale}" is the source locale; pass target locales only`)
       }
       const { entries } = resolveAndParse(config, cwd)
       const emitter = resolveEmitter(config.outputFormat, config.output)
-      const lockManager = new LockManager(config.lockFile)
+      const lockManager = new LockManager(config.lockFile, { reset: options.resetLock })
       const lock = await lockManager.read()
-      const fillPluralForms = config.translation.fillPluralForms ?? config.outputFormat === 'i18next'
+      const expandPlurals = shouldExpandPlurals(config, adapterCapabilities(config.adapter))
       const namespaces = [...new Set(entries.map(e => e.namespace))]
 
       const entriesByLocale = new Map<string, typeof entries>()
       const outputsByLocale = new Map<string, Map<string, string>>()
       for (const locale of options.locales) {
-        const localeEntries = fillPluralForms ? expectedForms(entries, locale) : entries
+        const localeEntries = entriesForLocale(entries, locale, expandPlurals)
         const outputs = new Map<string, string>()
         for (const ns of namespaces) {
           const sourceEntries = localeEntries.filter(entry => entry.namespace === ns)

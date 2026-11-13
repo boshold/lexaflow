@@ -1,10 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { mkdirSync, writeFileSync, rmSync, readFileSync, existsSync, readdirSync } from 'node:fs'
+import { mkdirSync, writeFileSync, rmSync, readFileSync, existsSync, readdirSync, statSync } from 'node:fs'
 import { resolve, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { hash } from '../../../src/lock/hasher.js'
 import { createEngine } from '../../../src/api/engine.js'
-import { ConfigError } from '../../../src/core/errors.js'
+import { ConfigError, LockFileError, UsageError } from '../../../src/core/errors.js'
+import { TranslationLockSchema } from '../../../src/lock/schema.js'
+import type { TranslationLock } from '../../../src/lock/manager.js'
 import type { LexaflowConfig } from '../../../src/types/config.js'
 import type { TranslationAdapter } from '../../../src/types/adapter.js'
 
@@ -265,7 +267,7 @@ describe('engine.adopt', () => {
     const result = await engine.adopt({ locales: ['en'] })
 
     expect(result).toEqual({
-      locales: [{ locale: 'en', adopted: 2, unchanged: 0, missing: 1 }],
+      locales: [{ locale: 'en', adopted: 2, handEdited: 0, unchanged: 0, missing: 1 }],
       cleared: 0,
       written: true,
     })
@@ -304,7 +306,7 @@ describe('engine.adopt', () => {
 
     writeEn({ nav: { home: 'Home', about: '[DE] Über uns' }, save: 'Save now' })
     const second = await engine.adopt({ locales: ['en'] })
-    expect(second.locales[0]).toEqual({ locale: 'en', adopted: 1, unchanged: 2, missing: 0 })
+    expect(second.locales[0]).toEqual({ locale: 'en', adopted: 1, handEdited: 1, unchanged: 2, missing: 0 })
 
     vi.mocked(adapter.translateBatch).mockClear()
     const result = await engine.translate({ locales: ['en'] })
@@ -316,5 +318,221 @@ describe('engine.adopt', () => {
 
   it('rejects the source locale', async () => {
     await expect(createEngine(config()).adopt({ locales: ['de'] })).rejects.toThrow('source locale')
+  })
+
+  it('reports usage errors as UsageError', async () => {
+    const engine = createEngine(config())
+    await expect(engine.adopt({ locales: ['de'] })).rejects.toBeInstanceOf(UsageError)
+    await expect(engine.adopt({ locales: [] })).rejects.toBeInstanceOf(UsageError)
+  })
+
+  it('translate --force keeps hand edits accepted with adopt, unless includeAdopted is set', async () => {
+    writeEn({ nav: { home: 'Home', about: 'About us' }, save: 'Save' })
+    const adapter = mockAdapter()
+    const engine = createEngine(config(adapter))
+    await engine.adopt({ locales: ['en'] })
+
+    writeEn({ nav: { home: 'Home', about: 'About us' }, save: 'Save now' })
+    const edit = await engine.adopt({ locales: ['en'] })
+    expect(edit.locales[0]).toMatchObject({ adopted: 1, handEdited: 1 })
+    expect(lockFile().entries['common::save::::']!.adopted).toEqual(['en'])
+
+    const forced = await engine.translate({ locales: ['en'], force: true })
+    expect(forced.translated).toBe(2)
+    const sent = vi.mocked(adapter.translateBatch).mock.calls[0]![0].texts.map(text => text.key)
+    expect(sent.sort()).toEqual(['nav.about', 'nav.home'])
+    expect(readEn()).toMatchObject({ save: 'Save now' })
+    expect(lockFile().entries['common::save::::']!.adopted).toEqual(['en'])
+
+    vi.mocked(adapter.translateBatch).mockClear()
+    const included = await engine.translate({ locales: ['en'], force: true, includeAdopted: true, keys: 'save' })
+    expect(included.translated).toBe(1)
+    expect(readEn()).toMatchObject({ save: '[DE] Speichern' })
+    expect(lockFile().entries['common::save::::']!.adopted).toBeUndefined()
+  })
+
+  it('does not keep a stale hand edit after the source changed', async () => {
+    writeEn({ nav: { home: 'Home', about: 'About us' }, save: 'Save' })
+    writeFileSync(join(testDir, 'output', 'fr.json'), JSON.stringify({ nav: { home: 'Accueil', about: 'À propos' }, save: 'Enregistrer' }))
+    const adapter = mockAdapter()
+    const engine = createEngine({ ...config(adapter), targetLocales: ['en', 'fr'] })
+    await engine.adopt({ locales: ['en', 'fr'] })
+    writeEn({ nav: { home: 'Home', about: 'About us' }, save: 'Save now' })
+    await engine.adopt({ locales: ['en'] })
+    expect(lockFile().entries['common::save::::']!.adopted).toEqual(['en'])
+
+    writeSource(testDir, 'common.json', { ...source, save: 'Jetzt speichern' })
+    await engine.translate({ locales: ['fr'] })
+    const afterFr = lockFile().entries['common::save::::']!
+    expect(afterFr.adopted).toBeUndefined()
+    expect(Object.keys(afterFr.targets)).toEqual(['fr'])
+
+    vi.mocked(adapter.translateBatch).mockClear()
+    await engine.translate({ locales: ['en'], force: true })
+    const sent = vi.mocked(adapter.translateBatch).mock.calls[0]![0].texts.map(text => text.key)
+    expect(sent).toContain('save')
+    expect(readEn()).toMatchObject({ save: '[DE] Jetzt speichern' })
+  })
+
+  it('marks a hand edit adopted onto a migrated v3 lock', async () => {
+    writeEn({ save: 'Save it' })
+    writeFileSync(join(testDir, '.lexaflow-lock.json'), JSON.stringify({
+      version: 3,
+      generatedAt: '2026-01-01T00:00:00.000Z',
+      entries: {
+        'common::save::::': { sourceHash: hash('Speichern'), translatedAt: '2026-01-01T00:00:00.000Z', targets: { en: hash('Save') } },
+      },
+    }))
+
+    const result = await createEngine(config()).adopt({ locales: ['en'] })
+
+    expect(result.locales[0]).toMatchObject({ adopted: 1, handEdited: 1 })
+    expect(lockFile()).toEqual({
+      version: 4,
+      entries: { 'common::save::::': { sourceHash: hash('Speichern'), targets: { en: hash('Save it') }, adopted: ['en'] } },
+    })
+  })
+
+  it('does not mark a baseline adopt, so translate --force retranslates everything', async () => {
+    writeEn({ nav: { home: 'Home', about: 'About us' }, save: 'Save' })
+    const adapter = mockAdapter()
+    const engine = createEngine(config(adapter))
+    await engine.adopt({ locales: ['en'] })
+    expect(readFileSync(join(testDir, '.lexaflow-lock.json'), 'utf-8')).not.toContain('adopted')
+
+    const forced = await engine.translate({ locales: ['en'], force: true })
+    expect(forced.translated).toBe(3)
+  })
+
+  it('leaves the lock file untouched when nothing changed', async () => {
+    writeEn({ nav: { home: 'Home' }, save: 'Save' })
+    const engine = createEngine(config())
+    await engine.adopt({ locales: ['en'] })
+    const lockPath = join(testDir, '.lexaflow-lock.json')
+    const before = readFileSync(lockPath, 'utf-8')
+    const mtime = statSync(lockPath).mtimeMs
+
+    const again = await engine.adopt({ locales: ['en'] })
+    await engine.translate({ locales: ['en'], keys: 'no.match' })
+
+    expect(again.written).toBe(false)
+    expect(readFileSync(lockPath, 'utf-8')).toBe(before)
+    expect(statSync(lockPath).mtimeMs).toBe(mtime)
+  })
+
+  it('fails on a lock with merge conflict markers instead of treating it as empty', async () => {
+    writeEn({ save: 'Save' })
+    const lockPath = join(testDir, '.lexaflow-lock.json')
+    writeFileSync(lockPath, '<<<<<<< HEAD\n{}\n=======\n{}\n>>>>>>> other\n')
+    const engine = createEngine(config())
+
+    await expect(engine.adopt({ locales: ['en'] })).rejects.toThrow(LockFileError)
+    await expect(engine.adopt({ locales: ['en'] })).rejects.toThrow(lockPath)
+    await expect(engine.translate({ locales: ['en'], dry: true })).rejects.toThrow(LockFileError)
+    expect(readFileSync(lockPath, 'utf-8')).toContain('<<<<<<<')
+  })
+
+  it('starts from an empty lock with resetLock', async () => {
+    writeEn({ save: 'Save' })
+    const lockPath = join(testDir, '.lexaflow-lock.json')
+    writeFileSync(lockPath, 'not json')
+
+    const result = await createEngine(config()).adopt({ locales: ['en'], resetLock: true })
+
+    expect(result.written).toBe(true)
+    expect(result.locales[0]).toMatchObject({ adopted: 1, handEdited: 0 })
+    expect(lockFile().entries['common::save::::']).toEqual({ sourceHash: hash('Speichern'), targets: { en: hash('Save') } })
+  })
+
+  it('reads a v3 lock (0.2.0) and rewrites it as v4', async () => {
+    writeEn({ nav: { home: 'Home', about: 'About us' }, save: 'Save' })
+    const lockPath = join(testDir, '.lexaflow-lock.json')
+    const v3Entry = (value: string, en: string) => ({ sourceHash: hash(value), translatedAt: '2026-01-01T00:00:00.000Z', targets: { en: hash(en) } })
+    writeFileSync(lockPath, JSON.stringify({
+      version: 3,
+      generatedAt: '2026-01-01T00:00:00.000Z',
+      entries: {
+        'common::nav.home::::': v3Entry('Startseite', 'Home'),
+        'common::nav.about::::': v3Entry('Über uns', 'About us'),
+        'common::save::::': v3Entry('Speichern', 'Save'),
+      },
+    }, null, 2))
+    const adapter = mockAdapter()
+
+    const result = await createEngine(config(adapter)).translate({ locales: ['en'] })
+
+    expect(result.translated).toBe(0)
+    expect(adapter.translateBatch).not.toHaveBeenCalled()
+    const raw = readFileSync(lockPath, 'utf-8')
+    expect(raw).not.toContain('generatedAt')
+    expect(raw).not.toContain('translatedAt')
+    expect(lockFile()).toEqual({
+      version: 4,
+      entries: {
+        'common::nav.about::::': { sourceHash: hash('Über uns'), targets: { en: hash('About us') } },
+        'common::nav.home::::': { sourceHash: hash('Startseite'), targets: { en: hash('Home') } },
+        'common::save::::': { sourceHash: hash('Speichern'), targets: { en: hash('Save') } },
+      },
+    })
+  })
+
+  function readEn(): unknown {
+    return JSON.parse(readFileSync(join(testDir, 'output', 'en.json'), 'utf-8'))
+  }
+
+  function lockFile(): TranslationLock {
+    return TranslationLockSchema.parse(JSON.parse(readFileSync(join(testDir, '.lexaflow-lock.json'), 'utf-8')))
+  }
+})
+
+describe('engine.adopt plural expansion', () => {
+  beforeEach(() => {
+    testDir = setup()
+    vi.spyOn(process, 'cwd').mockReturnValue(testDir)
+    writeSource(testDir, 'common.json', { items: { $one: 'Ein Artikel', $other: '{{count}} Artikel' } })
+    writeFileSync(join(testDir, 'output', 'pl.json'), JSON.stringify({ items_one: 'Jeden', items_other: '{{count}} artykułów' }))
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    rmSync(testDir, { recursive: true, force: true })
+  })
+
+  function config(adapter: TranslationAdapter | string): Partial<LexaflowConfig> {
+    return {
+      ...baseConfig(testDir),
+      adapter,
+      sourceLocale: 'de',
+      targetLocales: ['pl'],
+      outputFormat: 'i18next',
+      interpolation: { prefix: '{{', suffix: '}}' },
+    }
+  }
+
+  it('does not expand plural forms for an adapter without pluralGeneration, like translate', async () => {
+    const adapter = mockAdapter()
+    const engine = createEngine(config(adapter))
+
+    const result = await engine.adopt({ locales: ['pl'] })
+    expect(result.locales[0]).toMatchObject({ adopted: 2, missing: 0 })
+    const dry = await engine.translate({ locales: ['pl'], dry: true })
+    expect(dry.pending).toBe(0)
+  })
+
+  it('expands plural forms for an adapter with pluralGeneration, like translate', async () => {
+    const adapter: TranslationAdapter = { ...mockAdapter(), capabilities: { pluralGeneration: true } }
+    const engine = createEngine(config(adapter))
+
+    const result = await engine.adopt({ locales: ['pl'] })
+    expect(result.locales[0]).toMatchObject({ adopted: 2, missing: 2 })
+    const dry = await engine.translate({ locales: ['pl'], dry: true })
+    expect(dry.pending).toBe(2)
+  })
+
+  it('decides from the configured adapter name without building it', async () => {
+    const ai = await createEngine({ ...config('ai'), ai: { provider: 'anthropic' } }).adopt({ locales: ['pl'], dry: true })
+    expect(ai.locales[0]).toMatchObject({ missing: 2 })
+    const deepl = await createEngine({ ...config('deepl'), deepl: { apiKey: 'unused' } }).adopt({ locales: ['pl'], dry: true })
+    expect(deepl.locales[0]).toMatchObject({ missing: 0 })
   })
 })

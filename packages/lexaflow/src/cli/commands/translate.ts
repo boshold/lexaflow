@@ -4,6 +4,7 @@ import type { TranslateCliOptions } from '../../options.js'
 import { toTranslateOptions } from '../../options.js'
 import { EXIT_CANCELLED, pickAiProvider } from '../provider-picker.js'
 import { renderBudgetLine, renderEstimate, renderStop, renderUsage } from '../report.js'
+import { isUserError } from '../user-error.js'
 
 const logger = createLogger('cli')
 
@@ -38,6 +39,10 @@ export async function translateHandler(opts: TranslateCliOptions): Promise<numbe
       ...(isInteractive(opts) ? { onUnresolvedAiProvider } : {}),
     })
 
+    if (opts.includeAdopted && !opts.force) {
+      logger.warn('--include-adopted has no effect without --force')
+    }
+
     const engine = createEngine(config)
     const translateOptions = toTranslateOptions(opts)
 
@@ -65,7 +70,7 @@ export async function translateHandler(opts: TranslateCliOptions): Promise<numbe
     return 0
   } catch (error) {
     if (pickerCancelled) return EXIT_CANCELLED
-    if (error instanceof Error && error.name === 'ConfigError') {
+    if (isUserError(error)) {
       logger.error(error.message)
       return 2
     }

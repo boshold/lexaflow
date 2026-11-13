@@ -103,7 +103,7 @@ export const TranslationLockV2Schema = z.object({
   })),
 })
 
-export const TranslationLockSchema = z.object({
+export const TranslationLockV3Schema = z.object({
   version: z.literal(3),
   generatedAt: z.iso.datetime(),
   entries: z.record(z.string(), z.object({
@@ -111,4 +111,16 @@ export const TranslationLockSchema = z.object({
     translatedAt: z.iso.datetime(),
     targets: z.record(z.string(), z.string()),
   })),
+})
+
+export const TranslationLockEntrySchema = z.strictObject({
+  sourceHash: z.string(),
+  targets: z.record(z.string(), z.string()),
+  /** Locales whose value was edited by hand and accepted with `adopt` */
+  adopted: z.array(z.string()).optional(),
+})
+
+export const TranslationLockSchema = z.strictObject({
+  version: z.literal(4),
+  entries: z.record(z.string(), TranslationLockEntrySchema),
 })

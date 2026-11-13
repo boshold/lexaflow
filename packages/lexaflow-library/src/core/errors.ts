@@ -4,6 +4,16 @@ export class ConfigError extends Error {
   override readonly name = 'ConfigError'
 }
 
+/** Wrong command usage, such as a missing or invalid option value */
+export class UsageError extends Error {
+  override readonly name = 'UsageError'
+}
+
+/** An existing lock file that cannot be read, parsed or validated */
+export class LockFileError extends Error {
+  override readonly name = 'LockFileError'
+}
+
 export class RunStoppedError extends Error {
   override readonly name = 'RunStoppedError'
 

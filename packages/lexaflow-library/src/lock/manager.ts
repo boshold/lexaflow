@@ -1,24 +1,47 @@
 import { readFile, writeFile, rename, unlink } from 'node:fs/promises'
 import type { z } from 'zod'
-import { TranslationLockSchema, TranslationLockV1Schema, TranslationLockV2Schema } from './schema.js'
+import {
+  TranslationLockSchema,
+  TranslationLockV1Schema,
+  TranslationLockV2Schema,
+  TranslationLockV3Schema,
+} from './schema.js'
 import { hash } from './hasher.js'
+import { LockFileError } from '../core/errors.js'
 import { createLogger } from '../utils/logger.js'
 
 export type TranslationLock = z.infer<typeof TranslationLockSchema>
-type LockEntry = TranslationLock['entries'][string]
+export type LockEntry = TranslationLock['entries'][string]
+
+type LockV1 = z.infer<typeof TranslationLockV1Schema>
+type LockV2 = z.infer<typeof TranslationLockV2Schema>
+type LockV3 = z.infer<typeof TranslationLockV3Schema>
 
 const logger = createLogger('lock-manager')
 
-function emptyLock(): TranslationLock {
-  return {
-    version: 3,
-    generatedAt: new Date().toISOString(),
-    entries: {},
-  }
+const CONFLICT_MARKER = /^(?:<{7}|={7}|>{7}|\|{7})(?:\s|$)/m
+
+/**
+ * New lock entry after translating some locales. A changed source hash invalidates
+ * the targets and adopted markers of all other locales, so they get retranslated.
+ */
+export function withTranslations(
+  existing: LockEntry | undefined,
+  sourceHash: string,
+  targetHashes: Record<string, string>,
+): LockEntry {
+  const sameSource = existing?.sourceHash === sourceHash
+  const targets = { ...(sameSource ? existing.targets : {}), ...targetHashes }
+  const adopted = (sameSource ? existing.adopted ?? [] : []).filter(locale => !(locale in targetHashes))
+  return { sourceHash, targets, ...(adopted.length > 0 ? { adopted } : {}) }
 }
 
-function migrateV1(v1: z.infer<typeof TranslationLockV1Schema>): z.infer<typeof TranslationLockV2Schema> {
-  const entries: z.infer<typeof TranslationLockV2Schema>['entries'] = {}
+export function emptyLock(): TranslationLock {
+  return { version: 4, entries: {} }
+}
+
+function migrateV1(v1: LockV1): LockV2 {
+  const entries: LockV2['entries'] = {}
   for (const [key, entry] of Object.entries(v1.entries)) {
     const targets: Record<string, string> = {}
     for (const [locale, target] of Object.entries(entry.targets)) {
@@ -33,7 +56,7 @@ function migrateV1(v1: z.infer<typeof TranslationLockV1Schema>): z.infer<typeof 
   return { version: 2, generatedAt: v1.generatedAt, entries }
 }
 
-function migrateV2(v2: z.infer<typeof TranslationLockV2Schema>): TranslationLock {
+function migrateV2(v2: LockV2): LockV3 {
   return {
     version: 3,
     generatedAt: v2.generatedAt,
@@ -43,13 +66,106 @@ function migrateV2(v2: z.infer<typeof TranslationLockV2Schema>): TranslationLock
   }
 }
 
+function migrateV3(v3: LockV3): TranslationLock {
+  return {
+    version: 4,
+    entries: Object.fromEntries(
+      Object.entries(v3.entries).map(([key, entry]) => [key, { sourceHash: entry.sourceHash, targets: entry.targets }]),
+    ),
+  }
+}
+
+function compareCodeUnits(a: string, b: string): number {
+  if (a < b) return -1
+  if (a > b) return 1
+  return 0
+}
+
+function sortedRecord(record: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(Object.entries(record).sort(([a], [b]) => compareCodeUnits(a, b)))
+}
+
+/**
+ * Deterministic layout: entries sorted by id in code-unit order, one line per entry,
+ * trailing newline. Equal locks always give equal bytes, and changes to different
+ * entries touch different lines, so git can merge them.
+ */
+export function serializeLock(lock: TranslationLock): string {
+  const ids = Object.keys(lock.entries).sort(compareCodeUnits)
+  const lines = ids.map((id) => {
+    const entry = lock.entries[id]!
+    const adopted = [...new Set(entry.adopted ?? [])]
+      .filter(locale => locale in entry.targets)
+      .sort(compareCodeUnits)
+    const value: LockEntry = {
+      sourceHash: entry.sourceHash,
+      targets: sortedRecord(entry.targets),
+      ...(adopted.length > 0 ? { adopted } : {}),
+    }
+    return `    ${JSON.stringify(id)}: ${JSON.stringify(value)}`
+  })
+  const entries = lines.length > 0 ? `{\n${lines.join(',\n')}\n  }` : '{}'
+  return `{\n  "version": 4,\n  "entries": ${entries}\n}\n`
+}
+
+function parseLock(raw: string, lockFilePath: string): { lock: TranslationLock; migratedFrom?: number } {
+  const marker = CONFLICT_MARKER.exec(raw)
+  if (marker) {
+    const line = raw.slice(0, marker.index).split('\n').length
+    throw new LockFileError(
+      `Lock file ${lockFilePath} contains unresolved merge conflict markers (line ${line}). Resolve the conflict, or rerun with --reset-lock to start from an empty lock.`,
+    )
+  }
+
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    throw new LockFileError(
+      `Lock file ${lockFilePath} is not valid JSON (${reason}). Fix or delete it, or rerun with --reset-lock to start from an empty lock.`,
+    )
+  }
+
+  const current = TranslationLockSchema.safeParse(parsed)
+  if (current.success) return { lock: current.data }
+
+  const v3 = TranslationLockV3Schema.safeParse(parsed)
+  if (v3.success) return { lock: migrateV3(v3.data), migratedFrom: 3 }
+
+  const v2 = TranslationLockV2Schema.safeParse(parsed)
+  if (v2.success) return { lock: migrateV3(migrateV2(v2.data)), migratedFrom: 2 }
+
+  const v1 = TranslationLockV1Schema.safeParse(parsed)
+  if (v1.success) return { lock: migrateV3(migrateV2(migrateV1(v1.data))), migratedFrom: 1 }
+
+  const issue = current.error.issues[0]
+  const where = issue && issue.path.length > 0 ? ` at ${issue.path.join('.')}` : ''
+  throw new LockFileError(
+    `Lock file ${lockFilePath} is not a valid lock${where}: ${issue?.message ?? 'unknown format'}. Fix or delete it, or rerun with --reset-lock to start from an empty lock.`,
+  )
+}
+
+function isMissingFile(error: unknown): boolean {
+  return error instanceof Error && 'code' in error && error.code === 'ENOENT'
+}
+
+export interface LockManagerOptions {
+  /** Ignore the existing lock file and start from an empty lock */
+  reset?: boolean
+}
+
 export class LockManager {
   private lock: TranslationLock | undefined
   private migrationPending = false
+  /** Content of the file as last read or written; undefined when there is no file */
+  private onDisk: string | undefined
   private readonly lockFilePath: string
+  private readonly reset: boolean
 
-  constructor(lockFilePath: string) {
+  constructor(lockFilePath: string, options: LockManagerOptions = {}) {
     this.lockFilePath = lockFilePath
+    this.reset = options.reset ?? false
   }
 
   async read(): Promise<TranslationLock> {
@@ -57,53 +173,41 @@ export class LockManager {
     let raw: string
     try {
       raw = await readFile(this.lockFilePath, 'utf-8')
-    } catch {
-      this.lock = emptyLock()
-      return this.lock
-    }
-
-    try {
-      const parsed: unknown = JSON.parse(raw)
-
-      const v3Result = TranslationLockSchema.safeParse(parsed)
-      if (v3Result.success) {
-        this.lock = v3Result.data
-        return this.lock
-      }
-
-      const v2Result = TranslationLockV2Schema.safeParse(parsed)
-      if (v2Result.success) {
-        logger.info('Migrating lock file from v2 to v3')
-        this.lock = migrateV2(v2Result.data)
-        this.migrationPending = true
-        return this.lock
-      }
-
-      const v1Result = TranslationLockV1Schema.safeParse(parsed)
-      if (v1Result.success) {
-        logger.info('Migrating lock file from v1 to v3')
-        this.lock = migrateV2(migrateV1(v1Result.data))
-        this.migrationPending = true
-        return this.lock
-      }
-
-      throw v3Result.error
     } catch (error) {
-      logger.warn('Invalid translation lock, treating as empty:', error)
+      if (!isMissingFile(error)) {
+        const reason = error instanceof Error ? error.message : String(error)
+        throw new LockFileError(`Cannot read lock file ${this.lockFilePath}: ${reason}`)
+      }
+      this.onDisk = undefined
       this.lock = emptyLock()
       return this.lock
     }
+    this.onDisk = raw
+
+    if (this.reset) {
+      logger.info(`Ignoring existing lock file ${this.lockFilePath} (--reset-lock)`)
+      this.lock = emptyLock()
+      this.migrationPending = true
+      return this.lock
+    }
+
+    const { lock, migratedFrom } = parseLock(raw, this.lockFilePath)
+    if (migratedFrom !== undefined) {
+      logger.info(`Migrating lock file from v${migratedFrom} to v4`)
+      this.migrationPending = true
+    }
+    this.lock = lock
+    return this.lock
   }
 
+  /** Writes the lock in its deterministic layout; skips the write when the bytes would not change. */
   async write(lock: TranslationLock): Promise<void> {
-    const updated: TranslationLock = {
-      ...lock,
-      version: 3,
-      generatedAt: new Date().toISOString(),
-    }
-    const tmpPath = `${this.lockFilePath}.tmp`
-    const content = JSON.stringify(updated, null, 2)
+    const content = serializeLock(lock)
+    this.lock = lock
+    this.migrationPending = false
+    if (content === this.onDisk) return
 
+    const tmpPath = `${this.lockFilePath}.tmp`
     try {
       await writeFile(tmpPath, content, 'utf-8')
       await rename(tmpPath, this.lockFilePath)
@@ -115,9 +219,7 @@ export class LockManager {
       }
       throw error
     }
-
-    this.lock = updated
-    this.migrationPending = false
+    this.onDisk = content
   }
 
   hasPendingMigration(): boolean {
@@ -129,23 +231,13 @@ export class LockManager {
     sourceHash: string,
     translations: Record<string, string>,
   ): Promise<void> {
-    if (!this.lock) {
-      await this.read()
-    }
-    const existing = this.lock!.entries[id]
-    const existingTargets = existing?.targets ?? {}
-    const merged: Record<string, string> = { ...existingTargets }
-    for (const [locale, value] of Object.entries(translations)) {
-      merged[locale] = hash(value)
-    }
+    const lock = this.lock ?? await this.read()
+    const targetHashes = Object.fromEntries(
+      Object.entries(translations).map(([locale, value]) => [locale, hash(value)]),
+    )
+    lock.entries[id] = withTranslations(lock.entries[id], sourceHash, targetHashes)
 
-    this.lock!.entries[id] = {
-      sourceHash,
-      translatedAt: new Date().toISOString(),
-      targets: merged,
-    }
-
-    await this.write(this.lock!)
+    await this.write(lock)
   }
 
   getEntry(id: string): LockEntry | undefined {

@@ -10,7 +10,7 @@ function entry(key: string, value: string, namespace = 'common'): TranslationEnt
 }
 
 function emptyLock(): TranslationLock {
-  return { version: 3, generatedAt: '2025-01-01T00:00:00Z', entries: {} }
+  return { version: 4, entries: {} }
 }
 
 function logWithEntries(
@@ -33,7 +33,7 @@ function logWithEntries(
     })
     log.entries[id] = {
       sourceHash: hash(item.value),
-      translatedAt: '2025-01-01T00:00:00Z',
+     
       targets: item.targets ?? {},
     }
   }
@@ -126,6 +126,43 @@ describe('diff', () => {
     expect(result.newKeys).toHaveLength(0)
     expect(result.changedKeys).toHaveLength(2)
     expect(result.unchangedKeys).toHaveLength(0)
+  })
+
+  it('force mode keeps entries adopted for the locale', () => {
+    const entries = [entry('title', 'Hello'), entry('subtitle', 'World')]
+    const log = logWithEntries([
+      { key: 'title', namespace: 'common', value: 'Hello', targets: { de: 'h1', fr: 'h2' } },
+      { key: 'subtitle', namespace: 'common', value: 'World', targets: { de: 'h3' } },
+    ])
+    log.entries[entryId(entry('title', ''))]!.adopted = ['de']
+
+    const forDe = diff(entries, log, ['de'], { force: true })
+    expect(forDe.changedKeys.map(e => e.key)).toEqual(['subtitle'])
+    expect(forDe.keptAdopted.map(e => e.key)).toEqual(['title'])
+    expect(forDe.unchangedKeys.map(e => e.key)).toEqual(['title'])
+
+    const forFr = diff(entries, log, ['fr'], { force: true })
+    expect(forFr.changedKeys).toHaveLength(2)
+    expect(forFr.keptAdopted).toHaveLength(0)
+  })
+
+  it('force mode with includeAdopted retranslates adopted entries', () => {
+    const entries = [entry('title', 'Hello')]
+    const log = logWithEntries([{ key: 'title', namespace: 'common', value: 'Hello', targets: { de: 'h1' } }])
+    log.entries[entryId(entry('title', ''))]!.adopted = ['de']
+
+    const result = diff(entries, log, ['de'], { force: true, includeAdopted: true })
+    expect(result.changedKeys).toHaveLength(1)
+    expect(result.keptAdopted).toHaveLength(0)
+  })
+
+  it('force mode does not keep an adopted entry whose source changed', () => {
+    const entries = [entry('title', 'Hello new')]
+    const log = logWithEntries([{ key: 'title', namespace: 'common', value: 'Hello', targets: { de: 'h1' } }])
+    log.entries[entryId(entry('title', ''))]!.adopted = ['de']
+
+    const result = diff(entries, log, ['de'], { force: true })
+    expect(result.changedKeys).toHaveLength(1)
   })
 
   it('empty source entries', () => {

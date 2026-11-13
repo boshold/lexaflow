@@ -1,3 +1,5 @@
+import type { AdapterCapabilities } from '../types/adapter.js'
+import type { LexaflowConfig } from '../types/config.js'
 import type { PluralForm, TranslationEntry } from '../types/entry.js'
 import { entryId } from '../utils/composite-key.js'
 
@@ -7,6 +9,24 @@ const CLDR_ORDER: PluralForm[] = ['zero', 'one', 'two', 'few', 'many', 'other']
 export function requiredPluralForms(locale: string): PluralForm[] {
   const categories = new Set(new Intl.PluralRules(locale).resolvedOptions().pluralCategories)
   return CLDR_ORDER.filter(form => categories.has(form))
+}
+
+/** Whether missing CLDR plural forms are generated per locale. Shared by `translate` and `adopt`. */
+export function shouldExpandPlurals(
+  config: Pick<LexaflowConfig, 'translation' | 'outputFormat'>,
+  capabilities: AdapterCapabilities | undefined,
+): boolean {
+  const fillPluralForms = config.translation.fillPluralForms ?? config.outputFormat === 'i18next'
+  return fillPluralForms && capabilities?.pluralGeneration === true
+}
+
+/** Entries expected in the output of `locale`, with generated plural forms when `expand` is set. */
+export function entriesForLocale(
+  entries: TranslationEntry[],
+  locale: string,
+  expand: boolean,
+): TranslationEntry[] {
+  return expand ? expectedForms(entries, locale) : entries
 }
 
 export function expectedForms(

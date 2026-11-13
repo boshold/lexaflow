@@ -18,6 +18,10 @@ export interface TranslateOptions {
   keys?: string
   prune?: boolean
   maxCost?: number
+  /** With `force`: also retranslate values accepted with `adopt` */
+  includeAdopted?: boolean
+  /** Ignore the existing lock file and start from an empty lock */
+  resetLock?: boolean
 }
 
 export interface TranslateResult {
@@ -55,12 +59,16 @@ export interface LocaleStatus {
 export interface AdoptOptions {
   locales: string[]
   dry?: boolean
+  /** Ignore the existing lock file and start from an empty lock */
+  resetLock?: boolean
 }
 
 export interface AdoptLocaleResult {
   locale: string
   /** Output values written to the lock as the new baseline */
   adopted: number
+  /** Adopted values that replace a recorded translation (hand edits); kept by `translate --force` */
+  handEdited: number
   /** Output values that already match the lock */
   unchanged: number
   /** Source entries without a value in the output file */

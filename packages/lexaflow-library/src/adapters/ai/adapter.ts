@@ -1,6 +1,7 @@
 import { APICallError, NoObjectGeneratedError, NoOutputGeneratedError, Output, RetryError, generateText } from 'ai'
 import type { LanguageModel, LanguageModelUsage, ProviderMetadata } from 'ai'
 import type {
+  AdapterCapabilities,
   AdapterEstimate,
   AdapterStatus,
   TranslateBatchRequest,
@@ -121,8 +122,9 @@ function formatWait(waitMs: number): string {
 }
 
 export class AiAdapter implements TranslationAdapter {
+  static readonly capabilities: AdapterCapabilities = { pluralGeneration: true, usage: true }
   readonly name = 'ai'
-  readonly capabilities = { pluralGeneration: true, usage: true }
+  readonly capabilities = AiAdapter.capabilities
   private readonly config: AiConfig
   private readonly tier: AiTier
   private readonly billing: UsageBilling

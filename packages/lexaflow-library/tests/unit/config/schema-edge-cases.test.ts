@@ -246,8 +246,7 @@ describe('DeepLConfigSchema — edge cases', () => {
 describe('TranslationLockSchema — edge cases', () => {
   it('accepts empty entries object', () => {
     const result = TranslationLockSchema.parse({
-      version: 3,
-      generatedAt: '2025-01-01T00:00:00Z',
+      version: 4,
       entries: {},
     })
     expect(Object.keys(result.entries)).toHaveLength(0)
@@ -255,12 +254,10 @@ describe('TranslationLockSchema — edge cases', () => {
 
   it('accepts entry with empty targets', () => {
     const result = TranslationLockSchema.parse({
-      version: 3,
-      generatedAt: '2025-01-01T00:00:00Z',
+      version: 4,
       entries: {
         'ns::key::::': {
           sourceHash: 'abc',
-          translatedAt: '2025-01-01T00:00:00Z',
           targets: {},
         },
       },
@@ -270,11 +267,9 @@ describe('TranslationLockSchema — edge cases', () => {
 
   it('rejects entry missing sourceHash', () => {
     const result = TranslationLockSchema.safeParse({
-      version: 3,
-      generatedAt: '2025-01-01T00:00:00Z',
+      version: 4,
       entries: {
         'ns::key': {
-          translatedAt: '2025-01-01T00:00:00Z',
           targets: {},
         },
       },
@@ -284,12 +279,10 @@ describe('TranslationLockSchema — edge cases', () => {
 
   it('rejects targets with non-string values', () => {
     const result = TranslationLockSchema.safeParse({
-      version: 3,
-      generatedAt: '2025-01-01T00:00:00Z',
+      version: 4,
       entries: {
         'ns::key': {
           sourceHash: 'abc',
-          translatedAt: '2025-01-01T00:00:00Z',
           targets: { de: { hash: 'def', value: 'val' } },
         },
       },
@@ -300,16 +293,31 @@ describe('TranslationLockSchema — edge cases', () => {
   it('rejects version 0', () => {
     const result = TranslationLockSchema.safeParse({
       version: 0,
+      entries: {},
+    })
+    expect(result.success).toBe(false)
+  })
+
+  it('rejects a v3 lock with timestamps', () => {
+    const result = TranslationLockSchema.safeParse({
+      version: 3,
       generatedAt: '2025-01-01T00:00:00Z',
       entries: {},
     })
     expect(result.success).toBe(false)
   })
 
+  it('accepts adopted locales', () => {
+    const result = TranslationLockSchema.parse({
+      version: 4,
+      entries: { 'ns::key::::': { sourceHash: 'abc', targets: { de: 'def' }, adopted: ['de'] } },
+    })
+    expect(result.entries['ns::key::::']!.adopted).toEqual(['de'])
+  })
+
   it('rejects missing entries field', () => {
     const result = TranslationLockSchema.safeParse({
-      version: 3,
-      generatedAt: '2025-01-01T00:00:00Z',
+      version: 4,
     })
     expect(result.success).toBe(false)
   })

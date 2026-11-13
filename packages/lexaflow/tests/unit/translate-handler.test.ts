@@ -71,6 +71,25 @@ describe('translateHandler', () => {
     mockLoadConfig.mockResolvedValue({} as LexaflowConfig)
   })
 
+  it('warns when --include-adopted is passed without --force', async () => {
+    mockCreateEngine.mockReturnValue(mockEngine())
+
+    expect(await translateHandler({ includeAdopted: true })).toBe(0)
+    expect(loggerWarn).toHaveBeenCalledWith('--include-adopted has no effect without --force')
+
+    loggerWarn.mockClear()
+    await translateHandler({ includeAdopted: true, force: true })
+    expect(loggerWarn).not.toHaveBeenCalledWith('--include-adopted has no effect without --force')
+  })
+
+  it('returns 2 for an unreadable lock file', async () => {
+    const error = new Error('Lock file /tmp/lock.json is not valid JSON (Unexpected token). Fix or delete it.')
+    error.name = 'LockFileError'
+    mockCreateEngine.mockReturnValue(mockEngine({ translate: vi.fn(async () => { throw error }) }))
+
+    expect(await translateHandler({})).toBe(2)
+  })
+
   it('calls engine.translate with correct options', async () => {
     const engine = mockEngine()
     mockCreateEngine.mockReturnValue(engine)

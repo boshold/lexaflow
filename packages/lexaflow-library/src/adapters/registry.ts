@@ -1,4 +1,4 @@
-import type { TranslationAdapter } from '../types/adapter.js'
+import type { AdapterCapabilities, TranslationAdapter } from '../types/adapter.js'
 import type { AiConfig, LexaflowConfig } from '../types/config.js'
 import { DeepLAdapter } from './deepl/adapter.js'
 import { ConfigError } from '../core/errors.js'
@@ -45,4 +45,13 @@ export function resolveAdapter(
     return factory(config)
   }
   return adapter
+}
+
+const BUILTIN_CAPABILITIES: Record<string, AdapterCapabilities | undefined> = {
+  ai: AiAdapter.capabilities,
+}
+
+/** Capabilities of the configured adapter, without building it (no provider or API key needed). */
+export function adapterCapabilities(adapter: string | TranslationAdapter): AdapterCapabilities | undefined {
+  return typeof adapter === 'string' ? BUILTIN_CAPABILITIES[adapter] : adapter.capabilities
 }

@@ -6,6 +6,8 @@ import { entryId } from '../utils/composite-key.js'
 
 interface DiffOptions {
   force?: boolean
+  /** With `force`: also retranslate values accepted with `adopt` */
+  includeAdopted?: boolean
 }
 
 export function diff(
@@ -17,6 +19,7 @@ export function diff(
   const newKeys: TranslationEntry[] = []
   const changedKeys: TranslationEntry[] = []
   const unchangedKeys: TranslationEntry[] = []
+  const keptAdopted: TranslationEntry[] = []
   const missingPerLocale = new Map<string, TranslationEntry[]>(
     targetLocales.map(locale => [locale, []]),
   )
@@ -29,7 +32,17 @@ export function diff(
     const lockEntry = lock.entries[id]
 
     if (options.force) {
-      changedKeys.push(entry)
+      const keep = !options.includeAdopted
+        && lockEntry !== undefined
+        && lockEntry.sourceHash === hash(entry.value)
+        && targetLocales.length > 0
+        && targetLocales.every(locale => lockEntry.adopted?.includes(locale) === true)
+      if (keep) {
+        unchangedKeys.push(entry)
+        keptAdopted.push(entry)
+      } else {
+        changedKeys.push(entry)
+      }
     } else if (!lockEntry) {
       newKeys.push(entry)
     } else {
@@ -59,7 +72,7 @@ export function diff(
     }
   }
 
-  return { newKeys, changedKeys, unchangedKeys, orphanedKeys, missingPerLocale }
+  return { newKeys, changedKeys, unchangedKeys, orphanedKeys, missingPerLocale, keptAdopted }
 }
 
 /**

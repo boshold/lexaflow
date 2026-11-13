@@ -6,4 +6,6 @@ export interface DiffResult {
   unchangedKeys: TranslationEntry[]
   orphanedKeys: string[]
   missingPerLocale: Map<string, TranslationEntry[]>
+  /** With `force`: unchanged entries kept because every target locale was adopted */
+  keptAdopted: TranslationEntry[]
 }

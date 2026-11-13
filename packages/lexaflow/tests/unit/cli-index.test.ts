@@ -58,6 +58,20 @@ describe('translate CLI logging', () => {
     )
   })
 
+  it('passes --force, --include-adopted and --reset-lock to translate', async () => {
+    vi.spyOn(process, 'exit').mockImplementation((code) => {
+      throw new Error(`exit:${String(code)}`)
+    })
+
+    await expect(program.parseAsync([
+      'node', 'lexaflow', 'translate', '--force', '--include-adopted', '--reset-lock',
+    ])).rejects.toThrow('exit:0')
+
+    expect(cliMocks.translateHandler).toHaveBeenLastCalledWith(
+      expect.objectContaining({ force: true, includeAdopted: true, resetLock: true }),
+    )
+  })
+
   it.each([
     ['picker cancel', 130],
     ['unresolved provider', 2],
@@ -121,15 +135,25 @@ describe('adopt CLI', () => {
     )
   })
 
-  it('requires --locales', async () => {
+  it('leaves a missing --locales to the handler, which exits 2', async () => {
     vi.spyOn(process, 'exit').mockImplementation((code) => {
       throw new Error(`exit:${String(code)}`)
     })
-    vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
     cliMocks.adoptHandler.mockClear()
+    cliMocks.adoptHandler.mockResolvedValueOnce(2)
 
-    await expect(program.parseAsync(['node', 'lexaflow', 'adopt'])).rejects.toThrow('exit:1')
+    await expect(program.parseAsync(['node', 'lexaflow', 'adopt'])).rejects.toThrow('exit:2')
 
-    expect(cliMocks.adoptHandler).not.toHaveBeenCalled()
+    expect(cliMocks.adoptHandler).toHaveBeenLastCalledWith(expect.not.objectContaining({ locales: expect.anything() }))
+  })
+
+  it('passes --reset-lock to the handler', async () => {
+    vi.spyOn(process, 'exit').mockImplementation((code) => {
+      throw new Error(`exit:${String(code)}`)
+    })
+
+    await expect(program.parseAsync(['node', 'lexaflow', 'adopt', '--locales', 'en', '--reset-lock'])).rejects.toThrow('exit:0')
+
+    expect(cliMocks.adoptHandler).toHaveBeenLastCalledWith(expect.objectContaining({ locales: 'en', resetLock: true }))
   })
 })

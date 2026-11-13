@@ -30,7 +30,7 @@ pnpm exec lexaflow validate
 pnpm exec lexaflow adopt --locales de
 ```
 
-`translate` also accepts `--force`, `--prune`, `--provider <name>` (adapter), `--ai-provider <name>`, `--ai-model <id>`, `--max-cost <usd>`, `--ci`, `--verbose`, `--quiet`, and `--config <path>`. `provider` chooses or lists AI providers. `import` imports an existing vue-i18n, i18next, or nuxt-i18n file. Run `pnpm exec lexaflow --help` or `pnpm exec lexaflow <command> --help` for the full syntax.
+`translate` also accepts `--force`, `--include-adopted`, `--reset-lock`, `--prune`, `--provider <name>` (adapter), `--ai-provider <name>`, `--ai-model <id>`, `--max-cost <usd>`, `--ci`, `--verbose`, `--quiet`, and `--config <path>`. `provider` chooses or lists AI providers. `import` imports an existing vue-i18n, i18next, or nuxt-i18n file. Run `pnpm exec lexaflow --help` or `pnpm exec lexaflow <command> --help` for the full syntax.
 
 ## Adopting existing translations
 
@@ -50,6 +50,27 @@ pnpm exec lexaflow adopt --locales en --dry
 When `adopt` accepts a value for a key whose source text changed, the targets of the other locales of that key are removed from the lock, so they get retranslated too.
 
 The command prints one line per locale with the number of adopted, unchanged and missing keys. `--dry` prints the same counts and writes nothing. `adopt` never needs an AI provider or API key. Running it before each `translate` makes hand edits permanent.
+
+A value that replaces a translation already recorded in the lock is a hand edit. The lock marks it as adopted for that locale, and `translate --force` keeps it. Pass `--include-adopted` together with `--force` to retranslate hand edits too. Adopting onto an empty lock, or for a locale without a recorded translation, creates a baseline and marks nothing. When the source text of a key changes and `translate` translates it for one locale, the marks and the recorded translations of all other locales of that key are dropped, so every locale is retranslated, hand edits included.
+
+## Lock file
+
+The lock file records a hash of each source text and of each translation. It is written in a fixed layout so that branches merge cleanly:
+
+- entries sorted by id (code-unit order), one line per entry, with a trailing newline
+- no timestamps, so a run that changes nothing leaves the file untouched
+- adopted hand edits are listed per entry in `adopted`
+
+```json
+{
+  "version": 4,
+  "entries": {
+    "common::nav.home::::": {"sourceHash":"a1b2c3d4e5f6","targets":{"de":"f1a2b3c4d5e6","fr":"0a1b2c3d4e5f"},"adopted":["fr"]}
+  }
+}
+```
+
+Lock files from earlier versions (v1 to v3) are read and rewritten as v4 on the next write. A lock file that exists but cannot be read, for example because of unresolved merge conflict markers, stops `translate` and `adopt` with exit code 2 and names the file. Resolve the conflict, or pass `--reset-lock` to start from an empty lock on purpose (with `adopt`, that accepts every current output value as the baseline).
 
 ## DeepL
 

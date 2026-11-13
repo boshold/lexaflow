@@ -1,5 +1,6 @@
 import { createEngine, createLogger, loadLexaflowConfig } from '@bosdev/lexaflow-library'
 import type { GlobalOptions } from '../../options.js'
+import { isUserError } from '../user-error.js'
 
 const logger = createLogger('cli')
 
@@ -49,7 +50,7 @@ export async function statusHandler(opts: StatusCliOptions): Promise<number> {
 
     return 0
   } catch (error) {
-    if (error instanceof Error && error.name === 'ConfigError') {
+    if (isUserError(error)) {
       logger.error(error.message)
       return 2
     }

@@ -401,7 +401,7 @@ describe('engine (runPipeline)', () => {
     const written = TranslationLockSchema.parse(
       JSON.parse(readFileSync(join(testDir, '.lexaflow-lock.json'), 'utf-8')),
     )
-    expect(written.version).toBe(3)
+    expect(written.version).toBe(4)
     expect(written.entries['common::nav.home::::']).toBeDefined()
     expect(written.entries['common::nav.home']).toBeUndefined()
   })
@@ -436,7 +436,7 @@ describe('engine (runPipeline)', () => {
     await runPipeline(ctx, { prune: true })
 
     const lockAfter = JSON.parse(readFileSync(join(testDir, '.lexaflow-lock.json'), 'utf-8'))
-    expect(lockAfter.version).toBe(3)
+    expect(lockAfter.version).toBe(4)
     expect(lockAfter.entries['common::nav.home::::']).toBeDefined()
     expect(lockAfter.entries['common::nav.old::::']).toBeUndefined()
   })
@@ -657,7 +657,7 @@ describe('engine (runPipeline)', () => {
     const lock = JSON.parse(
       readFileSync(join(testDir, '.lexaflow-lock.json'), 'utf-8'),
     ) as { version: number; entries: Record<string, unknown> }
-    expect(lock.version).toBe(3)
+    expect(lock.version).toBe(4)
     expect(lock.entries['common::cart.items::one::']).toBeDefined()
     expect(lock.entries['common::cart.items::other::']).toBeDefined()
     expect(lock.entries['common::cart.items::::']).toBeUndefined()

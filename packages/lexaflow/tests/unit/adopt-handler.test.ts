@@ -27,7 +27,7 @@ function mockEngine(adopt: LexaflowEngine['adopt']): LexaflowEngine {
 }
 
 const sampleResult: AdoptResult = {
-  locales: [{ locale: 'en', adopted: 3, unchanged: 10, missing: 1 }],
+  locales: [{ locale: 'en', adopted: 3, handEdited: 0, unchanged: 10, missing: 1 }],
   cleared: 2,
   written: true,
 }
@@ -65,6 +65,47 @@ describe('adoptHandler', () => {
   it('returns 2 for an empty locale list', async () => {
     expect(await adoptHandler({ locales: ' , ' })).toBe(2)
     expect(mockCreateEngine).not.toHaveBeenCalled()
+  })
+
+  it('returns 2 when --locales is missing', async () => {
+    expect(await adoptHandler({})).toBe(2)
+    expect(logger.error).toHaveBeenCalledWith('Required: --locales <list>')
+    expect(mockCreateEngine).not.toHaveBeenCalled()
+  })
+
+  it('returns 2 with one line for usage errors such as the source locale', async () => {
+    const error = new Error('adopt: "de" is the source locale; pass target locales only')
+    error.name = 'UsageError'
+    mockCreateEngine.mockReturnValue(mockEngine(async () => {
+      throw error
+    }))
+
+    expect(await adoptHandler({ locales: 'de' })).toBe(2)
+    expect(logger.error).toHaveBeenCalledTimes(1)
+    expect(logger.error).toHaveBeenCalledWith(error.message)
+  })
+
+  it('returns 2 with the message for an unreadable lock file', async () => {
+    const error = new Error('Lock file /tmp/lock.json contains unresolved merge conflict markers (line 3).')
+    error.name = 'LockFileError'
+    mockCreateEngine.mockReturnValue(mockEngine(async () => {
+      throw error
+    }))
+
+    expect(await adoptHandler({ locales: 'en' })).toBe(2)
+    expect(logger.error).toHaveBeenCalledWith(error.message)
+  })
+
+  it('passes --reset-lock and reports hand edits', async () => {
+    const engine = mockEngine(async () => ({
+      ...sampleResult,
+      locales: [{ locale: 'en', adopted: 3, handEdited: 2, unchanged: 10, missing: 1 }],
+    }))
+    mockCreateEngine.mockReturnValue(engine)
+
+    expect(await adoptHandler({ locales: 'en', resetLock: true })).toBe(0)
+    expect(engine.adopt).toHaveBeenCalledWith({ locales: ['en'], dry: undefined, resetLock: true })
+    expect(logger.log).toHaveBeenCalledWith('en: 3 adopted (2 hand edit(s), kept by translate --force), 10 unchanged, 1 missing')
   })
 
   it('returns 2 on ConfigError', async () => {

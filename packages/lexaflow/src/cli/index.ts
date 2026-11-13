@@ -54,7 +54,9 @@ program
   .option('--quiet', 'Minimal output')
   .option('--locales <locales>', 'Comma-separated locale filter')
   .option('--keys <pattern>', 'Key glob filter')
-  .option('--force', 'Re-translate everything')
+  .option('--force', 'Re-translate everything except hand edits accepted with adopt')
+  .option('--include-adopted', 'With --force: also re-translate hand edits accepted with adopt')
+  .option('--reset-lock', 'Ignore the existing lock file and start from an empty lock')
   .option('--prune', 'Remove orphaned keys')
   .option('--watch', 'Watch mode')
   .action(async (opts: TranslateCliOptions) => {
@@ -85,9 +87,10 @@ program
 program
   .command('adopt')
   .description('Accept the current output values as the lock baseline (writes only the lock)')
-  .requiredOption('--locales <locales>', 'Comma-separated locales to adopt')
+  .option('--locales <locales>', 'Comma-separated locales to adopt (required)')
   .option('--config <path>', 'Config file path override')
   .option('--dry', 'Print counts, write nothing')
+  .option('--reset-lock', 'Ignore the existing lock file and start from an empty lock')
   .action(async (opts: AdoptCliOptions) => {
     const code = await adoptHandler(opts)
     process.exit(code)

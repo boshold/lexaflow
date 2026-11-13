@@ -13,6 +13,8 @@ export interface TranslateCliOptions extends GlobalOptions {
   locales?: string
   keys?: string
   force?: boolean
+  includeAdopted?: boolean
+  resetLock?: boolean
   prune?: boolean
   watch?: boolean
   maxCost?: string
@@ -35,5 +37,7 @@ export function toTranslateOptions(opts: TranslateCliOptions): TranslateOptions 
     locales: opts.locales ? opts.locales.split(',').map((l) => l.trim()) : undefined,
     keys: opts.keys,
     maxCost: opts.maxCost === undefined ? undefined : Number(opts.maxCost),
+    ...(opts.includeAdopted ? { includeAdopted: true } : {}),
+    ...(opts.resetLock ? { resetLock: true } : {}),
   }
 }

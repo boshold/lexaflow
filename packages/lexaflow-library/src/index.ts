@@ -51,6 +51,7 @@ export {
   TranslationLockSchema,
   TranslationLockV1Schema,
   TranslationLockV2Schema,
+  TranslationLockV3Schema,
   ReservedDollarKeys,
 } from './config/schema.js'
 
@@ -71,7 +72,7 @@ export {
 // API
 export { defineConfig } from './api/define-config.js'
 export { createEngine } from './api/engine.js'
-export { ConfigError, RunStoppedError } from './core/errors.js'
+export { ConfigError, LockFileError, RunStoppedError, UsageError } from './core/errors.js'
 export { resolveConfig } from './config/resolve.js'
 export { normalizeAiFileConfig } from './config/ai-normalize.js'
 export { resolveAiProvider, selectAiProvider } from './config/ai-provider.js'

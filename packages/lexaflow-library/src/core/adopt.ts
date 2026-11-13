@@ -18,6 +18,10 @@ export interface AdoptLockResult {
  * entry or a different target hash. Matching hashes stay untouched so a changed
  * source still triggers retranslation. When adopting moves `sourceHash`, targets
  * of all non-adopted locales are removed, so they count as missing.
+ *
+ * A value that replaces a recorded target hash is a hand edit and is marked as
+ * adopted, so `translate --force` keeps it. A value for a locale without a recorded
+ * target (empty or new lock) is a baseline and gets no marker.
  */
 export function adoptLock(
   entriesByLocale: Map<string, TranslationEntry[]>,
@@ -26,10 +30,11 @@ export function adoptLock(
 ): AdoptLockResult {
   const locales = [...entriesByLocale.keys()]
   const results = new Map<string, AdoptLocaleResult>(
-    locales.map(locale => [locale, { locale, adopted: 0, unchanged: 0, missing: 0 }]),
+    locales.map(locale => [locale, { locale, adopted: 0, handEdited: 0, unchanged: 0, missing: 0 }]),
   )
   const entriesById = new Map<string, TranslationEntry>()
   const adoptById = new Map<string, Record<string, string>>()
+  const handEditedById = new Map<string, Set<string>>()
 
   // Decide against the lock as it was before this run, so locale order does not matter
   for (const [locale, entries] of entriesByLocale) {
@@ -43,27 +48,38 @@ export function adoptLock(
         continue
       }
       const fileHash = hash(fileValue)
-      if (lock.entries[id]?.targets[locale] === fileHash) {
+      const recorded = lock.entries[id]?.targets[locale]
+      if (recorded === fileHash) {
         result.unchanged++
         continue
       }
       result.adopted++
+      if (recorded !== undefined) {
+        result.handEdited++
+        handEditedById.set(id, (handEditedById.get(id) ?? new Set()).add(locale))
+      }
       entriesById.set(id, entry)
       adoptById.set(id, { ...adoptById.get(id), [locale]: fileHash })
     }
   }
 
   let cleared = 0
-  const now = new Date().toISOString()
   for (const [id, adopted] of adoptById) {
     const sourceHash = hash(entriesById.get(id)!.value)
     const existing = lock.entries[id]
     let targets: Record<string, string> = { ...existing?.targets }
+    let marked = (existing?.adopted ?? []).filter(locale => !(locale in adopted))
     if (existing && existing.sourceHash !== sourceHash) {
       cleared += Object.keys(targets).filter(locale => !(locale in adopted)).length
       targets = {}
+      marked = []
     }
-    lock.entries[id] = { sourceHash, translatedAt: now, targets: { ...targets, ...adopted } }
+    const handEdited = [...marked, ...(handEditedById.get(id) ?? [])]
+    lock.entries[id] = {
+      sourceHash,
+      targets: { ...targets, ...adopted },
+      ...(handEdited.length > 0 ? { adopted: handEdited } : {}),
+    }
   }
 
   return { locales: locales.map(locale => results.get(locale)!), cleared, changed: adoptById.size > 0 }

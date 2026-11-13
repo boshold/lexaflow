@@ -24,6 +24,15 @@ describe('toTranslateOptions', () => {
     })
   })
 
+  it('passes --include-adopted and --reset-lock only when set', () => {
+    expect(toTranslateOptions({ force: true, includeAdopted: true, resetLock: true })).toMatchObject({
+      force: true,
+      includeAdopted: true,
+      resetLock: true,
+    })
+    expect(toTranslateOptions({ force: true })).not.toHaveProperty('includeAdopted')
+  })
+
   it('handles empty options', () => {
     const result = toTranslateOptions({})
 
