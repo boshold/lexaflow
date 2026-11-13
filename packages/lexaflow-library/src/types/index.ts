@@ -5,6 +5,7 @@ export type {
   AdapterEstimate,
   AdapterStatus,
   AdapterUsage,
+  BatchSizeChange,
   UsageBilling,
   TranslationAdapter,
   TranslateBatchRequest,

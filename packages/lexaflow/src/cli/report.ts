@@ -65,6 +65,22 @@ export function renderEstimate(report: EstimateReport, context: ReportContext): 
   return renderTable('Estimate', report.perLocale, report.total, context)
 }
 
+/** One line per locale with values written although they echo the source; undefined when there are none. */
+export function renderAcceptedEchoes(result: TranslateResult): string | undefined {
+  const lines = Object.entries(result.acceptedEchoes ?? {})
+    .filter(([, count]) => count > 0)
+    .map(([locale, count]) => `Accepted echoes ${locale}: ${count} (same as the source after a single-item request; check with lexaflow qa)`)
+  return lines.length > 0 ? lines.join('\n') : undefined
+}
+
+/** One line per locale whose batch size the adapter lowered; undefined when none was. */
+export function renderBatchSizeChanges(result: TranslateResult): string | undefined {
+  const lines = Object.entries(result.batchSizeChanges ?? {})
+    .filter(([, changes]) => changes.length > 0)
+    .map(([locale, changes]) => `Batch size ${locale}: ${changes.map(change => `${change.from} -> ${change.to} after batch ${change.afterBatch}`).join(', ')}`)
+  return lines.length > 0 ? lines.join('\n') : undefined
+}
+
 // Undefined when the engine already warned that the cap is not applied.
 export function renderBudgetLine(maxCost: number, estimate: AdapterEstimate): string | undefined {
   const estimatedCost = estimate.paidEquivalentUsd

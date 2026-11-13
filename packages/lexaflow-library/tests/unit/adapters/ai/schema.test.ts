@@ -24,11 +24,23 @@ describe('AiConfigSchema', () => {
       customInstructions: [],
       includeKeyContext: true,
       batchSize: 40,
+      echoThreshold: 0.8,
+      adaptiveBatch: true,
     })
   })
 
   it.each([0, 101, 1.5])('rejects invalid batch size %s', (batchSize) => {
     expect(() => AiConfigSchema.parse({ provider: 'google', apiKey: 'secret', batchSize })).toThrow()
+  })
+
+  it('accepts echoThreshold from 0 to 1', () => {
+    for (const echoThreshold of [0, 0.5, 1]) {
+      expect(AiConfigSchema.parse({ provider: 'google', apiKey: 'secret', echoThreshold }).echoThreshold).toBe(echoThreshold)
+      expect(AiFileConfigSchema.parse({ echoThreshold }).echoThreshold).toBe(echoThreshold)
+    }
+    for (const echoThreshold of [-0.1, 1.1]) {
+      expect(AiConfigSchema.safeParse({ provider: 'google', apiKey: 'secret', echoThreshold }).success).toBe(false)
+    }
   })
 
   it.each([0, -1, 1.5])('rejects invalid rate limits %s', (rpm) => {

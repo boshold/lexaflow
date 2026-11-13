@@ -4,6 +4,7 @@ import type { OutputInterpolationConfig } from '../types/emitter.js'
 import type { PluralForm, TranslationEntry } from '../types/entry.js'
 import type { QaCheck, QaConfig, QaFinding, QaSeverity } from '../types/qa.js'
 import { entryId } from '../utils/composite-key.js'
+import { isExactEcho } from './echo.js'
 import { pipePluralTarget } from './plurals.js'
 import type { PipePluralMode } from './plurals.js'
 import { countPipePluralForms, detectLinkedMessages, parseTokens, tokenize } from './tokenizer.js'
@@ -23,7 +24,6 @@ export const DEFAULT_SEVERITY: Record<QaCheck, QaSeverity> = {
 
 export const DEFAULT_LENGTH_RATIO = { min: 0.3, max: 3 }
 const MIN_LENGTH_FOR_RATIO = 10
-const MIN_LETTERS_FOR_UNCHANGED = 4
 
 const VUE_LITERAL = /^\{'(?:[^'\\]|\\.)*'\}$/
 const MARKUP = /<\/?[A-Za-z][^<>]*>/g
@@ -152,8 +152,7 @@ function textWarnings(
   }
 
   const allowlist = ctx.qa.unchangedAllowlist ?? []
-  const letters = source.plain.match(/\p{L}/gu)?.length ?? 0
-  if (target === sourceValue && letters >= MIN_LETTERS_FOR_UNCHANGED && !allowlist.includes(sourceValue)) {
+  if (isExactEcho(source.plain, output.plain) && !allowlist.includes(sourceValue)) {
     findings.push({ check: 'unchanged', message: 'same as the source' })
   }
 

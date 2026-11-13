@@ -1,3 +1,4 @@
+import { DEFAULT_ECHO_THRESHOLD } from '../core/echo.js'
 import type { AiConfig, LexaflowConfig, InterpolationConfig, OutputConfig, TranslationConfig, ValidationConfig, WatchConfig } from '../types/config.js'
 
 export const DEFAULT_SOURCE_LOCALE = 'en'
@@ -47,6 +48,8 @@ export const DEFAULT_AI: Omit<AiConfig, 'provider' | 'model' | 'apiKey' | 'tier'
   customInstructions: [],
   includeKeyContext: true,
   batchSize: 40,
+  echoThreshold: DEFAULT_ECHO_THRESHOLD,
+  adaptiveBatch: true,
 }
 
 export function buildDefaultConfig(): LexaflowConfig {

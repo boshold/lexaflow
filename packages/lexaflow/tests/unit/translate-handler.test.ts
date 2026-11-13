@@ -178,6 +178,29 @@ describe('translateHandler', () => {
     ))
   })
 
+  it('prints accepted echoes after the usage report', async () => {
+    const measured = { requests: 3, inputTokens: 30, outputTokens: 15, costUsd: 0, paidEquivalentUsd: 0.0001, model: 'google/gemini-dated' }
+    mockCreateEngine.mockReturnValue(mockEngine({
+      translate: vi.fn(async () => successResult({ usage: { perLocale: { es: measured }, total: measured }, acceptedEchoes: { es: 2 } })),
+    }))
+
+    expect(await translateHandler({})).toBe(0)
+    expect(loggerLog).toHaveBeenCalledWith('Accepted echoes es: 2 (same as the source after a single-item request; check with lexaflow qa)')
+  })
+
+  it('prints lowered batch sizes after the usage report', async () => {
+    const measured = { requests: 24, inputTokens: 240, outputTokens: 120, costUsd: 0, paidEquivalentUsd: 0.001, model: 'google/gemini-dated' }
+    mockCreateEngine.mockReturnValue(mockEngine({
+      translate: vi.fn(async () => successResult({
+        usage: { perLocale: { es: measured }, total: measured },
+        batchSizeChanges: { es: [{ afterBatch: 2, from: 40, to: 20 }] },
+      })),
+    }))
+    await translateHandler({})
+
+    expect(loggerLog).toHaveBeenCalledWith('Batch size es: 40 -> 20 after batch 2')
+  })
+
   it('prints non-zero dry estimate and budget reports', async () => {
     const estimate = {
       requests: 2,

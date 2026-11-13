@@ -27,6 +27,7 @@ export type {
   AdapterEstimate,
   AdapterStatus,
   AdapterUsage,
+  BatchSizeChange,
   UsageBilling,
   OutputEmitter,
   OutputInterpolationConfig,

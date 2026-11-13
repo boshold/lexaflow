@@ -206,6 +206,8 @@ describe('resolveAiProvider', () => {
         customInstructions: [],
         includeKeyContext: true,
         batchSize: 40,
+        echoThreshold: 0.8,
+        adaptiveBatch: true,
         rateLimit: { rpm: 5 },
       })
     })
@@ -257,6 +259,8 @@ describe('resolveAiProvider', () => {
         customInstructions: [],
         includeKeyContext: true,
         batchSize: 40,
+        echoThreshold: 0.8,
+        adaptiveBatch: true,
       })
     })
 

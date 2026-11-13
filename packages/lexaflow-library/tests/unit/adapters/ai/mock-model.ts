@@ -1,4 +1,5 @@
 import { MockLanguageModelV4 } from 'ai/test'
+import { z } from 'zod'
 
 type GenerateResult = Awaited<ReturnType<MockLanguageModelV4['doGenerate']>>
 
@@ -36,6 +37,30 @@ export function scriptedModel(
       if (!response) throw new Error(`No scripted response for request ${index}`)
       if (response instanceof Error) throw response
       return result(response.json, response.finishReason, options.modelId)
+    },
+  })
+}
+
+export interface PromptItem {
+  id: string
+  text: string
+}
+
+const PromptPayloadSchema = z.object({ items: z.array(z.object({ id: z.string(), text: z.string() })) })
+
+/** Model that answers every translation request with `translate(items)` from the request payload. */
+export function translatorModel(translate: (items: PromptItem[]) => PromptItem[]): MockLanguageModelV4 {
+  return new MockLanguageModelV4({
+    provider: 'mock-provider',
+    modelId: 'mock-model',
+    doGenerate: async (options) => {
+      const payload = options.prompt
+        .filter(message => message.role === 'user')
+        .flatMap(message => message.content)
+        .flatMap(part => part.type === 'text' ? [part.text] : [])
+        .join('')
+      const { items } = PromptPayloadSchema.parse(JSON.parse(payload))
+      return result({ items: translate(items) })
     },
   })
 }

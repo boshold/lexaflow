@@ -1,3 +1,4 @@
+import type { EchoOptions } from '../../core/echo.js'
 import type { InterpolationConfig } from '../../types/config.js'
 import { createLogger } from '../../utils/logger.js'
 import type { AiBatchItem } from './batcher.js'
@@ -18,6 +19,8 @@ export interface ReviewBatchContext {
   batchCount: number
   interpolation: InterpolationConfig
   protectVueI18nSyntax?: boolean
+  /** Echo check for corrections; a correction that repeats the source is dropped */
+  echo?: (item: AiBatchItem) => EchoOptions
   request(items: ReviewItem[]): Promise<{
     corrections: Array<{ id: string; text: string; reason: string }>
   }>
@@ -71,6 +74,7 @@ export async function reviewBatch(
       pipePluralCategories: original.item.pipePluralCategories,
       protectVueI18nSyntax: ctx.protectVueI18nSyntax,
       interpolation: ctx.interpolation,
+      ...(ctx.echo && { echo: ctx.echo(original.item) }),
     })
     if (!verified.ok) {
       const problem = verified.failures.map(failure => failure.reason).join('; ')

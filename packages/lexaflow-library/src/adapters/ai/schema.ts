@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { DEFAULT_ECHO_THRESHOLD } from '../../core/echo.js'
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
 
@@ -17,6 +18,8 @@ const AiTierSchema = z.enum(['free', 'paid'])
 // Deferred keys keep `$VAR` until provider selection resolves them; AiConfigSchema checks the value.
 const FileTierSchema = z.union([AiTierSchema, z.templateLiteral(['$', z.string().regex(ENV_NAME)])])
 const BatchSizeSchema = z.number().int().min(1).max(100)
+/** Share of unchanged source words that rejects a translation as an echo; 1 disables near echoes */
+const EchoThresholdSchema = z.number().min(0).max(1)
 const RateLimitSchema = z.object({
   rpm: z.number().int().positive().optional(),
   tpm: z.number().int().positive().optional(),
@@ -74,6 +77,8 @@ export const AiFileConfigSchema = z.object({
   customInstructions: CustomInstructionsSchema.optional(),
   includeKeyContext: z.boolean().optional(),
   batchSize: BatchSizeSchema.optional(),
+  echoThreshold: EchoThresholdSchema.optional(),
+  adaptiveBatch: z.boolean().optional(),
   rateLimit: RateLimitSchema.optional(),
 })
 
@@ -93,5 +98,7 @@ export const AiConfigSchema = z.object({
   customInstructions: CustomInstructionsSchema.default([]),
   includeKeyContext: z.boolean().default(true),
   batchSize: BatchSizeSchema.default(40),
+  echoThreshold: EchoThresholdSchema.default(DEFAULT_ECHO_THRESHOLD),
+  adaptiveBatch: z.boolean().default(true),
   rateLimit: RateLimitSchema.optional(),
 })

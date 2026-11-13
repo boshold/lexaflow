@@ -8,6 +8,7 @@ import type {
   AdapterCapabilities,
   AdapterEstimate,
   AdapterUsage,
+  BatchSizeChange,
   TranslateBatchRequest,
   TranslationAdapter,
 } from '../types/adapter.js'
@@ -161,6 +162,8 @@ export async function runPipeline(
   let stopped: TranslateResult['stopped']
   const usagePerLocale: Record<string, AdapterUsage> = {}
   let totalUsage: AdapterUsage | undefined
+  const acceptedEchoes: Record<string, number> = {}
+  const batchSizeChanges: Record<string, BatchSizeChange[]> = {}
 
   // 1-4. Resolve → Parse → Normalize → Resolve contexts
   const { entries: allEntries, parsedSources } = resolveAndParse(config, cwd)
@@ -419,6 +422,12 @@ export async function runPipeline(
             : batchResult.usage
           totalUsage = totalUsage ? sumUsage(totalUsage, batchResult.usage) : batchResult.usage
         }
+        if (batchResult.acceptedEchoes) {
+          acceptedEchoes[locale] = (acceptedEchoes[locale] ?? 0) + batchResult.acceptedEchoes
+        }
+        if (batchResult.batchSizeChanges && batchResult.batchSizeChanges.length > 0) {
+          batchSizeChanges[locale] = [...batchSizeChanges[locale] ?? [], ...batchResult.batchSizeChanges]
+        }
 
         for (const translation of batchResult.translations) {
           let sourceEntry = translation.id ? sourceById.get(translation.id) : undefined
@@ -559,6 +568,8 @@ export async function runPipeline(
     errors,
     duration: Date.now() - start,
     ...(totalUsage ? { usage: { perLocale: usagePerLocale, total: totalUsage } } : {}),
+    ...(Object.keys(acceptedEchoes).length > 0 ? { acceptedEchoes } : {}),
+    ...(Object.keys(batchSizeChanges).length > 0 ? { batchSizeChanges } : {}),
     ...(stopped ? { stopped } : {}),
   }
 

@@ -137,6 +137,7 @@ describe('checkValue', () => {
 
   it('unchanged: non-trivial values equal to the source, with an allowlist', () => {
     expect(checks('Customer account', 'Customer account')).toEqual(['unchanged: same as the source'])
+    expect(checks('Customer account', 'customer  account')).toContain('unchanged: same as the source')
     expect(checks('OK', 'OK')).toEqual([])
     expect(checks('{count} ×', '{count} ×')).toEqual([])
     expect(checks('Lexaflow Cloud', 'Lexaflow Cloud', ctx({ qa: { unchangedAllowlist: ['Lexaflow Cloud'] } }))).toEqual([])

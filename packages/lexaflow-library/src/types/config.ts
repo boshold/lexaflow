@@ -48,6 +48,10 @@ export interface AiConfig {
   customInstructions: CustomInstructions
   includeKeyContext: boolean
   batchSize: number
+  /** Share of source words (four or more letters) left unchanged that rejects a translation; 1 disables near echoes */
+  echoThreshold: number
+  /** Halve the batch size of a locale after batches keep failing verification */
+  adaptiveBatch: boolean
   rateLimit?: AiRateLimit
 }
 
@@ -99,6 +103,8 @@ export interface AiFileConfig {
   customInstructions?: CustomInstructions
   includeKeyContext?: boolean
   batchSize?: number
+  echoThreshold?: number
+  adaptiveBatch?: boolean
   rateLimit?: AiRateLimit
 }
 

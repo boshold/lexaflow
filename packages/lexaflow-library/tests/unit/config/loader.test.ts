@@ -373,6 +373,8 @@ describe('loadLexaflowConfig with ai providers', () => {
       customInstructions: [],
       includeKeyContext: true,
       batchSize: 40,
+      echoThreshold: 0.8,
+      adaptiveBatch: true,
     })
   })
 

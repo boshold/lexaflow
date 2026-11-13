@@ -1,7 +1,7 @@
 import type { QaOptions, QaResult } from './qa.js'
 import type { SuggestGlossaryOptions, SuggestGlossaryResult } from '../core/glossary.js'
 import type { ValidationResult } from './validation.js'
-import type { AdapterEstimate, AdapterUsage } from './adapter.js'
+import type { AdapterEstimate, AdapterUsage, BatchSizeChange } from './adapter.js'
 
 export interface LexaflowEngine {
   translate(options?: TranslateOptions): Promise<TranslateResult>
@@ -56,6 +56,10 @@ export interface TranslateResult {
   usage?: { perLocale: Record<string, AdapterUsage>; total: AdapterUsage }
   estimate?: { perLocale: Record<string, AdapterEstimate>; total: AdapterEstimate }
   stopped?: { reason: 'quota' | 'budget'; message: string; pending: number }
+  /** Values per locale written although they echo the source (names, codes, loanwords) */
+  acceptedEchoes?: Record<string, number>
+  /** Batch sizes the adapter lowered per locale (`ai.adaptiveBatch`) */
+  batchSizeChanges?: Record<string, BatchSizeChange[]>
 }
 
 export interface StatusResult {

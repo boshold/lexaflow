@@ -62,6 +62,14 @@ export interface TranslateBatchRequest {
   budget?: { maxCostUsd: number; spentUsd: number }
 }
 
+/** The adapter lowered the batch size of a locale during a run */
+export interface BatchSizeChange {
+  /** Number of finished batches when the size was lowered */
+  afterBatch: number
+  from: number
+  to: number
+}
+
 export interface TranslateBatchResult {
   translations: Array<{
     /** matches the request `id`; the field results are joined on */
@@ -74,6 +82,9 @@ export interface TranslateBatchResult {
   errors?: Array<{ id: string; error: string }>
   usage?: AdapterUsage
   aborted?: { reason: 'quota' | 'budget'; message: string }
+  /** Values written although they echo the source, after a single-item request with the echo hint */
+  acceptedEchoes?: number
+  batchSizeChanges?: BatchSizeChange[]
 }
 
 export interface AdapterStatus {

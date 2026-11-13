@@ -12,7 +12,7 @@ import type { AgentRunRequest, AgentRunResult } from '../../../../src/adapters/a
 import { estimateAiRequest } from '../../../../src/adapters/ai/estimate.js'
 import { createSubscriptionDefinition } from '../../../../src/adapters/ai/providers/subscription.js'
 import type { PriceLookup } from '../../../../src/adapters/ai/usage.js'
-import { scriptedModel } from './mock-model.js'
+import { scriptedModel, translatorModel } from './mock-model.js'
 import { acceptsTemperature } from '../../../../src/adapters/ai/provider-info.js'
 
 const loggerMocks = vi.hoisted(() => ({
@@ -327,6 +327,30 @@ describe('AiAdapter', () => {
     expect(logs).not.toContain('Sichern')
   })
 
+  it('drops a review correction that echoes the source', async () => {
+    const model = scriptedModel([output('Lieferung speichern')])
+    const reviewModel = scriptedModel([corrections('Save delivery')])
+    const adapter = new AiAdapter(config('google', { review: true }), translation, { model, reviewModel })
+
+    await expect(adapter.translateBatch(request(['Save delivery']))).resolves.toMatchObject({
+      translations: [{ id: 'app::key0', translatedValue: 'Lieferung speichern' }],
+    })
+    expect(loggerMocks.debug).toHaveBeenCalledWith(expect.stringContaining('dropped review correction for 1'))
+  })
+
+  it('numbers review batches against the batch count after rechunking', async () => {
+    const model = translatorModel(items => items.length > 10
+      ? items
+      : items.map(item => ({ id: item.id, text: [...item.text].reverse().join('') })))
+    const reviewModel = scriptedModel([])
+    const adapter = new AiAdapter(config('google', { review: true, batchSize: 40, rateLimit: { rpm: 100_000, tpm: 100_000_000 } }), { ...translation, concurrency: 1 }, { model, reviewModel })
+
+    const result = await adapter.translateBatch(request(Array.from({ length: 160 }, (_, index) => `Crane number ${index} order`)))
+    expect(result.batchSizeChanges).toEqual([{ afterBatch: 2, from: 40, to: 20 }, { afterBatch: 4, from: 20, to: 10 }])
+    const skipped = loggerMocks.warn.mock.calls.flat().filter(message => String(message).includes('review skipped'))
+    expect(skipped.map(message => String(message).match(/batch (\d+\/\d+)/)?.[1])).toEqual(['1/4', '2/4', '3/6', '4/6', '5/8', '6/8', '7/8', '8/8'])
+  })
+
   it('reviews canonical duplicates once and fans corrections out', async () => {
     const model = scriptedModel([output('Hallo')])
     const reviewModel = scriptedModel([corrections('Guten Tag')])
@@ -394,7 +418,7 @@ describe('AiAdapter', () => {
   it('review flagged: only items flagged by the qa checks are reviewed, in one request across batches', async () => {
     const model = scriptedModel([
       output('Faktura öffnen', 'Speichern'),
-      output('Bestellung stornieren', 'Settings for <x id="1">name</x>'),
+      output('Bestellung stornieren', 'einstellungen für <x id="1">name</x>'),
     ])
     const reviewModel = scriptedModel([corrections('Rechnung öffnen', 'Einstellungen')])
     const adapter = new AiAdapter(config('google', {
@@ -409,14 +433,14 @@ describe('AiAdapter', () => {
       { id: 'app::key1', translatedValue: 'Speichern' },
       { id: 'app::key2', translatedValue: 'Bestellung stornieren' },
       // the correction drops the placeholder, fails verification, and the first-pass translation stays
-      { id: 'app::key3', translatedValue: 'Settings for <x id="1">name</x>' },
+      { id: 'app::key3', translatedValue: 'einstellungen für <x id="1">name</x>' },
     ])
     expect(result.usage).toMatchObject({ requests: 3 })
     expect(reviewModel.doGenerateCalls).toHaveLength(1)
     const prompt = JSON.stringify(reviewModel.doGenerateCalls[0]!.prompt)
     expect(prompt).toContain('Open invoice')
     expect(prompt).toContain('\\"flags\\":[\\"glossary: ')
-    expect(prompt).toContain('\\"flags\\":[\\"unchanged: same as the source\\"]')
+    expect(prompt).toContain('\\"flags\\":[\\"capitalization: starts with lower case, the source with upper case\\"]')
     expect(prompt).toContain('automatic checks')
     expect(prompt).not.toContain('Cancel order')
     expect(prompt).not.toContain('\\"source\\":\\"Save\\"')
@@ -424,14 +448,14 @@ describe('AiAdapter', () => {
   })
 
   it('review flagged: sends no review request when nothing is flagged or the check is off', async () => {
-    const model = scriptedModel([output('Speichern', 'Settings page')])
+    const model = scriptedModel([output('Speichern', 'einstellungsseite')])
     const reviewModel = scriptedModel([corrections('Unused')])
     const adapter = new AiAdapter(config('google', { review: 'flagged' }), translation, {
-      model, reviewModel, qa: { severity: { unchanged: 'off' } },
+      model, reviewModel, qa: { severity: { capitalization: 'off' } },
     })
 
     await expect(adapter.translateBatch(request(['Save', 'Settings page']))).resolves.toMatchObject({
-      translations: [{ translatedValue: 'Speichern' }, { translatedValue: 'Settings page' }],
+      translations: [{ translatedValue: 'Speichern' }, { translatedValue: 'einstellungsseite' }],
       usage: { requests: 1 },
     })
     expect(reviewModel.doGenerateCalls).toHaveLength(0)
@@ -441,7 +465,7 @@ describe('AiAdapter', () => {
   it('review flagged: a review budget stop keeps the first-pass translations', async () => {
     const fixedPrice = ({ inputTokens, outputTokens }: { inputTokens: number; outputTokens: number }) =>
       inputTokens + outputTokens === 0 ? 0 : 0.6
-    const model = scriptedModel([output('Settings page')])
+    const model = scriptedModel([output('einstellungsseite')])
     const reviewModel = scriptedModel([corrections('Einstellungsseite')])
     const adapter = new AiAdapter(config('google', { review: 'flagged' }), translation, {
       model, reviewModel, priceLookup: fixedPrice,
@@ -450,7 +474,7 @@ describe('AiAdapter', () => {
     await expect(adapter.translateBatch({
       ...request(['Settings page']), budget: { maxCostUsd: 1.1, spentUsd: 0 },
     })).resolves.toMatchObject({
-      translations: [{ translatedValue: 'Settings page' }],
+      translations: [{ translatedValue: 'einstellungsseite' }],
       aborted: { reason: 'budget' },
     })
     expect(reviewModel.doGenerateCalls).toHaveLength(0)

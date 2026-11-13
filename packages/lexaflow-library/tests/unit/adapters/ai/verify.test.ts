@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { verifyItem } from '../../../../src/adapters/ai/verify.js'
+import type { EchoOptions } from '../../../../src/core/echo.js'
 import type { InterpolationConfig } from '../../../../src/types/config.js'
 
 const interpolation: InterpolationConfig = { prefix: '{{', suffix: '}}' }
@@ -252,5 +253,38 @@ describe('AI translation verifier with CLDR pipe plural categories', () => {
 
   it('keeps exact token matching without CLDR categories', () => {
     expect(verify('<x id="1">count</x> Auftrag | <x id="2">count</x> Aufträge', '<x id="1">count</x> order | <x id="1">count</x> orders').ok).toBe(false)
+  })
+})
+
+describe('AI translation verifier echo check', () => {
+  const echo: Omit<EchoOptions, 'rawSource'> = { sourceLocale: 'de', targetLocale: 'es', threshold: 0.8, allowlist: [], glossary: {} }
+
+  function verifyEcho(source: string, translation: string, overrides: Partial<EchoOptions> = {}) {
+    return verifyItem({ source, translation, interpolation, echo: { ...echo, rawSource: source, ...overrides } })
+  }
+
+  it('rejects the source text returned unchanged, placeholders and tags aside', () => {
+    expect(verifyEcho('<x id="1">count</x> Dateien hochladen', '<x id="1">count</x>  dateien hochladen')).toEqual({
+      ok: false,
+      failures: [{ code: 'echo', reason: 'echo: the translation repeats the source text; translate it into es unless it is a name, code, unit or loanword that is identical in es; then return it unchanged' }],
+    })
+    expect(verifyEcho('<b>Lieferung</b> bearbeiten', '<b>lieferung</b> bearbeiten')).toMatchObject({ ok: false, failures: [{ code: 'echo' }] })
+  })
+
+  it('rejects a near echo with the share of unchanged words', () => {
+    expect(verifyEcho('Die Lieferung des Krans wurde heute storniert.', 'Die Lieferung des Kranes wurde heute storniert.')).toEqual({
+      ok: false,
+      failures: [{ code: 'echo', reason: 'echo: 80% of the source words are unchanged; translate the whole text into es unless it is a name, code, unit or loanword that is identical in es; then return it unchanged' }],
+    })
+  })
+
+  it('accepts translations, short values and allowlisted raw sources', () => {
+    expect(verifyEcho('Lieferung bearbeiten', 'Editar entrega')).toEqual({ ok: true, text: 'Editar entrega' })
+    expect(verifyEcho('OK', 'OK').ok).toBe(true)
+    expect(verifyEcho('<x id="1">count</x> Datei', '<x id="1">count</x> Datei', { rawSource: '{{count}} Datei', allowlist: ['{{count}} Datei'] }).ok).toBe(true)
+  })
+
+  it('skips the check without echo options', () => {
+    expect(verify('Lieferung bearbeiten', 'Lieferung bearbeiten').ok).toBe(true)
   })
 })

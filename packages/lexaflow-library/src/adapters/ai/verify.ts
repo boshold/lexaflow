@@ -1,3 +1,5 @@
+import { detectEcho } from '../../core/echo.js'
+import type { EchoOptions } from '../../core/echo.js'
 import { countPipePluralForms, detectLinkedMessages, detokenize, parseTokens } from '../../core/tokenizer.js'
 import type { InterpolationConfig } from '../../types/config.js'
 
@@ -10,6 +12,7 @@ export type VerifyFailureCode =
   | 'max_length'
   | 'plural_forms'
   | 'literal'
+  | 'echo'
 
 export interface VerifyFailure {
   code: VerifyFailureCode
@@ -30,6 +33,8 @@ interface VerifyItemInput {
   /** vue-i18n syntax is protected as tokens, so a literal `{'…'}` in plain text was invented */
   protectVueI18nSyntax?: boolean
   interpolation: InterpolationConfig
+  /** Reject a translation that repeats the source */
+  echo?: EchoOptions
 }
 
 interface Token {
@@ -138,6 +143,15 @@ function plainLiterals(value: string): string[] {
   return Array.from(plain.matchAll(VUE_LITERAL_PATTERN), match => match[0])
 }
 
+/** Text without placeholder tokens, linked messages and markup. */
+function plainText(value: string): string {
+  const withoutLinks = detectLinkedMessages(value).reduce((text, link) => text.replace(link.raw, ' '), value)
+  return withoutLinks
+    .replace(/<x id="\d+">[^<]*<\/x>/g, ' ')
+    .replace(MARKUP_PATTERN, ' ')
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
+}
+
 export function verifyItem(input: VerifyItemInput): VerifyResult {
   const sourceTokens = parseTokens(input.source)
   const translationTokens = parseTokens(input.translation)
@@ -208,6 +222,18 @@ export function verifyItem(input: VerifyItemInput): VerifyResult {
     const length = detokenize(text, input.interpolation).length
     if (length > input.maxLength) {
       failures.push({ code: 'max_length', reason: `text is ${length} characters, limit is ${input.maxLength}` })
+    }
+  }
+
+  if (input.echo) {
+    const echo = detectEcho(plainText(input.source), plainText(text), input.echo)
+    const target = input.echo.targetLocale
+    const unless = `unless it is a name, code, unit or loanword that is identical in ${target}; then return it unchanged`
+    if (echo?.kind === 'exact') {
+      failures.push({ code: 'echo', reason: `echo: the translation repeats the source text; translate it into ${target} ${unless}` })
+    }
+    else if (echo?.kind === 'near') {
+      failures.push({ code: 'echo', reason: `echo: ${Math.round(echo.share * 100)}% of the source words are unchanged; translate the whole text into ${target} ${unless}` })
     }
   }
 

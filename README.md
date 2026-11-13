@@ -271,6 +271,8 @@ If you have Claude Max, Ultra, or Team, your plan's monthly API credits work wit
 | `customInstructions` | `[]` | Product or style instructions added to the prompt; a list for every locale, or a map with `'*'` plus lists per target locale |
 | `includeKeyContext` | `true` | Sends the translation key path as context |
 | `batchSize` | `40` (`80` for `codex`) | Items per request, from 1 to 100 |
+| `adaptiveBatch` | `true` | Halves the batch size of a locale while batches keep failing verification, down to 5. See [Echo rejection](#echo-rejection) |
+| `echoThreshold` | `0.8` | Rejects a translation that keeps this share of the source words unchanged, from 0 to 1; `1` turns near echoes off. See [Echo rejection](#echo-rejection) |
 | `rateLimit` | provider and tier defaults | Optional `rpm`, `tpm`, and `rpd` limits |
 
 Example with every setting:
@@ -292,6 +294,8 @@ ai: {
   customInstructions: ['Do not translate the product name Lexaflow.'],
   includeKeyContext: true,
   batchSize: 40,
+  echoThreshold: 0.8,
+  adaptiveBatch: true,
   rateLimit: { rpm: 5, tpm: 250000 },
 },
 translation: {
@@ -363,6 +367,26 @@ qa: {
 ```
 
 The `qa` section applies: `lengthRatio`, `unchangedAllowlist`, and `severity` set to `'off'` to skip a check. The log reports per locale how many items were flagged and how many review requests were sent. The `--dry` estimate cannot know the real share, so it assumes that 10 percent of the items are flagged and says so.
+
+### Echo rejection
+
+In large batches a model sometimes returns the source text unchanged or reworded in the source language. The verifier rejects such translations:
+
+- Exact echo: the translation equals the source after removing placeholders, tags and linked messages and ignoring case and whitespace. Sources with fewer than 4 letters are never echoes.
+- Near echo: at least `ai.echoThreshold` (default `0.8`) of the source words with 4 or more letters appear unchanged in the translation. Only checked for sources with at least 3 such words. `echoThreshold: 1` turns near echoes off.
+
+Allowed: source values listed in `qa.unchangedAllowlist` (compared with the value as written in the source file), glossary terms whose target equals the source term, and target locales in the source language (`de` to `de-AT`).
+
+Echoed items of a batch are requested again in halves, down to single items. Each single item then gets a request of its own with an echo hint: translate the text, unless it is a name, code, unit or loanword that is identical in the target language, and then return it unchanged. If that request returns the source again (`Details`, `Status`, `IBAN`, `E-Mail` or `Diesel` are often the same in the target language), the value is accepted and written. The usage report counts these values per locale (`Accepted echoes es: 3`), `engine.translate()` returns them in `acceptedEchoes`, and `lexaflow qa` still reports exact echoes as `unchanged` warnings, so you can check them or add them to `qa.unchangedAllowlist`. Only other verify failures (placeholders, plural forms, length) fail an item and make the run exit with code 3.
+
+Review corrections pass the same echo check; a correction that repeats the source is dropped.
+
+With `ai.adaptiveBatch` (default `true`), lexaflow lowers the batch size of a locale when its batches keep failing: after 2 batches in a row where more than 20% of the items needed a retry, a split or failed, it halves the batch size for the rest of that locale's run (never below 5, never raised again during the run). The usage report prints a line per locale, for example `Batch size es: 40 -> 20 after batch 2`, and the result of `engine.translate()` has the changes in `batchSizeChanges`. The `--dry` estimate uses the configured `batchSize`.
+
+```ts
+ai: { echoThreshold: 0.9 },
+qa: { unchangedAllowlist: ['Lexaflow', '{count} PDF'] },
+```
 
 ### Rate limits, stops, and budgets
 

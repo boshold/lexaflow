@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AdapterEstimate, AdapterUsage, TranslateResult } from '@bosdev/lexaflow-library'
-import { renderBudgetLine, renderEstimate, renderStop, renderUsage } from '../../src/cli/report.js'
+import { renderAcceptedEchoes, renderBatchSizeChanges, renderBudgetLine, renderEstimate, renderStop, renderUsage } from '../../src/cli/report.js'
 
 const usage = (overrides: Partial<AdapterUsage> = {}): AdapterUsage => ({
   requests: 9,
@@ -55,6 +55,26 @@ describe('CLI reports', () => {
       de                 9     14,204       5,131  n/a
       Total              9     14,204       5,131  n/a"
     `)
+  })
+
+  it('renders accepted echoes per locale', () => {
+    const result: TranslateResult = { translated: 3, pending: 0, skipped: 0, failed: 0, errors: [], duration: 1, acceptedEchoes: { es: 2, fr: 1 } }
+    expect(renderAcceptedEchoes(result)).toBe([
+      'Accepted echoes es: 2 (same as the source after a single-item request; check with lexaflow qa)',
+      'Accepted echoes fr: 1 (same as the source after a single-item request; check with lexaflow qa)',
+    ].join('\n'))
+    expect(renderAcceptedEchoes({ ...result, acceptedEchoes: undefined })).toBeUndefined()
+  })
+
+  it('renders lowered batch sizes per locale', () => {
+    const result: TranslateResult = {
+      translated: 1, pending: 0, skipped: 0, failed: 0, errors: [], duration: 1,
+      batchSizeChanges: { es: [{ afterBatch: 2, from: 40, to: 20 }, { afterBatch: 4, from: 20, to: 10 }], fr: [{ afterBatch: 3, from: 40, to: 20 }] },
+    }
+    expect(renderBatchSizeChanges(result)).toBe(
+      'Batch size es: 40 -> 20 after batch 2, 20 -> 10 after batch 4\nBatch size fr: 40 -> 20 after batch 3',
+    )
+    expect(renderBatchSizeChanges({ ...result, batchSizeChanges: undefined })).toBeUndefined()
   })
 
   it('renders budget status', () => {

@@ -12,11 +12,13 @@ import type {
 import type { AiConfig, AiTier, InterpolationConfig, ReasoningLevel, TranslationConfig } from '../../types/config.js'
 import type { QaConfig } from '../../types/qa.js'
 import { flagTranslation } from '../../core/qa.js'
+import { detokenize } from '../../core/tokenizer.js'
 import { ConfigError } from '../../core/errors.js'
 import { hash } from '../../lock/hasher.js'
 import { createSemaphore, mapConcurrent, type Semaphore } from '../../utils/concurrency.js'
 import { createLogger } from '../../utils/logger.js'
 import { withRetry } from '../../utils/retry.js'
+import { AdaptiveBatchSize, rechunk } from './adaptive-batch.js'
 import { buildBatches } from './batcher.js'
 import type { AiBatch, AiBatchItem } from './batcher.js'
 import { estimateAiRequest, REVIEW_OUTPUT_FACTOR, REVIEW_THINKING_ALLOWANCE } from './estimate.js'
@@ -39,6 +41,8 @@ import { countTokens } from './tokens.js'
 import { UsageMeter } from './usage.js'
 import type { PriceLookup } from './usage.js'
 import { verifyItem } from './verify.js'
+import type { VerifyResult } from './verify.js'
+import type { EchoOptions } from '../../core/echo.js'
 
 const logger = createLogger('ai')
 
@@ -63,6 +67,8 @@ interface BatchResult {
   translations: Array<{ id: string; translatedValue: string }>
   errors: Array<{ id: string; error: string }>
   aborted?: QuotaExhaustedError | BudgetExhaustedError
+  /** Values written although they echo the source: a single-item request with the echo hint returned the source again */
+  acceptedEchoes?: number
 }
 
 interface RetryContext {
@@ -70,7 +76,22 @@ interface RetryContext {
   problem: string
 }
 
+/** Items of a top-level batch whose first answer was not accepted */
+interface BatchStats {
+  troubled: number
+}
+
+interface EchoedItem {
+  item: AiBatchItem
+  attempt: string
+  problem: string
+}
+
 class FatalAiError extends Error {}
+
+function problemOf(failures: Array<{ reason: string }>): string {
+  return failures.map(failure => failure.reason).join('; ')
+}
 
 const REASONING_ORDER: ReasoningLevel[] = [
   'none',
@@ -234,16 +255,29 @@ export class AiAdapter implements TranslationAdapter {
       batchSize: this.config.batchSize,
       maxTokens: Number.MAX_SAFE_INTEGER,
     })
+    const adaptive = this.config.adaptiveBatch ? new AdaptiveBatchSize(this.config.batchSize) : undefined
+    const builtWith = new WeakMap<AiBatch, number>(batches.map(batch => [batch, this.config.batchSize]))
+    let started = 0
     let abortError: QuotaExhaustedError | BudgetExhaustedError | undefined
+    // mapConcurrent reads `batches` live, so batches not yet started can be replaced by smaller ones
     const settled = await mapConcurrent(
       batches,
       Math.min(this.translationConfig.concurrency, this.info.maxConcurrency ?? Infinity),
       async (batch, index) => {
+        started = Math.max(started, index + 1)
         if (this.fatalError) throw this.fatalError
         if (abortError) throw abortError
         try {
-          const result = await this.runBatch(batch, request, false, undefined, index + 1, batches.length)
+          const stats: BatchStats = { troubled: 0 }
+          const result = await this.runBatch(batch, request, false, undefined, index + 1, () => batches.length, stats)
           if (result.aborted) abortError = result.aborted
+          const lowered = adaptive?.record(batch.items.length, stats.troubled, builtWith.get(batch) ?? this.config.batchSize)
+          if (lowered !== undefined) {
+            const smaller = rechunk(batches.slice(started), lowered)
+            for (const next of smaller) builtWith.set(next, lowered)
+            batches.splice(started, batches.length - started, ...smaller)
+            logger.info(`${request.targetLocale}: batch size lowered to ${lowered} after failing batches`)
+          }
           return result
         } catch (error) {
           if (error instanceof QuotaExhaustedError || error instanceof BudgetExhaustedError) abortError = error
@@ -255,12 +289,14 @@ export class AiAdapter implements TranslationAdapter {
     )
     const translations: BatchResult['translations'] = []
     const errors: BatchResult['errors'] = []
+    let acceptedEchoes = 0
 
     for (let index = 0; index < settled.length; index++) {
       const result = settled[index]!
       if (result.status === 'fulfilled') {
         translations.push(...result.value.translations)
         errors.push(...result.value.errors)
+        acceptedEchoes += result.value.acceptedEchoes ?? 0
         if (result.value.aborted) abortError = result.value.aborted
         continue
       }
@@ -283,7 +319,9 @@ export class AiAdapter implements TranslationAdapter {
     return {
       translations,
       ...(errors.length > 0 && { errors }),
+      ...(acceptedEchoes > 0 && { acceptedEchoes }),
       usage: this.usage.snapshot(),
+      ...(adaptive && adaptive.changes.length > 0 && { batchSizeChanges: adaptive.changes }),
       ...(abortError && {
         aborted: {
           reason: abortError instanceof BudgetExhaustedError ? 'budget' as const : 'quota' as const,
@@ -317,23 +355,27 @@ export class AiAdapter implements TranslationAdapter {
     invalidJsonRetried = false,
     retryContext?: RetryContext,
     batchIndex = 1,
-    batchCount = 1,
+    /** Read when used: the count grows when the remaining batches are rechunked */
+    batchCount: () => number = () => 1,
+    stats?: BatchStats,
   ): Promise<BatchResult> {
     let collected: BatchResult
     try {
       const response = await this.requestBatch(batch, request, retryContext)
-      collected = await this.collect(batch, request, response.items)
+      collected = await this.collect(batch, request, response.items, stats)
     } catch (error) {
       if (NoObjectGeneratedError.isInstance(error)) {
         if (!invalidJsonRetried) {
           return this.runBatch(batch, request, true, {
             ...(error.text !== undefined && { previousAttempt: error.text }),
             problem: 'previous answer was not valid JSON',
-          }, batchIndex, batchCount)
+          }, batchIndex, batchCount, stats)
         }
+        if (stats) stats.troubled = batch.items.length
         return this.splitBatch(batch, request, 'response: model returned invalid structured output', batchIndex, batchCount)
       }
       if (NoOutputGeneratedError.isInstance(error)) {
+        if (stats) stats.troubled = batch.items.length
         return this.splitBatch(batch, request, 'response: model produced no output', batchIndex, batchCount)
       }
       throw this.providerError(error)
@@ -409,9 +451,12 @@ export class AiAdapter implements TranslationAdapter {
     request: TranslateBatchRequest,
     initialAttempt: string | undefined,
     initialProblem: string,
+    initialEcho = false,
   ): Promise<BatchResult> {
     let previousAttempt = initialAttempt
     let problem = initialProblem
+    // The problem sent with this attempt is an echo: the model was told to keep names, codes and loanwords
+    let echoHinted = initialEcho
     const batch: AiBatch = { items: [item], idMap: new Map([[item.id, requestIds]]) }
 
     for (let attempt = 0; attempt < this.translationConfig.retries; attempt++) {
@@ -422,18 +467,19 @@ export class AiAdapter implements TranslationAdapter {
           problem = 'id missing from model output'
           continue
         }
-        const verified = verifyItem({
-          source: item.value,
-          translation: candidate.text,
-          maxLength: item.maxLength,
-          pipePluralForms: item.pipePluralForms,
-          pipePluralCategories: item.pipePluralCategories,
-          protectVueI18nSyntax: this.protectVueI18nSyntax,
-          interpolation: this.interpolation,
-        })
+        const verified = this.verify(item, candidate.text, request)
         if (verified.ok) return this.fanOut(requestIds, verified.text)
+        const onlyEcho = verified.failures.every(failure => failure.code === 'echo')
+        if (echoHinted && onlyEcho) {
+          const accepted = this.verify(item, candidate.text, request, false)
+          if (accepted.ok) {
+            logger.debug(`${request.targetLocale}: accepted an echo of item ${item.id} after a single-item request`)
+            return { ...this.fanOut(requestIds, accepted.text), acceptedEchoes: requestIds.length }
+          }
+        }
+        echoHinted = verified.failures.some(failure => failure.code === 'echo')
         previousAttempt = candidate.text
-        problem = verified.failures.map(failure => failure.reason).join('; ')
+        problem = problemOf(verified.failures)
       } catch (error) {
         if (NoObjectGeneratedError.isInstance(error) || NoOutputGeneratedError.isInstance(error)) {
           if (NoObjectGeneratedError.isInstance(error)) {
@@ -455,7 +501,7 @@ export class AiAdapter implements TranslationAdapter {
     request: TranslateBatchRequest,
     singletonError: string,
     batchIndex: number,
-    batchCount: number,
+    batchCount: () => number,
   ): Promise<BatchResult> {
     if (batch.items.length === 1) {
       return this.fail(batch.idMap.get(batch.items[0]!.id) ?? [], singletonError)
@@ -493,32 +539,21 @@ export class AiAdapter implements TranslationAdapter {
     batch: AiBatch,
     request: TranslateBatchRequest,
     output: Array<{ id: string; text: string }>,
+    stats?: BatchStats,
   ): Promise<BatchResult> {
     const known = new Set(batch.items.map(item => item.id))
     if (output.some(item => !known.has(item.id))) {
       logger.warn('Ignored model output with an unknown id')
     }
     const byId = new Map(output.filter(item => known.has(item.id)).map(item => [item.id, item.text]))
+    // A single item is retried alone as before; echoes of a larger batch go to a smaller batch
+    const echoed: EchoedItem[] | undefined = batch.items.length > 1 ? [] : undefined
     const process = (item: AiBatchItem): Promise<BatchResult> =>
-      this.collectItem(item, batch.idMap.get(item.id) ?? [], request, byId.get(item.id))
-    const results: BatchResult[] = []
-    if (this.translationConfig.failureMode === 'abort') {
-      for (const item of batch.items) {
-        try {
-          const result = await process(item)
-          results.push(result)
-          if (result.aborted) return this.mergeResults(results, result.aborted)
-        } catch (error) {
-          if (error instanceof QuotaExhaustedError || error instanceof BudgetExhaustedError) {
-            return this.mergeResults(results, error)
-          }
-          throw error
-        }
-      }
-    } else {
-      return this.mergeSettled(await Promise.allSettled(batch.items.map(process)))
-    }
-    return this.mergeResults(results)
+      this.collectItem(item, batch.idMap.get(item.id) ?? [], request, byId.get(item.id), echoed, stats)
+    const collected = await this.runSequentialOrSettled(batch.items, process)
+    if (collected.aborted || !echoed || echoed.length === 0) return collected
+    const retried = await this.runSequentialOrSettled([echoed], entries => this.retryEchoed(batch, request, entries))
+    return this.mergeResults([collected, retried], retried.aborted)
   }
 
   private mergeSettled(settled: PromiseSettledResult<BatchResult>[]): BatchResult {
@@ -540,10 +575,12 @@ export class AiAdapter implements TranslationAdapter {
   }
 
   private mergeResults(results: BatchResult[], aborted?: QuotaExhaustedError | BudgetExhaustedError): BatchResult {
+    const acceptedEchoes = results.reduce((total, result) => total + (result.acceptedEchoes ?? 0), 0)
     return {
       translations: results.flatMap(result => result.translations),
       errors: results.flatMap(result => result.errors),
       ...(aborted && { aborted }),
+      ...(acceptedEchoes > 0 && { acceptedEchoes }),
     }
   }
 
@@ -552,27 +589,106 @@ export class AiAdapter implements TranslationAdapter {
     requestIds: string[],
     request: TranslateBatchRequest,
     translated: string | undefined,
+    echoed?: EchoedItem[],
+    stats?: BatchStats,
   ): Promise<BatchResult> {
     if (translated === undefined) {
+      if (stats) stats.troubled++
       return this.retryItem(item, requestIds, request, undefined, 'id missing from model output')
     }
-    const verified = verifyItem({
-      source: item.value,
-      translation: translated,
-      maxLength: item.maxLength,
-      pipePluralForms: item.pipePluralForms,
-      pipePluralCategories: item.pipePluralCategories,
-      protectVueI18nSyntax: this.protectVueI18nSyntax,
-      interpolation: this.interpolation,
-    })
+    const verified = this.verify(item, translated, request)
     if (verified.ok) return this.fanOut(requestIds, verified.text)
+    if (stats) stats.troubled++
+    if (echoed && verified.failures.some(failure => failure.code === 'echo')) {
+      echoed.push({ item, attempt: translated, problem: problemOf(verified.failures) })
+      return { translations: [], errors: [] }
+    }
     return this.retryItem(
       item,
       requestIds,
       request,
       translated,
-      verified.failures.map(failure => failure.reason).join('; '),
+      problemOf(verified.failures),
+      verified.failures.some(failure => failure.code === 'echo'),
     )
+  }
+
+  private verify(item: AiBatchItem, translation: string, request: TranslateBatchRequest, checkEcho = true): VerifyResult {
+    return verifyItem({
+      source: item.value,
+      translation,
+      maxLength: item.maxLength,
+      pipePluralForms: item.pipePluralForms,
+      pipePluralCategories: item.pipePluralCategories,
+      protectVueI18nSyntax: this.protectVueI18nSyntax,
+      interpolation: this.interpolation,
+      ...(checkEcho && { echo: this.echoOptions(item, request) }),
+    })
+  }
+
+  private echoOptions(item: AiBatchItem, request: TranslateBatchRequest): EchoOptions {
+    return {
+      sourceLocale: request.sourceLocale,
+      targetLocale: request.targetLocale,
+      threshold: this.config.echoThreshold,
+      allowlist: this.qa.unchangedAllowlist ?? [],
+      glossary: this.config.glossary[request.targetLocale] ?? {},
+      rawSource: detokenize(item.value, this.interpolation),
+    }
+  }
+
+  /**
+   * Re-requests echoed items in halves; a single item gets a request of its own with the echo hint
+   * and is accepted when it echoes again (names, codes, loanwords). Large batches tend to return the source unchanged.
+   */
+  private async retryEchoed(batch: AiBatch, request: TranslateBatchRequest, echoed: EchoedItem[]): Promise<BatchResult> {
+    if (echoed.length === 1) {
+      const [{ item, attempt, problem }] = echoed as [EchoedItem]
+      return this.retryItem(item, batch.idMap.get(item.id) ?? [], request, attempt, problem, true)
+    }
+    const middle = Math.ceil(echoed.length / 2)
+    const halves = [echoed.slice(0, middle), echoed.slice(middle)]
+    const run = async (half: EchoedItem[]): Promise<BatchResult> => {
+      if (half.length === 1) return this.retryEchoed(batch, request, half)
+      const items = half.map(entry => entry.item)
+      const subBatch: AiBatch = {
+        items,
+        idMap: new Map(items.map(item => [item.id, batch.idMap.get(item.id) ?? []])),
+        ...(batch.context !== undefined && { context: batch.context }),
+      }
+      logger.debug(`${request.targetLocale}: ${items.length} echoed item(s) re-requested in a smaller batch`)
+      let output: Array<{ id: string; text: string }>
+      try {
+        output = (await this.requestBatch(subBatch, request)).items
+      } catch (error) {
+        if (NoObjectGeneratedError.isInstance(error) || NoOutputGeneratedError.isInstance(error)) {
+          return this.retryEchoed(subBatch, request, half)
+        }
+        throw this.providerError(error)
+      }
+      return this.collect(subBatch, request, output)
+    }
+    return this.runSequentialOrSettled(halves, run)
+  }
+
+  private async runSequentialOrSettled<T>(inputs: T[], run: (input: T) => Promise<BatchResult>): Promise<BatchResult> {
+    if (this.translationConfig.failureMode !== 'abort') {
+      return this.mergeSettled(await Promise.allSettled(inputs.map(run)))
+    }
+    const results: BatchResult[] = []
+    for (const input of inputs) {
+      try {
+        const result = await run(input)
+        results.push(result)
+        if (result.aborted) return this.mergeResults(results, result.aborted)
+      } catch (error) {
+        if (error instanceof QuotaExhaustedError || error instanceof BudgetExhaustedError) {
+          return this.mergeResults(results, error)
+        }
+        throw error
+      }
+    }
+    return this.mergeResults(results)
   }
 
   private fanOut(ids: string[], translatedValue: string): BatchResult {
@@ -591,7 +707,7 @@ export class AiAdapter implements TranslationAdapter {
     request: TranslateBatchRequest,
     result: BatchResult,
     batchIndex: number,
-    batchCount: number,
+    batchCount: () => number,
   ): Promise<BatchResult> {
     const translatedById = new Map(result.translations.map(item => [item.id, item.translatedValue]))
     const items: ReviewItem[] = batch.items.flatMap((item) => {
@@ -604,9 +720,10 @@ export class AiAdapter implements TranslationAdapter {
       const reviewed = await reviewBatch({
         locale: request.targetLocale,
         batchIndex,
-        batchCount,
+        batchCount: batchCount(),
         interpolation: this.interpolation,
         protectVueI18nSyntax: this.protectVueI18nSyntax,
+        echo: item => this.echoOptions(item, request),
         request: reviewItems => this.requestReview(batch, request, reviewItems),
         isStopError: error => error instanceof QuotaExhaustedError
           || error instanceof BudgetExhaustedError
@@ -679,6 +796,7 @@ export class AiAdapter implements TranslationAdapter {
             batchCount: batches.length,
             interpolation: this.interpolation,
             protectVueI18nSyntax: this.protectVueI18nSyntax,
+            echo: item => this.echoOptions(item, request),
             request: reviewItems => this.requestReview(batch, request, reviewItems),
             isStopError: error => error instanceof QuotaExhaustedError
               || error instanceof BudgetExhaustedError
