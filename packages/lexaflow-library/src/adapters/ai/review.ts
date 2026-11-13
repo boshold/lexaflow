@@ -8,6 +8,8 @@ const logger = createLogger('ai')
 export interface ReviewItem {
   item: AiBatchItem
   translation: string
+  /** Why the item was flagged (`review: 'flagged'`) */
+  flags?: string[]
 }
 
 export interface ReviewBatchContext {

@@ -1,4 +1,4 @@
-import { createEngine, createLogger, loadLexaflowConfig } from '@bosdev/lexaflow-library'
+import { createEngine, createLogger, FLAGGED_REVIEW_SHARE, loadLexaflowConfig } from '@bosdev/lexaflow-library'
 import type { AiProvider, LexaflowConfig, LoadConfigOptions, ProviderDetection, TranslateResult } from '@bosdev/lexaflow-library'
 import type { TranslateCliOptions } from '../../options.js'
 import { toTranslateOptions } from '../../options.js'
@@ -122,6 +122,9 @@ function printReports(result: TranslateResult, config?: LexaflowConfig, maxCost?
   const context = reportContext(config, report.total.model, report.total.billing)
   if (result.usage) logger.log(renderUsage(result.usage, context))
   if (result.estimate) logger.log(renderEstimate(result.estimate, context))
+  if (result.estimate && config?.ai?.review === 'flagged') {
+    logger.log(`Review: flagged items only; the estimate assumes ${Math.round(FLAGGED_REVIEW_SHARE * 100)}% of the items are flagged`)
+  }
   const budgetLine = result.estimate && maxCost !== undefined
     ? renderBudgetLine(maxCost, result.estimate.total)
     : undefined

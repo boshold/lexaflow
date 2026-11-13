@@ -22,6 +22,8 @@ const RateLimitSchema = z.object({
   tpm: z.number().int().positive().optional(),
   rpd: z.number().int().positive().optional(),
 })
+/** `true` reviews every batch, `'flagged'` only items that the qa warning checks flag */
+const ReviewModeSchema = z.union([z.boolean(), z.literal('flagged')])
 const FormalitySchema = z.enum(['default', 'more', 'less', 'prefer_more', 'prefer_less'])
 
 export const AiProviderSettingsSchema = z.object({
@@ -62,7 +64,7 @@ export const AiFileConfigSchema = z.object({
   apiKey: z.string().optional(),
   tier: FileTierSchema.optional(),
   reasoning: ReasoningLevelSchema.optional(),
-  review: z.boolean().optional(),
+  review: ReviewModeSchema.optional(),
   reviewModel: z.string().optional(),
   reviewReasoning: ReasoningLevelSchema.optional(),
   temperature: z.number().min(0).max(1).optional(),
@@ -81,7 +83,7 @@ export const AiConfigSchema = z.object({
   apiKey: z.string().min(1).optional(),
   tier: AiTierSchema.optional(),
   reasoning: ReasoningLevelSchema.default('none'),
-  review: z.boolean().default(true),
+  review: ReviewModeSchema.default(true),
   reviewModel: z.string().optional(),
   reviewReasoning: ReasoningLevelSchema.default('low'),
   temperature: z.number().min(0).max(1).default(0.2),

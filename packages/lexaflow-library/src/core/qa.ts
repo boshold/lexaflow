@@ -61,6 +61,11 @@ interface ValueParts {
 
 function parts(value: string, interpolation: InterpolationConfig, protect: boolean): ValueParts {
   const { tokenized, tokens } = tokenize(value, interpolation, { protectVueI18nSyntax: protect })
+  return tokenizedParts(tokenized, tokens, value)
+}
+
+/** Parts of a tokenized value (`<x id="n">…</x>`); `tokens` are its variables, `raw` the value before tokenizing */
+function tokenizedParts(tokenized: string, tokens: ReadonlyMap<number, string>, raw: string): ValueParts {
   const variables = [...tokens.values()]
   const protectedTexts = parseTokens(tokenized)
     .filter(token => !tokens.has(Number(token.id)))
@@ -72,7 +77,7 @@ function parts(value: string, interpolation: InterpolationConfig, protect: boole
   return {
     variables,
     literals: protectedTexts.filter(text => VUE_LITERAL.test(text)),
-    links: detectLinkedMessages(value).map(link => link.raw),
+    links: detectLinkedMessages(raw).map(link => link.raw),
     markup: plainWithMarkup.match(MARKUP) ?? [],
     pipeForms: countPipePluralForms(tokenized),
     plain: plainWithMarkup.replace(MARKUP, ' '),
@@ -123,6 +128,77 @@ export function containsInflected(text: string, term: string): boolean {
 function letterCase(letter: string): 'upper' | 'lower' | undefined {
   if (letter.toUpperCase() === letter.toLowerCase()) return undefined
   return letter === letter.toUpperCase() ? 'upper' : 'lower'
+}
+
+export interface TextWarningContext {
+  targetLocale: string
+  glossary: Record<string, Record<string, string>>
+  qa: QaConfig
+}
+
+/** The warning checks that only look at text: glossary, unchanged, length, capitalization, encoding. */
+function textWarnings(
+  sourceValue: string,
+  target: string,
+  source: ValueParts,
+  output: ValueParts,
+  ctx: TextWarningContext,
+): Array<{ check: QaCheck; message: string }> {
+  const findings: Array<{ check: QaCheck; message: string }> = []
+  const terms = filterGlossary(ctx.glossary, ctx.targetLocale, [source.plain])
+  const absent = Object.entries(terms).filter(([, translation]) => !containsInflected(output.plain, translation))
+  if (absent.length > 0) {
+    findings.push({ check: 'glossary', message: absent.map(([term, translation]) => `"${term}" should be "${translation}"`).join('; ') })
+  }
+
+  const allowlist = ctx.qa.unchangedAllowlist ?? []
+  const letters = source.plain.match(/\p{L}/gu)?.length ?? 0
+  if (target === sourceValue && letters >= MIN_LETTERS_FOR_UNCHANGED && !allowlist.includes(sourceValue)) {
+    findings.push({ check: 'unchanged', message: 'same as the source' })
+  }
+
+  const sourceLength = source.plain.trim().length
+  if (sourceLength >= MIN_LENGTH_FOR_RATIO) {
+    const ratio = output.plain.trim().length / sourceLength
+    const { min, max } = ctx.qa.lengthRatio ?? DEFAULT_LENGTH_RATIO
+    if (ratio < min || ratio > max) {
+      findings.push({ check: 'length', message: `length ratio ${ratio.toFixed(2)} outside ${min} to ${max}` })
+    }
+  }
+
+  const sourceLetter = source.leadingLetter
+  const targetLetter = output.leadingLetter
+  if (sourceLetter !== undefined && targetLetter !== undefined) {
+    const expected = letterCase(sourceLetter)
+    const actual = letterCase(targetLetter)
+    if (expected !== undefined && actual !== undefined && expected !== actual) {
+      findings.push({ check: 'capitalization', message: `starts with ${actual} case, the source with ${expected} case` })
+    }
+  }
+
+  const mojibake = MOJIBAKE.exec(target)
+  if (mojibake && !MOJIBAKE.test(sourceValue)) {
+    findings.push({ check: 'encoding', message: `mis-decoded characters "${mojibake[0]}"` })
+  }
+
+  return findings
+}
+
+/**
+ * Warning checks on one tokenized translation of the AI adapter (`<x id="n">…</x>` placeholders),
+ * for the flagged review pass. Checks set to `off` in `qa.severity` are skipped.
+ */
+export function flagTranslation(
+  sourceTokenized: string,
+  translationTokenized: string,
+  ctx: TextWarningContext,
+): Array<{ check: QaCheck; message: string }> {
+  const unescape = (value: string): string => value.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
+  const variables = (value: string): Map<number, string> => new Map(parseTokens(value).map(token => [Number(token.id), token.name]))
+  const source = tokenizedParts(sourceTokenized, variables(sourceTokenized), unescape(sourceTokenized))
+  const output = tokenizedParts(translationTokenized, variables(translationTokenized), unescape(translationTokenized))
+  return textWarnings(sourceTokenized, translationTokenized, source, output, ctx)
+    .filter(finding => ctx.qa.severity?.[finding.check] !== 'off')
 }
 
 /** Findings for one output value, without location fields. */
@@ -183,41 +259,7 @@ export function checkValue(
     findings.push({ check: 'max-length', message: `${target.length} characters, limit is ${entry.maxLength}` })
   }
 
-  const terms = filterGlossary(ctx.glossary, ctx.targetLocale, [source.plain])
-  const absent = Object.entries(terms).filter(([, translation]) => !containsInflected(output.plain, translation))
-  if (absent.length > 0) {
-    findings.push({ check: 'glossary', message: absent.map(([term, translation]) => `"${term}" should be "${translation}"`).join('; ') })
-  }
-
-  const allowlist = ctx.qa.unchangedAllowlist ?? []
-  const letters = source.plain.match(/\p{L}/gu)?.length ?? 0
-  if (target === entry.value && letters >= MIN_LETTERS_FOR_UNCHANGED && !allowlist.includes(entry.value)) {
-    findings.push({ check: 'unchanged', message: 'same as the source' })
-  }
-
-  const sourceLength = source.plain.trim().length
-  if (sourceLength >= MIN_LENGTH_FOR_RATIO) {
-    const ratio = output.plain.trim().length / sourceLength
-    const { min, max } = ctx.qa.lengthRatio ?? DEFAULT_LENGTH_RATIO
-    if (ratio < min || ratio > max) {
-      findings.push({ check: 'length', message: `length ratio ${ratio.toFixed(2)} outside ${min} to ${max}` })
-    }
-  }
-
-  const sourceLetter = source.leadingLetter
-  const targetLetter = output.leadingLetter
-  if (sourceLetter !== undefined && targetLetter !== undefined) {
-    const expected = letterCase(sourceLetter)
-    const actual = letterCase(targetLetter)
-    if (expected !== undefined && actual !== undefined && expected !== actual) {
-      findings.push({ check: 'capitalization', message: `starts with ${actual} case, the source with ${expected} case` })
-    }
-  }
-
-  const mojibake = MOJIBAKE.exec(target)
-  if (mojibake && !MOJIBAKE.test(entry.value)) {
-    findings.push({ check: 'encoding', message: `mis-decoded characters "${mojibake[0]}"` })
-  }
+  findings.push(...textWarnings(entry.value, target, source, output, ctx))
 
   return findings
 }

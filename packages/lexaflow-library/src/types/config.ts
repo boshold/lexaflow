@@ -37,7 +37,8 @@ export interface AiConfig {
   apiKey?: string
   tier?: AiTier
   reasoning: ReasoningLevel
-  review: boolean
+  /** `true`: every batch; `'flagged'`: only items the qa warning checks flag */
+  review: boolean | 'flagged'
   reviewModel?: string
   reviewReasoning: ReasoningLevel
   temperature: number
@@ -88,7 +89,7 @@ export interface AiFileConfig {
   apiKey?: string
   tier?: AiTier | EnvReference
   reasoning?: ReasoningLevel
-  review?: boolean
+  review?: boolean | 'flagged'
   reviewModel?: string
   reviewReasoning?: ReasoningLevel
   temperature?: number

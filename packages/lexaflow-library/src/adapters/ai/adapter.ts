@@ -10,6 +10,8 @@ import type {
   UsageBilling,
 } from '../../types/adapter.js'
 import type { AiConfig, AiTier, InterpolationConfig, ReasoningLevel, TranslationConfig } from '../../types/config.js'
+import type { QaConfig } from '../../types/qa.js'
+import { flagTranslation } from '../../core/qa.js'
 import { ConfigError } from '../../core/errors.js'
 import { hash } from '../../lock/hasher.js'
 import { createSemaphore, mapConcurrent, type Semaphore } from '../../utils/concurrency.js'
@@ -51,6 +53,8 @@ interface AiAdapterModels {
   pipePluralCategories?: boolean
   /** vue-i18n literals and linked messages are sent as tokens; reject invented literals. */
   protectVueI18nSyntax?: boolean
+  /** Severities and thresholds for `review: 'flagged'` (`qa` in the config) */
+  qa?: QaConfig
   clock?: RateLimitClock
   priceLookup?: PriceLookup
 }
@@ -149,6 +153,7 @@ export class AiAdapter implements TranslationAdapter {
   private readonly localeInstructions = new Map<string, { translation: string; review: string }>()
   private readonly interpolation: InterpolationConfig
   private readonly protectVueI18nSyntax: boolean
+  private readonly qa: QaConfig
   private readonly clock: RateLimitClock
   private readonly translationLimiter: TrackedRateLimiter
   private readonly reviewLimiter: TrackedRateLimiter
@@ -186,6 +191,7 @@ export class AiAdapter implements TranslationAdapter {
     }
     this.instructions = buildInstructions(this.config, this.instructionOptions)
     this.protectVueI18nSyntax = models?.protectVueI18nSyntax ?? false
+    this.qa = models?.qa ?? {}
     this.reviewInstructions = buildReviewInstructions(this.config)
     this.interpolation = models?.interpolation ?? { prefix: '{{', suffix: '}}' }
     this.clock = models?.clock ?? {
@@ -268,6 +274,12 @@ export class AiAdapter implements TranslationAdapter {
       }
     }
 
+    if (this.config.review === 'flagged' && !abortError) {
+      const reviewed = await this.reviewFlagged(request, translations)
+      translations.splice(0, translations.length, ...reviewed.translations)
+      abortError = reviewed.aborted
+    }
+
     return {
       translations,
       ...(errors.length > 0 && { errors }),
@@ -326,7 +338,7 @@ export class AiAdapter implements TranslationAdapter {
       }
       throw this.providerError(error)
     }
-    if (!this.config.review || collected.aborted) return collected
+    if (this.config.review !== true || collected.aborted) return collected
     return this.applyReview(batch, request, collected, batchIndex, batchCount)
   }
 
@@ -622,6 +634,81 @@ export class AiAdapter implements TranslationAdapter {
     }
   }
 
+  /**
+   * `review: 'flagged'`: run the qa warning checks on every translation and send only the flagged
+   * items to the review model, regrouped into review batches across the translation batches.
+   */
+  private async reviewFlagged(
+    request: TranslateBatchRequest,
+    translations: BatchResult['translations'],
+  ): Promise<{ translations: BatchResult['translations']; aborted?: QuotaExhaustedError | BudgetExhaustedError }> {
+    const translatedById = new Map(translations.map(item => [item.id, item.translatedValue]))
+    const flagsById = new Map<string, string[]>()
+    const flaggedTexts = request.texts.filter((text) => {
+      const translated = translatedById.get(text.id)
+      if (translated === undefined) return false
+      const findings = flagTranslation(text.value, translated, {
+        targetLocale: request.targetLocale,
+        glossary: this.config.glossary,
+        qa: this.qa,
+      })
+      if (findings.length > 0) flagsById.set(text.id, findings.map(finding => `${finding.check}: ${finding.message}`))
+      return findings.length > 0
+    })
+    const batches = await buildBatches(flaggedTexts, { batchSize: this.config.batchSize, maxTokens: Number.MAX_SAFE_INTEGER })
+    logger.info(`${request.targetLocale}: review flagged ${flaggedTexts.length} of ${request.texts.length} item(s), ${batches.length} review request(s)`)
+    if (batches.length === 0) return { translations }
+
+    const corrected = new Map<string, string>()
+    let aborted: QuotaExhaustedError | BudgetExhaustedError | undefined
+    const settled = await mapConcurrent(
+      batches,
+      Math.min(this.translationConfig.concurrency, this.info.maxConcurrency ?? Infinity),
+      async (batch, index) => {
+        if (aborted) return
+        const items: ReviewItem[] = batch.items.flatMap((item) => {
+          const requestId = batch.idMap.get(item.id)?.[0]
+          const translation = requestId === undefined ? undefined : translatedById.get(requestId)
+          if (requestId === undefined || translation === undefined) return []
+          return [{ item, translation, flags: flagsById.get(requestId) ?? [] }]
+        })
+        try {
+          const reviewed = await reviewBatch({
+            locale: request.targetLocale,
+            batchIndex: index + 1,
+            batchCount: batches.length,
+            interpolation: this.interpolation,
+            protectVueI18nSyntax: this.protectVueI18nSyntax,
+            request: reviewItems => this.requestReview(batch, request, reviewItems),
+            isStopError: error => error instanceof QuotaExhaustedError
+              || error instanceof BudgetExhaustedError
+              || error instanceof FatalAiError
+              || error instanceof ConfigError,
+          }, items)
+          for (const [id, text] of reviewed.corrections) {
+            for (const requestId of batch.idMap.get(id) ?? []) corrected.set(requestId, text)
+          }
+        } catch (error) {
+          if (error instanceof QuotaExhaustedError || error instanceof BudgetExhaustedError) {
+            aborted ??= error
+            return
+          }
+          throw error
+        }
+      },
+    )
+    for (const result of settled) {
+      if (result.status === 'rejected') throw result.reason
+    }
+    return {
+      translations: translations.map((translation) => {
+        const correction = corrected.get(translation.id)
+        return correction === undefined ? translation : { ...translation, translatedValue: correction }
+      }),
+      ...(aborted && { aborted }),
+    }
+  }
+
   private async requestReview(
     batch: AiBatch,
     request: TranslateBatchRequest,
@@ -639,7 +726,7 @@ export class AiAdapter implements TranslationAdapter {
       targetLocale: request.targetLocale,
       targetPluralForms: request.targetPluralForms,
       config: this.config,
-    }, new Map(items.map(item => [item.item.id, item.translation])))
+    }, new Map(items.map(item => [item.item.id, item.translation])), new Map(items.flatMap(item => item.flags ? [[item.item.id, item.flags]] : [])))
     const reviewInstructions = this.instructionsFor(request.targetLocale).review
     const [instructionTokens, promptTokens, itemTokens] = await Promise.all([
       countTokens(reviewInstructions),

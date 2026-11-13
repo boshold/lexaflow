@@ -11,6 +11,8 @@ import type { PriceLookup, UsageTokens } from './usage.js'
 const TRANSLATION_OUTPUT_FACTOR = 1.3
 export const REVIEW_OUTPUT_FACTOR = 0.1
 export const REVIEW_THINKING_ALLOWANCE = 256
+/** Assumed share of items the qa checks flag for `review: 'flagged'`; the real share is only known after translating */
+export const FLAGGED_REVIEW_SHARE = 0.1
 
 export interface EstimateOptions {
   config: AiConfig
@@ -41,9 +43,14 @@ export async function estimateAiRequest(
   const measure: TokenCounter = async text => Math.ceil(await count(text) * factor)
   const overhead = info.requestOverheadTokens ?? 0
   const translations = withOverhead(await estimateTranslations(batches, request, options.config, measure), overhead)
-  const reviews = options.config.review
-    ? withOverhead(await estimateReviews(batches, request, options.config, measure), overhead)
-    : []
+  const reviewBatches = options.config.review === 'flagged'
+    ? await buildBatches(flaggedSample(request.texts), {
+        batchSize: options.config.batchSize,
+        maxTokens: Number.MAX_SAFE_INTEGER,
+        countTokens: count,
+      })
+    : options.config.review ? batches : []
+  const reviews = withOverhead(await estimateReviews(reviewBatches, request, options.config, measure), overhead)
   const billing: UsageBilling = info.kind === 'subscription' ? 'subscription' : effectiveTier(options.config)
   const provider = {
     name: options.config.provider,
@@ -101,6 +108,12 @@ async function estimateTranslations(
     })
   }
   return requests
+}
+
+/** FLAGGED_REVIEW_SHARE of the texts (rounded up), spread evenly */
+function flaggedSample<T>(texts: readonly T[]): T[] {
+  const count = Math.ceil(Number((texts.length * FLAGGED_REVIEW_SHARE).toFixed(6)))
+  return Array.from({ length: count }, (_, index) => texts[Math.floor(index * texts.length / count)]!)
 }
 
 async function estimateReviews(

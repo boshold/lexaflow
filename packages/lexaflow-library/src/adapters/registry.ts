@@ -36,6 +36,7 @@ const BUILTIN_ADAPTERS: Record<string, (config: LexaflowConfig) => TranslationAd
     pipePlurals: isVueFormat(config),
     pipePluralCategories: isVueFormat(config) && config.output.pipePlurals === 'cldr',
     protectVueI18nSyntax: isVueFormat(config),
+    ...(config.qa && { qa: config.qa }),
   }),
 }
 

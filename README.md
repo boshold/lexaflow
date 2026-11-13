@@ -261,7 +261,7 @@ If you have Claude Max, Ultra, or Team, your plan's monthly API credits work wit
 | `apiKey` | provider variable | Key value or an environment reference. Falls back to the provider's environment variable. Not used by subscription providers |
 | `tier` | provider default | `free` or `paid`; selects rate-limit defaults and billed-cost reporting. Defaults to `free` for Google and Mistral and `paid` for Anthropic and OpenAI. Subscription runs always report `subscription` |
 | `reasoning` | `none` | Translation reasoning: `provider-default`, `none`, `minimal`, `low`, `medium`, or `high` |
-| `review` | `true` | Runs a second pass that returns corrections only |
+| `review` | `true` | Second pass that returns corrections only: `true` reviews every batch, `'flagged'` only the items the [qa checks](#checking-the-output) flag, `false` none |
 | `reviewModel` | translation model | Optional separate model for review |
 | `reviewReasoning` | `low` | Review reasoning, with the same choices as `reasoning` |
 | `temperature` | `0.2` | Generation temperature from 0 to 1. Not sent to models that reject it (Claude 5 models, Claude Opus 4.7 and 4.8, OpenAI o-series, GPT-5 and GPT-6) or to subscription providers |
@@ -345,6 +345,22 @@ export default defineConfig({
 `gemini-3.6-flash` is the Google default. Use `gemini-3.7-flash` for a quality upgrade. `mistral-small-latest` is the Mistral default. Use `mistral-medium-latest` for a quality upgrade.
 
 The translation pass requests no reasoning by default. A model can raise this to its supported minimum. Claude Code has no "none" level, so `claude-code` maps `none`, `minimal` and `low` to its lowest effort, and `codex` maps `none` to `minimal`. For `anthropic` and `openai`, the assumption that the default models accept no reasoning has not been tested against the live APIs yet. The review pass uses low reasoning and the same model unless `reviewModel` is set. Disable the extra request with `review: false` if request count matters more than the review pass.
+
+### Reviewing only flagged items
+
+`review: 'flagged'` reviews only the items that need it. After every batch of a locale is translated, the warning checks of [`qa`](#checking-the-output) run on each translation: glossary term missing, value unchanged, length ratio outlier, capitalization mismatch and mis-decoded characters. Only flagged items go to the review model, regrouped into batches of `batchSize` across the translation batches, each with the reasons it was flagged. The model is told that a flag can be a false positive. Corrections pass the same placeholder, literal, plural and length checks as with `review: true`; a correction that fails them is dropped and the first translation stays.
+
+```ts
+ai: {
+  review: 'flagged',
+  glossary: { de: { invoice: 'Rechnung' } },
+},
+qa: {
+  severity: { capitalization: 'off' }, // checks set to 'off' do not flag items for review
+},
+```
+
+The `qa` section applies: `lengthRatio`, `unchangedAllowlist`, and `severity` set to `'off'` to skip a check. The log reports per locale how many items were flagged and how many review requests were sent. The `--dry` estimate cannot know the real share, so it assumes that 10 percent of the items are flagged and says so.
 
 ### Rate limits, stops, and budgets
 

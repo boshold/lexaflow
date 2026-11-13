@@ -2,6 +2,14 @@ import { describe, expect, it } from 'vitest'
 import { AiConfigSchema, AiFileConfigSchema, AiProviderSettingsSchema } from '../../../../src/adapters/ai/schema.js'
 
 describe('AiConfigSchema', () => {
+  it('accepts review true, false and flagged', () => {
+    for (const review of [true, false, 'flagged'] as const) {
+      expect(AiConfigSchema.parse({ provider: 'google', apiKey: 'secret', review }).review).toBe(review)
+      expect(AiFileConfigSchema.parse({ review }).review).toBe(review)
+    }
+    expect(AiConfigSchema.safeParse({ provider: 'google', apiKey: 'secret', review: 'all' }).success).toBe(false)
+  })
+
   it('applies all defaults', () => {
     expect(AiConfigSchema.parse({ provider: 'google', apiKey: 'secret' })).toEqual({
       provider: 'google',

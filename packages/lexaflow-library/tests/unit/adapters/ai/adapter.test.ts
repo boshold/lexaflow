@@ -17,6 +17,7 @@ import { acceptsTemperature } from '../../../../src/adapters/ai/provider-info.js
 
 const loggerMocks = vi.hoisted(() => ({
   debug: vi.fn(),
+  info: vi.fn(),
   warn: vi.fn(),
 }))
 
@@ -388,6 +389,71 @@ describe('AiAdapter', () => {
     await adapter.translateBatch(request())
     expect(reviewModel.doGenerateCalls).toHaveLength(0)
     expect(loggerMocks.debug).not.toHaveBeenCalledWith(expect.stringMatching(/^Review (?:request|response)/))
+  })
+
+  it('review flagged: only items flagged by the qa checks are reviewed, in one request across batches', async () => {
+    const model = scriptedModel([
+      output('Faktura öffnen', 'Speichern'),
+      output('Bestellung stornieren', 'Settings for <x id="1">name</x>'),
+    ])
+    const reviewModel = scriptedModel([corrections('Rechnung öffnen', 'Einstellungen')])
+    const adapter = new AiAdapter(config('google', {
+      review: 'flagged',
+      batchSize: 2,
+      glossary: { de: { invoice: 'Rechnung' } },
+    }), translation, { model, reviewModel })
+
+    const result = await adapter.translateBatch(request(['Open invoice', 'Save', 'Cancel order', 'Settings for <x id="1">name</x>']))
+    expect(result.translations).toEqual([
+      { id: 'app::key0', translatedValue: 'Rechnung öffnen' },
+      { id: 'app::key1', translatedValue: 'Speichern' },
+      { id: 'app::key2', translatedValue: 'Bestellung stornieren' },
+      // the correction drops the placeholder, fails verification, and the first-pass translation stays
+      { id: 'app::key3', translatedValue: 'Settings for <x id="1">name</x>' },
+    ])
+    expect(result.usage).toMatchObject({ requests: 3 })
+    expect(reviewModel.doGenerateCalls).toHaveLength(1)
+    const prompt = JSON.stringify(reviewModel.doGenerateCalls[0]!.prompt)
+    expect(prompt).toContain('Open invoice')
+    expect(prompt).toContain('\\"flags\\":[\\"glossary: ')
+    expect(prompt).toContain('\\"flags\\":[\\"unchanged: same as the source\\"]')
+    expect(prompt).toContain('automatic checks')
+    expect(prompt).not.toContain('Cancel order')
+    expect(prompt).not.toContain('\\"source\\":\\"Save\\"')
+    expect(loggerMocks.info).toHaveBeenCalledWith('de: review flagged 2 of 4 item(s), 1 review request(s)')
+  })
+
+  it('review flagged: sends no review request when nothing is flagged or the check is off', async () => {
+    const model = scriptedModel([output('Speichern', 'Settings page')])
+    const reviewModel = scriptedModel([corrections('Unused')])
+    const adapter = new AiAdapter(config('google', { review: 'flagged' }), translation, {
+      model, reviewModel, qa: { severity: { unchanged: 'off' } },
+    })
+
+    await expect(adapter.translateBatch(request(['Save', 'Settings page']))).resolves.toMatchObject({
+      translations: [{ translatedValue: 'Speichern' }, { translatedValue: 'Settings page' }],
+      usage: { requests: 1 },
+    })
+    expect(reviewModel.doGenerateCalls).toHaveLength(0)
+    expect(loggerMocks.info).toHaveBeenCalledWith('de: review flagged 0 of 2 item(s), 0 review request(s)')
+  })
+
+  it('review flagged: a review budget stop keeps the first-pass translations', async () => {
+    const fixedPrice = ({ inputTokens, outputTokens }: { inputTokens: number; outputTokens: number }) =>
+      inputTokens + outputTokens === 0 ? 0 : 0.6
+    const model = scriptedModel([output('Settings page')])
+    const reviewModel = scriptedModel([corrections('Einstellungsseite')])
+    const adapter = new AiAdapter(config('google', { review: 'flagged' }), translation, {
+      model, reviewModel, priceLookup: fixedPrice,
+    })
+
+    await expect(adapter.translateBatch({
+      ...request(['Settings page']), budget: { maxCostUsd: 1.1, spentUsd: 0 },
+    })).resolves.toMatchObject({
+      translations: [{ translatedValue: 'Settings page' }],
+      aborted: { reason: 'budget' },
+    })
+    expect(reviewModel.doGenerateCalls).toHaveLength(0)
   })
 
   it('reports a persistently missing id with the response prefix', async () => {

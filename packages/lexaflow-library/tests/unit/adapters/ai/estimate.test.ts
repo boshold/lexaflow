@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AiAdapter } from '../../../../src/adapters/ai/adapter.js'
-import { estimateAiRequest } from '../../../../src/adapters/ai/estimate.js'
+import { estimateAiRequest, FLAGGED_REVIEW_SHARE } from '../../../../src/adapters/ai/estimate.js'
 import { AiConfigSchema } from '../../../../src/adapters/ai/schema.js'
 import type { TranslateBatchRequest } from '../../../../src/types/adapter.js'
 import type { AiConfig, TranslationConfig } from '../../../../src/types/config.js'
@@ -88,6 +88,25 @@ describe('estimateAiRequest', () => {
     expect(withReview.inputTokens).toBeGreaterThan(withoutReview.inputTokens)
     expect(withReview.outputTokens - withoutThinking.outputTokens).toBe(withoutReview.requests * 256)
     expect(withReview.paidEquivalentUsd).toBeGreaterThan(withoutReview.paidEquivalentUsd ?? 0)
+  })
+
+  it('review flagged assumes a share of flagged items, grouped into review batches', async () => {
+    const many: TranslateBatchRequest = {
+      sourceLocale: 'en',
+      targetLocale: 'de',
+      texts: Array.from({ length: 40 }, (_, index) => ({ id: `app::k${index}`, key: `k${index}`, value: `Value number ${index}` })),
+    }
+    const options = { model: 'translation-model', reviewModel: 'review-model', priceLookup: price, countTokens: measure }
+    const without = await estimateAiRequest(many, { ...options, config: config({ batchSize: 10 }) })
+    const all = await estimateAiRequest(many, { ...options, config: config({ batchSize: 10, review: true }) })
+    const flagged = await estimateAiRequest(many, { ...options, config: config({ batchSize: 10, review: 'flagged' }) })
+
+    expect(FLAGGED_REVIEW_SHARE).toBe(0.1)
+    // 4 translation batches; 10% of 40 items = 4 flagged items in one review batch
+    expect(flagged.requests).toBe(without.requests + 1)
+    expect(all.requests).toBe(without.requests * 2)
+    expect(flagged.inputTokens).toBeGreaterThan(without.inputTokens)
+    expect(flagged.inputTokens).toBeLessThan(all.inputTokens)
   })
 
   it('returns null costs when model pricing is unknown', async () => {

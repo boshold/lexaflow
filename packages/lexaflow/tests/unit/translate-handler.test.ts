@@ -12,6 +12,7 @@ vi.mock('@bosdev/lexaflow-library', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@bosdev/lexaflow-library')>()
   return {
     adapterCapabilities: actual.adapterCapabilities,
+    FLAGGED_REVIEW_SHARE: actual.FLAGGED_REVIEW_SHARE,
     effectiveTier: actual.effectiveTier,
     isAiProvider: actual.isAiProvider,
     createEngine: vi.fn(),
@@ -203,6 +204,17 @@ describe('translateHandler', () => {
     expect(loggerLog).toHaveBeenCalledWith(
       'Budget: $1.00, estimate $0.00 at list price, fits',
     )
+  })
+
+  it('notes the assumed flagged share in a dry estimate with review flagged', async () => {
+    const estimate = { requests: 3, inputTokens: 300, outputTokens: 30, costUsd: 0, paidEquivalentUsd: 0.001, model: 'google/gemini-test' }
+    mockLoadConfig.mockResolvedValue({ ai: { provider: 'google', review: 'flagged' } } as LexaflowConfig)
+    mockCreateEngine.mockReturnValue(mockEngine({
+      translate: vi.fn(async () => successResult({ estimate: { perLocale: { de: estimate }, total: estimate } })),
+    }))
+
+    expect(await translateHandler({ dry: true })).toBe(0)
+    expect(loggerLog).toHaveBeenCalledWith('Review: flagged items only; the estimate assumes 10% of the items are flagged')
   })
 
   it('exit code 2 on validation error', async () => {
