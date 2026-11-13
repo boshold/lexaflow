@@ -31,6 +31,8 @@ import { matchNamespace } from '../utils/path-pattern.js'
 import { sumEstimate, sumUsage } from './usage.js'
 import { entriesForLocale, pipePluralTarget, requiredPluralForms, shouldExpandPlurals } from './plurals.js'
 import type { PipePluralOptions } from './plurals.js'
+import { localeLanguage } from './echo.js'
+import { leftoverIndexForLocale } from './qa.js'
 
 const logger = createLogger('engine')
 
@@ -304,6 +306,26 @@ export async function runPipeline(
       sourceById: new Map(tokenized.map(item => [item.id, item.entry])),
     }
   })
+
+  if (flaggedLeftoverReview(config, adapterSource)) {
+    const sourceLanguage = localeLanguage(config.sourceLocale)
+    const leftoverWork = localeWork.filter(work => localeLanguage(work.locale) !== sourceLanguage)
+    for (const work of leftoverWork) {
+      if (work.request.texts.length === 0) continue
+      const others = leftoverWork.filter(other => other !== work)
+      work.request.leftover = {
+        index: leftoverIndexForLocale(work.expectedEntries, work.localeOutputs, {
+          sourceLocale: config.sourceLocale,
+          targetLocale: work.locale,
+          sourceInterpolation: config.interpolation,
+          output: emitterInterp,
+          glossary: config.ai?.glossary ?? {},
+          qa: config.qa ?? {},
+        }),
+        otherTargets: id => others.flatMap(other => other.localeOutputs.get(id) ?? []),
+      }
+    }
+  }
 
   for (const work of localeWork) {
     logger.debug(
@@ -598,7 +620,13 @@ export async function runPipeline(
   return result
 }
 
-function pipePluralField(
+/** `review: 'flagged'` on the AI adapter with the `leftover` check on: the review pass needs a `leftover` index */
+function flaggedLeftoverReview(config: LexaflowConfig, adapter: TranslationAdapter | LazyAdapter): boolean {
+  const isAi = config.adapter === 'ai' || ('name' in adapter && adapter.name === 'ai')
+  return isAi && config.ai?.review === 'flagged' && config.qa?.severity?.leftover !== 'off'
+}
+
+export function pipePluralField(
   entry: TranslationEntry,
   tokenized: string,
   enabled: boolean | undefined,
@@ -612,7 +640,7 @@ function pipePluralField(
   }
 }
 
-async function atomicWrite(filePath: string, content: string): Promise<void> {
+export async function atomicWrite(filePath: string, content: string): Promise<void> {
   const dir = dirname(filePath)
   await mkdir(dir, { recursive: true })
 

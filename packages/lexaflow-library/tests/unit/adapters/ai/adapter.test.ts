@@ -96,7 +96,7 @@ describe('AiAdapter', () => {
       usage: { requests: 1, inputTokens: 10, outputTokens: 5 },
     })
     expect(adapter.name).toBe('ai')
-    expect(adapter.capabilities).toEqual({ pluralGeneration: true, usage: true })
+    expect(adapter.capabilities).toEqual({ pluralGeneration: true, usage: true, review: true })
   })
 
   it('ignores unknown ids and retries missing ids', async () => {

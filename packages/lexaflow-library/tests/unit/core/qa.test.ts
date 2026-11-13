@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { checkLocale, checkValue, flagTranslation } from '../../../src/core/qa.js'
 import type { QaValueContext } from '../../../src/core/qa.js'
+import { LeftoverIndex } from '../../../src/core/leftover.js'
 import { VueI18nEmitter } from '../../../src/emitters/vue-i18n.js'
 import { I18nextEmitter } from '../../../src/emitters/i18next.js'
 import type { TranslationEntry } from '../../../src/types/entry.js'
@@ -240,6 +241,34 @@ describe('flagTranslation', () => {
     expect(flagTranslation('Open the settings page', 'Öffnen', { ...base, qa: { severity: { length: 'warning' } } }))
       .toEqual([expect.objectContaining({ check: 'length' })])
     expect(flagTranslation('Open the settings page', 'öffnen', { ...base, qa: { severity: { capitalization: 'info' } } })).toEqual([])
+  })
+})
+
+describe('flagTranslation leftover', () => {
+  const sources = ['Lieferung bearbeiten', 'Die Lieferung des Krans wurde heute storniert.', 'Kran öffnen']
+  const index = (glossary: Record<string, string> = {}): LeftoverIndex =>
+    LeftoverIndex.build(sources.map(source => ({ source })), { sourceLocale: 'de', glossary })
+  const base = { targetLocale: 'en', glossary: {}, qa: {} }
+
+  it('flags a half-translated value at the default severity info', () => {
+    expect(flagTranslation('Lieferung bearbeiten', 'Edit Lieferung', base, { index: index() }))
+      .toEqual([{ check: 'leftover', message: 'source-language words: Lieferung' }])
+  })
+
+  it('does not flag a full translation, a glossary identity term, an exact echo or severity off', () => {
+    expect(flagTranslation('Lieferung bearbeiten', 'Edit delivery', base, { index: index() })).toEqual([])
+    expect(flagTranslation('Kran öffnen', 'Open Kran', base, { index: index({ Kran: 'Kran' }) })).toEqual([])
+    expect(flagTranslation('Lieferung bearbeiten', 'Lieferung bearbeiten', base, { index: index() })
+      .map(finding => finding.check)).toEqual(['unchanged'])
+    expect(flagTranslation('Lieferung bearbeiten', 'Edit Lieferung', { ...base, qa: { severity: { leftover: 'off' } } }, { index: index() }))
+      .toEqual([])
+  })
+
+  it('skips words most other locales keep too', () => {
+    expect(flagTranslation('Lieferung bearbeiten', 'Edit Lieferung', base, {
+      index: index(),
+      otherTargets: ['Modifier Lieferung', 'Editar Lieferung'],
+    })).toEqual([])
   })
 })
 

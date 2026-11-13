@@ -18,6 +18,8 @@ export interface BatchOptions {
   batchSize: number
   maxTokens: number
   countTokens?: (value: string) => number | Promise<number>
+  /** Extra part of the dedupe key; texts with the same content but a different group key are sent separately */
+  groupKey?: (text: AiRequestText) => string
 }
 
 function dedupeKey(text: AiRequestText): string {
@@ -58,7 +60,7 @@ export async function buildBatches(texts: AiRequestText[], options: BatchOptions
   const unique: Array<{ text: AiRequestText; requestIds: string[] }> = []
   const byContent = new Map<string, { text: AiRequestText; requestIds: string[] }>()
   for (const text of texts) {
-    const key = dedupeKey(text)
+    const key = options.groupKey ? JSON.stringify([dedupeKey(text), options.groupKey(text)]) : dedupeKey(text)
     const existing = byContent.get(key)
     if (existing) {
       existing.requestIds.push(text.id)

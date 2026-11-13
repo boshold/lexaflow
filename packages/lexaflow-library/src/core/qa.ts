@@ -204,25 +204,40 @@ function textWarnings(
   return findings
 }
 
+/** Source-language words of a locale for the `leftover` flag of the review pass */
+export interface LeftoverFlagContext {
+  index: LeftoverIndex
+  /** Outputs of the same entry in other target locales */
+  otherTargets?: readonly string[]
+}
+
 /**
  * Warning checks on one tokenized translation of the AI adapter (`<x id="n">…</x>` placeholders),
- * for the flagged review pass. Checks with severity `off` or `info` are skipped.
+ * for the flagged review pass. Checks with severity `off` or `info` are skipped, except `leftover`:
+ * it defaults to `info` because it is noisy as a CI gate, but as a review trigger a false positive
+ * only costs one review item, so it flags at any severity except `off`.
  */
 export function flagTranslation(
   sourceTokenized: string,
   translationTokenized: string,
   ctx: TextWarningContext,
+  leftover?: LeftoverFlagContext,
 ): Array<{ check: QaCheck; message: string }> {
   const unescape = (value: string): string => value.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
   const variables = (value: string): Map<number, string> => new Map(parseTokens(value).map(token => [Number(token.id), token.name]))
   const source = tokenizedParts(sourceTokenized, variables(sourceTokenized), unescape(sourceTokenized))
   const output = tokenizedParts(translationTokenized, variables(translationTokenized), unescape(translationTokenized))
   const rawSource = ctx.interpolation ? detokenize(sourceTokenized, ctx.interpolation) : unescape(sourceTokenized)
-  return textWarnings(sourceTokenized, rawSource, translationTokenized, source, output, ctx)
+  const findings = textWarnings(sourceTokenized, rawSource, translationTokenized, source, output, ctx)
     .filter((finding) => {
       const severity = ctx.qa.severity?.[finding.check] ?? DEFAULT_SEVERITY[finding.check]
       return severity !== 'off' && severity !== 'info'
     })
+  if (leftover && ctx.qa.severity?.leftover !== 'off' && !isExactEcho(source.plain, output.plain)) {
+    const words = leftover.index.find(source.plain, output.plain, leftover.otherTargets)
+    if (words.length > 0) findings.push({ check: 'leftover', message: `source-language words: ${words.join(', ')}` })
+  }
+  return findings
 }
 
 /** Findings for one output value, without location fields. */
@@ -295,7 +310,30 @@ export function checkValue(
   return findings
 }
 
-function buildLeftoverIndex(values: ReadonlyArray<{ source: string; target?: string }>, ctx: QaValueContext): LeftoverIndex {
+/**
+ * `leftover` index of one locale from every source entry and its existing output, as `checkLocale`
+ * builds it; the engine passes it to the flagged review pass.
+ */
+export function leftoverIndexForLocale(
+  entries: readonly TranslationEntry[],
+  outputs: ReadonlyMap<string, string>,
+  ctx: Pick<QaValueContext, 'sourceLocale' | 'targetLocale' | 'sourceInterpolation' | 'output' | 'glossary' | 'qa'>,
+): LeftoverIndex {
+  const protect = ctx.output.protectVueI18nSyntax === true
+  const values = entries.filter(entry => !entry.isRaw).map((entry) => {
+    const target = outputs.get(entryId(entry))
+    return {
+      source: parts(entry.value, ctx.sourceInterpolation, protect).plain,
+      ...(target !== undefined && { target: parts(target, ctx.output, protect).plain }),
+    }
+  })
+  return buildLeftoverIndex(values, ctx)
+}
+
+function buildLeftoverIndex(
+  values: ReadonlyArray<{ source: string; target?: string }>,
+  ctx: Pick<QaValueContext, 'sourceLocale' | 'targetLocale' | 'glossary' | 'qa'>,
+): LeftoverIndex {
   return LeftoverIndex.build(values, {
     sourceLocale: ctx.sourceLocale,
     ...(ctx.qa.leftover && { options: ctx.qa.leftover }),

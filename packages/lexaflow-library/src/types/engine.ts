@@ -1,4 +1,4 @@
-import type { QaOptions, QaResult } from './qa.js'
+import type { QaCheck, QaOptions, QaResult } from './qa.js'
 import type { SuggestGlossaryOptions, SuggestGlossaryResult } from '../core/glossary.js'
 import type { ValidationResult } from './validation.js'
 import type { AdapterEstimate, AdapterUsage, BatchSizeChange } from './adapter.js'
@@ -10,6 +10,8 @@ export interface LexaflowEngine {
   adopt(options: AdoptOptions): Promise<AdoptResult>
   /** Offline checks of the output against the source; reads files only */
   qa(options?: QaOptions): Promise<QaResult>
+  /** Sends values with qa findings to the review model and writes back verified corrections only */
+  review(options?: ReviewOptions): Promise<ReviewRunResult>
   /** Draft glossary entries for target locales; never writes files */
   suggestGlossary(options: SuggestGlossaryOptions): Promise<SuggestGlossaryResult>
   /** Copy entries of older lock files into this config's lock under a new namespace */
@@ -126,4 +128,59 @@ export interface MergeLocksResult {
   conflicts: string[]
   /** Whether the lock file was written */
   written: boolean
+}
+
+export interface ReviewOptions {
+  /** Target locales; default all */
+  locales?: string[]
+  /** Key glob */
+  keys?: string
+  /** Only findings of these checks (of `REVIEW_CHECKS`); default all of them */
+  checks?: QaCheck[]
+  /** Fingerprints of accepted findings (`parseQaBaseline`); these findings are not sent */
+  baseline?: ReadonlySet<string>
+  /** Count values and estimate the cost; send nothing, write nothing */
+  dry?: boolean
+  maxCost?: number
+}
+
+export interface ReviewLocaleResult {
+  locale: string
+  /** Values with a finding of a reviewed check */
+  selected: number
+  /** Values to send after the skips below; with `dry`, the values a run would send */
+  toReview: number
+  /** Values sent to the review model; 0 with `dry` and when the run stopped before reaching the locale */
+  reviewed: number
+  /** Values of `toReview` not sent because the run stopped (budget, quota) */
+  notSent: number
+  /** Values written with a verified correction */
+  corrected: number
+  /** Reviewed values without a correction */
+  unchanged: number
+  /** Corrections dropped by verification */
+  dropped: number
+  /** Values whose review request failed */
+  failed: number
+  /** Selected values not sent */
+  skipped: {
+    /** Hand edits accepted with `adopt` */
+    adopted: number
+    /** New or changed source, or no translation in the lock; `translate` handles them */
+    pending: number
+    /** Output differs from the lock; `translate` re-translates them */
+    drifted: number
+    /** Placeholder, literal or plural form findings, or tokens that do not match the source */
+    structural: number
+  }
+}
+
+export interface ReviewRunResult {
+  locales: ReviewLocaleResult[]
+  /** Entry ids of the corrected values per locale */
+  correctedIds: Record<string, string[]>
+  duration: number
+  usage?: { perLocale: Record<string, AdapterUsage>; total: AdapterUsage }
+  estimate?: { perLocale: Record<string, AdapterEstimate>; total: AdapterEstimate }
+  stopped?: { reason: 'quota' | 'budget'; message: string }
 }

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { tokenize, detokenize, detectLinkedMessages, parseTokens, countPipePluralForms } from '../../../src/core/tokenizer.js'
+import { tokenize, detokenize, detectLinkedMessages, parseTokens, countPipePluralForms, tokenizeWithSourceIds } from '../../../src/core/tokenizer.js'
 import type { InterpolationConfig } from '../../../src/types/config.js'
 import { VueI18nEmitter } from '../../../src/emitters/vue-i18n.js'
 import { NuxtI18nEmitter } from '../../../src/emitters/nuxt-i18n.js'
@@ -333,5 +333,29 @@ describe('linked messages with hyphenated keys', () => {
 
   it('detects the modifier of a hyphenated key', () => {
     expect(detectLinkedMessages('@.lower:a-b.c')).toEqual([{ type: 'vue-i18n', raw: '@.lower:a-b.c', key: 'a-b.c', modifier: 'lower' }])
+  })
+})
+
+describe('tokenizeWithSourceIds', () => {
+  const config = { prefix: '{', suffix: '}' }
+
+  it('keeps the source id of each placeholder when the translation reorders them', () => {
+    const source = tokenize('Von {a} bis {b}', config).tokenized
+    expect(tokenizeWithSourceIds('Until {b}, from {a}', config, source)).toBe('Until <x id="2">b</x>, from <x id="1">a</x>')
+  })
+
+  it('matches repeated names by occurrence and reuses the last id for extra forms', () => {
+    const source = tokenize('{count} Kran | {count} Krane', config).tokenized
+    expect(tokenizeWithSourceIds('{count} crane | {count} cranes | {count} more', config, source))
+      .toBe('<x id="1">count</x> crane | <x id="2">count</x> cranes | <x id="2">count</x> more')
+  })
+
+  it('returns undefined for a token the source does not have, unless it is a format escape', () => {
+    const source = tokenize('Kran {name}', config).tokenized
+    expect(tokenizeWithSourceIds('Crane {other}', config, source)).toBeUndefined()
+    expect(tokenizeWithSourceIds('Crane {name} {\'@\'}', config, source, {
+      protectVueI18nSyntax: true,
+      literalText: raw => raw === '{\'@\'}' ? '@' : undefined,
+    })).toBe('Crane <x id="1">name</x> @')
   })
 })

@@ -29,6 +29,7 @@ pnpm exec lexaflow translate --check
 pnpm exec lexaflow status --locales de
 pnpm exec lexaflow validate
 pnpm exec lexaflow qa --locales de
+pnpm exec lexaflow review --locales de --dry
 pnpm exec lexaflow adopt --locales de
 ```
 
@@ -383,7 +384,11 @@ The translation pass requests no reasoning by default. A model can raise this to
 
 ### Reviewing only flagged items
 
-`review: 'flagged'` reviews only the items that need it. After every batch of a locale is translated, the warning checks of [`qa`](#checking-the-output) run on each translation: glossary term missing, value unchanged, length ratio outlier, capitalization mismatch and mis-decoded characters. Checks with severity `off` or `info` are skipped, so length outliers are flagged only when `qa.severity.length` is `warning` or `error`. Only flagged items go to the review model, regrouped into batches of `batchSize` across the translation batches, each with the reasons it was flagged. The model is told that a flag can be a false positive. Corrections pass the same placeholder, literal, plural and length checks as with `review: true`; a correction that fails them is dropped and the first translation stays.
+`review: 'flagged'` reviews only the items that need it. After every batch of a locale is translated, the warning checks of [`qa`](#checking-the-output) run on each translation: glossary term missing, value unchanged, length ratio outlier, capitalization mismatch and mis-decoded characters. Checks with severity `off` or `info` are skipped, so length outliers are flagged only when `qa.severity.length` is `warning` or `error`.
+
+The [`leftover` check](#checking-the-output) also flags items: a translation that keeps words of the source language (`Edit Lieferung` for `Lieferung bearbeiten`). It is the one exception to the severity rule: it flags at any severity except `off`, also at its default `info`. As a CI gate `leftover` is noisy, so it defaults to `info`; as a review trigger a false positive costs only one review item. Its word list is built before the run from all source values and the existing outputs of the locale, and words that most other target locales of the run keep in the same entry count as names. Set `qa.severity.leftover: 'off'` to keep it out of the review.
+
+Only flagged items go to the review model, regrouped into batches of `batchSize` across the translation batches, each with the reasons it was flagged. The model is told that a flag can be a false positive (an inflected glossary term, a loanword, a name) and to change only what a real flag points to. Corrections pass the same placeholder, literal, plural and length checks as with `review: true`; a correction that fails them is dropped and the first translation stays.
 
 ```ts
 ai: {
@@ -395,7 +400,7 @@ qa: {
 },
 ```
 
-The `qa` section applies: `lengthRatio`, `unchangedAllowlist`, and `severity` set to `'off'` to skip a check. The log reports per locale how many items were flagged and how many review requests were sent, and the usage report after `translate` prints `Review flagged es: 12 of 340 item(s)` (`reviewFlagged` in the result of `engine.translate()`). The `--dry` estimate cannot know the real share, so it assumes that 10 percent of the items are flagged and says so.
+The `qa` section applies: `lengthRatio`, `unchangedAllowlist`, and `severity` set to `'off'` to skip a check. The log reports per locale how many items were flagged and how many review requests were sent, and the usage report after `translate` prints `Review flagged es: 12 of 340 item(s)` (`reviewFlagged` in the result of `engine.translate()`). The `--dry` estimate cannot know the real share, so it assumes that 10 percent of the items are flagged and says so; the `leftover` trigger does not change that assumption.
 
 ### Echo rejection
 
@@ -626,6 +631,47 @@ The word set always comes from every entry of the locale, also with `--keys`, so
 
 On 100,000 values the whole `qa` run, including this check, takes about 3 seconds.
 
+## Repairing flagged values
+
+`review` repairs values that are already in the output files. It runs the `qa` checks, sends the values with a finding to the review model together with the findings, and writes back only corrections that pass verification. Values without a finding are never sent, and nothing is translated again.
+
+```sh
+pnpm exec lexaflow review --dry
+pnpm exec lexaflow review --locales es,fr --max-cost 0.50
+pnpm exec lexaflow review --checks glossary,leftover --keys 'orders.*'
+pnpm exec lexaflow review --baseline qa-baseline.txt --json
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--locales <list>` | Target locales (default: all) |
+| `--keys <pattern>` | Key glob |
+| `--checks <list>` | Only findings of these checks (default: all reviewed checks, see below) |
+| `--baseline <file>` | Skip findings in a `qa --write-baseline` file |
+| `--dry` | Count the values per locale and estimate the cost; send nothing, write nothing |
+| `--max-cost <usd>` | Cost cap; `translation.maxCost` applies without it |
+| `--json` | Print the result as JSON: the counts below per locale, usage or estimate, and `correctedIds` per locale |
+| `--non-interactive` | Accepted for scripts; `review` never prompts |
+
+What is sent:
+
+- Findings of `glossary`, `unchanged`, `length`, `capitalization` and `encoding` with severity `warning` or `error`, and `leftover` findings at any severity except `off` (as in the [flagged review pass](#reviewing-only-flagged-items)).
+- Values with a `placeholders`, `literal` or `pipe-plurals` finding are never sent: review cannot repair them safely. Rerun them with `translate --force --keys`. They are counted as `structural`, as are values whose placeholders do not match the source.
+- Only values that are up to date: the lock has the entry with the current source and the hash of the value in the file. Pending values (new or changed source) and drifted values (the file differs from the lock) are skipped and counted, because `translate` translates them again anyway. Hand edits accepted with `adopt` are skipped and counted too, as with `translate --force`.
+
+The review model gets the flagged review prompt whatever `ai.review` is set to: a flag can be a false positive, and only what a real flag points to may change. Values with the same source and context but different existing translations are reviewed as separate items. A correction must keep every placeholder, literal, linked message and plural form and must not repeat the source; otherwise it is dropped and the old value stays. Placeholders keep their place also when the existing value orders them differently from the source.
+
+A correction is written to the output file, and the lock gets the hash of the new value, so `translate --check` stays at 0 pending and the next `translate` does not translate the value again. Files without a correction are not written. A second `review` run sends only values that still have a finding; without a baseline that includes findings the model already judged as false positives, so pass `--baseline` or narrow with `--checks` and `--keys` to keep repeated runs cheap.
+
+The report lists per locale the values with findings, reviewed, corrected, unchanged, dropped corrections and failed values, and the skipped counts (`adopted`, `pending`, `drifted`, `structural`), followed by the usage table. `engine.review()` and `--json` return the same fields, plus `toReview` (values left after the skips) and `notSent` (values of `toReview` not sent because the run stopped). `reviewed` counts only values that were sent: it is 0 with `--dry`, after a stop before sending, and for locales a stop never reached.
+
+When to use which:
+
+- `review` for values that `qa` flags: a glossary term, a word left in the source language, wrong capitalization. Good values stay byte-identical.
+- `translate --force --keys <pattern>` for structural problems (placeholders, plural forms) or when you want new translations of a whole area. It translates from scratch and rewords values that were fine.
+
+Cost: one review request per `batchSize` reviewed values with the review model (`ai.reviewModel`, else `ai.model`). Only reviewed values are paid. `--dry` reports the exact number of values a run would send (`toReview`); the cost is an estimate from the real payload. A stronger review model costs more per value but sends far fewer values than a forced retranslation. The run stops before sending when the estimate exceeds the cap (exit code 4); a cap reached during the run keeps the corrections written so far. Only the `ai` adapter can review; with `deepl` the command exits with code 2.
+
 ## Namespaces and file layout
 
 Each source file is one namespace. Entry ids in the lock carry the namespace (`shop::cart.title::::`), so one lock file serves all namespaces of a config.
@@ -717,6 +763,6 @@ lexaflow sends source strings and prompt context to the selected provider. API k
 | 0 | Success |
 | 1 | `qa` found errors; CI error result (translation failures use code 3) |
 | 2 | Invalid config, unset environment reference, invalid `--max-cost`, no or unknown AI provider, missing API key, or a subscription setup error (`AI_SDK_MISSING`, `AI_CLI_MISSING`, `AI_NOT_LOGGED_IN`) |
-| 3 | Translation or command failed; `--check` with pending translations |
+| 3 | Translation or command failed; `--check` with pending translations; `review` requests that failed |
 | 4 | Run stopped by quota, plan limit, or budget, including an estimate over budget or missing price data with a cap |
 | 130 | Provider picker cancelled |

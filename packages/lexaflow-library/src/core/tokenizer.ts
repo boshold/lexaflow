@@ -128,6 +128,43 @@ export function countPipePluralForms(value: string): number {
   return value.replace(PIPE_IGNORED, '').split('|').length
 }
 
+export interface SourceIdOptions extends TokenizeOptions {
+  /** Plain text of a protected token the output format wrote as an escape (`{'@'}`), else undefined */
+  literalText?: (raw: string) => string | undefined
+}
+
+/**
+ * Tokenizes an existing translation with the token ids of its tokenized source, so that a translation
+ * that reorders placeholders keeps each name on its own id. Tokens are matched by name, a repeated name
+ * by occurrence; extra occurrences (plural forms) reuse the last id of that name. Undefined when the
+ * translation has a token the source does not have.
+ */
+export function tokenizeWithSourceIds(
+  value: string,
+  config: InterpolationConfig,
+  sourceTokenized: string,
+  options: SourceIdOptions = {},
+): string | undefined {
+  const own = tokenize(value, config, options).tokenized
+  const idsByName = new Map<string, string[]>()
+  for (const token of parseTokens(sourceTokenized)) idsByName.set(token.name, [...idsByName.get(token.name) ?? [], token.id])
+  const used = new Map<string, number>()
+  let unmatched = false
+  const result = own.replace(TOKEN_PATTERN, (match, _id: string, name: string) => {
+    const ids = idsByName.get(name)
+    if (ids === undefined) {
+      const text = options.literalText?.(unescapeXml(name))
+      if (text !== undefined) return escapeXml(text)
+      unmatched = true
+      return match
+    }
+    const occurrence = used.get(name) ?? 0
+    used.set(name, occurrence + 1)
+    return `<x id="${ids[Math.min(occurrence, ids.length - 1)]}">${name}</x>`
+  })
+  return unmatched ? undefined : result
+}
+
 export function parseTokens(tokenized: string): Array<{ id: string; name: string }> {
   return Array.from(tokenized.matchAll(TOKEN_PATTERN), match => ({
     id: match[1]!,

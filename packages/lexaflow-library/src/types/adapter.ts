@@ -1,3 +1,4 @@
+import type { LeftoverIndex } from '../core/leftover.js'
 import type { ContextVariant, PluralForm } from './entry.js'
 
 export type UsageBilling = 'free' | 'paid' | 'subscription'
@@ -26,6 +27,8 @@ export interface AdapterEstimate {
 export interface AdapterCapabilities {
   pluralGeneration?: boolean
   usage?: boolean
+  /** Implements `review`: corrections for existing translations (`lexaflow review`) */
+  review?: boolean
 }
 
 export interface TranslationAdapter {
@@ -33,6 +36,9 @@ export interface TranslationAdapter {
   readonly capabilities?: AdapterCapabilities
   translateBatch(request: TranslateBatchRequest): Promise<TranslateBatchResult>
   estimate?(request: TranslateBatchRequest): Promise<AdapterEstimate>
+  /** Reviews existing translations and returns verified corrections only */
+  review?(request: ReviewRequest): Promise<ReviewResult>
+  estimateReview?(request: ReviewRequest): Promise<AdapterEstimate>
   checkStatus(): Promise<AdapterStatus>
   validateConfig(config: unknown): void
 }
@@ -60,6 +66,34 @@ export interface TranslateBatchRequest {
   targetLocale: string
   targetPluralForms?: PluralForm[]
   budget?: { maxCostUsd: number; spentUsd: number }
+  /** `review: 'flagged'`: source-language words of the locale for the `leftover` flag; the engine builds it */
+  leftover?: {
+    index: LeftoverIndex
+    /** Outputs of the same entry (request `id`) in the other target locales of the run */
+    otherTargets?: (id: string) => string[]
+  }
+}
+
+export interface ReviewRequest {
+  /** Request texts with the existing translation (tokenized like `value`) and the reasons it was flagged */
+  texts: Array<TranslateBatchRequest['texts'][number] & { translation: string; flags: string[] }>
+  sourceLocale: string
+  targetLocale: string
+  targetPluralForms?: PluralForm[]
+  budget?: { maxCostUsd: number; spentUsd: number }
+}
+
+export interface ReviewResult {
+  /** Verified corrections by request `id`, tokenized */
+  corrections: Array<{ id: string; translatedValue: string }>
+  /** Request items whose review request failed; they keep their translation */
+  failed: number
+  /** Corrections dropped by verification (placeholders, plural forms, echo, length) */
+  dropped: number
+  /** Request items not sent because the run stopped (budget, quota) */
+  notSent: number
+  usage?: AdapterUsage
+  aborted?: { reason: 'quota' | 'budget'; message: string }
 }
 
 /** The adapter lowered the batch size of a locale during a run */

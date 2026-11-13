@@ -1,0 +1,386 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { z } from 'zod'
+import { AiAdapter } from '../../src/adapters/ai/adapter.js'
+import { AiConfigSchema } from '../../src/adapters/ai/schema.js'
+import { runPipeline } from '../../src/core/engine.js'
+import { runReview } from '../../src/core/review.js'
+import { qaFindingFingerprint } from '../../src/core/qa-baseline.js'
+import { checkLocale } from '../../src/core/qa.js'
+import { I18nextEmitter } from '../../src/emitters/i18next.js'
+import { LockManager } from '../../src/lock/manager.js'
+import type { TranslationLock } from '../../src/lock/manager.js'
+import type { AiConfig, LexaflowConfig } from '../../src/types/config.js'
+import type { TranslationAdapter } from '../../src/types/adapter.js'
+import { scriptedModel, translatorModel } from '../unit/adapters/ai/mock-model.js'
+import type { ScriptedResponse } from '../unit/adapters/ai/mock-model.js'
+import type { PriceLookup } from '../../src/adapters/ai/usage.js'
+
+const testDirs: string[] = []
+
+afterEach(() => {
+  for (const dir of testDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+
+const translation = { concurrency: 1, retries: 2, failureMode: 'continue' } as const
+const emitter = new I18nextEmitter({ namespaceMode: 'separate' })
+
+interface Project {
+  dir: string
+  config: LexaflowConfig
+  ai: AiConfig
+  output(namespace: string): string
+  values(namespace: string): Record<string, string>
+}
+
+/** Source files per namespace (German), translated to English by `translations` (source text → English) */
+async function project(
+  sources: Record<string, Record<string, string>>,
+  translations: Record<string, string>,
+  overrides: Partial<LexaflowConfig> = {},
+  glossary: Record<string, Record<string, string>> = { en: { Kran: 'crane' } },
+): Promise<Project> {
+  const dir = mkdtempSync(join(tmpdir(), 'lexaflow-review-'))
+  testDirs.push(dir)
+  for (const [namespace, values] of Object.entries(sources)) writeFileSync(join(dir, `${namespace}.json`), JSON.stringify(values))
+  const ai = AiConfigSchema.parse({
+    provider: 'google',
+    apiKey: 'not-a-real-key',
+    review: false,
+    batchSize: 10,
+    glossary,
+  })
+  const config: LexaflowConfig = {
+    sourceLocale: 'de',
+    targetLocales: ['en'],
+    sourceFiles: Object.keys(sources).map(namespace => `${namespace}.json`),
+    outputFormat: 'i18next',
+    outputDir: join(dir, 'output'),
+    lockFile: join(dir, '.lexaflow-lock.json'),
+    interpolation: { prefix: '{{', suffix: '}}' },
+    contextSeparator: ' > ',
+    output: { namespaceMode: 'separate', indent: 2, sortKeys: true, flatKeys: false },
+    watch: { debounce: 500 },
+    translation,
+    validation: {
+      keyCollisions: true,
+      crossFileCollisions: false,
+      requiredSuffixes: [],
+      orphanedKeys: 'ignore',
+      dollarCheck: true,
+      consistentInterpolation: true,
+    },
+    adapter: 'ai',
+    ai,
+    ...overrides,
+  }
+  const model = translatorModel(items => items.map(item => ({ id: item.id, text: translations[item.text] ?? item.text })))
+  const translated = await runPipeline({ config, adapter: new AiAdapter(ai, translation, { model, interpolation: config.interpolation }), emitter, cwd: dir })
+  expect(translated.failed).toBe(0)
+  const output = (namespace: string): string => readFileSync(join(dir, 'output', 'en', `${namespace}.json`), 'utf8')
+  return {
+    dir,
+    config,
+    ai,
+    output,
+    values: namespace => z.record(z.string(), z.string()).parse(JSON.parse(output(namespace))),
+  }
+}
+
+function reviewer(
+  p: Project,
+  responses: ScriptedResponse[],
+  options: { batchSize?: number; priceLookup?: PriceLookup } = {},
+): { adapter: AiAdapter; reviewModel: ReturnType<typeof scriptedModel> } {
+  const reviewModel = scriptedModel(responses)
+  const ai = options.batchSize === undefined ? p.ai : { ...p.ai, batchSize: options.batchSize }
+  const adapter = new AiAdapter(ai, translation, {
+    model: scriptedModel([]),
+    reviewModel,
+    interpolation: p.config.interpolation,
+    ...(options.priceLookup && { priceLookup: options.priceLookup }),
+  })
+  return { adapter, reviewModel }
+}
+
+function correction(text: string, id = '1'): ScriptedResponse {
+  return { json: { corrections: [{ id, text, reason: 'Glossary term' }] } }
+}
+
+const ReviewPayloadSchema = z.object({
+  items: z.array(z.object({ id: z.string(), source: z.string(), translation: z.string(), flags: z.array(z.string()).optional() })),
+})
+
+/** Items of a review request */
+function sent(model: ReturnType<typeof scriptedModel>, index = 0): z.infer<typeof ReviewPayloadSchema>['items'] {
+  const text = model.doGenerateCalls[index]!.prompt
+    .filter(message => message.role === 'user')
+    .flatMap(message => message.content)
+    .flatMap(part => part.type === 'text' ? [part.text] : [])
+    .join('')
+  return ReviewPayloadSchema.parse(JSON.parse(text)).items
+}
+
+async function pending(p: Project): Promise<number> {
+  const result = await runPipeline({ config: p.config, adapter: { name: 'none', capabilities: {}, resolve: () => { throw new Error('no adapter') } }, emitter, cwd: p.dir }, { check: true })
+  return result.pending
+}
+
+function readLock(p: Project): string {
+  return readFileSync(p.config.lockFile, 'utf8')
+}
+
+async function setLock(p: Project, update: (entries: TranslationLock['entries']) => void): Promise<void> {
+  const manager = new LockManager(p.config.lockFile)
+  const lock = await manager.read()
+  update(lock.entries)
+  await manager.write(lock)
+}
+
+describe('runReview', () => {
+  it('sends only the value with a finding, writes the correction and keeps the other files byte-identical', async () => {
+    const p = await project(
+      { crane: { open: 'Kran öffnen' }, delivery: { edit: 'Lieferung bearbeiten' }, order: { cancel: 'Auftrag stornieren' } },
+      { 'Kran öffnen': 'Open hoist', 'Lieferung bearbeiten': 'Edit delivery', 'Auftrag stornieren': 'Cancel order' },
+    )
+    const before = { delivery: p.output('delivery'), order: p.output('order') }
+    const { adapter, reviewModel } = reviewer(p, [correction('Open crane')])
+
+    const result = await runReview({ config: p.config, adapter, emitter, cwd: p.dir })
+
+    expect(result.locales).toEqual([expect.objectContaining({ locale: 'en', selected: 1, reviewed: 1, corrected: 1, unchanged: 0, dropped: 0 })])
+    expect(result.correctedIds).toEqual({ en: ['crane::open::::'] })
+    expect(result.usage?.total.requests).toBe(1)
+    expect(reviewModel.doGenerateCalls).toHaveLength(1)
+    expect(sent(reviewModel)).toEqual([{ id: '1', source: 'Kran öffnen', translation: 'Open hoist', flags: ['glossary: "Kran" should be "crane"'] }])
+    expect(p.values('crane')).toEqual({ open: 'Open crane' })
+    expect(p.output('delivery')).toBe(before.delivery)
+    expect(p.output('order')).toBe(before.order)
+
+    expect(await pending(p)).toBe(0)
+    const again = reviewer(p, [])
+    const second = await runReview({ config: p.config, adapter: again.adapter, emitter, cwd: p.dir })
+    expect(second.locales[0]).toMatchObject({ selected: 0, reviewed: 0 })
+    expect(again.reviewModel.doGenerateCalls).toHaveLength(0)
+  })
+
+  it('a second run sends only what still has a finding', async () => {
+    const p = await project(
+      { crane: { open: 'Kran öffnen', close: 'Kran schließen' } },
+      { 'Kran öffnen': 'Open hoist', 'Kran schließen': 'Close hoist' },
+    )
+    const first = reviewer(p, [correction('Open crane')])
+    await runReview({ config: p.config, adapter: first.adapter, emitter, cwd: p.dir })
+    expect(p.values('crane')).toEqual({ open: 'Open crane', close: 'Close hoist' })
+
+    const second = reviewer(p, [{ json: { corrections: [] } }])
+    const result = await runReview({ config: p.config, adapter: second.adapter, emitter, cwd: p.dir })
+    expect(result.locales[0]).toMatchObject({ selected: 1, reviewed: 1, corrected: 0, unchanged: 1 })
+    expect(sent(second.reviewModel).map(item => item.translation)).toEqual(['Close hoist'])
+  })
+
+  it('drops a correction that fails verification and keeps the old value', async () => {
+    const p = await project(
+      { crane: { count: '{{count}} Kran verfügbar' } },
+      { '<x id="1">count</x> Kran verfügbar': '<x id="1">count</x> hoist available' },
+    )
+    const lockBefore = readLock(p)
+    const { adapter } = reviewer(p, [correction('One crane available'), correction('One crane available')])
+
+    const result = await runReview({ config: p.config, adapter, emitter, cwd: p.dir })
+
+    expect(result.locales[0]).toMatchObject({ reviewed: 1, corrected: 0, unchanged: 1, dropped: 1 })
+    expect(p.values('crane')).toEqual({ count: '{{count}} hoist available' })
+    expect(readLock(p)).toBe(lockBefore)
+  })
+
+  it('skips and counts an adopted value, a drifted value and a pending value', async () => {
+    const p = await project(
+      { crane: { adopted: 'Kran öffnen', drifted: 'Kran schließen', changed: 'Kran prüfen' } },
+      { 'Kran öffnen': 'Open hoist', 'Kran schließen': 'Close hoist', 'Kran prüfen': 'Check hoist' },
+    )
+    await setLock(p, (entries) => {
+      entries['crane::adopted::::']!.adopted = ['en']
+    })
+    writeFileSync(join(p.dir, 'output', 'en', 'crane.json'), JSON.stringify({ adopted: 'Open hoist', changed: 'Check hoist', drifted: 'Close the hoist' }))
+    writeFileSync(join(p.dir, 'crane.json'), JSON.stringify({ adopted: 'Kran öffnen', drifted: 'Kran schließen', changed: 'Kran heute prüfen' }))
+    const pendingBefore = await pending(p)
+    const { adapter, reviewModel } = reviewer(p, [])
+
+    const result = await runReview({ config: p.config, adapter, emitter, cwd: p.dir })
+
+    expect(result.locales[0]).toMatchObject({ selected: 3, reviewed: 0, skipped: { adopted: 1, drifted: 1, pending: 1, structural: 0 } })
+    expect(reviewModel.doGenerateCalls).toHaveLength(0)
+    expect(pendingBefore).toBe(2)
+    expect(await pending(p)).toBe(2)
+  })
+
+  it('skips findings of the baseline and sends nothing with dry', async () => {
+    const p = await project(
+      { crane: { open: 'Kran öffnen', close: 'Kran schließen' } },
+      { 'Kran öffnen': 'Open hoist', 'Kran schließen': 'Close hoist' },
+    )
+    const entries = [
+      { namespace: 'crane', key: 'open', value: 'Kran öffnen' },
+      { namespace: 'crane', key: 'close', value: 'Kran schließen' },
+    ]
+    const { findings } = checkLocale(entries, new Map([['crane::open::::', 'Open hoist'], ['crane::close::::', 'Close hoist']]), {
+      sourceLocale: 'de',
+      targetLocale: 'en',
+      sourceInterpolation: p.config.interpolation,
+      output: emitter.getInterpolationConfig(),
+      pipePlurals: 'source',
+      glossary: p.ai.glossary,
+      qa: {},
+    })
+    const baseline = new Set(findings.filter(finding => finding.key === 'open').map(qaFindingFingerprint))
+    const outputBefore = p.output('crane')
+
+    const dry = reviewer(p, [])
+    const estimate = await runReview({ config: p.config, adapter: dry.adapter, emitter, cwd: p.dir }, { dry: true, baseline })
+    expect(estimate.locales[0]).toMatchObject({ selected: 1, toReview: 1, reviewed: 0, notSent: 0, corrected: 0 })
+    expect(estimate.estimate?.total.requests).toBe(1)
+    expect(dry.reviewModel.doGenerateCalls).toHaveLength(0)
+    expect(p.output('crane')).toBe(outputBefore)
+
+    const run = reviewer(p, [correction('Close crane')])
+    await runReview({ config: p.config, adapter: run.adapter, emitter, cwd: p.dir }, { baseline })
+    expect(sent(run.reviewModel).map(item => item.translation)).toEqual(['Close hoist'])
+    expect(p.values('crane')).toEqual({ open: 'Open hoist', close: 'Close crane' })
+  })
+
+  it('keeps placeholders in place when the existing value reorders them', async () => {
+    const p = await project(
+      { crane: { range: 'Kran von {{start}} bis {{end}}' } },
+      { 'Kran von <x id="1">start</x> bis <x id="2">end</x>': 'Hoist until <x id="2">end</x>, from <x id="1">start</x>' },
+    )
+    expect(p.values('crane')).toEqual({ range: 'Hoist until {{end}}, from {{start}}' })
+    const { adapter, reviewModel } = reviewer(p, [correction('Crane until <x id="2">end</x>, from <x id="1">start</x>')])
+
+    await runReview({ config: p.config, adapter, emitter, cwd: p.dir })
+
+    expect(sent(reviewModel)[0]!.translation).toBe('Hoist until <x id="2">end</x>, from <x id="1">start</x>')
+    expect(p.values('crane')).toEqual({ range: 'Crane until {{end}}, from {{start}}' })
+  })
+
+  it('reviews entries with the same source and different existing translations separately', async () => {
+    const p = await project(
+      { crane: { first: 'Kran öffnen', second: 'Kran öffnen' } },
+      { 'Kran öffnen': 'Open hoist' },
+    )
+    writeFileSync(join(p.dir, 'output', 'en', 'crane.json'), JSON.stringify({ first: 'Open hoist', second: 'Hoist open' }))
+    await createAdopted(p)
+    await setLock(p, (entries) => {
+      delete entries['crane::first::::']!.adopted
+      delete entries['crane::second::::']!.adopted
+    })
+    const { adapter, reviewModel } = reviewer(p, [{
+      json: { corrections: [{ id: '1', text: 'Open crane', reason: 'Glossary' }, { id: '2', text: 'Crane open', reason: 'Glossary' }] },
+    }])
+
+    const result = await runReview({ config: p.config, adapter, emitter, cwd: p.dir })
+
+    expect(result.locales[0]).toMatchObject({ reviewed: 2, corrected: 2 })
+    expect(sent(reviewModel).map(item => item.translation)).toEqual(['Open hoist', 'Hoist open'])
+    expect(p.values('crane')).toEqual({ first: 'Open crane', second: 'Crane open' })
+  })
+
+  it('sends only leftover findings with checks leftover', async () => {
+    const p = await project(
+      { crane: { open: 'Kran öffnen', edit: 'Lieferung bearbeiten' } },
+      { 'Kran öffnen': 'Open hoist', 'Lieferung bearbeiten': 'Edit Lieferung' },
+    )
+    const { adapter, reviewModel } = reviewer(p, [correction('Edit delivery')])
+
+    const result = await runReview({ config: p.config, adapter, emitter, cwd: p.dir }, { checks: ['leftover'] })
+
+    expect(result.locales[0]).toMatchObject({ selected: 1, corrected: 1 })
+    expect(sent(reviewModel)).toEqual([expect.objectContaining({ translation: 'Edit Lieferung', flags: ['leftover: source-language words: Lieferung'] })])
+    expect(p.values('crane')).toEqual({ open: 'Open hoist', edit: 'Edit delivery' })
+  })
+
+  it('counts values not sent after a budget stop and keeps the corrections written before it', async () => {
+    const p = await project(
+      { crane: { open: 'Kran öffnen', close: 'Kran schließen' } },
+      { 'Kran öffnen': 'Open hoist', 'Kran schließen': 'Close hoist' },
+      { targetLocales: ['en', 'fr'] },
+      { en: { Kran: 'crane' }, fr: { Kran: 'grue' } },
+    )
+    // Estimated requests are large and free, so the run starts; each billed mock request (15 tokens) costs 0.6
+    const priceLookup: PriceLookup = ({ inputTokens, outputTokens }) => inputTokens + outputTokens <= 15 ? 0.6 : 0
+    const { adapter, reviewModel } = reviewer(p, [correction('Open crane')], { batchSize: 1, priceLookup })
+
+    const result = await runReview({ config: p.config, adapter, emitter, cwd: p.dir }, { maxCost: 0.5 })
+
+    expect(result.stopped).toMatchObject({ reason: 'budget' })
+    expect(reviewModel.doGenerateCalls).toHaveLength(1)
+    expect(result.locales).toEqual([
+      expect.objectContaining({ locale: 'en', toReview: 2, reviewed: 1, corrected: 1, unchanged: 0, notSent: 1 }),
+      expect.objectContaining({ locale: 'fr', toReview: 2, reviewed: 0, corrected: 0, unchanged: 0, notSent: 2 }),
+    ])
+    expect(p.values('crane')).toEqual({ open: 'Open crane', close: 'Close hoist' })
+    expect(await pending(p)).toBe(0)
+  })
+
+  it('counts every value as not sent when the estimate exceeds the cap', async () => {
+    const p = await project({ crane: { open: 'Kran öffnen' } }, { 'Kran öffnen': 'Open hoist' })
+    const { adapter, reviewModel } = reviewer(p, [], { priceLookup: () => 1 })
+
+    const result = await runReview({ config: p.config, adapter, emitter, cwd: p.dir }, { maxCost: 0.5 })
+
+    expect(result.stopped?.message).toMatch(/^Estimate \$1\.00 exceeds budget \$0\.50/)
+    expect(result.locales[0]).toMatchObject({ toReview: 1, reviewed: 0, notSent: 1 })
+    expect(reviewModel.doGenerateCalls).toHaveLength(0)
+  })
+
+  it('does not send a value with a placeholder finding', async () => {
+    const p = await project(
+      { crane: { count: '{{count}} Kran verfügbar' } },
+      { '<x id="1">count</x> Kran verfügbar': '<x id="1">count</x> hoist available' },
+    )
+    writeFileSync(join(p.dir, 'output', 'en', 'crane.json'), JSON.stringify({ count: 'Hoist available' }))
+    await createAdopted(p)
+    await setLock(p, (entries) => {
+      delete entries['crane::count::::']!.adopted
+    })
+    const { adapter, reviewModel } = reviewer(p, [])
+
+    const result = await runReview({ config: p.config, adapter, emitter, cwd: p.dir })
+
+    expect(result.locales[0]).toMatchObject({ selected: 1, reviewed: 0, skipped: { structural: 1 } })
+    expect(reviewModel.doGenerateCalls).toHaveLength(0)
+  })
+
+  it('rejects an adapter without review and a check it cannot review', async () => {
+    const p = await project({ crane: { open: 'Kran öffnen' } }, { 'Kran öffnen': 'Open hoist' })
+    const deepl: TranslationAdapter = {
+      name: 'deepl',
+      async translateBatch() {
+        return { translations: [] }
+      },
+      async checkStatus() {
+        return { available: true }
+      },
+      validateConfig() {},
+    }
+    await expect(runReview({ config: { ...p.config, adapter: 'deepl' }, adapter: deepl, emitter, cwd: p.dir }))
+      .rejects.toThrow('review: the "deepl" adapter cannot review existing translations')
+    const { adapter } = reviewer(p, [])
+    await expect(runReview({ config: p.config, adapter, emitter, cwd: p.dir }, { checks: ['placeholders'] }))
+      .rejects.toThrow('review: cannot review placeholders findings')
+  })
+})
+
+/** Accepts the current outputs as hand edits so the lock matches them */
+async function createAdopted(p: Project): Promise<void> {
+  const { createEngine } = await import('../../src/api/engine.js')
+  const cwd = process.cwd()
+  process.chdir(p.dir)
+  try {
+    await createEngine(p.config).adopt({ locales: ['en'] })
+  } finally {
+    process.chdir(cwd)
+  }
+}

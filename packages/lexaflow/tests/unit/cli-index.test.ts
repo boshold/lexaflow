@@ -11,6 +11,7 @@ const cliMocks = vi.hoisted(() => ({
   lockMergeHandler: vi.fn(async () => 0),
   glossarySuggestHandler: vi.fn(async () => 0),
   qaHandler: vi.fn(async () => 1),
+  reviewHandler: vi.fn(async () => 0),
   initHandler: vi.fn(async () => 0),
 }))
 
@@ -27,6 +28,7 @@ vi.mock('../../src/cli/commands/lock.js', () => ({ lockMergeHandler: cliMocks.lo
 vi.mock('../../src/cli/commands/init.js', () => ({ initHandler: cliMocks.initHandler }))
 vi.mock('../../src/cli/commands/import.js', () => ({ importHandler: vi.fn() }))
 vi.mock('../../src/cli/commands/qa.js', () => ({ qaHandler: cliMocks.qaHandler }))
+vi.mock('../../src/cli/commands/review.js', () => ({ reviewHandler: cliMocks.reviewHandler }))
 vi.mock('../../src/cli/commands/glossary.js', () => ({ glossarySuggestHandler: cliMocks.glossarySuggestHandler }))
 vi.mock('../../src/cli/commands/provider.js', () => ({ providerHandler: cliMocks.providerHandler }))
 
@@ -288,5 +290,26 @@ describe('config file resolution', () => {
     expect(cliMocks.translateHandler).toHaveBeenLastCalledWith(expect.objectContaining({ config: globalFile, dry: true }))
     expect((await run(['--config', globalFile, 'glossary', 'suggest', '--locales', 'es', '--out', 'g.json'])).exit).toBe('exit:0')
     expect(cliMocks.glossarySuggestHandler).toHaveBeenLastCalledWith(expect.objectContaining({ config: globalFile }))
+  })
+})
+
+describe('review CLI', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('lists every option in --help', () => {
+    const help = program.commands.find(command => command.name() === 'review')!.helpInformation()
+    for (const option of ['--locales', '--keys', '--checks', '--baseline', '--dry', '--max-cost', '--json', '--non-interactive', '--config']) {
+      expect(help).toContain(option)
+    }
+  })
+
+  it('passes the options to the handler and exits with its code', async () => {
+    vi.spyOn(process, 'exit').mockImplementation((code) => {
+      throw new Error(`exit:${String(code)}`)
+    })
+    await expect(program.parseAsync(['node', 'lexaflow', 'review', '--locales', 'fr', '--checks', 'leftover', '--dry'])).rejects.toThrow('exit:0')
+    expect(cliMocks.reviewHandler).toHaveBeenCalledWith(expect.objectContaining({ locales: 'fr', checks: 'leftover', dry: true }))
   })
 })

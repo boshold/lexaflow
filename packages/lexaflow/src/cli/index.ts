@@ -9,6 +9,8 @@ import { statusHandler } from './commands/status.js'
 import type { StatusCliOptions } from './commands/status.js'
 import { qaHandler } from './commands/qa.js'
 import type { QaCliOptions } from './commands/qa.js'
+import { reviewHandler } from './commands/review.js'
+import type { ReviewCliOptions } from './commands/review.js'
 import { glossarySuggestHandler } from './commands/glossary.js'
 import type { GlossarySuggestCliOptions } from './commands/glossary.js'
 import { adoptHandler } from './commands/adopt.js'
@@ -138,6 +140,26 @@ program
   .option('--config <path>', 'Config file path override')
   .action(async (opts: QaCliOptions) => {
     const code = await qaHandler(opts)
+    await exitAfterFlush(code)
+  })
+
+program
+  .command('review')
+  .description('Send values with qa findings to the review model and write back verified corrections only')
+  .option('--locales <locales>', 'Comma-separated target locales (default: all)')
+  .option('--keys <pattern>', 'Key glob filter')
+  .option('--checks <checks>', 'Comma-separated checks to review (default: glossary,unchanged,length,capitalization,encoding,leftover)')
+  .option('--baseline <file>', 'Skip findings in this qa baseline file')
+  .option('--dry', 'Count the values and estimate the cost; send nothing, write nothing')
+  .option('--max-cost <usd>', 'Maximum run cost in USD')
+  .option('--json', 'Machine-readable JSON output')
+  .option('--non-interactive', 'Never prompt (review never prompts; accepted for scripts that pass it to every command)')
+  .option('--verbose', 'Verbose output')
+  .option('--quiet', 'Minimal output')
+  .option('--config <path>', 'Config file path override')
+  .action(async (opts: ReviewCliOptions) => {
+    setLogLevel(toLogLevel(opts))
+    const code = await reviewHandler(opts)
     await exitAfterFlush(code)
   })
 

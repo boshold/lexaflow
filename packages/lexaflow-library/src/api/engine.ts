@@ -2,12 +2,13 @@ import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import type { LexaflowConfig } from '../types/config.js'
 import type { TranslationAdapter } from '../types/adapter.js'
-import type { LexaflowEngine, TranslateOptions, TranslateResult, StatusOptions, StatusResult, AdoptOptions, AdoptResult, MergeLocksOptions, MergeLocksResult } from '../types/engine.js'
+import type { LexaflowEngine, TranslateOptions, TranslateResult, StatusOptions, StatusResult, AdoptOptions, AdoptResult, MergeLocksOptions, MergeLocksResult, ReviewOptions, ReviewRunResult } from '../types/engine.js'
 import type { ValidationResult } from '../types/validation.js'
 import { runPipeline, resolveAndParse } from '../core/engine.js'
 import type { LazyAdapter } from '../core/engine.js'
 import { suggestGlossary } from '../core/glossary.js'
 import { checkLocale } from '../core/qa.js'
+import { runReview } from '../core/review.js'
 import type { TranslationEntry } from '../types/entry.js'
 import type { QaOptions, QaResult } from '../types/qa.js'
 import { localeLanguage } from '../core/echo.js'
@@ -177,6 +178,11 @@ export function createEngine(configOverrides?: Partial<LexaflowConfig>): Lexaflo
       result.warnings = result.findings.filter(finding => finding.severity === 'warning').length
       result.infos = result.findings.filter(finding => finding.severity === 'info').length
       return result
+    },
+
+    async review(options?: ReviewOptions): Promise<ReviewRunResult> {
+      const emitter = resolveEmitter(config.outputFormat, config.output)
+      return runReview({ config, adapter: lazyAdapter(config), emitter, cwd }, options)
     },
 
     async adopt(options: AdoptOptions): Promise<AdoptResult> {

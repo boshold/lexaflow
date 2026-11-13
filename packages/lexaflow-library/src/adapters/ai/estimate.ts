@@ -1,4 +1,4 @@
-import type { AdapterEstimate, TranslateBatchRequest, UsageBilling } from '../../types/adapter.js'
+import type { AdapterEstimate, ReviewRequest, TranslateBatchRequest, UsageBilling } from '../../types/adapter.js'
 import type { AiConfig } from '../../types/config.js'
 import { buildBatches } from './batcher.js'
 import { effectiveTier, PROVIDER_INFO } from './provider-info.js'
@@ -72,6 +72,57 @@ export async function estimateAiRequest(
   const listPrice = addPrices(priceEach(translations, translationMeter), priceEach(reviews, reviewMeter))
   const total = sumTotals([...translations, ...reviews])
 
+  return {
+    requests: total.requests,
+    inputTokens: total.inputTokens,
+    outputTokens: total.outputTokens,
+    costUsd: billing === 'subscription' ? 0 : listPrice === null ? null : billing === 'free' ? 0 : listPrice,
+    paidEquivalentUsd: listPrice,
+    model: `${options.config.provider}/${options.model}`,
+    billing,
+  }
+}
+
+/** Estimate of `lexaflow review`: review requests only, with the existing translations and flags in the payload */
+export async function estimateAiReview(
+  request: ReviewRequest,
+  options: Omit<EstimateOptions, 'reviewModel'>,
+): Promise<AdapterEstimate> {
+  const count = options.countTokens ?? countTokens
+  const translationById = new Map(request.texts.map(text => [text.id, text.translation]))
+  const flagsById = new Map(request.texts.map(text => [text.id, text.flags]))
+  const batches = await buildBatches(request.texts, {
+    batchSize: options.config.batchSize,
+    maxTokens: Number.MAX_SAFE_INTEGER,
+    countTokens: count,
+    groupKey: text => translationById.get(text.id) ?? '',
+  })
+  const info = PROVIDER_INFO[options.config.provider]
+  const factor = info.tokenFactor ?? 1
+  const measure: TokenCounter = async text => Math.ceil(await count(text) * factor)
+  const instructionTokens = await measure(buildReviewInstructions(options.config, request.targetLocale, true))
+  const requests: TokenTotals[] = []
+  for (const batch of batches) {
+    const firstId = (id: string): string => batch.idMap.get(id)?.[0] ?? id
+    const payload = buildReviewPayload(batch, {
+      sourceLocale: request.sourceLocale,
+      targetLocale: request.targetLocale,
+      targetPluralForms: request.targetPluralForms,
+      config: options.config,
+    }, new Map(batch.items.map(item => [item.id, translationById.get(firstId(item.id)) ?? ''])),
+    new Map(batch.items.map(item => [item.id, flagsById.get(firstId(item.id)) ?? []])))
+    const itemTokens = await sumItemTokens(batch, measure)
+    requests.push({
+      requests: 1,
+      inputTokens: instructionTokens + await measure(payload) + (info.requestOverheadTokens ?? 0),
+      outputTokens: Math.ceil(itemTokens * REVIEW_OUTPUT_FACTOR)
+        + (options.config.reviewReasoning === 'none' ? 0 : REVIEW_THINKING_ALLOWANCE),
+    })
+  }
+  const billing: UsageBilling = info.kind === 'subscription' ? 'subscription' : effectiveTier(options.config)
+  const meter = new UsageMeter({ name: options.config.provider, pricingProviderId: info.pricingProviderId }, options.model, billing, options.priceLookup)
+  const listPrice = priceEach(requests, meter)
+  const total = sumTotals(requests)
   return {
     requests: total.requests,
     inputTokens: total.inputTokens,

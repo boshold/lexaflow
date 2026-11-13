@@ -4,6 +4,8 @@ import type {
   AdapterCapabilities,
   AdapterEstimate,
   AdapterStatus,
+  ReviewRequest,
+  ReviewResult,
   TranslateBatchRequest,
   TranslateBatchResult,
   TranslationAdapter,
@@ -21,7 +23,7 @@ import { withRetry } from '../../utils/retry.js'
 import { AdaptiveBatchSize, rechunk } from './adaptive-batch.js'
 import { buildBatches } from './batcher.js'
 import type { AiBatch, AiBatchItem } from './batcher.js'
-import { estimateAiRequest, REVIEW_OUTPUT_FACTOR, REVIEW_THINKING_ALLOWANCE } from './estimate.js'
+import { estimateAiRequest, estimateAiReview, REVIEW_OUTPUT_FACTOR, REVIEW_THINKING_ALLOWANCE } from './estimate.js'
 import type { AgentError } from './agent/errors.js'
 import { BudgetExhaustedError, QuotaExhaustedError } from './errors.js'
 import { buildInstructions, buildReviewInstructions, buildReviewPayload, buildUserPayload, hasLocaleInstructions } from './prompt.js'
@@ -45,6 +47,13 @@ import type { VerifyResult } from './verify.js'
 import type { EchoOptions } from '../../core/echo.js'
 
 const logger = createLogger('ai')
+
+interface LocaleInstructions {
+  translation: string
+  review: string
+  /** Review of items with qa flags (`review: 'flagged'` and `lexaflow review`) */
+  flaggedReview: string
+}
 
 interface AiAdapterModels {
   model?: LanguageModel
@@ -88,6 +97,20 @@ interface EchoedItem {
 }
 
 class FatalAiError extends Error {}
+
+/** Request fields a review request needs */
+type ReviewScope = Pick<TranslateBatchRequest, 'sourceLocale' | 'targetLocale' | 'targetPluralForms' | 'budget'>
+
+interface ReviewRun {
+  /** Corrections by request id */
+  corrected: Map<string, string>
+  aborted?: QuotaExhaustedError | BudgetExhaustedError
+  dropped: number
+  /** Request items in failed review requests */
+  failed: number
+  /** Request items not sent because the run stopped */
+  notSent: number
+}
 
 function problemOf(failures: Array<{ reason: string }>): string {
   return failures.map(failure => failure.reason).join('; ')
@@ -152,7 +175,7 @@ function formatWait(waitMs: number): string {
 }
 
 export class AiAdapter implements TranslationAdapter {
-  static readonly capabilities: AdapterCapabilities = { pluralGeneration: true, usage: true }
+  static readonly capabilities: AdapterCapabilities = { pluralGeneration: true, usage: true, review: true }
   readonly name = 'ai'
   readonly capabilities = AiAdapter.capabilities
   private readonly config: AiConfig
@@ -170,8 +193,9 @@ export class AiAdapter implements TranslationAdapter {
   private readonly modelName: string
   private readonly instructions: string
   private readonly reviewInstructions: string
+  private readonly flaggedReviewInstructions: string
   private readonly instructionOptions: InstructionOptions
-  private readonly localeInstructions = new Map<string, { translation: string; review: string }>()
+  private readonly localeInstructions = new Map<string, LocaleInstructions>()
   private readonly interpolation: InterpolationConfig
   private readonly protectVueI18nSyntax: boolean
   private readonly qa: QaConfig
@@ -214,6 +238,7 @@ export class AiAdapter implements TranslationAdapter {
     this.protectVueI18nSyntax = models?.protectVueI18nSyntax ?? false
     this.qa = models?.qa ?? {}
     this.reviewInstructions = buildReviewInstructions(this.config)
+    this.flaggedReviewInstructions = buildReviewInstructions(this.config, undefined, true)
     this.interpolation = models?.interpolation ?? { prefix: '{{', suffix: '}}' }
     this.clock = models?.clock ?? {
       now: () => Date.now(),
@@ -236,19 +261,26 @@ export class AiAdapter implements TranslationAdapter {
     this.usage = new UsageMeter(this.usageProvider(), this.modelName, this.billing, this.priceLookup)
   }
 
-  async translateBatch(request: TranslateBatchRequest): Promise<TranslateBatchResult> {
+  /** New usage meter and budget reservation for one call; the message of an active quota pause */
+  private startCall(): string | undefined {
     this.usage = new UsageMeter(this.usageProvider(), this.modelName, this.billing, this.priceLookup)
     this.reservedBudgetUsd = 0
     this.translationPricingModelId = this.modelName
     this.reviewPricingModelId = this.config.reviewModel ?? this.modelName
-    if (this.quotaPause !== undefined && this.clock.now() < this.quotaPause.until) {
+    if (this.quotaPause !== undefined && this.clock.now() < this.quotaPause.until) return this.quotaPause.message
+    this.quotaPause = undefined
+    return undefined
+  }
+
+  async translateBatch(request: TranslateBatchRequest): Promise<TranslateBatchResult> {
+    const paused = this.startCall()
+    if (paused !== undefined) {
       return {
         translations: [],
         usage: this.usage.snapshot(),
-        aborted: { reason: 'quota', message: this.quotaPause.message },
+        aborted: { reason: 'quota', message: paused },
       }
     }
-    this.quotaPause = undefined
     await this.runPreflight()
     this.fatalError = undefined
     const batches = await buildBatches(request.texts, {
@@ -341,6 +373,47 @@ export class AiAdapter implements TranslationAdapter {
       throw (agent && setupError(agent)) ?? error
     })
     return this.preflight
+  }
+
+  /**
+   * Reviews existing translations with the flagged review prompt, whatever `review` is set to, and
+   * returns only corrections that pass verification. Items with the same source, context and existing
+   * translation share one review item.
+   */
+  async review(request: ReviewRequest): Promise<ReviewResult> {
+    const paused = this.startCall()
+    if (paused !== undefined) {
+      return { corrections: [], failed: 0, dropped: 0, notSent: request.texts.length, usage: this.usage.snapshot(), aborted: { reason: 'quota', message: paused } }
+    }
+    await this.runPreflight()
+    this.fatalError = undefined
+    const translationById = new Map(request.texts.map(text => [text.id, text.translation]))
+    const flagsById = new Map(request.texts.map(text => [text.id, text.flags]))
+    const texts = request.texts.map(({ translation: _translation, flags: _flags, ...text }) => text)
+    const run = await this.runReviewBatches(request, texts, translationById, flagsById, {
+      groupKey: text => translationById.get(text.id) ?? '',
+    })
+    return {
+      corrections: [...run.corrected].map(([id, translatedValue]) => ({ id, translatedValue })),
+      failed: run.failed,
+      dropped: run.dropped,
+      notSent: run.notSent,
+      usage: this.usage.snapshot(),
+      ...(run.aborted && {
+        aborted: {
+          reason: run.aborted instanceof BudgetExhaustedError ? 'budget' as const : 'quota' as const,
+          message: run.aborted.message,
+        },
+      }),
+    }
+  }
+
+  async estimateReview(request: ReviewRequest): Promise<AdapterEstimate> {
+    return estimateAiReview(request, {
+      config: this.config,
+      model: this.config.reviewModel ?? this.modelName,
+      priceLookup: this.priceLookup,
+    })
   }
 
   async estimate(request: TranslateBatchRequest): Promise<AdapterEstimate> {
@@ -629,7 +702,7 @@ export class AiAdapter implements TranslationAdapter {
     })
   }
 
-  private echoOptions(item: AiBatchItem, request: TranslateBatchRequest): EchoOptions {
+  private echoOptions(item: AiBatchItem, request: ReviewScope): EchoOptions {
     return {
       sourceLocale: request.sourceLocale,
       targetLocale: request.targetLocale,
@@ -727,7 +800,7 @@ export class AiAdapter implements TranslationAdapter {
         interpolation: this.interpolation,
         protectVueI18nSyntax: this.protectVueI18nSyntax,
         echo: item => this.echoOptions(item, request),
-        request: reviewItems => this.requestReview(batch, request, reviewItems),
+        request: reviewItems => this.requestReview(batch, request, reviewItems, false),
         isStopError: error => error instanceof QuotaExhaustedError
           || error instanceof BudgetExhaustedError
           || error instanceof FatalAiError
@@ -776,22 +849,60 @@ export class AiAdapter implements TranslationAdapter {
         interpolation: this.interpolation,
         glossary: this.config.glossary,
         qa: this.qa,
+      }, request.leftover && {
+        index: request.leftover.index,
+        ...(request.leftover.otherTargets && { otherTargets: request.leftover.otherTargets(text.id) }),
       })
       if (findings.length > 0) flagsById.set(text.id, findings.map(finding => `${finding.check}: ${finding.message}`))
       return findings.length > 0
     })
-    const batches = await buildBatches(flaggedTexts, { batchSize: this.config.batchSize, maxTokens: Number.MAX_SAFE_INTEGER })
-    logger.info(`${request.targetLocale}: review flagged ${flaggedTexts.length} of ${request.texts.length} item(s), ${batches.length} review request(s)`)
     const flagged = { flagged: flaggedTexts.length, total: request.texts.length }
-    if (batches.length === 0) return { translations, flagged }
+    const run = await this.runReviewBatches(request, flaggedTexts, translatedById, flagsById, {
+      describe: requests => `review flagged ${flaggedTexts.length} of ${request.texts.length} item(s), ${requests} review request(s)`,
+    })
+    return {
+      translations: translations.map((translation) => {
+        const correction = run.corrected.get(translation.id)
+        return correction === undefined ? translation : { ...translation, translatedValue: correction }
+      }),
+      ...(run.aborted && { aborted: run.aborted }),
+      flagged,
+    }
+  }
 
-    const corrected = new Map<string, string>()
-    let aborted: QuotaExhaustedError | BudgetExhaustedError | undefined
+  /**
+   * Review requests for items with flags, in batches of `batchSize`; the translation of each batch
+   * item is the one of its first request id.
+   */
+  private async runReviewBatches(
+    request: ReviewScope,
+    texts: TranslateBatchRequest['texts'],
+    translatedById: ReadonlyMap<string, string>,
+    flagsById: ReadonlyMap<string, string[]>,
+    options: {
+      groupKey?: (text: TranslateBatchRequest['texts'][number]) => string
+      /** Log line after the locale, given the number of review requests */
+      describe?: (requests: number) => string
+    } = {},
+  ): Promise<ReviewRun> {
+    const batches = await buildBatches(texts, {
+      batchSize: this.config.batchSize,
+      maxTokens: Number.MAX_SAFE_INTEGER,
+      ...(options.groupKey && { groupKey: options.groupKey }),
+    })
+    const line = options.describe?.(batches.length) ?? `review ${texts.length} item(s), ${batches.length} review request(s)`
+    logger.info(`${request.targetLocale}: ${line}`)
+    const run: ReviewRun = { corrected: new Map(), dropped: 0, failed: 0, notSent: 0 }
+    if (batches.length === 0) return run
     const settled = await mapConcurrent(
       batches,
       Math.min(this.translationConfig.concurrency, this.info.maxConcurrency ?? Infinity),
       async (batch, index) => {
-        if (aborted) return
+        const requestIds = [...batch.idMap.values()].reduce((total, ids) => total + ids.length, 0)
+        if (run.aborted) {
+          run.notSent += requestIds
+          return
+        }
         const items: ReviewItem[] = batch.items.flatMap((item) => {
           const requestId = batch.idMap.get(item.id)?.[0]
           const translation = requestId === undefined ? undefined : translatedById.get(requestId)
@@ -806,18 +917,21 @@ export class AiAdapter implements TranslationAdapter {
             interpolation: this.interpolation,
             protectVueI18nSyntax: this.protectVueI18nSyntax,
             echo: item => this.echoOptions(item, request),
-            request: reviewItems => this.requestReview(batch, request, reviewItems),
+            request: reviewItems => this.requestReview(batch, request, reviewItems, true),
             isStopError: error => error instanceof QuotaExhaustedError
               || error instanceof BudgetExhaustedError
               || error instanceof FatalAiError
               || error instanceof ConfigError,
           }, items)
+          run.dropped += reviewed.dropped
+          if (reviewed.failed) run.failed += requestIds
           for (const [id, text] of reviewed.corrections) {
-            for (const requestId of batch.idMap.get(id) ?? []) corrected.set(requestId, text)
+            for (const requestId of batch.idMap.get(id) ?? []) run.corrected.set(requestId, text)
           }
         } catch (error) {
           if (error instanceof QuotaExhaustedError || error instanceof BudgetExhaustedError) {
-            aborted ??= error
+            run.aborted ??= error
+            run.notSent += requestIds
             return
           }
           throw error
@@ -827,20 +941,14 @@ export class AiAdapter implements TranslationAdapter {
     for (const result of settled) {
       if (result.status === 'rejected') throw result.reason
     }
-    return {
-      translations: translations.map((translation) => {
-        const correction = corrected.get(translation.id)
-        return correction === undefined ? translation : { ...translation, translatedValue: correction }
-      }),
-      ...(aborted && { aborted }),
-      flagged,
-    }
+    return run
   }
 
   private async requestReview(
     batch: AiBatch,
-    request: TranslateBatchRequest,
+    request: ReviewScope,
     items: ReviewItem[],
+    flagged: boolean,
   ): Promise<{ corrections: Array<{ id: string; text: string; reason: string }> }> {
     const start = Date.now()
     const reviewModelName = this.config.reviewModel ?? this.modelName
@@ -855,7 +963,8 @@ export class AiAdapter implements TranslationAdapter {
       targetPluralForms: request.targetPluralForms,
       config: this.config,
     }, new Map(items.map(item => [item.item.id, item.translation])), new Map(items.flatMap(item => item.flags ? [[item.item.id, item.flags]] : [])))
-    const reviewInstructions = this.instructionsFor(request.targetLocale).review
+    const instructions = this.instructionsFor(request.targetLocale)
+    const reviewInstructions = flagged ? instructions.flaggedReview : instructions.review
     const [instructionTokens, promptTokens, itemTokens] = await Promise.all([
       countTokens(reviewInstructions),
       countTokens(prompt),
@@ -913,15 +1022,16 @@ export class AiAdapter implements TranslationAdapter {
   }
 
   /** Instructions with the locale's own custom instructions; one build and cache key per locale */
-  private instructionsFor(locale: string): { translation: string; review: string } {
+  private instructionsFor(locale: string): LocaleInstructions {
     if (!hasLocaleInstructions(this.config.customInstructions)) {
-      return { translation: this.instructions, review: this.reviewInstructions }
+      return { translation: this.instructions, review: this.reviewInstructions, flaggedReview: this.flaggedReviewInstructions }
     }
     let built = this.localeInstructions.get(locale)
     if (!built) {
       built = {
         translation: buildInstructions(this.config, { ...this.instructionOptions, targetLocale: locale }),
         review: buildReviewInstructions(this.config, locale),
+        flaggedReview: buildReviewInstructions(this.config, locale, true),
       }
       this.localeInstructions.set(locale, built)
     }

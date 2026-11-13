@@ -30,6 +30,10 @@ export interface ReviewBatchContext {
 export interface ReviewBatchResult {
   corrections: Map<string, string>
   warnings: string[]
+  /** Corrections that failed verification */
+  dropped: number
+  /** The review request failed; the batch kept its translations */
+  failed: boolean
 }
 
 function message(error: unknown): string {
@@ -46,7 +50,8 @@ export async function reviewBatch(
 ): Promise<ReviewBatchResult> {
   const corrections = new Map<string, string>()
   const warnings: string[] = []
-  if (items.length === 0) return { corrections, warnings }
+  let dropped = 0
+  if (items.length === 0) return { corrections, warnings, dropped, failed: false }
 
   let response: Awaited<ReturnType<ReviewBatchContext['request']>>
   try {
@@ -56,7 +61,7 @@ export async function reviewBatch(
     const warning = `${ctx.locale}: review skipped for batch ${ctx.batchIndex}/${ctx.batchCount} (${message(error)})`
     logger.warn(warning)
     warnings.push(warning)
-    return { corrections, warnings }
+    return { corrections, warnings, dropped, failed: true }
   }
 
   const known = new Map(items.map(item => [item.item.id, item]))
@@ -79,6 +84,7 @@ export async function reviewBatch(
     if (!verified.ok) {
       const problem = verified.failures.map(failure => failure.reason).join('; ')
       logger.debug(`${ctx.locale}: dropped review correction for ${correction.id} (${truncate(correction.reason)}; ${problem})`)
+      dropped++
       continue
     }
     corrections.set(correction.id, verified.text)
@@ -89,5 +95,5 @@ export async function reviewBatch(
     logger.warn(warning)
     warnings.push(warning)
   }
-  return { corrections, warnings }
+  return { corrections, warnings, dropped, failed: false }
 }

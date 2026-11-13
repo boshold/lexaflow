@@ -23,6 +23,11 @@ export type {
   TranslationAdapter,
   TranslateBatchRequest,
   TranslateBatchResult,
+  ReviewRequest,
+  ReviewResult,
+  ReviewOptions,
+  ReviewLocaleResult,
+  ReviewRunResult,
   AdapterCapabilities,
   AdapterEstimate,
   AdapterStatus,
@@ -96,7 +101,8 @@ export { normalizeSource } from './core/normalizer.js'
 export { resolveContexts } from './core/context-resolver.js'
 export { diff } from './core/differ.js'
 export { adoptLock } from './core/adopt.js'
-export { checkValue, checkLocale, flagTranslation, DEFAULT_SEVERITY, DEFAULT_LENGTH_RATIO } from './core/qa.js'
+export { checkValue, checkLocale, flagTranslation, leftoverIndexForLocale, DEFAULT_SEVERITY, DEFAULT_LENGTH_RATIO } from './core/qa.js'
+export type { LeftoverFlagContext } from './core/qa.js'
 export { newQaFindings, parseQaBaseline, qaFindingFingerprint, serializeQaBaseline } from './core/qa-baseline.js'
 export { FLAGGED_REVIEW_SHARE } from './adapters/ai/estimate.js'
 export { QA_CHECKS } from './types/qa.js'
@@ -105,10 +111,14 @@ export { copiedReferenceLocales, extractGlossaryTerms, suggestGlossary, DEFAULT_
 export type { Glossary, GlossaryReferenceMode, SuggestGlossaryOptions, SuggestGlossaryResult, SuggestGlossaryContext } from './core/glossary.js'
 export type { AdoptLockResult } from './core/adopt.js'
 export { validate } from './core/validator.js'
-export { tokenize, detokenize, detectLinkedMessages } from './core/tokenizer.js'
-export type { TokenizedValue, TokenizeOptions, LinkedMessage } from './core/tokenizer.js'
+export { tokenize, tokenizeWithSourceIds, detokenize, detectLinkedMessages } from './core/tokenizer.js'
+export type { TokenizedValue, TokenizeOptions, SourceIdOptions, LinkedMessage } from './core/tokenizer.js'
 export { merge } from './core/merger.js'
 export { runPipeline } from './core/engine.js'
+export { runReview, REVIEW_CHECKS } from './core/review.js'
+export type { ReviewContext } from './core/review.js'
+export { LeftoverIndex } from './core/leftover.js'
+export type { LeftoverContext, LeftoverOptions } from './core/leftover.js'
 export { requiredPluralForms, expectedForms, pipePluralForms, pluralRulesFor } from './core/plurals.js'
 export type { PluralDecimals, PluralRule } from './core/plurals.js'
 export { sumUsage } from './core/usage.js'
