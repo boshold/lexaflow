@@ -43,6 +43,8 @@ interface AiAdapterModels {
   reviewModel?: LanguageModel
   meta?: ProviderMeta
   interpolation?: InterpolationConfig
+  /** Output format uses vue-i18n pipe plurals. */
+  pipePlurals?: boolean
   clock?: RateLimitClock
   priceLookup?: PriceLookup
 }
@@ -164,7 +166,7 @@ export class AiAdapter implements TranslationAdapter {
     this.reviewModel = models?.reviewModel ?? resolved.reviewModel
     this.meta = models?.meta ?? resolved.meta
     this.modelName = this.config.model ?? PROVIDER_INFO[this.config.provider].defaultModel
-    this.instructions = buildInstructions(this.config)
+    this.instructions = buildInstructions(this.config, { pipePlurals: models?.pipePlurals })
     this.reviewInstructions = buildReviewInstructions(this.config)
     this.interpolation = models?.interpolation ?? { prefix: '{{', suffix: '}}' }
     this.clock = models?.clock ?? {
@@ -392,6 +394,7 @@ export class AiAdapter implements TranslationAdapter {
           source: item.value,
           translation: candidate.text,
           maxLength: item.maxLength,
+          pipePluralForms: item.pipePluralForms,
           interpolation: this.interpolation,
         })
         if (verified.ok) return this.fanOut(requestIds, verified.text)
@@ -523,6 +526,7 @@ export class AiAdapter implements TranslationAdapter {
       source: item.value,
       translation: translated,
       maxLength: item.maxLength,
+      pipePluralForms: item.pipePluralForms,
       interpolation: this.interpolation,
     })
     if (verified.ok) return this.fanOut(requestIds, verified.text)

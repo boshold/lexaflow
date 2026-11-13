@@ -125,3 +125,42 @@ describe('AI translation verifier with protected vue-i18n tokens', () => {
     expect(result).toEqual({ ok: true, text: 'Welcome to <x id="1">@:{\'app_name\'}</x>' })
   })
 })
+
+describe('AI translation verifier with pipe plurals', () => {
+  const source = '<x id="1">count</x> Antwort | <x id="2">count</x> Antworten'
+
+  it('rejects a translation with a different number of plural forms', () => {
+    const result = verifyItem({
+      source: 'Kommentar | Kommentare',
+      translation: 'Komentarz | Komentarze | Komentarzy',
+      pipePluralForms: 2,
+      interpolation,
+    })
+    expect(result).toEqual({
+      ok: false,
+      failures: [{ code: 'plural_forms', reason: 'plural forms: expected 2 forms separated by " | ", got 3' }],
+    })
+  })
+
+  it('accepts the same number of forms with any spacing', () => {
+    const result = verifyItem({
+      source,
+      translation: '<x id="1">count</x> odpověď|<x id="2">count</x> odpovědi',
+      pipePluralForms: 2,
+      interpolation,
+    })
+    expect(result).toEqual({ ok: true, text: '<x id="1">count</x> odpověď|<x id="2">count</x> odpovědi' })
+  })
+
+  it('rejects a pipe in the translation of a value that is not a plural', () => {
+    expect(verifyItem({ source: 'A', translation: 'A | B', pipePluralForms: 1, interpolation })).toEqual({
+      ok: false,
+      failures: [{ code: 'plural_forms', reason: 'plural forms: source is not a plural, translation must not contain "|"' }],
+    })
+    expect(verifyItem({ source: 'A', translation: 'B', pipePluralForms: 1, interpolation }).ok).toBe(true)
+  })
+
+  it('does not count pipes when no form count is given', () => {
+    expect(verifyItem({ source: 'A', translation: 'A | B', interpolation }).ok).toBe(true)
+  })
+})

@@ -96,6 +96,37 @@ describe('AI prompt builder', () => {
     expect(payload.items).toEqual([{ id: '1', text: 'Save' }])
   })
 
+  it('explains pipe plurals only when enabled', () => {
+    const resolved = config()
+    expect(buildInstructions(resolved)).not.toContain('pipeForms')
+    const withPipes = buildInstructions(resolved, { pipePlurals: true })
+    expect(withPipes).toContain('" | " separates the plural forms of one message')
+    expect(withPipes).toContain('exactly that many forms')
+    expect(withPipes).toContain('same order as the source')
+    expect(withPipes).toContain('Items without pipeForms must not contain a raw " | ".')
+    expect(buildInstructions(resolved, { pipePlurals: false })).toBe(buildInstructions(resolved))
+  })
+
+  it('sends the pipe plural form count per item', () => {
+    const batch: AiBatch = {
+      items: [
+        { id: '1', key: 'comments', value: 'Kommentar | Kommentare', pipePluralForms: 2 },
+        { id: '2', key: 'save', value: 'Speichern', pipePluralForms: 1 },
+      ],
+      idMap: new Map([['1', ['common::comments::::']], ['2', ['common::save::::']]]),
+    }
+    const payload = JSON.parse(buildUserPayload(batch, {
+      sourceLocale: 'de',
+      targetLocale: 'pl',
+      config: config({ includeKeyContext: false }),
+    })) as Record<string, unknown>
+
+    expect(payload.items).toEqual([
+      { id: '1', text: 'Kommentar | Kommentare', pipeForms: 2 },
+      { id: '2', text: 'Speichern' },
+    ])
+  })
+
   it('builds the corrections-only review payload', () => {
     const batch: AiBatch = {
       context: 'Checkout button',

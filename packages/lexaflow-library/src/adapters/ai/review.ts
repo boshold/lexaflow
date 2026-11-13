@@ -64,6 +64,7 @@ export async function reviewBatch(
       source: original.item.value,
       translation: correction.text,
       maxLength: original.item.maxLength,
+      pipePluralForms: original.item.pipePluralForms,
       interpolation: ctx.interpolation,
     })
     if (!verified.ok) {

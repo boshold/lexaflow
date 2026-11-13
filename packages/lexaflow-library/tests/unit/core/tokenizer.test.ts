@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { tokenize, detokenize, detectLinkedMessages, parseTokens } from '../../../src/core/tokenizer.js'
+import { tokenize, detokenize, detectLinkedMessages, parseTokens, countPipePluralForms } from '../../../src/core/tokenizer.js'
 import type { InterpolationConfig } from '../../../src/types/config.js'
 import { VueI18nEmitter } from '../../../src/emitters/vue-i18n.js'
 import { NuxtI18nEmitter } from '../../../src/emitters/nuxt-i18n.js'
@@ -273,5 +273,27 @@ describe('detectLinkedMessages with bracketed keys', () => {
       { type: 'vue-i18n', raw: "@:{'app_name'}", key: 'app_name' },
       { type: 'vue-i18n', raw: "@.lower:{'unit.mm'}", key: 'unit.mm', modifier: 'lower' },
     ])
+  })
+})
+
+describe('countPipePluralForms', () => {
+  it.each([
+    { value: 'Kommentar | Kommentare', forms: 2 },
+    { value: '{count} Antwort | {count} Antworten', forms: 2 },
+    { value: 'N/A |{count} Tag |{count} Tage (Kalendertage)', forms: 3 },
+    { value: 'Tag|Tage', forms: 2 },
+    { value: 'Es gibt 1 Tracking, das noch nicht gespeichert wurde. | Es gibt {count} Trackings, die noch nicht gespeichert wurden.', forms: 2 },
+    { value: "A {'|'} B", forms: 1 },
+    { value: "A {'|'} B | C", forms: 2 },
+    { value: "Siehe @:{'a|b'} | Siehe beide", forms: 2 },
+    { value: 'Kein Plural', forms: 1 },
+  ])('counts $forms form(s) in "$value"', ({ value, forms }) => {
+    expect(countPipePluralForms(value)).toBe(forms)
+  })
+
+  it('counts tokenized values and ignores pipes inside protected tokens', () => {
+    const { tokenized } = tokenize("{count} Tag {'|'} x | {count} Tage", VUE_CONFIG, { protectVueI18nSyntax: true })
+    expect(tokenized).toBe("<x id=\"1\">count</x> Tag <x id=\"2\">{'|'}</x> x | <x id=\"3\">count</x> Tage")
+    expect(countPipePluralForms(tokenized)).toBe(2)
   })
 })

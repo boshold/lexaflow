@@ -1062,5 +1062,43 @@ describe('engine: vue-i18n syntax in translated output', () => {
       const output = JSON.parse(readFileSync(emitter.getOutputPath(join(testDir, 'output'), 'en', ''), 'utf-8')) as Record<string, string>
       expect(output).toEqual(source)
     })
+
+    it(`${emitter.name}: sends the pipe plural form count`, async () => {
+      writeSourceFile(testDir, 'de.json', {
+        comments: 'Kommentar | Kommentare',
+        days: 'N/A |{count} Tag |{count} Tage (Kalendertage)',
+        literal: "A {'|'} B",
+        save: 'Speichern',
+      })
+      const seen: TranslateBatchRequest['texts'] = []
+      const adapter = createMockAdapter((texts) => {
+        seen.push(...texts)
+        return { translations: texts.map(text => ({ id: text.id, translatedValue: text.value })) }
+      })
+      const ctx = createCtx(testDir, adapter, emitter, { sourceLocale: 'de', targetLocales: ['pl'], interpolation: { prefix: '{', suffix: '}' } })
+
+      await runPipeline(ctx)
+
+      expect(Object.fromEntries(seen.map(text => [text.key, text.pipePluralForms]))).toEqual({
+        comments: 2,
+        days: 3,
+        literal: 1,
+        save: 1,
+      })
+    })
   }
+
+  it('does not send a pipe plural form count without vue-i18n output', async () => {
+    writeSourceFile(testDir, 'en.json', { comments: 'Comment | Comments' })
+    const seen: TranslateBatchRequest['texts'] = []
+    const adapter = createMockAdapter((texts) => {
+      seen.push(...texts)
+      return { translations: texts.map(text => ({ id: text.id, translatedValue: text.value })) }
+    })
+
+    await runPipeline(createCtx(testDir, adapter))
+
+    expect(seen).toHaveLength(1)
+    expect(seen[0]).not.toHaveProperty('pipePluralForms')
+  })
 })

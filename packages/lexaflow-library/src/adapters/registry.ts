@@ -27,7 +27,10 @@ const BUILTIN_ADAPTERS: Record<string, (config: LexaflowConfig) => TranslationAd
     }
     return new DeepLAdapter(config.deepl, config.translation)
   },
-  ai: config => new AiAdapter(resolvedAiConfig(config), config.translation, { interpolation: config.interpolation }),
+  ai: config => new AiAdapter(resolvedAiConfig(config), config.translation, {
+    interpolation: config.interpolation,
+    pipePlurals: config.outputFormat === 'vue-i18n' || config.outputFormat === 'nuxt-i18n',
+  }),
 }
 
 export function resolveAdapter(

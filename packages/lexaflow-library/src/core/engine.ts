@@ -17,7 +17,7 @@ import { normalizeSource } from './normalizer.js'
 import { resolveContexts } from './context-resolver.js'
 import { validate } from './validator.js'
 import { diff, detectDrift } from './differ.js'
-import { tokenize, detokenize } from './tokenizer.js'
+import { tokenize, detokenize, countPipePluralForms } from './tokenizer.js'
 import { merge } from './merger.js'
 import { LockManager } from '../lock/manager.js'
 import { hash } from '../lock/hasher.js'
@@ -220,6 +220,7 @@ export async function runPipeline(
         pluralForm: item.entry.pluralForm,
         contextVariant: item.entry.contextVariant,
         generated: item.entry.generated,
+        ...pipePluralField(item.entry, item.tokenized, emitterInterp.pipePlurals),
       })),
       sourceLocale: config.sourceLocale,
       targetLocale: locale,
@@ -518,6 +519,11 @@ export async function runPipeline(
     throw new Error(`CI mode: ${translated} translations needed, ${failed} failed`)
   }
   return result
+}
+
+function pipePluralField(entry: TranslationEntry, tokenized: string, enabled: boolean | undefined): { pipePluralForms?: number } {
+  if (!enabled || entry.pluralForm !== undefined) return {}
+  return { pipePluralForms: countPipePluralForms(tokenized) }
 }
 
 function sumEstimate(a: AdapterEstimate, b: AdapterEstimate): AdapterEstimate {

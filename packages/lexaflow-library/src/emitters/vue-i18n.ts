@@ -154,6 +154,7 @@ export class VueI18nEmitter implements OutputEmitter {
       suffix: '}',
       escapeLiteral: (text) => text.replace(/[{}]/g, (ch) => ch === '{' ? "{'{'}" : "{'}'}"),
       protectVueI18nSyntax: true,
+      pipePlurals: true,
     }
   }
 }

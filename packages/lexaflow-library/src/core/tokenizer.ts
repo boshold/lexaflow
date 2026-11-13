@@ -101,6 +101,13 @@ export function detokenize(tokenized: string, targetConfig: InterpolationConfig 
   return result
 }
 
+const PIPE_IGNORED = new RegExp(`<x id="\\d+">[^<]*</x>|${VUE_LITERAL}`, 'g')
+
+/** Counts vue-i18n pipe plural forms; works on raw and tokenized values. */
+export function countPipePluralForms(value: string): number {
+  return value.replace(PIPE_IGNORED, '').split('|').length
+}
+
 export function parseTokens(tokenized: string): Array<{ id: string; name: string }> {
   return Array.from(tokenized.matchAll(TOKEN_PATTERN), match => ({
     id: match[1]!,

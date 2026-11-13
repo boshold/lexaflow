@@ -1,4 +1,4 @@
-import { detectLinkedMessages, detokenize, parseTokens } from '../../core/tokenizer.js'
+import { countPipePluralForms, detectLinkedMessages, detokenize, parseTokens } from '../../core/tokenizer.js'
 import type { InterpolationConfig } from '../../types/config.js'
 
 export type VerifyFailureCode =
@@ -8,6 +8,7 @@ export type VerifyFailureCode =
   | 'linked_message'
   | 'empty'
   | 'max_length'
+  | 'plural_forms'
 
 export interface VerifyFailure {
   code: VerifyFailureCode
@@ -22,6 +23,7 @@ interface VerifyItemInput {
   source: string
   translation: string
   maxLength?: number
+  pipePluralForms?: number
   interpolation: InterpolationConfig
 }
 
@@ -127,6 +129,16 @@ export function verifyItem(input: VerifyItemInput): VerifyResult {
 
   if (text.trim().length === 0) {
     failures.push({ code: 'empty', reason: 'text is empty' })
+  }
+
+  if (input.pipePluralForms !== undefined) {
+    const forms = countPipePluralForms(text)
+    if (input.pipePluralForms === 1 && forms > 1) {
+      failures.push({ code: 'plural_forms', reason: 'plural forms: source is not a plural, translation must not contain "|"' })
+    }
+    else if (forms !== input.pipePluralForms) {
+      failures.push({ code: 'plural_forms', reason: `plural forms: expected ${input.pipePluralForms} forms separated by " | ", got ${forms}` })
+    }
   }
 
   if (input.maxLength !== undefined) {

@@ -51,6 +51,8 @@ export interface TranslateBatchRequest {
     pluralForm?: PluralForm
     contextVariant?: ContextVariant
     generated?: boolean
+    /** vue-i18n pipe plural: number of `|`-separated forms the translation must keep */
+    pipePluralForms?: number
   }>
   sourceLocale: string
   targetLocale: string

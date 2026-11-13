@@ -121,6 +121,48 @@ describe('AiAdapter', () => {
     expect(model.doGenerateCalls).toHaveLength(3)
   })
 
+  it('retries a translation that changes the pipe plural form count', async () => {
+    const model = scriptedModel([
+      output('<x id="1">count</x> odpowiedź | <x id="2">count</x> odpowiedzi | <x id="3">count</x> odpowiedzi'),
+      output('<x id="1">count</x> odpowiedź | <x id="2">count</x> odpowiedzi'),
+    ])
+    const adapter = new AiAdapter(config('google'), translation, { model, pipePlurals: true })
+    const input: TranslateBatchRequest = {
+      sourceLocale: 'de',
+      targetLocale: 'pl',
+      texts: [{
+        id: 'app::replies',
+        key: 'replies',
+        value: '<x id="1">count</x> Antwort | <x id="2">count</x> Antworten',
+        pipePluralForms: 2,
+      }],
+    }
+
+    await expect(adapter.translateBatch(input)).resolves.toMatchObject({
+      translations: [{ id: 'app::replies', translatedValue: '<x id="1">count</x> odpowiedź | <x id="2">count</x> odpowiedzi' }],
+    })
+    expect(model.doGenerateCalls).toHaveLength(2)
+    const first = JSON.stringify(model.doGenerateCalls[0]!.prompt)
+    expect(first).toContain('separates the plural forms of one message')
+    expect(first).toContain('\\"pipeForms\\":2')
+    const retry = JSON.stringify(model.doGenerateCalls[1]!.prompt)
+    expect(retry).toContain('plural forms: expected 2 forms separated by')
+  })
+
+  it('reports a pipe plural form count error after the retries', async () => {
+    const wrong = output('Komentarz | Komentarze | Komentarzy')
+    const model = scriptedModel([wrong, wrong, wrong])
+    const adapter = new AiAdapter(config('google'), translation, { model, pipePlurals: true })
+    const result = await adapter.translateBatch({
+      sourceLocale: 'de',
+      targetLocale: 'pl',
+      texts: [{ id: 'app::comments', key: 'comments', value: 'Kommentar | Kommentare', pipePluralForms: 2 }],
+    })
+
+    expect(result.translations).toEqual([])
+    expect(result.errors?.[0]?.error).toBe('verify: plural forms: expected 2 forms separated by " | ", got 3 after 2 attempts')
+  })
+
   it('repairs tag names locally and fans out duplicates', async () => {
     const model = scriptedModel([output('Hallo <x id="1">Name</x>')])
     const adapter = new AiAdapter(config('google'), translation, { model })

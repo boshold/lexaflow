@@ -14,4 +14,6 @@ export interface OutputInterpolationConfig {
   escapeLiteral?: (text: string) => string
   /** Send vue-i18n literals (`{'@'}`) and linked messages (`@:key`) as protected tokens. */
   protectVueI18nSyntax?: boolean
+  /** Values use vue-i18n pipe plurals (`one | other`); keep the form count in translations. */
+  pipePlurals?: boolean
 }
