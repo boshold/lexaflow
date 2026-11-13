@@ -33,7 +33,7 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-function language(locale: string): string {
+export function localeLanguage(locale: string): string {
   return (locale.split(/[-_]/)[0] ?? locale).toLowerCase()
 }
 
@@ -58,7 +58,7 @@ export function unchangedWordShare(sourcePlain: string, targetPlain: string): nu
  * Texts are plain: placeholders, tags and linked messages removed.
  */
 export function detectEcho(sourcePlain: string, targetPlain: string, options: EchoOptions): EchoResult | undefined {
-  if (language(options.sourceLocale) === language(options.targetLocale)) return undefined
+  if (localeLanguage(options.sourceLocale) === localeLanguage(options.targetLocale)) return undefined
   if (options.allowlist.includes(options.rawSource)) return undefined
   const identityTerms = Object.entries(options.glossary)
     .filter(([term, translation]) => normalize(term) === normalize(translation) && term.trim().length > 0)

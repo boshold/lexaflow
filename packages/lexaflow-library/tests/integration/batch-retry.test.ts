@@ -126,6 +126,9 @@ describe('echo rejection in the engine', () => {
     const { result, model, dir } = await run(echoSource, { sources })
 
     expect(result).toMatchObject({ translated: 5, failed: 0, acceptedEchoes: { es: 5 } })
+    expect(result.acceptedEchoIds).toEqual({
+      es: ['common::details::::', 'common::diesel::::', 'common::email::::', 'common::iban::::', 'common::status::::'],
+    })
     const single = model.doGenerateCalls.filter(call => itemCount(call) === 1)
     expect(single).toHaveLength(5)
     for (const call of single) expect(JSON.stringify(call.prompt)).toContain(HINT)

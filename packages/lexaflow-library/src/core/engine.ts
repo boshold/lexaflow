@@ -163,6 +163,8 @@ export async function runPipeline(
   const usagePerLocale: Record<string, AdapterUsage> = {}
   let totalUsage: AdapterUsage | undefined
   const acceptedEchoes: Record<string, number> = {}
+  const acceptedEchoIds: Record<string, string[]> = {}
+  const reviewFlagged: Record<string, { flagged: number; total: number }> = {}
   const batchSizeChanges: Record<string, BatchSizeChange[]> = {}
 
   // 1-4. Resolve → Parse → Normalize → Resolve contexts
@@ -425,6 +427,15 @@ export async function runPipeline(
         if (batchResult.acceptedEchoes) {
           acceptedEchoes[locale] = (acceptedEchoes[locale] ?? 0) + batchResult.acceptedEchoes
         }
+        if (batchResult.acceptedEchoIds && batchResult.acceptedEchoIds.length > 0) {
+          acceptedEchoIds[locale] = [...acceptedEchoIds[locale] ?? [], ...batchResult.acceptedEchoIds].sort()
+        }
+        if (batchResult.reviewFlagged) {
+          const previous = reviewFlagged[locale]
+          reviewFlagged[locale] = previous
+            ? { flagged: previous.flagged + batchResult.reviewFlagged.flagged, total: previous.total + batchResult.reviewFlagged.total }
+            : batchResult.reviewFlagged
+        }
         if (batchResult.batchSizeChanges && batchResult.batchSizeChanges.length > 0) {
           batchSizeChanges[locale] = [...batchSizeChanges[locale] ?? [], ...batchResult.batchSizeChanges]
         }
@@ -569,6 +580,8 @@ export async function runPipeline(
     duration: Date.now() - start,
     ...(totalUsage ? { usage: { perLocale: usagePerLocale, total: totalUsage } } : {}),
     ...(Object.keys(acceptedEchoes).length > 0 ? { acceptedEchoes } : {}),
+    ...(Object.keys(acceptedEchoIds).length > 0 ? { acceptedEchoIds } : {}),
+    ...(Object.keys(reviewFlagged).length > 0 ? { reviewFlagged } : {}),
     ...(Object.keys(batchSizeChanges).length > 0 ? { batchSizeChanges } : {}),
     ...(stopped ? { stopped } : {}),
   }

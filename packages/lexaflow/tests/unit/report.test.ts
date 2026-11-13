@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AdapterEstimate, AdapterUsage, TranslateResult } from '@bosdev/lexaflow-library'
-import { renderAcceptedEchoes, renderBatchSizeChanges, renderBudgetLine, renderEstimate, renderStop, renderUsage } from '../../src/cli/report.js'
+import { formatEntryId, renderAcceptedEchoes, renderBatchSizeChanges, renderReviewFlagged, renderBudgetLine, renderEstimate, renderStop, renderUsage } from '../../src/cli/report.js'
 
 const usage = (overrides: Partial<AdapterUsage> = {}): AdapterUsage => ({
   requests: 9,
@@ -75,6 +75,29 @@ describe('CLI reports', () => {
       'Batch size es: 40 -> 20 after batch 2, 20 -> 10 after batch 4\nBatch size fr: 40 -> 20 after batch 3',
     )
     expect(renderBatchSizeChanges({ ...result, batchSizeChanges: undefined })).toBeUndefined()
+  })
+
+  it('lists the keys of accepted echoes, at most 20 per locale', () => {
+    const ids = Array.from({ length: 22 }, (_, index) => `common::label${String(index).padStart(2, '0')}::::`)
+    ids[0] = 'common::items::one::'
+    const result: TranslateResult = {
+      translated: 22, pending: 0, skipped: 0, failed: 0, errors: [], duration: 1,
+      acceptedEchoes: { es: 22 },
+      acceptedEchoIds: { es: ids },
+    }
+    const lines = renderAcceptedEchoes(result)?.split('\n') ?? []
+    expect(lines[0]).toBe('Accepted echoes es: 22 (same as the source after a single-item request; check with lexaflow qa)')
+    expect(lines[1]).toMatch(/^ {2}common::items \(one\), common::label01, .*common::label19, \.\.\. 2 more$/)
+    expect(formatEntryId('::title::::')).toBe('title')
+  })
+
+  it('renders the flagged review share per locale', () => {
+    const result: TranslateResult = {
+      translated: 1, pending: 0, skipped: 0, failed: 0, errors: [], duration: 1,
+      reviewFlagged: { es: { flagged: 12, total: 340 } },
+    }
+    expect(renderReviewFlagged(result)).toBe('Review flagged es: 12 of 340 item(s)')
+    expect(renderReviewFlagged({ ...result, reviewFlagged: undefined })).toBeUndefined()
   })
 
   it('renders budget status', () => {

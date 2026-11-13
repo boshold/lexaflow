@@ -354,7 +354,7 @@ The translation pass requests no reasoning by default. A model can raise this to
 
 ### Reviewing only flagged items
 
-`review: 'flagged'` reviews only the items that need it. After every batch of a locale is translated, the warning checks of [`qa`](#checking-the-output) run on each translation: glossary term missing, value unchanged, length ratio outlier, capitalization mismatch and mis-decoded characters. Only flagged items go to the review model, regrouped into batches of `batchSize` across the translation batches, each with the reasons it was flagged. The model is told that a flag can be a false positive. Corrections pass the same placeholder, literal, plural and length checks as with `review: true`; a correction that fails them is dropped and the first translation stays.
+`review: 'flagged'` reviews only the items that need it. After every batch of a locale is translated, the warning checks of [`qa`](#checking-the-output) run on each translation: glossary term missing, value unchanged, length ratio outlier, capitalization mismatch and mis-decoded characters. Checks with severity `off` or `info` are skipped, so length outliers are flagged only when `qa.severity.length` is `warning` or `error`. Only flagged items go to the review model, regrouped into batches of `batchSize` across the translation batches, each with the reasons it was flagged. The model is told that a flag can be a false positive. Corrections pass the same placeholder, literal, plural and length checks as with `review: true`; a correction that fails them is dropped and the first translation stays.
 
 ```ts
 ai: {
@@ -366,7 +366,7 @@ qa: {
 },
 ```
 
-The `qa` section applies: `lengthRatio`, `unchangedAllowlist`, and `severity` set to `'off'` to skip a check. The log reports per locale how many items were flagged and how many review requests were sent. The `--dry` estimate cannot know the real share, so it assumes that 10 percent of the items are flagged and says so.
+The `qa` section applies: `lengthRatio`, `unchangedAllowlist`, and `severity` set to `'off'` to skip a check. The log reports per locale how many items were flagged and how many review requests were sent, and the usage report after `translate` prints `Review flagged es: 12 of 340 item(s)` (`reviewFlagged` in the result of `engine.translate()`). The `--dry` estimate cannot know the real share, so it assumes that 10 percent of the items are flagged and says so.
 
 ### Echo rejection
 
@@ -377,7 +377,9 @@ In large batches a model sometimes returns the source text unchanged or reworded
 
 Allowed: source values listed in `qa.unchangedAllowlist` (compared with the value as written in the source file), glossary terms whose target equals the source term, and target locales in the source language (`de` to `de-AT`).
 
-Echoed items of a batch are requested again in halves, down to single items. Each single item then gets a request of its own with an echo hint: translate the text, unless it is a name, code, unit or loanword that is identical in the target language, and then return it unchanged. If that request returns the source again (`Details`, `Status`, `IBAN`, `E-Mail` or `Diesel` are often the same in the target language), the value is accepted and written. The usage report counts these values per locale (`Accepted echoes es: 3`), `engine.translate()` returns them in `acceptedEchoes`, and `lexaflow qa` still reports exact echoes as `unchanged` warnings, so you can check them or add them to `qa.unchangedAllowlist`. Only other verify failures (placeholders, plural forms, length) fail an item and make the run exit with code 3.
+Echoed items of a batch are requested again in halves, down to single items. Each single item then gets a request of its own with an echo hint: translate the text, unless it is a name, code, unit or loanword that is identical in the target language, and then return it unchanged. If that request returns the source again (`Details`, `Status`, `IBAN`, `E-Mail` or `Diesel` are often the same in the target language), the value is accepted and written. The usage report counts these values per locale (`Accepted echoes es: 3`) and lists their keys below (up to 20 per locale), `engine.translate()` returns them in `acceptedEchoes` and `acceptedEchoIds`, and `lexaflow qa` still reports exact echoes as `unchanged` warnings, so you can check them or add them to `qa.unchangedAllowlist`. An echo that also fails another check (a missing placeholder, for example) is not accepted. Only other verify failures (placeholders, plural forms, length) fail an item and make the run exit with code 3.
+
+With `translation.retries: 0` there is no single-item request: echoed items fail like other verify failures instead of being accepted.
 
 Review corrections pass the same echo check; a correction that repeats the source is dropped.
 
@@ -496,6 +498,9 @@ With vue-i18n syntax protection, literals such as `{'@'}` and linked messages su
 pnpm exec lexaflow qa
 pnpm exec lexaflow qa --locales es,fr --keys 'orders.*'
 pnpm exec lexaflow qa --json > qa.json
+pnpm exec lexaflow qa --all
+pnpm exec lexaflow qa --write-baseline qa-baseline.txt
+pnpm exec lexaflow qa --baseline qa-baseline.txt
 ```
 
 | Check | Default | Finds |
@@ -507,25 +512,70 @@ pnpm exec lexaflow qa --json > qa.json
 | `empty` | error | The output is empty |
 | `glossary` | warning | A source value contains an `ai.glossary` term for the locale, but the output does not contain its translation. Case-insensitive, whole words; each word of the translation may end differently: words of five or more letters may lose up to two final letters (the stem keeps at least four), and any word may then carry up to three more letters. So plurals and case endings count (`neumático` matches `Neumáticos`, `carretilla elevadora` matches `carretillas elevadoras`, `faktura` matches `fakturze`, `заказ` matches `заказа`). Changes inside the stem, such as `dowód` to `dowodu`, are still reported |
 | `unchanged` | warning | The output equals the source, for values with at least four letters |
-| `length` | warning | Output to source length ratio outside 0.3 to 3, for sources of 10 or more characters |
-| `capitalization` | warning | The output starts with an upper case letter where the source starts lower case, or the other way round (values that start with a placeholder and scripts without case are skipped) |
+| `length` | info | Output to source length ratio outside 0.3 to 3, for sources of 10 or more characters |
+| `capitalization` | warning | The output starts with an upper case letter where the source starts lower case, or the other way round. Values that start with a placeholder, an abbreviation (`ABC`, `XL`) or a code with a digit (`X200`), and scripts without case are skipped |
+| `leftover` | info | The output still contains words of the source language, see [Source-language leftovers](#source-language-leftovers) |
 | `encoding` | warning | UTF-8 read as Windows-1252 or Latin-1: `Â`, `Ã`, `Ä` or `Å` followed by a continuation byte (`Ã¶`, `Å‚`, `Ä›`, `Å¾`), `â€`, C1 control characters (U+0080 to U+009F), or the replacement character U+FFFD. Real text such as `Âge`, `Åsa` or Czech, Polish, Slovak, Romanian and Turkish letters is not flagged |
 
-Values that have no output yet are counted but not checked (`status` reports them), and `$raw` values are skipped. The text output groups findings by check. `--json` prints `{ findings, checked, missing, errors, warnings }`; each finding has `locale`, `namespace`, `key`, `id` (with plural form and variant), `check`, `severity`, `message`, `source` and `target`. For example, rerun the keys with glossary warnings:
+Severities are `error`, `warning` and `info`. `info` findings are listed but never fail a run.
+
+Values that have no output yet are counted but not checked (`status` reports them), and `$raw` values are skipped. The text output starts with a summary of finding counts per locale and check, then lists at most 20 findings per check (`--limit <n>` changes the number, `--all` lists every finding):
+
+```text
+        placeholders  glossary  capitalization  length
+es                 1        14               3      41
+fr                 0         9               2      37
+Total              1        23               5      78
+
+placeholders (error, 1)
+  [es] admin::orders.greeting: placeholder {name} missing
+    source: Hallo {name}
+    target: Hola
+glossary (warning, 23)
+  ...
+  ... 3 more (--all lists them)
+QA: 1840 value(s) checked, 0 without output, 1 error(s), 28 warning(s), 78 info
+```
+
+`--json` prints `{ findings, checked, missing, errors, warnings, infos }` with every finding; each finding has `locale`, `namespace`, `key`, `id` (with plural form and variant), `check`, `severity`, `message`, `source` and `target`. For example, rerun the keys with glossary warnings:
 
 ```sh
 pnpm exec lexaflow qa --locales es --json | jq -r '[.findings[] | select(.check == "glossary") | .key] | unique | join(",")'
 ```
 
-The command exits with 1 when there are errors and 0 when there are only warnings. Tune the checks in the config:
+The command exits with 1 when there are errors and 0 when there are only warnings.
+
+A baseline lets CI fail only on new findings. `--write-baseline <file>` writes one line per finding (locale, check, a hash of the output value and the entry id, tab separated, sorted), so the file diffs well in git. `--baseline <file>` then hides the known findings and exits with 1 when a new error or warning appears. A changed output value counts as new. Write the baseline again after you fixed or accepted findings. `--write-baseline` writes the file before any comparison and always exits with 0; together with `--baseline` on the same file, every finding is therefore known. With `--json` and `--baseline`, the output has an extra `newFindings` array next to the full `findings`.
+
+`unchangedAllowlist` entries are compared with the source value as written in the source file, also in the flagged review pass, so entries with placeholders such as `{count} PDF` work.
+
+Tune the checks in the config:
 
 ```ts
 qa: {
   lengthRatio: { min: 0.2, max: 4 },
   unchangedAllowlist: ['OK', 'Lexaflow'],
-  severity: { capitalization: 'off', glossary: 'error' },
+  severity: { capitalization: 'off', glossary: 'error', length: 'warning' },
+  leftover: { minLength: 6, ignore: ['Gabelstapler'] },
 },
 ```
+
+### Source-language leftovers
+
+`leftover` finds outputs that are partly untranslated: `Modifier la Lieferung` for `Lieferung bearbeiten`. It needs no word list. For each target locale it builds the set of source-language words from all source values of the project:
+
+- Words with at least `qa.leftover.minLength` letters (default 5), split on anything that is not a letter, including `_`, digits and camelCase (`Uebersicht_Auftraege` and `uebersichtAuftraege` are two words each). URLs, e-mail addresses, paths and file names are removed first.
+- Lower case; `ä`, `ö`, `ü`, `ß` and `ae`, `oe`, `ue`, `ss` count as the same letters (`Übersicht` matches `Uebersicht`).
+- For German sources, the endings `-en`, `-er`, `-es`, `-e`, `-n` and `-s` are stripped (stem of at least 4 letters), so `Lieferungen` matches `Lieferung`. English sources strip `-es` and `-s`.
+- Left out: words that the locale's outputs use where their source does not have them (homographs and words of the target language, such as `Maximal` in French or `Status` in Turkish), words of `qa.unchangedAllowlist` entries, glossary terms whose translation equals the term, and `qa.leftover.ignore`. A term that the outputs keep every time it occurs in the source is still reported.
+
+An output is reported when it keeps a word of its own source with the same case (a capitalized source noun that appears lower case in the output is usually a word of the target language). With two or more other target locales, a word that at least half of them keep for the same entry counts as a name or an international word and is not reported.
+
+The check is a hint, not a proof, so its default severity is `info`: names that are translated in some locales and kept in others show up too. Add them to `qa.leftover.ignore` or the glossary, or raise the check with `qa.severity.leftover: 'warning'` once the list is clean. An output that equals its source is reported as `unchanged`, not as `leftover`.
+
+The word set always comes from every entry of the locale, also with `--keys`, so a baseline written with or without `--keys` holds the same `leftover` findings for the same keys. Adding or changing other entries can still add or remove `leftover` findings for unchanged values, because the set changes.
+
+On 100,000 values the whole `qa` run, including this check, takes about 3 seconds.
 
 ## Namespaces and file layout
 

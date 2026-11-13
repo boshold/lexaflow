@@ -84,6 +84,10 @@ export interface TranslateBatchResult {
   aborted?: { reason: 'quota' | 'budget'; message: string }
   /** Values written although they echo the source, after a single-item request with the echo hint */
   acceptedEchoes?: number
+  /** Request ids of the accepted echoes */
+  acceptedEchoIds?: string[]
+  /** `review: 'flagged'`: items the qa checks flagged for review, of all items */
+  reviewFlagged?: { flagged: number; total: number }
   batchSizeChanges?: BatchSizeChange[]
 }
 

@@ -1,0 +1,30 @@
+{
+  "crane": {
+    "order": "Kran bestellen",
+    "fork": "Gabel anheben"
+  },
+  "delivery": {
+    "edit": "Lieferung bearbeiten",
+    "list": "Alle Lieferungen anzeigen"
+  },
+  "orders": {
+    "overview": "Übersicht der Aufträge"
+  },
+  "status": {
+    "active": "Status: aktiv",
+    "locked": "Status: gesperrt",
+    "change": "Status ändern",
+    "filter": "Status filtern",
+    "state": "Zustand"
+  },
+  "data": {
+    "export": "Daten exportieren",
+    "save": "Änderungen speichern"
+  },
+  "cloud": {
+    "open": "Lexaflow Cloud öffnen"
+  },
+  "help": {
+    "contact": "Hilfe zur Lieferung unter https://example.com/Lieferung oder lieferung@example.com"
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "cloud": {
+    "open": "Ouvrir Lexaflow Cloud"
+  },
+  "crane": {
+    "fork": "Lever la fourche",
+    "order": "Commander une grue"
+  },
+  "orders": {
+    "overview": "Aperçu des commandes"
+  },
+  "data": {
+    "export": "Exporter les données",
+    "save": "Enregistrer les Aenderungen"
+  },
+  "delivery": {
+    "edit": "Modifier la Lieferung",
+    "list": "Afficher toutes les livraisons"
+  },
+  "status": {
+    "active": "Statut : actif",
+    "change": "Modifier le statut",
+    "filter": "Filtrer par statut",
+    "locked": "Statut : bloqué",
+    "state": "État"
+  },
+  "help": {
+    "contact": "Aide à la livraison sur https://example.com/Lieferung ou lieferung@example.com"
+  }
+}

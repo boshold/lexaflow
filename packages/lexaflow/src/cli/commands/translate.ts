@@ -3,7 +3,7 @@ import type { AiProvider, LexaflowConfig, LoadConfigOptions, ProviderDetection, 
 import type { TranslateCliOptions } from '../../options.js'
 import { toTranslateOptions } from '../../options.js'
 import { EXIT_CANCELLED, pickAiProvider } from '../provider-picker.js'
-import { renderAcceptedEchoes, renderBatchSizeChanges, renderBudgetLine, renderEstimate, renderStop, renderUsage, reportContext } from '../report.js'
+import { renderAcceptedEchoes, renderBatchSizeChanges, renderReviewFlagged, renderBudgetLine, renderEstimate, renderStop, renderUsage, reportContext } from '../report.js'
 import { isUserError } from '../user-error.js'
 import { DEFERRABLE_AI_ERROR, deferredAdapter } from '../deferred-adapter.js'
 
@@ -121,6 +121,8 @@ function printReports(result: TranslateResult, config?: LexaflowConfig, maxCost?
 
   const context = reportContext(config, report.total.model, report.total.billing)
   if (result.usage) logger.log(renderUsage(result.usage, context))
+  const flaggedLine = renderReviewFlagged(result)
+  if (flaggedLine !== undefined) logger.log(flaggedLine)
   const echoLine = renderAcceptedEchoes(result)
   if (echoLine !== undefined) logger.log(echoLine)
   const batchSizeLine = renderBatchSizeChanges(result)

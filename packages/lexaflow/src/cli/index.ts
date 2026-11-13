@@ -111,6 +111,10 @@ program
   .option('--locales <locales>', 'Comma-separated target locales (default: all)')
   .option('--keys <pattern>', 'Key glob filter')
   .option('--json', 'Machine-readable JSON output')
+  .option('--limit <n>', 'Findings listed per check (default: 20)')
+  .option('--all', 'List every finding')
+  .option('--baseline <file>', 'Report and fail only on findings not in this baseline file')
+  .option('--write-baseline <file>', 'Write the current findings to a baseline file')
   .option('--config <path>', 'Config file path override')
   .action(async (opts: QaCliOptions) => {
     const code = await qaHandler(opts)

@@ -11,7 +11,7 @@ describe('LexaflowConfigSchema', () => {
   }
 
   it('accepts an optional qa section and rejects unknown checks', () => {
-    const qa = { lengthRatio: { min: 0.5, max: 2 }, unchangedAllowlist: ['OK'], severity: { unchanged: 'off', glossary: 'error' } }
+    const qa = { lengthRatio: { min: 0.5, max: 2 }, unchangedAllowlist: ['OK'], leftover: { minLength: 6, ignore: ['Kran'] }, severity: { unchanged: 'off', glossary: 'error', capitalization: 'info' } }
     expect(LexaflowConfigSchema.parse({ ...validMinimalConfig, qa }).qa).toEqual(qa)
     expect(LexaflowConfigSchema.parse(validMinimalConfig).qa).toBeUndefined()
     expect(LexaflowConfigSchema.safeParse({ ...validMinimalConfig, qa: { severity: { spelling: 'error' } } }).success).toBe(false)

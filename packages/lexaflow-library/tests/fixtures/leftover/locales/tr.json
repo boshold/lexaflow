@@ -1,0 +1,30 @@
+{
+  "cloud": {
+    "open": "Lexaflow Cloud'u aç"
+  },
+  "crane": {
+    "fork": "Çatalı kaldır",
+    "order": "Vinç sipariş et"
+  },
+  "orders": {
+    "overview": "Uebersicht_Auftraege"
+  },
+  "data": {
+    "export": "Verileri dışa aktar",
+    "save": "Değişiklikleri kaydet"
+  },
+  "delivery": {
+    "edit": "Teslimatı düzenle",
+    "list": "Tüm Lieferungen göster"
+  },
+  "status": {
+    "active": "Status: aktif",
+    "change": "Status değiştir",
+    "filter": "Status filtrele",
+    "locked": "Status: kilitli",
+    "state": "Status"
+  },
+  "help": {
+    "contact": "Teslimat yardımı: https://example.com/Lieferung veya lieferung@example.com"
+  }
+}

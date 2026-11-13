@@ -1,4 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { z } from 'zod'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { LexaflowConfig, LexaflowEngine, QaFinding, QaOptions, QaResult } from '@bosdev/lexaflow-library'
 
 const loggerLog = vi.hoisted(() => vi.fn())
@@ -8,6 +12,9 @@ vi.mock('@bosdev/lexaflow-library', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@bosdev/lexaflow-library')>()
   return {
     QA_CHECKS: actual.QA_CHECKS,
+    newQaFindings: actual.newQaFindings,
+    parseQaBaseline: actual.parseQaBaseline,
+    serializeQaBaseline: actual.serializeQaBaseline,
     createEngine: vi.fn(),
     loadLexaflowConfig: vi.fn(),
     createLogger: vi.fn(() => ({ info: vi.fn(), warn: vi.fn(), error: loggerError, debug: vi.fn(), log: loggerLog })),
@@ -51,16 +58,39 @@ function engineReturning(result: QaResult): LexaflowEngine & { qa: ReturnType<ty
   return engine
 }
 
-const warningsOnly: QaResult = { findings: [finding({})], checked: { es: 3 }, missing: { es: 1 }, errors: 0, warnings: 1 }
+const warningsOnly: QaResult = { findings: [finding({})], checked: { es: 3 }, missing: { es: 1 }, errors: 0, warnings: 1, infos: 0 }
 const withError: QaResult = {
   findings: [finding({ check: 'placeholders', severity: 'error', message: 'placeholder {name} missing', key: 'greeting' }), finding({})],
   checked: { es: 3 },
   missing: { es: 0 },
   errors: 1,
   warnings: 1,
+  infos: 0,
+}
+
+function manyWarnings(count: number): QaResult {
+  const findings = Array.from({ length: count }, (_, index) => finding({
+    locale: index % 2 === 0 ? 'es' : 'fr',
+    key: `orders.item${index}`,
+    id: `admin::orders.item${index}::::`,
+    target: `Lista ${index}`,
+  }))
+  return { findings, checked: { es: count, fr: count }, missing: { es: 0, fr: 0 }, errors: 0, warnings: count, infos: 0 }
+}
+
+const testDirs: string[] = []
+
+function tempFile(name: string): string {
+  const dir = mkdtempSync(join(tmpdir(), 'lexaflow-qa-cli-'))
+  testDirs.push(dir)
+  return join(dir, name)
 }
 
 describe('qaHandler', () => {
+  afterEach(() => {
+    for (const dir of testDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+  })
+
   beforeEach(() => {
     vi.clearAllMocks()
     mockLoadConfig.mockResolvedValue({ adapter: 'ai' } as LexaflowConfig)
@@ -73,14 +103,78 @@ describe('qaHandler', () => {
     expect(engine.qa).toHaveBeenCalledWith({ locales: ['es', 'fr'], keys: 'orders.*' })
   })
 
-  it('prints findings grouped by check and a summary; exits 1 on errors', async () => {
+  it('prints a locale x check summary, findings grouped by check and totals; exits 1 on errors', async () => {
     engineReturning(withError)
     expect(await qaHandler({})).toBe(1)
     const lines = loggerLog.mock.calls.map(([line]) => String(line))
-    expect(lines[0]).toBe('placeholders (error, 1)')
-    expect(lines[1]).toBe('  [es] admin::greeting: placeholder {name} missing')
+    expect(lines.slice(0, 4)).toEqual([
+      '        placeholders  glossary',
+      'es                 1         1',
+      'Total              1         1',
+      '',
+    ])
+    expect(lines[4]).toBe('placeholders (error, 1)')
+    expect(lines[5]).toBe('  [es] admin::greeting: placeholder {name} missing')
     expect(lines).toContain('glossary (warning, 1)')
-    expect(lines.at(-1)).toBe('QA: 3 value(s) checked, 0 without output, 1 error(s), 1 warning(s)')
+    expect(lines.at(-1)).toBe('QA: 3 value(s) checked, 0 without output, 1 error(s), 1 warning(s), 0 info')
+  })
+
+  it('lists at most 20 findings per check by default, --limit and --all change it', async () => {
+    engineReturning(manyWarnings(25))
+    expect(await qaHandler({})).toBe(0)
+    let lines = loggerLog.mock.calls.map(([line]) => String(line))
+    expect(lines.filter(line => line.startsWith('  [')).length).toBe(20)
+    expect(lines).toContain('  ... 5 more (--all lists them)')
+    expect(lines.slice(0, 4)).toEqual(['        glossary', 'es            13', 'fr            12', 'Total         25'])
+
+    loggerLog.mockClear()
+    await qaHandler({ limit: '3' })
+    lines = loggerLog.mock.calls.map(([line]) => String(line))
+    expect(lines.filter(line => line.startsWith('  [')).length).toBe(3)
+    expect(lines).toContain('  ... 22 more (--all lists them)')
+
+    loggerLog.mockClear()
+    await qaHandler({ all: true })
+    lines = loggerLog.mock.calls.map(([line]) => String(line))
+    expect(lines.filter(line => line.startsWith('  [')).length).toBe(25)
+    expect(lines.some(line => line.includes('more (--all'))).toBe(false)
+
+    expect(await qaHandler({ limit: 'many' })).toBe(2)
+  })
+
+  it('writes a sorted baseline and fails only on findings that are not in it', async () => {
+    const file = tempFile('qa-baseline.txt')
+    engineReturning(manyWarnings(3))
+    expect(await qaHandler({ writeBaseline: file })).toBe(0)
+    const content = readFileSync(file, 'utf8')
+    const lines = content.trimEnd().split('\n')
+    expect(lines).toHaveLength(3)
+    expect([...lines].sort()).toEqual(lines)
+    expect(lines[0]).toMatch(/^es\tglossary\t[0-9a-f]{12}\tadmin::orders\.item0::::$/)
+
+    engineReturning(manyWarnings(3))
+    expect(await qaHandler({ baseline: file })).toBe(0)
+    expect(loggerLog).toHaveBeenCalledWith('Baseline: 0 new finding(s), 3 known')
+
+    loggerLog.mockClear()
+    engineReturning(manyWarnings(4))
+    expect(await qaHandler({ baseline: file })).toBe(1)
+    expect(loggerLog).toHaveBeenCalledWith('Baseline: 1 new finding(s), 3 known')
+    expect(loggerLog).toHaveBeenCalledWith('  [fr] admin::orders.item3: "invoice" should be "factura"')
+
+    // A changed target is a new finding
+    const changed = manyWarnings(3)
+    changed.findings[0] = { ...changed.findings[0]!, target: 'Lista nueva' }
+    engineReturning(changed)
+    expect(await qaHandler({ baseline: file })).toBe(1)
+  })
+
+  it('ignores new info findings with a baseline and exits 2 for a missing baseline file', async () => {
+    const file = tempFile('qa-baseline.txt')
+    writeFileSync(file, '')
+    engineReturning({ ...warningsOnly, findings: [finding({ check: 'length', severity: 'info' })], warnings: 0, infos: 1 })
+    expect(await qaHandler({ baseline: file })).toBe(0)
+    expect(await qaHandler({ baseline: tempFile('missing.txt') })).toBe(2)
   })
 
   it('--json writes the result with namespace, key and locale per finding', async () => {
@@ -95,6 +189,24 @@ describe('qaHandler', () => {
     const writeError = vi.spyOn(process.stdout, 'write').mockReturnValue(true)
     expect(await qaHandler({ json: true })).toBe(1)
     writeError.mockRestore()
+  })
+
+  it('--json with --baseline adds the new findings; --write-baseline exits 0 with --json', async () => {
+    const file = tempFile('qa-baseline.txt')
+    engineReturning(manyWarnings(2))
+    expect(await qaHandler({ writeBaseline: file })).toBe(0)
+
+    engineReturning(manyWarnings(3))
+    const write = vi.spyOn(process.stdout, 'write').mockReturnValue(true)
+    expect(await qaHandler({ json: true, baseline: file })).toBe(1)
+    const parsed = z.object({ findings: z.array(z.object({ key: z.string() })), newFindings: z.array(z.object({ key: z.string() })) })
+      .parse(JSON.parse(String(write.mock.calls[0]![0])))
+    expect(parsed.findings).toHaveLength(3)
+    expect(parsed.newFindings.map(item => item.key)).toEqual(['orders.item2'])
+
+    engineReturning(withError)
+    expect(await qaHandler({ json: true, writeBaseline: tempFile('other.txt') })).toBe(0)
+    write.mockRestore()
   })
 
   it('exits 2 for a usage error', async () => {

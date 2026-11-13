@@ -65,11 +65,35 @@ export function renderEstimate(report: EstimateReport, context: ReportContext): 
   return renderTable('Estimate', report.perLocale, report.total, context)
 }
 
-/** One line per locale with values written although they echo the source; undefined when there are none. */
+const MAX_LISTED_ECHOES = 20
+
+/** `namespace::key (plural, variant)` from an entry id `namespace::key::plural::variant`. */
+export function formatEntryId(id: string): string {
+  const [namespace = '', key = '', ...rest] = id.split('::')
+  const variant = rest.filter(Boolean).join(', ')
+  return `${namespace ? `${namespace}::` : ''}${key}${variant ? ` (${variant})` : ''}`
+}
+
+/** One line per locale with values written although they echo the source, then their keys; undefined when there are none. */
 export function renderAcceptedEchoes(result: TranslateResult): string | undefined {
   const lines = Object.entries(result.acceptedEchoes ?? {})
     .filter(([, count]) => count > 0)
-    .map(([locale, count]) => `Accepted echoes ${locale}: ${count} (same as the source after a single-item request; check with lexaflow qa)`)
+    .flatMap(([locale, count]) => {
+      const ids = result.acceptedEchoIds?.[locale] ?? []
+      const listed = ids.slice(0, MAX_LISTED_ECHOES).map(formatEntryId).join(', ')
+      const more = ids.length > MAX_LISTED_ECHOES ? `, ... ${ids.length - MAX_LISTED_ECHOES} more` : ''
+      return [
+        `Accepted echoes ${locale}: ${count} (same as the source after a single-item request; check with lexaflow qa)`,
+        ...(ids.length > 0 ? [`  ${listed}${more}`] : []),
+      ]
+    })
+  return lines.length > 0 ? lines.join('\n') : undefined
+}
+
+/** One line per locale with the items `review: 'flagged'` sent to the review model; undefined without a flagged review. */
+export function renderReviewFlagged(result: TranslateResult): string | undefined {
+  const lines = Object.entries(result.reviewFlagged ?? {})
+    .map(([locale, { flagged, total }]) => `Review flagged ${locale}: ${flagged} of ${total} item(s)`)
   return lines.length > 0 ? lines.join('\n') : undefined
 }
 

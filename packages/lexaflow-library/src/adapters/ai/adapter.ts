@@ -68,7 +68,7 @@ interface BatchResult {
   errors: Array<{ id: string; error: string }>
   aborted?: QuotaExhaustedError | BudgetExhaustedError
   /** Values written although they echo the source: a single-item request with the echo hint returned the source again */
-  acceptedEchoes?: number
+  acceptedEchoIds?: string[]
 }
 
 interface RetryContext {
@@ -289,14 +289,14 @@ export class AiAdapter implements TranslationAdapter {
     )
     const translations: BatchResult['translations'] = []
     const errors: BatchResult['errors'] = []
-    let acceptedEchoes = 0
+    const acceptedEchoIds: string[] = []
 
     for (let index = 0; index < settled.length; index++) {
       const result = settled[index]!
       if (result.status === 'fulfilled') {
         translations.push(...result.value.translations)
         errors.push(...result.value.errors)
-        acceptedEchoes += result.value.acceptedEchoes ?? 0
+        acceptedEchoIds.push(...result.value.acceptedEchoIds ?? [])
         if (result.value.aborted) abortError = result.value.aborted
         continue
       }
@@ -310,16 +310,19 @@ export class AiAdapter implements TranslationAdapter {
       }
     }
 
+    let reviewFlagged: TranslateBatchResult['reviewFlagged']
     if (this.config.review === 'flagged' && !abortError) {
       const reviewed = await this.reviewFlagged(request, translations)
       translations.splice(0, translations.length, ...reviewed.translations)
       abortError = reviewed.aborted
+      reviewFlagged = reviewed.flagged
     }
 
     return {
       translations,
       ...(errors.length > 0 && { errors }),
-      ...(acceptedEchoes > 0 && { acceptedEchoes }),
+      ...(acceptedEchoIds.length > 0 && { acceptedEchoes: acceptedEchoIds.length, acceptedEchoIds }),
+      ...(reviewFlagged && { reviewFlagged }),
       usage: this.usage.snapshot(),
       ...(adaptive && adaptive.changes.length > 0 && { batchSizeChanges: adaptive.changes }),
       ...(abortError && {
@@ -474,7 +477,7 @@ export class AiAdapter implements TranslationAdapter {
           const accepted = this.verify(item, candidate.text, request, false)
           if (accepted.ok) {
             logger.debug(`${request.targetLocale}: accepted an echo of item ${item.id} after a single-item request`)
-            return { ...this.fanOut(requestIds, accepted.text), acceptedEchoes: requestIds.length }
+            return { ...this.fanOut(requestIds, accepted.text), acceptedEchoIds: requestIds }
           }
         }
         echoHinted = verified.failures.some(failure => failure.code === 'echo')
@@ -575,12 +578,12 @@ export class AiAdapter implements TranslationAdapter {
   }
 
   private mergeResults(results: BatchResult[], aborted?: QuotaExhaustedError | BudgetExhaustedError): BatchResult {
-    const acceptedEchoes = results.reduce((total, result) => total + (result.acceptedEchoes ?? 0), 0)
+    const acceptedEchoIds = results.flatMap(result => result.acceptedEchoIds ?? [])
     return {
       translations: results.flatMap(result => result.translations),
       errors: results.flatMap(result => result.errors),
       ...(aborted && { aborted }),
-      ...(acceptedEchoes > 0 && { acceptedEchoes }),
+      ...(acceptedEchoIds.length > 0 && { acceptedEchoIds }),
     }
   }
 
@@ -758,7 +761,11 @@ export class AiAdapter implements TranslationAdapter {
   private async reviewFlagged(
     request: TranslateBatchRequest,
     translations: BatchResult['translations'],
-  ): Promise<{ translations: BatchResult['translations']; aborted?: QuotaExhaustedError | BudgetExhaustedError }> {
+  ): Promise<{
+    translations: BatchResult['translations']
+    aborted?: QuotaExhaustedError | BudgetExhaustedError
+    flagged: { flagged: number; total: number }
+  }> {
     const translatedById = new Map(translations.map(item => [item.id, item.translatedValue]))
     const flagsById = new Map<string, string[]>()
     const flaggedTexts = request.texts.filter((text) => {
@@ -766,6 +773,7 @@ export class AiAdapter implements TranslationAdapter {
       if (translated === undefined) return false
       const findings = flagTranslation(text.value, translated, {
         targetLocale: request.targetLocale,
+        interpolation: this.interpolation,
         glossary: this.config.glossary,
         qa: this.qa,
       })
@@ -774,7 +782,8 @@ export class AiAdapter implements TranslationAdapter {
     })
     const batches = await buildBatches(flaggedTexts, { batchSize: this.config.batchSize, maxTokens: Number.MAX_SAFE_INTEGER })
     logger.info(`${request.targetLocale}: review flagged ${flaggedTexts.length} of ${request.texts.length} item(s), ${batches.length} review request(s)`)
-    if (batches.length === 0) return { translations }
+    const flagged = { flagged: flaggedTexts.length, total: request.texts.length }
+    if (batches.length === 0) return { translations, flagged }
 
     const corrected = new Map<string, string>()
     let aborted: QuotaExhaustedError | BudgetExhaustedError | undefined
@@ -824,6 +833,7 @@ export class AiAdapter implements TranslationAdapter {
         return correction === undefined ? translation : { ...translation, translatedValue: correction }
       }),
       ...(aborted && { aborted }),
+      flagged,
     }
   }
 

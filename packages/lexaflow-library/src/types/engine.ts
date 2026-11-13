@@ -58,6 +58,10 @@ export interface TranslateResult {
   stopped?: { reason: 'quota' | 'budget'; message: string; pending: number }
   /** Values per locale written although they echo the source (names, codes, loanwords) */
   acceptedEchoes?: Record<string, number>
+  /** Entry ids (`namespace::key::plural::variant`) of the accepted echoes per locale */
+  acceptedEchoIds?: Record<string, string[]>
+  /** `review: 'flagged'`: flagged items of all items per locale */
+  reviewFlagged?: Record<string, { flagged: number; total: number }>
   /** Batch sizes the adapter lowered per locale (`ai.adaptiveBatch`) */
   batchSizeChanges?: Record<string, BatchSizeChange[]>
 }

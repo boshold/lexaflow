@@ -9,6 +9,8 @@ import type { LazyAdapter } from '../core/engine.js'
 import { suggestGlossary } from '../core/glossary.js'
 import { checkLocale } from '../core/qa.js'
 import type { QaOptions, QaResult } from '../types/qa.js'
+import { localeLanguage } from '../core/echo.js'
+import { entryId } from '../utils/composite-key.js'
 import { matchKeys } from '../utils/glob.js'
 import type { SuggestGlossaryOptions, SuggestGlossaryResult } from '../core/glossary.js'
 import { validate } from '../core/validator.js'
@@ -129,18 +131,25 @@ export function createEngine(configOverrides?: Partial<LexaflowConfig>): Lexaflo
       const emitter = resolveEmitter(config.outputFormat, config.output)
       const expandPlurals = shouldExpandPlurals(config, adapterCapabilities(config.adapter))
       const namespaces = [...new Set(entries.map(entry => entry.namespace))]
-      const result: QaResult = { findings: [], checked: {}, missing: {}, errors: 0, warnings: 0 }
-      for (const locale of options.locales ?? config.targetLocales) {
-        let localeEntries = entriesForLocale(entries, locale, expandPlurals)
-        if (options.keys) {
-          const matched = new Set(matchKeys(localeEntries.map(entry => entry.key), options.keys))
-          localeEntries = localeEntries.filter(entry => matched.has(entry.key))
-        }
+      const result: QaResult = { findings: [], checked: {}, missing: {}, errors: 0, warnings: 0, infos: 0 }
+      const read = (locale: string) => {
+        const localeEntries = entriesForLocale(entries, locale, expandPlurals)
         const outputs = new Map<string, string>()
         for (const ns of namespaces) {
           const sourceEntries = localeEntries.filter(entry => entry.namespace === ns)
           for (const [id, value] of readExistingOutput(emitter, config.outputDir, locale, ns, sourceEntries)) outputs.set(id, value)
         }
+        return { localeEntries, outputs }
+      }
+      const otherLocales = config.targetLocales.filter(locale => localeLanguage(locale) !== localeLanguage(config.sourceLocale))
+      const leftoverOn = config.qa?.severity?.leftover !== 'off'
+      const outputsByLocale = new Map(leftoverOn ? otherLocales.map(locale => [locale, read(locale).outputs]) : [])
+      for (const locale of options.locales ?? config.targetLocales) {
+        const { localeEntries, outputs } = read(locale)
+        const matched = options.keys ? new Set(matchKeys(localeEntries.map(entry => entry.key), options.keys)) : undefined
+        const reportIds = matched && new Set(localeEntries.filter(entry => matched.has(entry.key)).map(entry => entryId(entry)))
+        const others = [...outputsByLocale].filter(([other]) => other !== locale).map(([, values]) => values)
+        const otherTargets = (id: string): string[] => others.flatMap(values => values.get(id) ?? [])
         const checked = checkLocale(localeEntries, outputs, {
           sourceLocale: config.sourceLocale,
           targetLocale: locale,
@@ -150,13 +159,15 @@ export function createEngine(configOverrides?: Partial<LexaflowConfig>): Lexaflo
           ...(config.output.pluralForms ? { pluralForms: config.output.pluralForms } : {}),
           glossary: config.ai?.glossary ?? {},
           qa: config.qa ?? {},
-        })
+          otherTargets,
+        }, reportIds)
         result.findings.push(...checked.findings)
         result.checked[locale] = checked.checked
         result.missing[locale] = checked.missing
       }
       result.errors = result.findings.filter(finding => finding.severity === 'error').length
-      result.warnings = result.findings.length - result.errors
+      result.warnings = result.findings.filter(finding => finding.severity === 'warning').length
+      result.infos = result.findings.filter(finding => finding.severity === 'info').length
       return result
     },
 

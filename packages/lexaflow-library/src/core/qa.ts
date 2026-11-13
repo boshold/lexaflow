@@ -5,9 +5,10 @@ import type { PluralForm, TranslationEntry } from '../types/entry.js'
 import type { QaCheck, QaConfig, QaFinding, QaSeverity } from '../types/qa.js'
 import { entryId } from '../utils/composite-key.js'
 import { isExactEcho } from './echo.js'
+import { LeftoverIndex } from './leftover.js'
 import { pipePluralTarget } from './plurals.js'
 import type { PipePluralMode } from './plurals.js'
-import { countPipePluralForms, detectLinkedMessages, parseTokens, tokenize } from './tokenizer.js'
+import { countPipePluralForms, detectLinkedMessages, detokenize, parseTokens, tokenize } from './tokenizer.js'
 
 export const DEFAULT_SEVERITY: Record<QaCheck, QaSeverity> = {
   'placeholders': 'error',
@@ -17,9 +18,10 @@ export const DEFAULT_SEVERITY: Record<QaCheck, QaSeverity> = {
   'empty': 'error',
   'glossary': 'warning',
   'unchanged': 'warning',
-  'length': 'warning',
+  'length': 'info',
   'capitalization': 'warning',
   'encoding': 'warning',
+  'leftover': 'info',
 }
 
 export const DEFAULT_LENGTH_RATIO = { min: 0.3, max: 3 }
@@ -45,6 +47,10 @@ export interface QaValueContext {
   pluralForms?: Record<string, PluralForm[]>
   glossary: Record<string, Record<string, string>>
   qa: QaConfig
+  /** Source-language words for the `leftover` check; `checkLocale` builds it */
+  leftover?: LeftoverIndex
+  /** Outputs of the same entry in other target locales, for the `leftover` check */
+  otherTargets?: (id: string) => string[]
 }
 
 interface ValueParts {
@@ -55,8 +61,15 @@ interface ValueParts {
   pipeForms: number
   /** Text without placeholders, literals, links and markup */
   plain: string
-  /** First letter when the value starts with text (not with a placeholder) */
+  /** First letter when the value starts with a word (not with a placeholder, an abbreviation or a code) */
   leadingLetter?: string
+}
+
+/** All caps (two or more letters) or with a digit: an abbreviation or a model code */
+function isCode(word: string): boolean {
+  if (/\p{N}/u.test(word)) return true
+  const letters = word.match(/\p{L}/gu) ?? []
+  return letters.length >= 2 && word === word.toUpperCase() && word !== word.toLowerCase()
 }
 
 function parts(value: string, interpolation: InterpolationConfig, protect: boolean): ValueParts {
@@ -73,7 +86,9 @@ function tokenizedParts(tokenized: string, tokens: ReadonlyMap<number, string>, 
   const withMarkers = tokenized.replace(/<x id="\d+">[^<]*<\/x>/g, '\u0000')
     .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
   const plainWithMarkup = withMarkers.replace(/\u0000/g, ' ')
-  const lead = withMarkers.replace(MARKUP, '').replace(/^[\s\p{P}\p{S}]+/u, '')[0]
+  const leadText = withMarkers.replace(MARKUP, '').replace(/^[\s\p{P}\p{S}]+/u, '')
+  const lead = leadText[0]
+  const leadWord = /^[\p{L}\p{M}\p{N}]+/u.exec(leadText)?.[0] ?? ''
   return {
     variables,
     literals: protectedTexts.filter(text => VUE_LITERAL.test(text)),
@@ -81,7 +96,7 @@ function tokenizedParts(tokenized: string, tokens: ReadonlyMap<number, string>, 
     markup: plainWithMarkup.match(MARKUP) ?? [],
     pipeForms: countPipePluralForms(tokenized),
     plain: plainWithMarkup.replace(MARKUP, ' '),
-    ...(lead !== undefined && /\p{L}/u.test(lead) && { leadingLetter: lead }),
+    ...(lead !== undefined && /\p{L}/u.test(lead) && !isCode(leadWord) && { leadingLetter: lead }),
   }
 }
 
@@ -132,6 +147,8 @@ function letterCase(letter: string): 'upper' | 'lower' | undefined {
 
 export interface TextWarningContext {
   targetLocale: string
+  /** Interpolation of the tokenized values; `flagTranslation` compares `unchangedAllowlist` with the detokenized source */
+  interpolation?: InterpolationConfig
   glossary: Record<string, Record<string, string>>
   qa: QaConfig
 }
@@ -139,6 +156,8 @@ export interface TextWarningContext {
 /** The warning checks that only look at text: glossary, unchanged, length, capitalization, encoding. */
 function textWarnings(
   sourceValue: string,
+  /** Source as written in the source file, for `unchangedAllowlist` */
+  rawSource: string,
   target: string,
   source: ValueParts,
   output: ValueParts,
@@ -152,7 +171,7 @@ function textWarnings(
   }
 
   const allowlist = ctx.qa.unchangedAllowlist ?? []
-  if (isExactEcho(source.plain, output.plain) && !allowlist.includes(sourceValue)) {
+  if (isExactEcho(source.plain, output.plain) && !allowlist.includes(rawSource)) {
     findings.push({ check: 'unchanged', message: 'same as the source' })
   }
 
@@ -185,7 +204,7 @@ function textWarnings(
 
 /**
  * Warning checks on one tokenized translation of the AI adapter (`<x id="n">…</x>` placeholders),
- * for the flagged review pass. Checks set to `off` in `qa.severity` are skipped.
+ * for the flagged review pass. Checks with severity `off` or `info` are skipped.
  */
 export function flagTranslation(
   sourceTokenized: string,
@@ -196,8 +215,12 @@ export function flagTranslation(
   const variables = (value: string): Map<number, string> => new Map(parseTokens(value).map(token => [Number(token.id), token.name]))
   const source = tokenizedParts(sourceTokenized, variables(sourceTokenized), unescape(sourceTokenized))
   const output = tokenizedParts(translationTokenized, variables(translationTokenized), unescape(translationTokenized))
-  return textWarnings(sourceTokenized, translationTokenized, source, output, ctx)
-    .filter(finding => ctx.qa.severity?.[finding.check] !== 'off')
+  const rawSource = ctx.interpolation ? detokenize(sourceTokenized, ctx.interpolation) : unescape(sourceTokenized)
+  return textWarnings(sourceTokenized, rawSource, translationTokenized, source, output, ctx)
+    .filter((finding) => {
+      const severity = ctx.qa.severity?.[finding.check] ?? DEFAULT_SEVERITY[finding.check]
+      return severity !== 'off' && severity !== 'info'
+    })
 }
 
 /** Findings for one output value, without location fields. */
@@ -205,11 +228,12 @@ export function checkValue(
   entry: TranslationEntry,
   target: string,
   ctx: QaValueContext,
+  parsed?: { source: ValueParts; output: ValueParts },
 ): Array<{ check: QaCheck; message: string }> {
   const findings: Array<{ check: QaCheck; message: string }> = []
   const protect = ctx.output.protectVueI18nSyntax === true
-  const source = parts(entry.value, ctx.sourceInterpolation, protect)
-  const output = parts(target, ctx.output, protect)
+  const source = parsed?.source ?? parts(entry.value, ctx.sourceInterpolation, protect)
+  const output = parsed?.output ?? parts(target, ctx.output, protect)
 
   if (target.trim().length === 0) {
     findings.push({ check: 'empty', message: 'value is empty' })
@@ -258,9 +282,23 @@ export function checkValue(
     findings.push({ check: 'max-length', message: `${target.length} characters, limit is ${entry.maxLength}` })
   }
 
-  findings.push(...textWarnings(entry.value, target, source, output, ctx))
+  findings.push(...textWarnings(entry.value, entry.value, target, source, output, ctx))
+
+  if (ctx.leftover && !isExactEcho(source.plain, output.plain)) {
+    const words = ctx.leftover.find(source.plain, output.plain, ctx.otherTargets?.(entryId(entry)))
+    if (words.length > 0) findings.push({ check: 'leftover', message: `source-language words: ${words.join(', ')}` })
+  }
 
   return findings
+}
+
+function buildLeftoverIndex(values: ReadonlyArray<{ source: string; target?: string }>, ctx: QaValueContext): LeftoverIndex {
+  return LeftoverIndex.build(values, {
+    sourceLocale: ctx.sourceLocale,
+    ...(ctx.qa.leftover && { options: ctx.qa.leftover }),
+    ...(ctx.qa.unchangedAllowlist && { allowlist: ctx.qa.unchangedAllowlist }),
+    glossary: ctx.glossary[ctx.targetLocale] ?? {},
+  })
 }
 
 /** Checks every entry that has an output value; returns findings with their severity. */
@@ -268,20 +306,35 @@ export function checkLocale(
   entries: readonly TranslationEntry[],
   outputs: ReadonlyMap<string, string>,
   ctx: QaValueContext,
+  /** Report only these entry ids; the `leftover` index still uses every entry */
+  reportIds?: ReadonlySet<string>,
 ): { findings: QaFinding[]; checked: number; missing: number } {
   const findings: QaFinding[] = []
   let checked = 0
   let missing = 0
-  for (const entry of entries) {
-    if (entry.isRaw) continue
+  const protect = ctx.output.protectVueI18nSyntax === true
+  const values = entries.filter(entry => !entry.isRaw).map((entry) => {
     const id = entryId(entry)
     const target = outputs.get(id)
-    if (target === undefined) {
+    return {
+      entry,
+      id,
+      target,
+      source: parts(entry.value, ctx.sourceInterpolation, protect),
+      output: target === undefined ? undefined : parts(target, ctx.output, protect),
+    }
+  })
+  const valueCtx = ctx.leftover || ctx.qa.severity?.leftover === 'off'
+    ? ctx
+    : { ...ctx, leftover: buildLeftoverIndex(values.map(value => ({ source: value.source.plain, ...(value.output && { target: value.output.plain }) })), ctx) }
+  for (const { entry, id, target, source, output } of values) {
+    if (reportIds && !reportIds.has(id)) continue
+    if (target === undefined || output === undefined) {
       missing++
       continue
     }
     checked++
-    for (const finding of checkValue(entry, target, ctx)) {
+    for (const finding of checkValue(entry, target, valueCtx, { source, output })) {
       const severity = ctx.qa.severity?.[finding.check] ?? DEFAULT_SEVERITY[finding.check]
       if (severity === 'off') continue
       findings.push({

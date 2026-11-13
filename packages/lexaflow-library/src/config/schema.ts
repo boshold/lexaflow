@@ -75,7 +75,11 @@ export const LexaflowConfigSchema = z.object({
   qa: z.object({
     lengthRatio: z.object({ min: z.number().positive(), max: z.number().positive() }).optional(),
     unchangedAllowlist: z.array(z.string()).optional(),
-    severity: z.partialRecord(z.enum(QA_CHECKS), z.enum(['error', 'warning', 'off'])).optional(),
+    leftover: z.object({
+      minLength: z.number().int().min(2).optional(),
+      ignore: z.array(z.string()).optional(),
+    }).optional(),
+    severity: z.partialRecord(z.enum(QA_CHECKS), z.enum(['error', 'warning', 'info', 'off'])).optional(),
   }).optional(),
   adapter: z.union([z.string(), z.custom<TranslationAdapter>()]).default('deepl'),
   deepl: DeepLConfigSchema.optional(),

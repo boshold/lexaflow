@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { checkLocale, checkValue } from '../../../src/core/qa.js'
+import { checkLocale, checkValue, flagTranslation } from '../../../src/core/qa.js'
 import type { QaValueContext } from '../../../src/core/qa.js'
 import { VueI18nEmitter } from '../../../src/emitters/vue-i18n.js'
 import { I18nextEmitter } from '../../../src/emitters/i18next.js'
@@ -156,6 +156,16 @@ describe('checkValue', () => {
     expect(checks('Delivery note', '納品書', ctx({ targetLocale: 'ja', qa: { lengthRatio: { min: 0.1, max: 3 } } }))).toEqual([])
   })
 
+  it('capitalization: skips abbreviations, model codes and values that start with a placeholder', () => {
+    expect(checks('ABC analysis', 'análisis ABC')).toEqual([])
+    expect(checks('Order crane', 'XL-Kran bestellen')).toEqual([])
+    expect(checks('X200 crane', 'grúa X200')).toEqual([])
+    expect(checks('Kran 3 ordered', '3 grúas pedidas')).toEqual([])
+    expect(checks('{count} cranes', 'grúas: {count}')).toEqual([])
+    expect(checks('Crane', 'grúa')).toEqual(['capitalization: starts with lower case, the source with upper case'])
+    expect(checks('A crane', 'una grúa')).toEqual(['capitalization: starts with lower case, the source with upper case'])
+  })
+
   it('encoding: mis-decoded UTF-8 without false positives on words starting with Â or Ã', () => {
     expect(checks('Size', 'GrÃ¶ÃŸe')).toEqual(['encoding: mis-decoded characters "Ã¶"'])
     expect(checks('Price', 'Preis�')).toEqual(['encoding: mis-decoded characters "�"'])
@@ -187,7 +197,53 @@ describe('checkValue', () => {
   })
 })
 
+describe('checkLocale leftover', () => {
+  const de = ctx({ sourceLocale: 'de', targetLocale: 'fr' })
+
+  it('reports source-language words left in the output, but not values equal to the source', () => {
+    const entries = [entry('Lieferung bearbeiten', { key: 'edit' }), entry('Lieferschein drucken', { key: 'print' })]
+    const outputs = new Map([['admin::edit::::', 'Modifier la Lieferung'], ['admin::print::::', 'Lieferschein drucken']])
+    expect(checkLocale(entries, outputs, de).findings.map(finding => `${finding.key} ${finding.check} ${finding.severity}: ${finding.message}`)).toEqual([
+      'edit leftover info: source-language words: Lieferung',
+      'print unchanged warning: same as the source',
+    ])
+  })
+
+  it('reads qa.leftover options and can be turned off', () => {
+    const entries = [entry('Lieferung bearbeiten', { key: 'edit' })]
+    const outputs = new Map([['admin::edit::::', 'Modifier la Lieferung']])
+    expect(checkLocale(entries, outputs, ctx({ ...de, qa: { leftover: { ignore: ['Lieferung'] } } })).findings).toEqual([])
+    expect(checkLocale(entries, outputs, ctx({ ...de, qa: { leftover: { minLength: 10 } } })).findings).toEqual([])
+    expect(checkLocale(entries, outputs, ctx({ ...de, qa: { severity: { leftover: 'off' } } })).findings).toEqual([])
+  })
+})
+
+describe('flagTranslation', () => {
+  it('compares unchangedAllowlist with the detokenized source, so entries with placeholders match (#47)', () => {
+    const source = '<x id="1">count</x> Dateien'
+    const base = { targetLocale: 'es', glossary: {}, interpolation: { prefix: '{', suffix: '}' } }
+    expect(flagTranslation(source, source, { ...base, qa: {} })).toEqual([{ check: 'unchanged', message: 'same as the source' }])
+    expect(flagTranslation(source, source, { ...base, qa: { unchangedAllowlist: ['{count} Dateien'] } })).toEqual([])
+  })
+
+  it('skips checks with severity info or off', () => {
+    const base = { targetLocale: 'de', glossary: {} }
+    expect(flagTranslation('Open the settings page', 'Öffnen', { ...base, qa: {} })).toEqual([])
+    expect(flagTranslation('Open the settings page', 'Öffnen', { ...base, qa: { severity: { length: 'warning' } } }))
+      .toEqual([expect.objectContaining({ check: 'length' })])
+    expect(flagTranslation('Open the settings page', 'öffnen', { ...base, qa: { severity: { capitalization: 'info' } } })).toEqual([])
+  })
+})
+
 describe('checkLocale', () => {
+  it('reports length as info by default; qa.severity can raise it', () => {
+    const entries = [entry('Open the settings page', { key: 'settings' })]
+    const outputs = new Map([['admin::settings::::', 'Öffnen']])
+    expect(checkLocale(entries, outputs, ctx()).findings).toEqual([expect.objectContaining({ check: 'length', severity: 'info' })])
+    expect(checkLocale(entries, outputs, ctx({ qa: { severity: { length: 'warning' } } })).findings)
+      .toEqual([expect.objectContaining({ check: 'length', severity: 'warning' })])
+  })
+
   it('reports location fields, applies severities and counts missing outputs', () => {
     const entries: TranslationEntry[] = [
       entry('Hello {name}', { key: 'greeting' }),

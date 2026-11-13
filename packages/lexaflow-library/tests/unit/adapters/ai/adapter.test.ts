@@ -351,6 +351,37 @@ describe('AiAdapter', () => {
     expect(skipped.map(message => String(message).match(/batch (\d+\/\d+)/)?.[1])).toEqual(['1/4', '2/4', '3/6', '4/6', '5/8', '6/8', '7/8', '8/8'])
   })
 
+  it('does not accept an echo that also drops a placeholder', async () => {
+    const echoWithoutPlaceholder = output('Kran bestellen')
+    const model = scriptedModel([echoWithoutPlaceholder, echoWithoutPlaceholder, echoWithoutPlaceholder])
+    const adapter = new AiAdapter(config('google'), translation, { model })
+
+    const result = await adapter.translateBatch({
+      sourceLocale: 'de',
+      targetLocale: 'es',
+      texts: [{ id: 'app::order', key: 'order', value: 'Kran <x id="1">count</x> bestellen' }],
+    })
+    expect(result.translations).toEqual([])
+    expect(result.acceptedEchoes).toBeUndefined()
+    expect(result.errors?.[0]?.error).toMatch(/^verify: placeholder <x id="1">count<\/x> missing; echo: .* after 2 attempts$/)
+  })
+
+  it('lists the ids of accepted echoes', async () => {
+    const model = scriptedModel([output('Diesel', 'Levantar horquilla'), output('Diesel')])
+    const adapter = new AiAdapter(config('google', { batchSize: 10 }), translation, { model })
+
+    const result = await adapter.translateBatch({
+      sourceLocale: 'de',
+      targetLocale: 'es',
+      texts: [
+        { id: 'app::fuel', key: 'fuel', value: 'Diesel' },
+        { id: 'app::lift', key: 'lift', value: 'Gabel heben' },
+      ],
+    })
+    expect(result).toMatchObject({ acceptedEchoes: 1, acceptedEchoIds: ['app::fuel'] })
+    expect(result.translations).toContainEqual({ id: 'app::lift', translatedValue: 'Levantar horquilla' })
+  })
+
   it('reviews canonical duplicates once and fans corrections out', async () => {
     const model = scriptedModel([output('Hallo')])
     const reviewModel = scriptedModel([corrections('Guten Tag')])
@@ -445,6 +476,7 @@ describe('AiAdapter', () => {
     expect(prompt).not.toContain('Cancel order')
     expect(prompt).not.toContain('\\"source\\":\\"Save\\"')
     expect(loggerMocks.info).toHaveBeenCalledWith('de: review flagged 2 of 4 item(s), 1 review request(s)')
+    expect(result.reviewFlagged).toEqual({ flagged: 2, total: 4 })
   })
 
   it('review flagged: sends no review request when nothing is flagged or the check is off', async () => {

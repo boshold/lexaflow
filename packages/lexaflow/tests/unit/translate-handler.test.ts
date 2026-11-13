@@ -178,6 +178,16 @@ describe('translateHandler', () => {
     ))
   })
 
+  it('prints the flagged review count after the usage report', async () => {
+    const measured = { requests: 3, inputTokens: 30, outputTokens: 15, costUsd: 0, paidEquivalentUsd: 0.0001, model: 'google/gemini-dated' }
+    mockCreateEngine.mockReturnValue(mockEngine({
+      translate: vi.fn(async () => successResult({ usage: { perLocale: { es: measured }, total: measured }, reviewFlagged: { es: { flagged: 2, total: 40 } } })),
+    }))
+
+    expect(await translateHandler({})).toBe(0)
+    expect(loggerLog).toHaveBeenCalledWith('Review flagged es: 2 of 40 item(s)')
+  })
+
   it('prints accepted echoes after the usage report', async () => {
     const measured = { requests: 3, inputTokens: 30, outputTokens: 15, costUsd: 0, paidEquivalentUsd: 0.0001, model: 'google/gemini-dated' }
     mockCreateEngine.mockReturnValue(mockEngine({
