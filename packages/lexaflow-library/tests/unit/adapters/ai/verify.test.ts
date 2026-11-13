@@ -206,4 +206,51 @@ describe('AI translation verifier with CLDR pipe plural categories', () => {
       failures: [{ code: 'plural_forms', reason: 'plural forms: expected 3 forms (one | few | many) separated by " | ", got 2' }],
     })
   })
+
+  function verifyCldr(source: string, translation: string, categories = ['one', 'few', 'many']) {
+    return verifyItem({ source, translation, pipePluralForms: categories.length, pipePluralCategories: categories, interpolation })
+  }
+
+  it('accepts a placeholder repeated in the added forms', () => {
+    const source = '<x id="1">count</x> Auftrag | <x id="2">count</x> Aufträge'
+    expect(verifyCldr(source, '<x id="1">count</x> zamówienie | <x id="2">count</x> zamówienia | <x id="2">count</x> zamówień'))
+      .toEqual({ ok: true, text: '<x id="1">count</x> zamówienie | <x id="2">count</x> zamówienia | <x id="2">count</x> zamówień' })
+    // the model may reuse one id for every form
+    expect(verifyCldr(source, '<x id="1">count</x> zamówienie | <x id="1">count</x> zamówienia | <x id="1">count</x> zamówień').ok).toBe(true)
+  })
+
+  it('accepts a placeholder that the source has only in its last form', () => {
+    expect(verifyCldr(
+      'basierend auf 1 Auftrag | basierend auf <x id="1">count</x> Aufträgen',
+      'na základě 1 zakázky | na základě <x id="1">count</x> zakázek | na základě <x id="1">count</x> zakázek',
+      ['one', 'few', 'other'],
+    ).ok).toBe(true)
+  })
+
+  it('accepts two placeholders repeated per form and repairs their names', () => {
+    const source = '<x id="1">revenue</x> (<x id="2">offerCount</x> Auftrag) | <x id="3">revenue</x> (<x id="4">offerCount</x> Aufträge)'
+    expect(verifyCldr(source, '<x id="1">revenue</x> (<x id="2">offerCount</x> заказ) | <x id="3">revenue</x> (<x id="4">offerCount</x> заказа) | <x id="3">Revenue</x> (<x id="4">offerCount</x> заказов)'))
+      .toEqual({ ok: true, text: '<x id="1">revenue</x> (<x id="2">offerCount</x> заказ) | <x id="3">revenue</x> (<x id="4">offerCount</x> заказа) | <x id="3">revenue</x> (<x id="4">offerCount</x> заказов)' })
+  })
+
+  it('maps a new id with the name of a source placeholder to the last source id of that name', () => {
+    expect(verifyCldr('<x id="1">count</x> Auftrag | <x id="2">count</x> Aufträge', '<x id="1">count</x> zamówienie | <x id="2">count</x> zamówienia | <x id="3">count</x> zamówień'))
+      .toEqual({ ok: true, text: '<x id="1">count</x> zamówienie | <x id="2">count</x> zamówienia | <x id="2">count</x> zamówień' })
+  })
+
+  it('still rejects unknown placeholders and a placeholder missing from every form', () => {
+    const source = '<x id="1">count</x> Auftrag | <x id="2">count</x> Aufträge'
+    expect(verifyCldr(source, '<x id="1">count</x> zamówienie | <x id="2">count</x> zamówienia | <x id="3">total</x> zamówień')).toEqual({
+      ok: false,
+      failures: [{ code: 'tag_extra', reason: 'placeholder <x id="3">total</x> extra' }],
+    })
+    expect(verifyCldr('<x id="1">revenue</x> (<x id="2">offerCount</x> Auftrag) | <x id="3">revenue</x> (<x id="4">offerCount</x> Aufträge)', '<x id="1">revenue</x> | <x id="3">revenue</x> | <x id="3">revenue</x>')).toEqual({
+      ok: false,
+      failures: [{ code: 'tag_missing', reason: 'placeholder <x id="2">offerCount</x> missing' }],
+    })
+  })
+
+  it('keeps exact token matching without CLDR categories', () => {
+    expect(verify('<x id="1">count</x> Auftrag | <x id="2">count</x> Aufträge', '<x id="1">count</x> order | <x id="1">count</x> orders').ok).toBe(false)
+  })
 })

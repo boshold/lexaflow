@@ -86,6 +86,42 @@ function repairTokenNames(source: Token[], translation: string, translationToken
   return text
 }
 
+/**
+ * Set semantics for CLDR pipe plurals: every source placeholder (by name) at least once, repeats allowed,
+ * no unknown placeholders. Token names are repaired from the source by id.
+ */
+function checkTokenSet(source: Token[], translation: Token[], text: string): { text: string; failures: VerifyFailure[] } {
+  const nameById = new Map(source.map(token => [token.id, token.name]))
+  // A new id with a known name (the model numbered an added form on) maps to the last source id of that name
+  const idByName = new Map(source.map(token => [token.name, token.id]))
+  const remapped = new Map<string, string>()
+  for (const token of translation) {
+    const sourceId = idByName.get(token.name)
+    if (!nameById.has(token.id) && sourceId !== undefined) remapped.set(token.id, sourceId)
+  }
+  const failures: VerifyFailure[] = []
+  const unknown = new Set<string>()
+  for (const token of translation) {
+    const formatted = formatToken(token)
+    if (nameById.has(token.id) || remapped.has(token.id) || unknown.has(formatted)) continue
+    unknown.add(formatted)
+    failures.push({ code: 'tag_extra', reason: `placeholder ${formatted} extra` })
+  }
+  const used = new Set(translation.flatMap(token => nameById.get(remapped.get(token.id) ?? token.id) ?? []))
+  const missing = new Set<string>()
+  for (const token of source) {
+    if (used.has(token.name) || missing.has(token.name)) continue
+    missing.add(token.name)
+    failures.push({ code: 'tag_missing', reason: `placeholder ${formatToken(token)} missing` })
+  }
+  const repaired = text.replace(/<x id="(\d+)">[^<]*<\/x>/g, (match, id: string) => {
+    const sourceId = remapped.get(id) ?? id
+    const name = nameById.get(sourceId)
+    return name === undefined ? match : `<x id="${sourceId}">${name}</x>`
+  })
+  return { text: repaired, failures }
+}
+
 function leftoverMarkup(value: string): string[] {
   const withoutTokens = parseTokens(value).reduce(
     (text, token) => text.replace(formatToken(token), ''),
@@ -111,7 +147,13 @@ export function verifyItem(input: VerifyItemInput): VerifyResult {
   let text = input.translation
   const failures: VerifyFailure[] = []
 
-  if (idsMatch) {
+  if (input.pipePluralCategories !== undefined) {
+    // CLDR forms the source does not have repeat the placeholders of the source forms
+    const checked = checkTokenSet(sourceTokens, translationTokens, text)
+    text = checked.text
+    failures.push(...checked.failures)
+  }
+  else if (idsMatch) {
     if (!sameMultiset(sourceTokens, translationTokens, formatToken)) {
       text = repairTokenNames(sourceTokens, text, translationTokens)
     }

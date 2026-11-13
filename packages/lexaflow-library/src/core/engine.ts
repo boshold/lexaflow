@@ -480,9 +480,8 @@ export async function runPipeline(
       }
     }
 
-    const localeToTranslateKeySet = new Set(
-      (aborted ? localeTranslated : localeToTranslate).map(entryId),
-    )
+    // Entries without a new translation (failed, or not reached before a stop) keep their output
+    const localeToTranslateKeySet = new Set(localeTranslated.map(entryId))
     const notTranslating = work.expectedEntries.filter(e => !localeToTranslateKeySet.has(entryId(e)))
     const localeUnchanged: TranslatedEntry[] = []
     for (const ns of namespaces) {

@@ -44,6 +44,17 @@ describe('reviewBatch', () => {
     expect(loggerMocks.debug.mock.calls[0]![0]).toContain('…; placeholder')
   })
 
+  it('accepts a correction that repeats a placeholder in an added CLDR form', async () => {
+    const source = '<x id="1">count</x> Auftrag | <x id="2">count</x> Aufträge'
+    const text = '<x id="1">count</x> zamówienie | <x id="2">count</x> zamówienia | <x id="2">count</x> zamówień'
+    const result = await reviewBatch(context([{ id: '1', text, reason: 'Genitive plural' }]), [{
+      item: { id: '1', key: 'orders', value: source, pipePluralForms: 3, pipePluralCategories: ['one', 'few', 'many'] },
+      translation: '<x id="1">count</x> zamówienie | <x id="2">count</x> zamówienia | <x id="2">count</x> zamówienia',
+    }])
+
+    expect(result.corrections).toEqual(new Map([['1', text]]))
+  })
+
   it('accepts empty corrections', async () => {
     await expect(reviewBatch(context(), [item('1', 'Hello', 'Hallo')])).resolves.toEqual({
       corrections: new Map(), warnings: [],

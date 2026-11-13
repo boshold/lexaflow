@@ -114,7 +114,8 @@ export function detokenize(
 
   // Step 4: Restore interpolation tokens
   for (const [placeholder, interpolation] of placeholders) {
-    result = result.replace(placeholder, () => interpolation)
+    // A token id can repeat (CLDR pipe plural forms that the source does not have)
+    result = result.split(placeholder).join(interpolation)
   }
 
   return result

@@ -516,6 +516,26 @@ describe('engine (runPipeline)', () => {
     expect(keys).toContain('dashboard.title')
   })
 
+  it('keeps the existing output and lock entry of a value whose retranslation failed', async () => {
+    writeSourceFile(testDir, 'common.json', { 'nav.home': 'Home', 'nav.about': 'About' })
+    await runPipeline(createCtx(testDir))
+    const lockBefore = JSON.parse(readFileSync(join(testDir, '.lexaflow-lock.json'), 'utf-8'))
+
+    const failing = createMockAdapter(texts => ({
+      translations: texts.filter(text => text.key !== 'nav.home').map(text => ({ id: text.id, translatedValue: `[NEW] ${text.value}` })),
+      errors: texts.filter(text => text.key === 'nav.home').map(text => ({ id: text.id, error: 'verification failed' })),
+    }))
+    const emitter = createMockEmitter()
+    const result = await runPipeline(createCtx(testDir, failing, emitter), { force: true })
+
+    expect(result.failed).toBe(1)
+    const deCall = vi.mocked(emitter.emit).mock.calls.find(call => call[1] === 'de')
+    const values = Object.fromEntries((deCall![0] as TranslatedEntry[]).map(entry => [entry.key, entry.translatedValue]))
+    expect(values).toEqual({ 'nav.home': '[DE] Home', 'nav.about': '[NEW] About' })
+    const lockAfter = JSON.parse(readFileSync(join(testDir, '.lexaflow-lock.json'), 'utf-8'))
+    expect(lockAfter.entries['common::nav.home::::']).toEqual(lockBefore.entries['common::nav.home::::'])
+  })
+
   it('--keys without --force preserves non-matching keys', async () => {
     writeSourceFile(testDir, 'common.json', {
       'nav.home': 'Home',

@@ -22,6 +22,7 @@ import type { ImportCliOptions } from './commands/import.js'
 import type { TranslateCliOptions } from '../options.js'
 import type { GlobalOptions } from '../options.js'
 import { toLogLevel } from '../options.js'
+import { exitAfterFlush, ignoreBrokenPipe } from './exit.js'
 
 function loadVersion(): string {
   try {
@@ -69,7 +70,7 @@ program
   .action(async (opts: TranslateCliOptions) => {
     setLogLevel(toLogLevel(opts))
     const code = await translateHandler(opts)
-    if (!opts.watch || code !== 0) process.exit(code)
+    if (!opts.watch || code !== 0) await exitAfterFlush(code)
   })
 
 program
@@ -78,7 +79,7 @@ program
   .option('--config <path>', 'Config file path override')
   .action(async (opts: GlobalOptions) => {
     const code = await validateHandler(opts)
-    process.exit(code)
+    await exitAfterFlush(code)
   })
 
 program
@@ -89,7 +90,7 @@ program
   .option('--locales <locales>', 'Comma-separated locale filter')
   .action(async (opts: StatusCliOptions) => {
     const code = await statusHandler(opts)
-    process.exit(code)
+    await exitAfterFlush(code)
   })
 
 program
@@ -101,7 +102,7 @@ program
   .option('--reset-lock', 'Ignore the existing lock file and start from an empty lock')
   .action(async (opts: AdoptCliOptions) => {
     const code = await adoptHandler(opts)
-    process.exit(code)
+    await exitAfterFlush(code)
   })
 
 program
@@ -113,7 +114,7 @@ program
   .option('--config <path>', 'Config file path override')
   .action(async (opts: QaCliOptions) => {
     const code = await qaHandler(opts)
-    process.exit(code)
+    await exitAfterFlush(code)
   })
 
 const glossary = program
@@ -132,7 +133,7 @@ glossary
   .option('--config <path>', 'Config file path override')
   .action(async (opts: GlossarySuggestCliOptions) => {
     const code = await glossarySuggestHandler(opts)
-    process.exit(code)
+    await exitAfterFlush(code)
   })
 
 const lock = program
@@ -147,7 +148,7 @@ lock
   .option('--dry', 'Print counts, write nothing')
   .action(async (sources: string[], opts: GlobalOptions) => {
     const code = await lockMergeHandler({ ...opts, sources })
-    process.exit(code)
+    await exitAfterFlush(code)
   })
 
 program
@@ -158,7 +159,7 @@ program
   .option('--json', 'Machine-readable JSON output (with --list)')
   .action(async (opts: ProviderCliOptions) => {
     const code = await providerHandler(opts)
-    process.exit(code)
+    await exitAfterFlush(code)
   })
 
 program
@@ -167,7 +168,7 @@ program
   .option('--ci', 'CI mode (not supported for init)')
   .action(async (opts: GlobalOptions) => {
     const code = await initHandler(opts)
-    process.exit(code)
+    await exitAfterFlush(code)
   })
 
 program
@@ -180,11 +181,13 @@ program
   .option('--locale <locale>', 'Override locale detection')
   .action(async (opts: ImportCliOptions) => {
     const code = await importHandler(opts)
-    process.exit(code)
+    await exitAfterFlush(code)
   })
 
 export { program }
 
 export function run(): void {
+  ignoreBrokenPipe(process.stdout)
+  ignoreBrokenPipe(process.stderr)
   program.parse()
 }

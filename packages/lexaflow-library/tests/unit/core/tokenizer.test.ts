@@ -33,6 +33,11 @@ describe('tokenize', () => {
     expect(detokenize(result.tokenized, VUE_CONFIG)).toBe('Hello {name}, {count} new, {total}')
   })
 
+  it('restores every occurrence of a repeated token', () => {
+    expect(detokenize('<x id="1">count</x> zamówienie | <x id="2">count</x> zamówienia | <x id="2">count</x> zamówień', VUE_CONFIG))
+      .toBe('{count} zamówienie | {count} zamówienia | {count} zamówień')
+  })
+
   it('multiple variables with sequential IDs', () => {
     const result = tokenize('{{greeting}}, {{name}}! You have {{count}} items.', DEFAULT_CONFIG)
 

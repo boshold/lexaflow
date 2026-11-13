@@ -303,6 +303,8 @@ translation: {
 },
 ```
 
+With `failureMode: 'continue'`, a value that fails its checks after all retries keeps its previous output and lock entry; a new key stays out of the output. Both are reported and the run exits with 3.
+
 ### Custom instructions per locale
 
 `customInstructions` also accepts a map. The `'*'` list goes to every locale; a locale's own list is added after it, only in requests for that locale:
