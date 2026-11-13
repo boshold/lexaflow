@@ -446,7 +446,7 @@ describe('engine (runPipeline)', () => {
     const written = TranslationLockSchema.parse(
       JSON.parse(readFileSync(join(testDir, '.lexaflow-lock.json'), 'utf-8')),
     )
-    expect(written.version).toBe(4)
+    expect(written.version).toBe(5)
     expect(written.entries['common::nav.home::::']).toBeDefined()
     expect(written.entries['common::nav.home']).toBeUndefined()
   })
@@ -481,7 +481,7 @@ describe('engine (runPipeline)', () => {
     await runPipeline(ctx, { prune: true })
 
     const lockAfter = JSON.parse(readFileSync(join(testDir, '.lexaflow-lock.json'), 'utf-8'))
-    expect(lockAfter.version).toBe(4)
+    expect(lockAfter.version).toBe(5)
     expect(lockAfter.entries['common::nav.home::::']).toBeDefined()
     expect(lockAfter.entries['common::nav.old::::']).toBeUndefined()
   })
@@ -722,7 +722,7 @@ describe('engine (runPipeline)', () => {
     const lock = JSON.parse(
       readFileSync(join(testDir, '.lexaflow-lock.json'), 'utf-8'),
     ) as { version: number; entries: Record<string, unknown> }
-    expect(lock.version).toBe(4)
+    expect(lock.version).toBe(5)
     expect(lock.entries['common::cart.items::one::']).toBeDefined()
     expect(lock.entries['common::cart.items::other::']).toBeDefined()
     expect(lock.entries['common::cart.items::::']).toBeUndefined()
@@ -1107,10 +1107,10 @@ describe('engine: vue-i18n syntax in translated output', () => {
 
   const source = {
     contact: "Schreib uns an support{'@'}example.com",
-    welcome: "Willkommen bei @:{'app_name'}",
-    height: 'Höhe (@:unit.mm)',
-    price: '{amount} @:unit.eur',
-    app_name: 'Example App',
+    welcome: "Willkommen bei @:{'product_name'}",
+    height: 'Breite (@:unit.cm)',
+    price: '{amount} @:unit.usd',
+    product_name: 'Example App',
   }
 
   for (const emitter of [new VueI18nEmitter({ flatKeys: true }), new NuxtI18nEmitter({ flatKeys: true, namespaceMode: 'merge' })]) {
@@ -1130,8 +1130,8 @@ describe('engine: vue-i18n syntax in translated output', () => {
 
     it(`${emitter.name}: sends the pipe plural form count`, async () => {
       writeSourceFile(testDir, 'de.json', {
-        comments: 'Kommentar | Kommentare',
-        days: 'N/A |{count} Tag |{count} Tage (Kalendertage)',
+        comments: 'Gabel | Gabeln',
+        days: 'Keine |{count} Datei |{count} Dateien (gesamt)',
         literal: "A {'|'} B",
         save: 'Speichern',
       })
@@ -1155,8 +1155,8 @@ describe('engine: vue-i18n syntax in translated output', () => {
 
   it('sends the target plural categories with output.pipePlurals cldr', async () => {
     writeSourceFile(testDir, 'de.json', {
-      comments: 'Kommentar | Kommentare',
-      days: 'keine Tage | {count} Tag | {count} Tage',
+      comments: 'Gabel | Gabeln',
+      days: 'keine Räder | {count} Rad | {count} Räder',
       save: 'Speichern',
     })
     const seen: Array<TranslateBatchRequest['texts'][number] & { locale: string }> = []
@@ -1196,8 +1196,36 @@ describe('engine: vue-i18n syntax in translated output', () => {
     })
   })
 
+  it('sends one form per decimal-only category with output.pluralDecimals cldr', async () => {
+    writeSourceFile(testDir, 'de.json', { files: '{count} Datei | {count} Dateien' })
+    const seen: Array<TranslateBatchRequest['texts'][number] & { locale: string }> = []
+    const adapter: TranslationAdapter = {
+      ...createMockAdapter(),
+      translateBatch: vi.fn(async (request: TranslateBatchRequest) => {
+        seen.push(...request.texts.map(text => ({ ...text, locale: request.targetLocale })))
+        return { translations: request.texts.map(text => ({ id: text.id, translatedValue: text.value })) }
+      }),
+    }
+    const ctx = createCtx(testDir, adapter, new VueI18nEmitter(), {
+      sourceLocale: 'de',
+      targetLocales: ['cs', 'pl', 'ru', 'sk', 'fr'],
+      interpolation: { prefix: '{', suffix: '}' },
+      output: { namespaceMode: 'merge', indent: 2, sortKeys: true, flatKeys: false, pipePlurals: 'cldr', pluralDecimals: 'cldr' },
+    })
+
+    await runPipeline(ctx)
+
+    expect(Object.fromEntries(seen.map(text => [text.locale, [text.pipePluralForms, text.pipePluralCategories?.join(' | ')]]))).toEqual({
+      cs: [4, 'one | few | many | other'],
+      pl: [4, 'one | few | many | other'],
+      ru: [4, 'one | few | many | other'],
+      sk: [4, 'one | few | many | other'],
+      fr: [2, 'one | other'],
+    })
+  })
+
   it('keeps the source form count by default', async () => {
-    writeSourceFile(testDir, 'de.json', { comments: 'Kommentar | Kommentare' })
+    writeSourceFile(testDir, 'de.json', { comments: 'Gabel | Gabeln' })
     const seen: TranslateBatchRequest['texts'] = []
     const adapter = createMockAdapter((texts) => {
       seen.push(...texts)
@@ -1211,7 +1239,7 @@ describe('engine: vue-i18n syntax in translated output', () => {
   })
 
   it('does not send a pipe plural form count without vue-i18n output', async () => {
-    writeSourceFile(testDir, 'en.json', { comments: 'Comment | Comments' })
+    writeSourceFile(testDir, 'en.json', { comments: 'Crane | Cranes' })
     const seen: TranslateBatchRequest['texts'] = []
     const adapter = createMockAdapter((texts) => {
       seen.push(...texts)

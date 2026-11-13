@@ -8,8 +8,8 @@ const SOURCE = [
   'Invoice',
   'Create invoice',
   'The invoice was sent to {name}.',
-  'Delivery note',
-  'Print the delivery note',
+  'Packing slip',
+  'Print the packing slip',
   'Customer account',
   'Save',
   'Save',
@@ -43,7 +43,7 @@ function context(adapter: TranslationAdapter, overrides: Partial<SuggestGlossary
 
 describe('extractGlossaryTerms', () => {
   it('returns short labels that occur in at least two values, most frequent first', () => {
-    expect(extractGlossaryTerms(SOURCE)).toEqual(['Invoice', 'Delivery note', 'Save'])
+    expect(extractGlossaryTerms(SOURCE)).toEqual(['Invoice', 'Packing slip', 'Save'])
   })
 
   it('ignores values with placeholders or markup, long values and sentences', () => {
@@ -66,8 +66,8 @@ describe('suggestGlossary', () => {
     expect(request.texts[0]).toMatchObject({ value: 'Invoice', note: 'Used in: Create invoice', context: expect.stringContaining('Glossary term') })
     expect(request.texts.every(text => text.example === undefined)).toBe(true)
     expect(result.added).toEqual({
-      es: { 'Delivery note': 'es:Delivery note', Invoice: 'es:Invoice', Save: 'es:Save' },
-      fr: { 'Delivery note': 'fr:Delivery note', Invoice: 'fr:Invoice', Save: 'fr:Save' },
+      es: { 'Packing slip': 'es:Packing slip', Invoice: 'es:Invoice', Save: 'es:Save' },
+      fr: { 'Packing slip': 'fr:Packing slip', Invoice: 'fr:Invoice', Save: 'fr:Save' },
     })
     expect(result.pending).toBe(0)
   })
@@ -79,8 +79,56 @@ describe('suggestGlossary', () => {
 
     expect(result.terms).toEqual(['Invoice', 'Warehouse'])
     const request: TranslateBatchRequest = adapter.translateBatch.mock.calls[0]![0]
-    expect(request.texts.map(text => text.note)).toEqual(['Used in: Create invoice\nReviewed es translation: Factura', 'Reviewed es translation: Almacén'])
+    expect(request.texts.map(text => text.note)).toEqual([
+      'Used in: Create invoice\nMeaning (es translation; do not copy it unless it is a proper noun): Factura',
+      'Meaning (es translation; do not copy it unless it is a proper noun): Almacén',
+    ])
     expect(result.glossary.fr).toEqual({ Invoice: 'fr:Invoice', Warehouse: 'fr:Warehouse' })
+    expect(result.warnings).toEqual([])
+  })
+
+  describe('reference modes', () => {
+    const glossary = { es: { Kran: 'Grúa', Gabel: 'Horquilla' }, en: { Kran: 'Crane', Gabel: 'Fork' } }
+    const german = entries(['Kran', 'Kran bestellen', 'Gabel'])
+    async function notes(referenceMode: 'hint' | 'pivot' | 'none' | undefined, withEnglish = true) {
+      const adapter = mockAdapter()
+      await suggestGlossary(
+        context(adapter, { sourceLocale: 'de', entries: german, glossary: withEnglish ? glossary : { es: glossary.es } }),
+        { locales: ['tr'], fromGlossary: 'es', ...(referenceMode && { referenceMode }) },
+      )
+      const request: TranslateBatchRequest = adapter.translateBatch.mock.calls[0]![0]
+      return request.texts.map(text => text.note)
+    }
+    const meaning = (value: string) => `Meaning (es translation; do not copy it unless it is a proper noun): ${value}`
+
+    it('pivot adds the English entry and is the default with an en glossary', async () => {
+      const expected = [`${meaning('Horquilla')}\nEnglish: Fork`, `Used in: Kran bestellen\n${meaning('Grúa')}\nEnglish: Crane`]
+      expect(await notes('pivot')).toEqual(expected)
+      expect(await notes(undefined)).toEqual(expected)
+    })
+
+    it('hint sends the meaning only and is the default without an en glossary', async () => {
+      const expected = [meaning('Horquilla'), `Used in: Kran bestellen\n${meaning('Grúa')}`]
+      expect(await notes('hint')).toEqual(expected)
+      expect(await notes(undefined, false)).toEqual(expected)
+    })
+
+    it('none sends no reference', async () => {
+      expect(await notes('none')).toEqual([undefined, 'Used in: Kran bestellen'])
+    })
+  })
+
+  it('warns about a locale of another language family that copies the reference', async () => {
+    const reference: Record<string, string> = { Kran: 'Grúa', Gabel: 'Horquilla', Lexaflow: 'Lexaflow' }
+    const copying = mockAdapter(request => ({
+      translations: request.texts.map(text => ({ id: text.id, translatedValue: reference[text.value] ?? text.value })),
+    }))
+    const result = await suggestGlossary(
+      context(copying, { sourceLocale: 'de', entries: entries(['Kran', 'Gabel', 'Lexaflow']), glossary: { es: reference } }),
+      { locales: ['tr', 'pt'], fromGlossary: 'es' },
+    )
+    expect(result.added.tr).toEqual({ Gabel: 'Horquilla', Kran: 'Grúa', Lexaflow: 'Lexaflow' })
+    expect(result.warnings).toEqual(['tr: most suggestions equal the es reference; review them, or suggest again with reference mode none'])
   })
 
   it('keeps existing entries from the config and the output file and only adds missing terms', async () => {
@@ -91,14 +139,14 @@ describe('suggestGlossary', () => {
     })
 
     const request: TranslateBatchRequest = adapter.translateBatch.mock.calls[0]![0]
-    expect(request.texts.map(text => text.value)).toEqual(['Delivery note'])
-    expect(result.added).toEqual({ es: { 'Delivery note': 'es:Delivery note' } })
-    expect(result.glossary.es).toEqual({ 'Delivery note': 'es:Delivery note', Save: 'Guardar (file)', invoice: 'factura (config)' })
+    expect(request.texts.map(text => text.value)).toEqual(['Packing slip'])
+    expect(result.added).toEqual({ es: { 'Packing slip': 'es:Packing slip' } })
+    expect(result.glossary.es).toEqual({ 'Packing slip': 'es:Packing slip', Save: 'Guardar (file)', invoice: 'factura (config)' })
   })
 
   it('sends nothing when every term already exists', async () => {
     const getAdapter = vi.fn((): TranslationAdapter => mockAdapter())
-    const result = await suggestGlossary(context(mockAdapter(), { getAdapter, glossary: { es: { Invoice: 'a', Save: 'b', 'Delivery note': 'c' } } }), { locales: ['es'] })
+    const result = await suggestGlossary(context(mockAdapter(), { getAdapter, glossary: { es: { Invoice: 'a', Save: 'b', 'Packing slip': 'c' } } }), { locales: ['es'] })
     expect(result.pending).toBe(0)
     expect(getAdapter).not.toHaveBeenCalled()
   })
@@ -142,7 +190,7 @@ describe('suggestGlossary', () => {
 
     expect(adapter.translateBatch).toHaveBeenCalledTimes(1)
     expect(result.added).toEqual({ es: { Invoice: 'uno' } })
-    expect(result.errors).toEqual([{ locale: 'es', term: 'Delivery note', error: 'invalid output' }])
+    expect(result.errors).toEqual([{ locale: 'es', term: 'Packing slip', error: 'invalid output' }])
     expect(result.stopped).toEqual({ reason: 'budget', message: 'Budget reached', pending: 5 })
   })
 })

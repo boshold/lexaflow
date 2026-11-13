@@ -32,7 +32,15 @@ pnpm exec lexaflow qa --locales de
 pnpm exec lexaflow adopt --locales de
 ```
 
-`translate` also accepts `--force`, `--include-adopted`, `--reset-lock`, `--prune`, `--provider <name>` (adapter), `--ai-provider <name>`, `--ai-model <id>`, `--max-cost <usd>`, `--check`, `--non-interactive`, `--ci`, `--verbose`, `--quiet`, and `--config <path>`. `provider` chooses or lists AI providers. `lock merge` copies older lock files into the current one (see "Namespaces and file layout"). `import` imports an existing vue-i18n, i18next, or nuxt-i18n file and writes JSON, JSON5 or YAML depending on the `--output` extension.
+`translate` also accepts `--force`, `--include-adopted`, `--reset-lock`, `--prune`, `--provider <name>` (adapter), `--ai-provider <name>`, `--ai-model <id>`, `--max-cost <usd>`, `--check`, `--non-interactive`, `--ci`, `--verbose`, `--quiet`, and `--config <path>`.
+
+Every command finds its config file in this order: its own `--config <path>`, a global `--config <path>` before the command name (`lexaflow --config i18n/lexaflow.config.ts qa`), the `LEXAFLOW_CONFIG` environment variable, then the default lookup (`lexaflow.config.*` in the working directory). An explicit path (flag or variable) that does not exist stops with `Config file not found` and exit code 2. In a monorepo, set `LEXAFLOW_CONFIG` once in the script instead of repeating the flag:
+
+```json
+{ "scripts": { "i18n": "LEXAFLOW_CONFIG=i18n/lexaflow.config.ts lexaflow" } }
+```
+
+`defineConfig` accepts the config as written in the file: nested fields with a default (such as `output.namespaceMode` or `interpolation.suffix`) may be left out. `provider` chooses or lists AI providers. `lock merge` copies older lock files into the current one (see "Namespaces and file layout"). `import` imports an existing vue-i18n, i18next, or nuxt-i18n file and writes JSON, JSON5 or YAML depending on the `--output` extension.
 
 For CI:
 
@@ -70,17 +78,31 @@ The lock file records a hash of each source text and of each translation. It is 
 - entries sorted by id (code-unit order), one line per entry, with a trailing newline
 - no timestamps, so a run that changes nothing leaves the file untouched
 - adopted hand edits are listed per entry in `adopted`
+- a fixed last line `"~": null`, so every entry line ends with a comma and adding an entry never changes another line
 
 ```json
 {
-  "version": 4,
+  "version": 5,
   "entries": {
-    "common::nav.home::::": {"sourceHash":"a1b2c3d4e5f6","targets":{"de":"f1a2b3c4d5e6","fr":"0a1b2c3d4e5f"},"adopted":["fr"]}
+    "common::nav.home::::": {"sourceHash":"a1b2c3d4e5f6","targets":{"de":"f1a2b3c4d5e6","fr":"0a1b2c3d4e5f"},"adopted":["fr"]},
+    "~": null
   }
 }
 ```
 
-Lock files from earlier versions (v1 to v3) are read and rewritten as v4 on the next write. A lock file that exists but cannot be read, for example because of unresolved merge conflict markers, stops `translate` and `adopt` with exit code 2 and names the file. Resolve the conflict, or pass `--reset-lock` to start from an empty lock on purpose (with `adopt`, that accepts every current output value as the baseline).
+A line-based git merge conflicts when two branches add entries at the same place or edit neighboring entries. Register the lexaflow merge driver once per clone, from the project root (where the config lives), to merge the lock per entry instead:
+
+```sh
+pnpm exec lexaflow lock setup-git
+```
+
+It adds `<lock file> merge=lexaflow` to `.gitattributes` (commit it) and sets `merge.lexaflow.driver` to `npx --no-install lexaflow lock merge-driver %O %A %B` in the local git config (`--command 'pnpm exec lexaflow'` changes the command). `lexaflow init` does this for new projects. Git config is not shared, so every clone runs `lock setup-git` once, for example from a `prepare` script.
+
+The driver reads the three versions of the lock and merges each entry: additions, deletions and edits from either side are kept, and when both sides kept an entry's source hash, their target hashes are merged per locale. When both sides changed the same entry differently, it keeps ours, prints the id and exits with 1, so git reports a conflict in a file that is still valid JSON. Check the listed ids, run `lexaflow status` (and `translate` if it reports changes), then `git add` the lock. Without the driver, git falls back to its text merge, which reports such cases as ordinary conflicts.
+
+The end line `"~": null` keeps every entry line ending with a comma, so adding an entry changes one line in the diff.
+
+Lock files from earlier versions (v1 to v4) are read and rewritten as v5 on the next write. A lock file that exists but cannot be read, for example because of unresolved merge conflict markers, stops `translate` and `adopt` with exit code 2 and names the file. Resolve the conflict, or pass `--reset-lock` to start from an empty lock on purpose (with `adopt`, that accepts every current output value as the baseline).
 
 ## DeepL
 
@@ -328,21 +350,28 @@ The list form is unchanged. With per-locale entries, each locale gets its own in
 `ai.glossary` maps source terms to target terms per locale; only terms that occur in a batch are sent. `glossary suggest` drafts these entries into a file for review:
 
 ```sh
-pnpm exec lexaflow glossary suggest --locales es,fr --out i18n/glossary.json --from-glossary de
+pnpm exec lexaflow glossary suggest --locales tr,pl --out i18n/glossary.json --from-glossary es
+pnpm exec lexaflow glossary suggest --locales tr,pl --out i18n/glossary.json --from-glossary es --reference-mode none
 pnpm exec lexaflow glossary suggest --locales es,fr --out i18n/glossary.json --max-terms 80 --dry
 ```
 
-- With `--from-glossary <locale>`, the terms are the keys of that locale's `ai.glossary`, and its reviewed translation is passed along as a note. This is the usual case: one reviewed list, carried over to the other locales.
+- With `--from-glossary <locale>`, the terms are the keys of that locale's `ai.glossary`. This is the usual case: one reviewed list, carried over to the other locales. `--reference-mode` sets what the request carries besides the term:
+  - `hint`: the reviewed translation as the meaning of the term, with the instruction not to copy it unless it is a proper noun.
+  - `pivot` (default when `ai.glossary` has an `en` locale and the source is not English): the hint plus the English glossary entry, for example `Kran` with `Meaning (es translation; ...): Grúa` and `English: Crane`.
+  - `none`: the term alone.
+
+  When more than 30% of a locale's suggestions equal the reference translation and the locale belongs to another language family (for example Turkish with a Spanish reference), the command prints a warning naming the locale. References equal to the term, such as product names, do not count. Locales of the same family are not warned: Portuguese suggestions that equal a Spanish reference are often simply correct.
 - Without it, the terms are extracted from the source: short labels (up to three words, no placeholders) that occur in at least two source values, as the whole value or inside a longer one. The most frequent come first, up to `--max-terms` (default 50).
 - The terms are translated once per locale with the configured adapter, with a source value that uses the term as a note. All terms of a locale share batches (`batchSize` items per request). Custom instructions, formality and the review pass apply as for normal translations.
-- Existing entries are kept: entries of `ai.glossary` and of the output file are never overwritten; only missing terms are added. Other locales in the file are kept too.
-- The output is JSON, JSON5 or YAML (by extension) in the shape `{ "<locale>": { "<term>": "<translation>" } }`. The command never edits the config. Review the file, then import it:
+- Existing entries are kept: entries of `ai.glossary` and of the output file are never overwritten; only missing terms are added. The file gets only its own entries plus the new suggestions; entries of `ai.glossary` stay in the config and are not copied. Other locales in the file are kept too.
+- The output is JSON, JSON5 or YAML (by extension). With one locale it is a flat `{ "<term>": "<translation>" }` map (an existing per-locale file keeps its shape); with several locales, or with `--wrap`, it is `{ "<locale>": { "<term>": "<translation>" } }`. The command never edits the config. Review the file, then import it:
 
 ```ts
 import glossary from './i18n/glossary.json'
+import tr from './i18n/glossary/tr.json' // written with --locales tr
 
 export default defineConfig({
-  ai: { glossary },
+  ai: { glossary: { ...glossary, tr } },
 })
 ```
 
@@ -438,7 +467,7 @@ export default defineI18nConfig(() => ({
 
 ### vue-i18n pipe plurals
 
-With vue-i18n or nuxt-i18n output, a value like `Comment | Comments` is a pipe plural. By default (`output.pipePlurals: 'source'`) every translation keeps the number of forms of the source, which matches vue-i18n's default rules: 2 forms are `one | other`, 3 forms are `zero | one | other`.
+With vue-i18n or nuxt-i18n output, a value like `Crane | Cranes` is a pipe plural. By default (`output.pipePlurals: 'source'`) every translation keeps the number of forms of the source, which matches vue-i18n's default rules: 2 forms are `one | other`, 3 forms are `zero | one | other`.
 
 Apps that set `pluralRules` for languages with more forms use `output.pipePlurals: 'cldr'`. A source with as many forms as the source locale has (2 for English or German) then gets one form per plural category of the target locale. A source with one form more keeps its leading zero form. The prompt names the category of each form, and the verifier rejects a translation with a different count.
 
@@ -486,6 +515,26 @@ export default defineI18nConfig(() => ({
 }))
 ```
 
+#### Decimal plural forms
+
+With `output.pluralDecimals: 'cldr'` (default `'last'`), decimals get their grammatical form too: the categories that only decimals select become forms of their own, in CLDR order. Czech, Slovak, Polish and Russian then have 4 forms (`one | few | many | other`); other languages are unchanged. The verifier and `qa` (`pipe-plurals`) expect the same list, and `output.pluralForms` still overrides it per locale.
+
+`pluralRulesFor(locales)` from `@bosdev/lexaflow-library/plural-rules` (no Node.js imports, safe in app code) returns vue-i18n `pluralRules` whose index matches these forms for integers and decimals, including a leading zero form. Use it only together with `pluralDecimals: 'cldr'`; with the default `'last'` the messages have one form less, and the rules would pick the wrong one:
+
+```ts
+// lexaflow.config.ts
+output: { pipePlurals: 'cldr', pluralDecimals: 'cldr' }
+
+// i18n.config.ts
+import { pluralRulesFor } from '@bosdev/lexaflow-library/plural-rules'
+
+export default defineI18nConfig(() => ({
+  pluralRules: pluralRulesFor(['cs', 'pl', 'ru', 'sk']),
+}))
+```
+
+For Polish, `{count} plik | {count} pliki | {count} plików | {count} pliku` then picks `pliki` for 2, `plików` for 5 and `pliku` for 1.5. Pass the same `output.pluralForms` as the second argument when you override forms.
+
 Switching an existing project to `'cldr'` does not change source hashes, so existing translations are not retranslated on their own. Rerun the pipe plurals after the switch, for example `lexaflow translate --locales cs,pl,ru,sk --force --keys '<plural keys>'` (`--force` keeps hand edits accepted with `adopt`; add `--include-adopted` to redo those too).
 
 With vue-i18n syntax protection, literals such as `{'@'}` and linked messages such as `@:common.date-format` are sent as protected tokens. A translation that adds a literal of its own (for example `{'{'}count{'}'}`) fails the check and is retried.
@@ -510,7 +559,7 @@ pnpm exec lexaflow qa --baseline qa-baseline.txt
 | `pipe-plurals` | error | vue-i18n and nuxt-i18n: the number of `|` forms differs from the expected count for `output.pipePlurals` (`'source'`: the source count; `'cldr'`: the target locale's categories) |
 | `max-length` | error | The output is longer than the source's `$maxLength` |
 | `empty` | error | The output is empty |
-| `glossary` | warning | A source value contains an `ai.glossary` term for the locale, but the output does not contain its translation. Case-insensitive, whole words; each word of the translation may end differently: words of five or more letters may lose up to two final letters (the stem keeps at least four), and any word may then carry up to three more letters. So plurals and case endings count (`neumático` matches `Neumáticos`, `carretilla elevadora` matches `carretillas elevadoras`, `faktura` matches `fakturze`, `заказ` matches `заказа`). Changes inside the stem, such as `dowód` to `dowodu`, are still reported |
+| `glossary` | warning | A source value contains an `ai.glossary` term for the locale, but the output does not contain its translation. Case-insensitive, whole words; each word of the translation may end differently: words of five or more letters may lose up to two final letters (the stem keeps at least four), and any word may then carry up to three more letters. So plurals and case endings count (`neumático` matches `Neumáticos`, `transpaleta manual` matches `transpaletas manuales`, `faktura` matches `fakturze`, `заказ` matches `заказа`). Changes inside the stem, such as `dowód` to `dowodu`, are still reported |
 | `unchanged` | warning | The output equals the source, for values with at least four letters |
 | `length` | info | Output to source length ratio outside 0.3 to 3, for sources of 10 or more characters |
 | `capitalization` | warning | The output starts with an upper case letter where the source starts lower case, or the other way round. Values that start with a placeholder, an abbreviation (`ABC`, `XL`) or a code with a digit (`X200`), and scripts without case are skipped |
@@ -556,7 +605,7 @@ qa: {
   lengthRatio: { min: 0.2, max: 4 },
   unchangedAllowlist: ['OK', 'Lexaflow'],
   severity: { capitalization: 'off', glossary: 'error', length: 'warning' },
-  leftover: { minLength: 6, ignore: ['Gabelstapler'] },
+  leftover: { minLength: 6, ignore: ['Palettenwagen'] },
 },
 ```
 
@@ -569,7 +618,7 @@ qa: {
 - For German sources, the endings `-en`, `-er`, `-es`, `-e`, `-n` and `-s` are stripped (stem of at least 4 letters), so `Lieferungen` matches `Lieferung`. English sources strip `-es` and `-s`.
 - Left out: words that the locale's outputs use where their source does not have them (homographs and words of the target language, such as `Maximal` in French or `Status` in Turkish), words of `qa.unchangedAllowlist` entries, glossary terms whose translation equals the term, and `qa.leftover.ignore`. A term that the outputs keep every time it occurs in the source is still reported.
 
-An output is reported when it keeps a word of its own source with the same case (a capitalized source noun that appears lower case in the output is usually a word of the target language). With two or more other target locales, a word that at least half of them keep for the same entry counts as a name or an international word and is not reported.
+An output is reported when it keeps a word of its own source with the same case (a capitalized source noun that appears lower case in the output is usually a word of the target language). With two or more other target locales, a word that at least half of them keep for the same entry counts as a name or an international word and is not reported. This also hides a real leftover: a source term that most locales keep untranslated for the same entry is treated as a name.
 
 The check is a hint, not a proof, so its default severity is `info`: names that are translated in some locales and kept in others show up too. Add them to `qa.leftover.ignore` or the glossary, or raise the check with `qa.severity.leftover: 'warning'` once the list is clean. An output that equals its source is reported as `unchanged`, not as `leftover`.
 

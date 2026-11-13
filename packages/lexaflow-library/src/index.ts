@@ -57,6 +57,8 @@ export {
   TranslationLockV1Schema,
   TranslationLockV2Schema,
   TranslationLockV3Schema,
+  TranslationLockV4Schema,
+  LOCK_END_KEY,
   ReservedDollarKeys,
 } from './config/schema.js'
 
@@ -76,6 +78,7 @@ export {
 
 // API
 export { defineConfig } from './api/define-config.js'
+export type { LexaflowConfigInput } from './api/define-config.js'
 export { createEngine } from './api/engine.js'
 export { ConfigError, LockFileError, RunStoppedError, UsageError } from './core/errors.js'
 export { resolveConfig } from './config/resolve.js'
@@ -98,15 +101,16 @@ export { newQaFindings, parseQaBaseline, qaFindingFingerprint, serializeQaBaseli
 export { FLAGGED_REVIEW_SHARE } from './adapters/ai/estimate.js'
 export { QA_CHECKS } from './types/qa.js'
 export type { QaCheck, QaConfig, QaFinding, QaOptions, QaResult, QaSeverity } from './types/qa.js'
-export { extractGlossaryTerms, suggestGlossary, DEFAULT_MAX_TERMS } from './core/glossary.js'
-export type { Glossary, SuggestGlossaryOptions, SuggestGlossaryResult, SuggestGlossaryContext } from './core/glossary.js'
+export { copiedReferenceLocales, extractGlossaryTerms, suggestGlossary, DEFAULT_MAX_TERMS, GLOSSARY_REFERENCE_MODES } from './core/glossary.js'
+export type { Glossary, GlossaryReferenceMode, SuggestGlossaryOptions, SuggestGlossaryResult, SuggestGlossaryContext } from './core/glossary.js'
 export type { AdoptLockResult } from './core/adopt.js'
 export { validate } from './core/validator.js'
 export { tokenize, detokenize, detectLinkedMessages } from './core/tokenizer.js'
 export type { TokenizedValue, TokenizeOptions, LinkedMessage } from './core/tokenizer.js'
 export { merge } from './core/merger.js'
 export { runPipeline } from './core/engine.js'
-export { requiredPluralForms, expectedForms } from './core/plurals.js'
+export { requiredPluralForms, expectedForms, pipePluralForms, pluralRulesFor } from './core/plurals.js'
+export type { PluralDecimals, PluralRule } from './core/plurals.js'
 export { sumUsage } from './core/usage.js'
 export { UsageMeter, priceLookup } from './adapters/ai/usage.js'
 export type { PriceLookup, UsageProvider, UsageTokens } from './adapters/ai/usage.js'
@@ -134,7 +138,9 @@ export type { ProviderMeta, ProviderLimits, FatalProviderError, ProviderDefiniti
 export { VueI18nEmitter, I18nextEmitter, NuxtI18nEmitter, resolveEmitter } from './emitters/index.js'
 
 // Lock
-export { hash, LockManager } from './lock/index.js'
+export { hash, LockManager, parseLock, serializeLock } from './lock/index.js'
+export { mergeLockVersions } from './lock/three-way.js'
+export type { LockMergeResult } from './lock/three-way.js'
 export type { TranslationLock } from './lock/index.js'
 
 // Config loader

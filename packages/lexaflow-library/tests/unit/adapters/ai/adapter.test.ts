@@ -135,7 +135,7 @@ describe('AiAdapter', () => {
       texts: [{
         id: 'app::replies',
         key: 'replies',
-        value: '<x id="1">count</x> Antwort | <x id="2">count</x> Antworten',
+        value: '<x id="1">count</x> Notiz | <x id="2">count</x> Notizen',
         pipePluralForms: 2,
       }],
     }
@@ -152,13 +152,13 @@ describe('AiAdapter', () => {
   })
 
   it('reports a pipe plural form count error after the retries', async () => {
-    const wrong = output('Komentarz | Komentarze | Komentarzy')
+    const wrong = output('Plik | Pliki | Plików')
     const model = scriptedModel([wrong, wrong, wrong])
     const adapter = new AiAdapter(config('google'), translation, { model, pipePlurals: true })
     const result = await adapter.translateBatch({
       sourceLocale: 'de',
       targetLocale: 'pl',
-      texts: [{ id: 'app::comments', key: 'comments', value: 'Kommentar | Kommentare', pipePluralForms: 2 }],
+      texts: [{ id: 'app::comments', key: 'comments', value: 'Gabel | Gabeln', pipePluralForms: 2 }],
     })
 
     expect(result.translations).toEqual([])
@@ -175,7 +175,7 @@ describe('AiAdapter', () => {
     await expect(adapter.translateBatch({
       sourceLocale: 'de',
       targetLocale: 'cs',
-      texts: [{ id: 'app::days', key: 'days', value: 'Tag | Tage', pipePluralForms: 2 }],
+      texts: [{ id: 'app::days', key: 'days', value: 'Rad | Räder', pipePluralForms: 2 }],
     })).resolves.toMatchObject({ translations: [{ id: 'app::days', translatedValue: 'den | dny' }] })
     expect(model.doGenerateCalls).toHaveLength(2)
     expect(JSON.stringify(model.doGenerateCalls[1]!.prompt)).toContain("literal {'{'} is not in the source")
@@ -195,16 +195,16 @@ describe('AiAdapter', () => {
 
   it('asks for the target plural categories with pipePluralCategories', async () => {
     const model = scriptedModel([
-      output('Komentarz | Komentarze'),
-      output('Komentarz | Komentarze | Komentarzy'),
+      output('Plik | Pliki'),
+      output('Plik | Pliki | Plików'),
     ])
     const adapter = new AiAdapter(config('google'), translation, { model, pipePlurals: true, pipePluralCategories: true })
 
     await expect(adapter.translateBatch({
       sourceLocale: 'de',
       targetLocale: 'pl',
-      texts: [{ id: 'app::comments', key: 'comments', value: 'Kommentar | Kommentare', pipePluralForms: 3, pipePluralCategories: ['one', 'few', 'many'] }],
-    })).resolves.toMatchObject({ translations: [{ id: 'app::comments', translatedValue: 'Komentarz | Komentarze | Komentarzy' }] })
+      texts: [{ id: 'app::comments', key: 'comments', value: 'Gabel | Gabeln', pipePluralForms: 3, pipePluralCategories: ['one', 'few', 'many'] }],
+    })).resolves.toMatchObject({ translations: [{ id: 'app::comments', translatedValue: 'Plik | Pliki | Plików' }] })
     const first = JSON.stringify(model.doGenerateCalls[0]!.prompt)
     expect(first).toContain('one for each listed plural category of the target language')
     expect(first).toContain('\\"pipeCategories\\":\\"one | few | many\\"')
@@ -328,12 +328,12 @@ describe('AiAdapter', () => {
   })
 
   it('drops a review correction that echoes the source', async () => {
-    const model = scriptedModel([output('Lieferung speichern')])
-    const reviewModel = scriptedModel([corrections('Save delivery')])
+    const model = scriptedModel([output('Kranliste sichern')])
+    const reviewModel = scriptedModel([corrections('Save crane list')])
     const adapter = new AiAdapter(config('google', { review: true }), translation, { model, reviewModel })
 
-    await expect(adapter.translateBatch(request(['Save delivery']))).resolves.toMatchObject({
-      translations: [{ id: 'app::key0', translatedValue: 'Lieferung speichern' }],
+    await expect(adapter.translateBatch(request(['Save crane list']))).resolves.toMatchObject({
+      translations: [{ id: 'app::key0', translatedValue: 'Kranliste sichern' }],
     })
     expect(loggerMocks.debug).toHaveBeenCalledWith(expect.stringContaining('dropped review correction for 1'))
   })

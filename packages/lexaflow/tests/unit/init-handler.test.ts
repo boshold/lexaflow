@@ -100,6 +100,18 @@ describe('initHandler', () => {
     expect(lines.filter(line => line === 'lexaflow.config.local.*')).toHaveLength(1)
   })
 
+  it('registers the lock merge driver once in a git repo', async () => {
+    execFileSync('git', ['init', '-q'], { cwd: testDir })
+
+    expect(await initHandler({})).toBe(0)
+    rmSync(resolve(testDir, 'lexaflow.config.ts'))
+    expect(await initHandler({})).toBe(0)
+
+    expect(readFileSync(resolve(testDir, '.gitattributes'), 'utf-8')).toBe('.lexaflow-lock.json merge=lexaflow\n')
+    expect(execFileSync('git', ['config', 'merge.lexaflow.driver'], { cwd: testDir, encoding: 'utf8' }).trim())
+      .toBe('npx --no-install lexaflow lock merge-driver %O %A %B')
+  })
+
   it('does not create .gitignore outside a git repo', async () => {
     await initHandler({})
     expect(existsSync(resolve(testDir, '.gitignore'))).toBe(false)

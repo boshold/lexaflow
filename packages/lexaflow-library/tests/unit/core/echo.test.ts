@@ -14,7 +14,7 @@ describe('echo detection', () => {
   it('rejects an exact echo, ignoring case and whitespace', () => {
     expect(echo('Lieferung bearbeiten', 'Lieferung bearbeiten')).toEqual({ kind: 'exact' })
     expect(echo('Lieferung  bearbeiten', ' lieferung bearbeiten')).toEqual({ kind: 'exact' })
-    expect(echo('Lieferung bearbeiten', 'Editar entrega')).toBeUndefined()
+    expect(echo('Lieferung bearbeiten', 'Modificar el envío')).toBeUndefined()
   })
 
   it('never treats a source with fewer than four letters as an echo', () => {
@@ -50,10 +50,10 @@ describe('echo detection', () => {
   })
 
   it('ignores glossary terms whose target equals the source term', () => {
-    const glossary = { Gabelstapler: 'Gabelstapler', Kran: 'grúa' }
-    expect(echo('Gabelstapler', 'Gabelstapler', { glossary })).toBeUndefined()
-    expect(echo('Gabelstapler Kran', 'Gabelstapler grúa', { glossary })).toBeUndefined()
-    expect(echo('Gabelstapler warten', 'Gabelstapler warten', { glossary })).toEqual({ kind: 'exact' })
+    const glossary = { Palettenwagen: 'Palettenwagen', Kran: 'grúa' }
+    expect(echo('Palettenwagen', 'Palettenwagen', { glossary })).toBeUndefined()
+    expect(echo('Palettenwagen Kran', 'Palettenwagen grúa', { glossary })).toBeUndefined()
+    expect(echo('Palettenwagen warten', 'Palettenwagen warten', { glossary })).toEqual({ kind: 'exact' })
   })
 
   it('accepts a translation that keeps cognates when the rest differs', () => {
@@ -63,7 +63,7 @@ describe('echo detection', () => {
 
   it('accepts a translation that keeps a brand name', () => {
     expect(echo('Kran über Lexaflow Cloud bestellen', 'Pedir grúa a través de Lexaflow Cloud')).toBeUndefined()
-    expect(echo('Mit Lexaflow anmelden', 'Iniciar sesión con Lexaflow')).toBeUndefined()
+    expect(echo('Mit Lexaflow anmelden', 'Entrar con Lexaflow')).toBeUndefined()
     expect(echo('Lexaflow', 'Lexaflow')).toEqual({ kind: 'exact' })
     expect(echo('Lexaflow', 'Lexaflow', { allowlist: ['Lexaflow'] })).toBeUndefined()
   })

@@ -7,10 +7,10 @@
     "order": "Commander une grue"
   },
   "orders": {
-    "overview": "Aperçu des commandes"
+    "overview": "Aperçu des ordres de grue"
   },
   "data": {
-    "export": "Exporter les données",
+    "export": "Exporter les données des grues",
     "save": "Enregistrer les Aenderungen"
   },
   "delivery": {

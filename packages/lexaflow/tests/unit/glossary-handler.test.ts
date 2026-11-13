@@ -6,6 +6,7 @@ import type { LexaflowConfig, LexaflowEngine, SuggestGlossaryOptions, SuggestGlo
 
 const loggerLog = vi.hoisted(() => vi.fn())
 const loggerError = vi.hoisted(() => vi.fn())
+const loggerWarn = vi.hoisted(() => vi.fn())
 
 vi.mock('@bosdev/lexaflow-library', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@bosdev/lexaflow-library')>()
@@ -13,11 +14,12 @@ vi.mock('@bosdev/lexaflow-library', async (importOriginal) => {
     adapterCapabilities: actual.adapterCapabilities,
     effectiveTier: actual.effectiveTier,
     isAiProvider: actual.isAiProvider,
+    GLOSSARY_REFERENCE_MODES: actual.GLOSSARY_REFERENCE_MODES,
     parseSourceFile: actual.parseSourceFile,
     serializeSourceFile: actual.serializeSourceFile,
     createEngine: vi.fn(),
     loadLexaflowConfig: vi.fn(),
-    createLogger: vi.fn(() => ({ info: vi.fn(), warn: vi.fn(), error: loggerError, debug: vi.fn(), log: loggerLog })),
+    createLogger: vi.fn(() => ({ info: vi.fn(), warn: loggerWarn, error: loggerError, debug: vi.fn(), log: loggerLog })),
   }
 })
 
@@ -34,6 +36,7 @@ function result(overrides: Partial<SuggestGlossaryResult> = {}): SuggestGlossary
     added: { es: { Invoice: 'Factura' } },
     pending: 0,
     errors: [],
+    warnings: [],
     ...overrides,
   }
 }
@@ -92,11 +95,45 @@ describe('glossarySuggestHandler', () => {
     expect(loggerLog).toHaveBeenCalledWith(`Wrote ${out}: es +1. Review it, then import it as ai.glossary.`)
   })
 
+  it('passes --reference-mode, rejects unknown modes and prints copy warnings', async () => {
+    const out = join(dir, 'glossary.json')
+    const engine = engineReturning(result({ warnings: ['tr: most suggestions equal the es reference'] }))
+    expect(await glossarySuggestHandler({ locales: 'tr', out, fromGlossary: 'es', referenceMode: 'none' })).toBe(0)
+    expect(engine.suggestGlossary).toHaveBeenCalledWith(expect.objectContaining({ fromGlossary: 'es', referenceMode: 'none' }))
+    expect(loggerWarn).toHaveBeenCalledWith('Warning: tr: most suggestions equal the es reference')
+
+    expect(await glossarySuggestHandler({ locales: 'tr', out, fromGlossary: 'es', referenceMode: 'copy' })).toBe(2)
+    expect(loggerError).toHaveBeenCalledWith('Invalid --reference-mode: expected hint, pivot, none')
+  })
+
   it('writes YAML for a .yaml file', async () => {
     const out = join(dir, 'glossary.yaml')
     engineReturning(result())
+    expect(await glossarySuggestHandler({ locales: 'es', out, wrap: true })).toBe(0)
+    expect(readFileSync(out, 'utf-8')).toBe('es:\n  Invoice: Factura\n')
+  })
+
+  it('writes only new suggestions, not the entries of ai.glossary (#48)', async () => {
+    const out = join(dir, 'glossary.json')
+    // result.glossary holds config entries too (Save); the file gets only the added ones
+    engineReturning(result({ glossary: { es: { Invoice: 'Factura', Save: 'Guardar' }, fr: { Save: 'Enregistrer' } }, added: { es: { Invoice: 'Factura' } } }))
+    expect(await glossarySuggestHandler({ locales: 'es,fr', out })).toBe(0)
+    expect(JSON.parse(readFileSync(out, 'utf-8'))).toEqual({ es: { Invoice: 'Factura' } })
+  })
+
+  it('writes a flat term map for one locale and extends an existing flat file', async () => {
+    const out = join(dir, 'glossary.json')
+    const engine = engineReturning(result({ added: { es: { Kran: 'Grúa' } } }))
     expect(await glossarySuggestHandler({ locales: 'es', out })).toBe(0)
-    expect(readFileSync(out, 'utf-8')).toBe('es:\n  Invoice: Factura\n  Save: Guardar (file)\n')
+    expect(JSON.parse(readFileSync(out, 'utf-8'))).toEqual({ Kran: 'Grúa' })
+
+    engineReturning(result({ added: { es: { Gabel: 'Horquilla' } } }))
+    expect(await glossarySuggestHandler({ locales: 'es', out })).toBe(0)
+    expect(JSON.parse(readFileSync(out, 'utf-8'))).toEqual({ Gabel: 'Horquilla', Kran: 'Grúa' })
+    expect(engine.suggestGlossary).toHaveBeenCalledWith(expect.objectContaining({ existing: {} }))
+
+    expect(await glossarySuggestHandler({ locales: 'es,fr', out })).toBe(3)
+    expect(loggerError).toHaveBeenCalledWith('Glossary suggestion failed:', expect.objectContaining({ message: expect.stringContaining('file needs exactly one locale') }))
   })
 
   it('--dry writes nothing', async () => {
@@ -121,9 +158,9 @@ describe('glossarySuggestHandler', () => {
 
   it('rejects an output file with the wrong shape', async () => {
     const out = join(dir, 'glossary.json')
-    writeFileSync(out, JSON.stringify({ es: 'not a map' }))
+    writeFileSync(out, JSON.stringify({ es: 5 }))
     engineReturning(result())
     expect(await glossarySuggestHandler({ locales: 'es', out })).toBe(3)
-    expect(loggerError).toHaveBeenCalledWith('Glossary suggestion failed:', expect.objectContaining({ message: expect.stringContaining('expected { "<locale>"') }))
+    expect(loggerError).toHaveBeenCalledWith('Glossary suggestion failed:', expect.objectContaining({ message: expect.stringContaining('expected { "<term>": "<translation>" } or { "<locale>"') }))
   })
 })

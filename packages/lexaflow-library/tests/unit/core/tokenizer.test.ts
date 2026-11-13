@@ -217,11 +217,11 @@ describe('vue-i18n syntax protection', () => {
   const VUE_SYNTAX = { protectVueI18nSyntax: true }
 
   const roundTripInputs = [
-    "max{'@'}example.com",
-    "Willkommen im @:{'app_name'}",
-    "@:{'app_operator'} Bestellbestätigung Auftrag {offerId}",
-    'Höhe (@:unit.mm)',
-    '{amount} @:unit.eur',
+    "info{'@'}example.org",
+    "Willkommen bei @:{'product_name'}",
+    "@:{'company_name'} Lieferschein Kran {craneId}",
+    'Breite (@:unit.cm)',
+    '{amount} @:unit.usd',
     '@.lower:some.key',
     "@.upper:{'some.key'} und {'{'}",
     "Kontakt: {name} <{email}> oder support{'@'}example.com & Co.",
@@ -250,11 +250,11 @@ describe('vue-i18n syntax protection', () => {
   }
 
   it('replaces literals and linked messages with protected tokens in occurrence order', () => {
-    const result = tokenize("@:{'app_operator'} Auftrag {offerId} an max{'@'}example.com, @.lower:unit.mm.", VUE_CONFIG, VUE_SYNTAX)
+    const result = tokenize("@:{'company_name'} Kran {craneId} an info{'@'}example.com, @.lower:unit.cm.", VUE_CONFIG, VUE_SYNTAX)
     expect(result.tokenized).toBe(
-      '<x id="1">@:{\'app_operator\'}</x> Auftrag <x id="2">offerId</x> an max<x id="3">{\'@\'}</x>example.com, <x id="4">@.lower:unit.mm</x>.',
+      '<x id="1">@:{\'company_name\'}</x> Kran <x id="2">craneId</x> an info<x id="3">{\'@\'}</x>example.com, <x id="4">@.lower:unit.cm</x>.',
     )
-    expect(result.tokens.get(2)).toBe('offerId')
+    expect(result.tokens.get(2)).toBe('craneId')
     expect(result.tokens.size).toBe(1)
   })
 
@@ -266,9 +266,9 @@ describe('vue-i18n syntax protection', () => {
   })
 
   it('reports protected tokens through parseTokens', () => {
-    const { tokenized } = tokenize("Hallo @:{'app_name'} {name}", VUE_CONFIG, VUE_SYNTAX)
+    const { tokenized } = tokenize("Hallo @:{'product_name'} {name}", VUE_CONFIG, VUE_SYNTAX)
     expect(parseTokens(tokenized)).toEqual([
-      { id: '1', name: "@:{'app_name'}" },
+      { id: '1', name: "@:{'product_name'}" },
       { id: '2', name: 'name' },
     ])
   })
@@ -287,21 +287,21 @@ describe('vue-i18n syntax protection', () => {
 
 describe('detectLinkedMessages with bracketed keys', () => {
   it("detects @:{'key'} and @.mod:{'key'}", () => {
-    const messages = detectLinkedMessages("Willkommen im @:{'app_name'} und @.lower:{'unit.mm'}")
+    const messages = detectLinkedMessages("Willkommen bei @:{'product_name'} und @.lower:{'unit.cm'}")
     expect(messages).toEqual([
-      { type: 'vue-i18n', raw: "@:{'app_name'}", key: 'app_name' },
-      { type: 'vue-i18n', raw: "@.lower:{'unit.mm'}", key: 'unit.mm', modifier: 'lower' },
+      { type: 'vue-i18n', raw: "@:{'product_name'}", key: 'product_name' },
+      { type: 'vue-i18n', raw: "@.lower:{'unit.cm'}", key: 'unit.cm', modifier: 'lower' },
     ])
   })
 })
 
 describe('countPipePluralForms', () => {
   it.each([
-    { value: 'Kommentar | Kommentare', forms: 2 },
-    { value: '{count} Antwort | {count} Antworten', forms: 2 },
-    { value: 'N/A |{count} Tag |{count} Tage (Kalendertage)', forms: 3 },
+    { value: 'Gabel | Gabeln', forms: 2 },
+    { value: '{count} Notiz | {count} Notizen', forms: 2 },
+    { value: 'Keine |{count} Datei |{count} Dateien (gesamt)', forms: 3 },
     { value: 'Tag|Tage', forms: 2 },
-    { value: 'Es gibt 1 Tracking, das noch nicht gespeichert wurde. | Es gibt {count} Trackings, die noch nicht gespeichert wurden.', forms: 2 },
+    { value: 'Es gibt 1 Kran, der noch nicht geprüft wurde. | Es gibt {count} Krane, die noch nicht geprüft wurden.', forms: 2 },
     { value: "A {'|'} B", forms: 1 },
     { value: "A {'|'} B | C", forms: 2 },
     { value: "Siehe @:{'a|b'} | Siehe beide", forms: 2 },
@@ -311,8 +311,8 @@ describe('countPipePluralForms', () => {
   })
 
   it('counts tokenized values and ignores pipes inside protected tokens', () => {
-    const { tokenized } = tokenize("{count} Tag {'|'} x | {count} Tage", VUE_CONFIG, { protectVueI18nSyntax: true })
-    expect(tokenized).toBe("<x id=\"1\">count</x> Tag <x id=\"2\">{'|'}</x> x | <x id=\"3\">count</x> Tage")
+    const { tokenized } = tokenize("{count} Rad {'|'} x | {count} Räder", VUE_CONFIG, { protectVueI18nSyntax: true })
+    expect(tokenized).toBe("<x id=\"1\">count</x> Rad <x id=\"2\">{'|'}</x> x | <x id=\"3\">count</x> Räder")
     expect(countPipePluralForms(tokenized)).toBe(2)
   })
 })

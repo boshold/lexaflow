@@ -49,6 +49,7 @@ export const LexaflowConfigSchema = z.object({
       'must contain {locale}',
     ).optional(),
     pipePlurals: z.enum(['source', 'cldr']).optional(),
+    pluralDecimals: z.enum(['last', 'cldr']).optional(),
     pluralForms: z.record(z.string(), z.array(z.enum(['zero', 'one', 'two', 'few', 'many', 'other'])).min(1)).optional(),
     indent: z.number().min(0).default(2),
     sortKeys: z.boolean().default(true),
@@ -150,7 +151,25 @@ export const TranslationLockEntrySchema = z.strictObject({
   adopted: z.array(z.string()).optional(),
 })
 
-export const TranslationLockSchema = z.strictObject({
+export const TranslationLockV4Schema = z.strictObject({
   version: z.literal(4),
   entries: z.record(z.string(), TranslationLockEntrySchema),
 })
+
+/** Last line of the serialized entries, so every entry line ends with a comma */
+export const LOCK_END_KEY = '~'
+
+const LockEntriesSchema = z.record(z.string(), z.unknown())
+
+/** v5 entries without the `"~": null` end line. */
+function withoutEndKey(value: unknown): unknown {
+  const shape = z.looseObject({ entries: LockEntriesSchema }).safeParse(value)
+  if (!shape.success || shape.data.entries[LOCK_END_KEY] !== null) return value
+  const { [LOCK_END_KEY]: _end, ...entries } = shape.data.entries
+  return { ...shape.data, entries }
+}
+
+export const TranslationLockSchema = z.preprocess(withoutEndKey, z.strictObject({
+  version: z.literal(5),
+  entries: z.record(z.string(), TranslationLockEntrySchema),
+}))

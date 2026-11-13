@@ -1,0 +1,66 @@
+import { describe, expect, it } from 'vitest'
+import { mergeLockVersions } from '../../../src/lock/three-way.js'
+import type { LockEntry, TranslationLock } from '../../../src/lock/manager.js'
+
+function lock(entries: Record<string, LockEntry>): TranslationLock {
+  return { version: 5, entries }
+}
+const kran: LockEntry = { sourceHash: 's1', targets: { de: 'd1', fr: 'f1' } }
+
+describe('mergeLockVersions', () => {
+  it('takes additions, deletions and edits from either side', () => {
+    const base = lock({ kran, gabel: { sourceHash: 'g', targets: { de: 'g1' } }, old: { sourceHash: 'o', targets: {} } })
+    const ours = lock({ ...base.entries, kran: { ...kran, targets: { ...kran.targets, de: 'd2' } }, added1: { sourceHash: 'a', targets: {} } })
+    const { old: _old, ...withoutOld } = base.entries
+    const theirs = lock({ ...withoutOld, gabel: { sourceHash: 'g', targets: { de: 'g2' } }, added2: { sourceHash: 'b', targets: {} } })
+
+    expect(mergeLockVersions(base, ours, theirs)).toEqual({
+      lock: lock({
+        added1: { sourceHash: 'a', targets: {} },
+        added2: { sourceHash: 'b', targets: {} },
+        gabel: { sourceHash: 'g', targets: { de: 'g2' } },
+        kran: { sourceHash: 's1', targets: { de: 'd2', fr: 'f1' } },
+      }),
+      conflicts: [],
+    })
+  })
+
+  it('merges different locales of one entry when both kept the source hash', () => {
+    const ours = lock({ kran: { ...kran, targets: { de: 'd2', fr: 'f1' } } })
+    const theirs = lock({ kran: { ...kran, targets: { de: 'd1', fr: 'f2', es: 'e1' }, adopted: ['fr'] } })
+    expect(mergeLockVersions(lock({ kran }), ours, theirs)).toEqual({
+      lock: lock({ kran: { sourceHash: 's1', targets: { de: 'd2', es: 'e1', fr: 'f2' }, adopted: ['fr'] } }),
+      conflicts: [],
+    })
+  })
+
+  it('merges adopted markers per locale', () => {
+    const base = lock({ kran: { ...kran, adopted: ['de'] } })
+    const ours = lock({ kran: { ...kran, adopted: ['de', 'fr'] } })
+    const theirs = lock({ kran: { ...kran, targets: { de: 'd2', fr: 'f1' } } })
+    expect(mergeLockVersions(base, ours, theirs)).toEqual({
+      lock: lock({ kran: { sourceHash: 's1', targets: { de: 'd2', fr: 'f1' }, adopted: ['fr'] } }),
+      conflicts: [],
+    })
+  })
+
+  it('accepts the same edit on both sides', () => {
+    const edited = lock({ kran: { sourceHash: 's2', targets: { de: 'd9' } } })
+    expect(mergeLockVersions(lock({ kran }), edited, edited)).toEqual({ lock: edited, conflicts: [] })
+  })
+
+  it('keeps ours and reports the id when both changed an entry differently', () => {
+    const ours = lock({ kran: { sourceHash: 's2', targets: { de: 'x' } } })
+    const theirs = lock({ kran: { sourceHash: 's3', targets: { de: 'y' } } })
+    expect(mergeLockVersions(lock({ kran }), ours, theirs)).toEqual({ lock: ours, conflicts: ['kran'] })
+
+    const sameLocale = mergeLockVersions(lock({ kran }), lock({ kran: { ...kran, targets: { de: 'x', fr: 'f1' } } }), lock({ kran: { ...kran, targets: { de: 'y', fr: 'f1' } } }))
+    expect(sameLocale.conflicts).toEqual(['kran'])
+    expect(sameLocale.lock.entries.kran?.targets.de).toBe('x')
+  })
+
+  it('reports a deletion against an edit as a conflict and keeps ours', () => {
+    const theirs = lock({ kran: { ...kran, targets: { de: 'd2' } } })
+    expect(mergeLockVersions(lock({ kran }), lock({}), theirs)).toEqual({ lock: lock({}), conflicts: ['kran'] })
+  })
+})

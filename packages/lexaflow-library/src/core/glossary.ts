@@ -1,15 +1,23 @@
+import { localeLanguage } from './echo.js'
 import type { AdapterEstimate, AdapterUsage, TranslateBatchRequest, TranslationAdapter } from '../types/adapter.js'
 import type { TranslationEntry } from '../types/entry.js'
 import { compareCodeUnits } from '../utils/compare.js'
 import { sumEstimate, sumUsage } from './usage.js'
 
 export type Glossary = Record<string, Record<string, string>>
+export type GlossaryReferenceMode = 'hint' | 'pivot' | 'none'
+export const GLOSSARY_REFERENCE_MODES = ['hint', 'pivot', 'none'] as const
 
 export interface SuggestGlossaryOptions {
   /** Target locales to draft entries for */
   locales: string[]
   /** Take the candidate terms from this locale's glossary instead of extracting them from the source */
   fromGlossary?: string
+  /**
+   * How the `fromGlossary` translation goes into the request: `hint` as the meaning only, `pivot` adds the
+   * English glossary entry, `none` sends the term alone. Default: `pivot` with an `en` glossary, else `hint`.
+   */
+  referenceMode?: GlossaryReferenceMode
   /** Most candidate terms extracted from the source (default 50) */
   maxTerms?: number
   /** Estimate only; send nothing */
@@ -29,6 +37,8 @@ export interface SuggestGlossaryResult {
   /** Terms that still need a translation, over all locales */
   pending: number
   errors: Array<{ locale: string; term: string; error: string }>
+  /** Locales of another language family that copied the reference translation for most terms */
+  warnings: string[]
   estimate?: { perLocale: Record<string, AdapterEstimate>; total: AdapterEstimate }
   usage?: { perLocale: Record<string, AdapterUsage>; total: AdapterUsage }
   stopped?: { reason: 'quota' | 'budget'; message: string; pending: number }
@@ -48,6 +58,16 @@ const MAX_LABEL_LENGTH = 40
 const GLOSSARY_CONTEXT = 'Glossary term of this application. Translate it as the short, consistent term to use everywhere in the user interface, without a trailing period.'
 const MARKUP = /\{[^{}]*\}|<[^<>]*>|@(?:\.\w+)?:[\w.-]+|\$t\([^)]*\)/g
 const HAS_MARKUP = new RegExp(MARKUP.source)
+/** Share of suggestions equal to the reference translation above which a locale of another language family is reported */
+const COPY_WARNING_SHARE = 0.3
+const LANGUAGE_FAMILIES: Record<string, readonly string[]> = {
+  germanic: ['de', 'en', 'nl', 'af', 'da', 'sv', 'no', 'nb', 'nn', 'is', 'lb', 'fy'],
+  romance: ['es', 'fr', 'it', 'pt', 'ro', 'ca', 'gl', 'oc'],
+  slavic: ['cs', 'sk', 'pl', 'ru', 'uk', 'be', 'bg', 'mk', 'sr', 'hr', 'bs', 'sl'],
+  baltic: ['lt', 'lv'],
+  uralic: ['fi', 'et', 'hu'],
+  turkic: ['tr', 'az', 'kk', 'uz', 'ky', 'tk'],
+}
 const LABEL = /^\p{L}[\p{L}\p{N}'-]*(?: [\p{L}\p{N}][\p{L}\p{N}'-]*){0,2}$/u
 
 function escapeRegExp(value: string): string {
@@ -91,6 +111,40 @@ function exampleFor(term: string, values: readonly string[]): string | undefined
   return values.find(value => value.trim().toLowerCase() !== term.toLowerCase() && pattern.test(value))
 }
 
+function languageFamily(locale: string): string {
+  const language = localeLanguage(locale)
+  return Object.entries(LANGUAGE_FAMILIES).find(([, languages]) => languages.includes(language))?.[0] ?? language
+}
+
+function referenceNote(
+  reviewed: string | undefined,
+  english: string | undefined,
+  referenceLocale: string | undefined,
+  mode: GlossaryReferenceMode,
+): string[] {
+  if (mode === 'none' || reviewed === undefined) return []
+  return [
+    `Meaning (${referenceLocale} translation; do not copy it unless it is a proper noun): ${reviewed}`,
+    ...(mode === 'pivot' && english !== undefined && referenceLocale !== 'en' ? [`English: ${english}`] : []),
+  ]
+}
+
+/** Locales of another language family than the reference whose suggestions mostly copy the reference translation. */
+export function copiedReferenceLocales(
+  added: Glossary,
+  reference: Readonly<Record<string, string>>,
+  referenceLocale: string,
+): string[] {
+  const lower = (value: string): string => value.trim().toLowerCase()
+  return Object.entries(added).filter(([locale, entries]) => {
+    if (languageFamily(locale) === languageFamily(referenceLocale)) return false
+    // A reference equal to the term (a name) may be copied
+    const compared = Object.entries(entries).filter(([term]) => reference[term] !== undefined && lower(reference[term]) !== lower(term))
+    const copied = compared.filter(([term, value]) => lower(value) === lower(reference[term]!)).length
+    return compared.length > 0 && copied / compared.length > COPY_WARNING_SHARE
+  }).map(([locale]) => locale)
+}
+
 function hasTerm(glossary: Record<string, string>, term: string): boolean {
   const lower = term.toLowerCase()
   return Object.keys(glossary).some(existing => existing.toLowerCase() === lower)
@@ -106,6 +160,8 @@ export async function suggestGlossary(
 ): Promise<SuggestGlossaryResult> {
   const values = ctx.entries.filter(entry => !entry.isRaw).map(entry => entry.value)
   const reference = options.fromGlossary === undefined ? undefined : ctx.glossary[options.fromGlossary] ?? {}
+  const english = localeLanguage(ctx.sourceLocale) === 'en' ? undefined : ctx.glossary.en
+  const referenceMode = options.referenceMode ?? (english !== undefined ? 'pivot' : 'hint')
   const terms = reference === undefined
     ? extractGlossaryTerms(values, options.maxTerms)
     : Object.keys(reference).sort(compareCodeUnits)
@@ -130,7 +186,7 @@ export async function suggestGlossary(
           const reviewed = reference?.[term]
           const note = [
             ...(example !== undefined ? [`Used in: ${example}`] : []),
-            ...(reviewed !== undefined ? [`Reviewed ${options.fromGlossary} translation: ${reviewed}`] : []),
+            ...referenceNote(reviewed, english?.[term], options.fromGlossary, referenceMode),
           ].join('\n')
           return {
             id: `glossary::${index}`,
@@ -145,7 +201,7 @@ export async function suggestGlossary(
   }
 
   const pending = requests.reduce((total, item) => total + item.terms.length, 0)
-  const result: SuggestGlossaryResult = { terms, glossary, added: {}, pending, errors: [] }
+  const result: SuggestGlossaryResult = { terms, glossary, added: {}, pending, errors: [], warnings: [] }
   if (requests.length === 0) return result
 
   if (options.dry || options.maxCost !== undefined) {
@@ -211,6 +267,10 @@ export async function suggestGlossary(
     }
   }
   result.pending = remaining
+  if (reference !== undefined && options.fromGlossary !== undefined) {
+    result.warnings = copiedReferenceLocales(result.added, reference, options.fromGlossary)
+      .map(locale => `${locale}: most suggestions equal the ${options.fromGlossary} reference; review them, or suggest again with reference mode none`)
+  }
   if (totalUsage) result.usage = { perLocale: usagePerLocale, total: totalUsage }
   return result
 }

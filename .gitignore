@@ -6,3 +6,4 @@ dist/
 !.env.example
 packages/lexaflow-library/tests/live/output/
 packages/lexaflow-library/i18n/
+packages/lexaflow/tests/unit/.git-merge-*

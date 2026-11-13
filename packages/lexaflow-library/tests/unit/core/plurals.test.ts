@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { expectedForms, integerPluralForms, pipePluralTarget, requiredPluralForms } from '../../../src/core/plurals.js'
+import { expectedForms, integerPluralForms, pipePluralForms, pipePluralTarget, pluralRulesFor, requiredPluralForms } from '../../../src/core/plurals.js'
 import type { TranslationEntry } from '../../../src/types/entry.js'
 
 function entry(overrides: Partial<TranslationEntry> = {}): TranslationEntry {
@@ -112,5 +112,71 @@ describe('pipePluralTarget', () => {
   it('leaves single values and unknown form counts alone', () => {
     expect(pipePluralTarget(1, cldr('pl'))).toEqual({ forms: 1 })
     expect(pipePluralTarget(5, cldr('pl'))).toEqual({ forms: 5 })
+  })
+})
+
+describe('decimal plural forms', () => {
+  it.each([
+    ['cs', ['one', 'few', 'many', 'other']],
+    ['pl', ['one', 'few', 'many', 'other']],
+    ['ru', ['one', 'few', 'many', 'other']],
+    ['sk', ['one', 'few', 'many', 'other']],
+    ['de', ['one', 'other']],
+    ['fr', ['one', 'other']],
+  ] as const)('%s has the forms %j with cldr decimals', (locale, forms) => {
+    expect(pipePluralForms(locale, 'cldr')).toEqual(forms)
+  })
+
+  it('keeps the integer forms with last decimals', () => {
+    expect(pipePluralForms('cs')).toEqual(['one', 'few', 'other'])
+    expect(pipePluralForms('pl', 'last')).toEqual(['one', 'few', 'many'])
+  })
+
+  it('maps a source to the decimal forms of the target', () => {
+    expect(pipePluralTarget(2, { mode: 'cldr', sourceLocale: 'de', targetLocale: 'cs', decimals: 'cldr' }))
+      .toEqual({ forms: 4, categories: ['one', 'few', 'many', 'other'] })
+    expect(pipePluralTarget(3, { mode: 'cldr', sourceLocale: 'de', targetLocale: 'ru', decimals: 'cldr' }))
+      .toEqual({ forms: 5, categories: ['zero', 'one', 'few', 'many', 'other'] })
+  })
+})
+
+describe('pluralRulesFor', () => {
+  const counts = [0, 1, 2, 5, 1.5, 0.5]
+  const rules = pluralRulesFor(['cs', 'pl', 'ru', 'sk'])
+
+  it.each(['cs', 'pl', 'ru', 'sk'])('%s: the index points to the form of the CLDR category', (locale) => {
+    const forms = pipePluralForms(locale, 'cldr')
+    const select = new Intl.PluralRules(locale)
+    for (const count of counts) {
+      expect([count, forms[rules[locale]!(count, forms.length)]]).toEqual([count, select.select(count)])
+    }
+  })
+
+  it('selects the expected forms for Czech and Polish', () => {
+    expect(counts.map(count => rules.cs!(count, 4))).toEqual([3, 0, 1, 3, 2, 2])
+    expect(counts.map(count => rules.pl!(count, 4))).toEqual([2, 0, 1, 2, 3, 3])
+  })
+
+  it('uses a leading zero form for 0 and clamps to the available forms', () => {
+    const forms = ['zero', 'one', 'few', 'many', 'other'] as const
+    for (const count of counts) {
+      const index = rules.ru!(count, 5)
+      expect(forms[index]).toBe(count === 0 ? 'zero' : new Intl.PluralRules('ru').select(count))
+    }
+    expect(rules.cs!(1.5, 2)).toBe(1)
+  })
+
+  it('follows per-locale overrides', () => {
+    const custom = pluralRulesFor(['cs'], { cs: ['one', 'other'] })
+    expect(custom.cs!(1, 2)).toBe(0)
+    expect(custom.cs!(3, 2)).toBe(1)
+  })
+})
+
+describe('plural-rules entry', () => {
+  it('exports the browser-safe helpers', async () => {
+    const entry = await import('../../../src/plural-rules.js')
+    expect(entry.pluralRulesFor(['pl']).pl!(1.5, 4)).toBe(3)
+    expect(entry.pipePluralForms('pl', 'cldr')).toHaveLength(4)
   })
 })

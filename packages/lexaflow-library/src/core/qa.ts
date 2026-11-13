@@ -7,6 +7,7 @@ import { entryId } from '../utils/composite-key.js'
 import { isExactEcho } from './echo.js'
 import { LeftoverIndex } from './leftover.js'
 import { pipePluralTarget } from './plurals.js'
+import type { PluralDecimals } from './plurals.js'
 import type { PipePluralMode } from './plurals.js'
 import { countPipePluralForms, detectLinkedMessages, detokenize, parseTokens, tokenize } from './tokenizer.js'
 
@@ -45,6 +46,7 @@ export interface QaValueContext {
   output: OutputInterpolationConfig
   pipePlurals: PipePluralMode
   pluralForms?: Record<string, PluralForm[]>
+  pluralDecimals?: PluralDecimals
   glossary: Record<string, Record<string, string>>
   qa: QaConfig
   /** Source-language words for the `leftover` check; `checkLocale` builds it */
@@ -271,6 +273,7 @@ export function checkValue(
       sourceLocale: ctx.sourceLocale,
       targetLocale: ctx.targetLocale,
       ...(ctx.pluralForms ? { overrides: ctx.pluralForms } : {}),
+      ...(ctx.pluralDecimals ? { decimals: ctx.pluralDecimals } : {}),
     })
     if (output.pipeForms !== expected.forms) {
       const categories = expected.categories ? ` (${expected.categories.join(' | ')})` : ''

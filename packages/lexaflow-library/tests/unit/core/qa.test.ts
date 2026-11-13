@@ -77,6 +77,14 @@ describe('checkValue', () => {
       .toEqual(['pipe-plurals: expected 3 plural form(s) (one | many | other), got 2'])
   })
 
+  it('pipe-plurals: cldr decimals expect a form for the decimal-only category', () => {
+    const polish = ctx({ targetLocale: 'pl', pipePlurals: 'cldr', pluralDecimals: 'cldr' })
+    expect(checks('one item | {count} items', 'jeden | {count} elementy | {count} elementów | {count} elementu', polish)).toEqual([])
+    expect(checks('one item | {count} items', 'jeden | {count} elementy | {count} elementów', polish)).toEqual([
+      'pipe-plurals: expected 4 plural form(s) (one | few | many | other), got 3',
+    ])
+  })
+
   it('pipe-plurals: a pipe inside a literal is not a form separator, and i18next has no pipe check', () => {
     expect(checks("A {'|'} B", "A {'|'} B ok")).toEqual([])
     const i18next = ctx({ output: new I18nextEmitter().getInterpolationConfig(), sourceInterpolation: { prefix: '{{', suffix: '}}' } })
@@ -96,15 +104,15 @@ describe('checkValue', () => {
   })
 
   it('glossary: plural and other suffix inflections of the expected translation count as present', () => {
-    const glossary = { es: { tire: 'neumático', 'forklift truck': 'carretilla elevadora', invoice: 'factura' } }
+    const glossary = { es: { tire: 'neumático', 'pallet truck': 'transpaleta manual', invoice: 'factura' } }
     const spanish = ctx({ targetLocale: 'es', glossary })
     expect(checks('Tire pressure', 'Presión de los neumáticos', spanish)).toEqual([])
     expect(checks('Tire', 'Neumáticos', spanish)).toEqual([])
-    expect(checks('Rent a forklift truck', 'Alquilar carretillas elevadoras', spanish)).toEqual([])
-    expect(checks('Rent a forklift truck', 'Alquilar  Carretilla   elevadora', spanish)).toEqual([])
+    expect(checks('Rent a pallet truck', 'Alquilar transpaletas manuales', spanish)).toEqual([])
+    expect(checks('Rent a pallet truck', 'Alquilar  Transpaleta   manual', spanish)).toEqual([])
     // true negatives: other word, more than three extra letters, words in another order, word fragment
-    expect(checks('Rent a forklift truck', 'Alquilar una apiladora', spanish)).toEqual(['glossary: "forklift truck" should be "carretilla elevadora"'])
-    expect(checks('Rent a forklift truck', 'Alquilar elevadora carretilla', spanish)).toEqual(['glossary: "forklift truck" should be "carretilla elevadora"'])
+    expect(checks('Rent a pallet truck', 'Alquilar una apiladora', spanish)).toEqual(['glossary: "pallet truck" should be "transpaleta manual"'])
+    expect(checks('Rent a pallet truck', 'Alquilar manual transpaleta', spanish)).toEqual(['glossary: "pallet truck" should be "transpaleta manual"'])
     expect(checks('Open invoice', 'Abrir facturación', spanish)).toEqual(['glossary: "invoice" should be "factura"'])
     expect(checks('Open invoice', 'Abrir prefactura', spanish)).toEqual(['glossary: "invoice" should be "factura"'])
   })
@@ -121,9 +129,9 @@ describe('checkValue', () => {
     expect(checks('No invoice', 'Brak faktury', at('pl'))).toEqual([])
     expect(checks('In the invoice', 'W fakturze', at('pl'))).toEqual([])
     expect(checks('Print delivery note', 'Drukuj dokumentu dostawy', at('pl'))).toEqual([])
-    expect(checks('Order number', 'Номер заказа', at('ru'))).toEqual([])
+    expect(checks('Order list', 'Список заказов', at('ru'))).toEqual([])
     expect(checks('Order', 'Заказы', at('ru'))).toEqual([])
-    expect(checks('Add to cart', 'Přidat do vozíku', at('cs'))).toEqual([])
+    expect(checks('Move to cart', 'Přesunout do vozíku', at('cs'))).toEqual([])
     expect(checks('Invoicing runs', 'Ejecuciones de facturaciones', at('es'))).toEqual([])
 
     // true negatives
@@ -131,8 +139,8 @@ describe('checkValue', () => {
     expect(checks('Open invoice', 'Otwórz prefakturę', at('pl'))).toEqual(['glossary: "invoice" should be "faktura"'])
     expect(checks('Open invoice', 'Otwórz fakturowanie', at('pl'))).toEqual(['glossary: "invoice" should be "faktura"'])
     expect(checks('Print delivery note', 'Drukuj dostawy dokument', at('pl'))).toEqual(['glossary: "delivery note" should be "dokument dostawy"'])
-    expect(checks('Order number', 'Номер покупки', at('ru'))).toEqual(['glossary: "order" should be "заказ"'])
-    expect(checks('Add to cart', 'Přidat do košíku', at('cs'))).toEqual(['glossary: "cart" should be "vozík"'])
+    expect(checks('Order list', 'Список покупок', at('ru'))).toEqual(['glossary: "order" should be "заказ"'])
+    expect(checks('Move to cart', 'Přesunout do košíku', at('cs'))).toEqual(['glossary: "cart" should be "vozík"'])
   })
 
   it('unchanged: non-trivial values equal to the source, with an allowlist', () => {
@@ -150,10 +158,10 @@ describe('checkValue', () => {
   })
 
   it('capitalization: first letter case differs, ignoring placeholders and caseless scripts', () => {
-    expect(checks('Delivery note', 'albarán')).toEqual(['capitalization: starts with lower case, the source with upper case'])
+    expect(checks('Packing slip', 'albarán')).toEqual(['capitalization: starts with lower case, the source with upper case'])
     expect(checks('{count} items selected', '{count} Elemente ausgewählt')).toEqual([])
-    expect(checks('<b>Delivery</b> note', '<b>albarán</b>')).toEqual(['capitalization: starts with lower case, the source with upper case'])
-    expect(checks('Delivery note', '納品書', ctx({ targetLocale: 'ja', qa: { lengthRatio: { min: 0.1, max: 3 } } }))).toEqual([])
+    expect(checks('<b>Packing</b> slip', '<b>albarán</b>')).toEqual(['capitalization: starts with lower case, the source with upper case'])
+    expect(checks('Packing slip', '納品書', ctx({ targetLocale: 'ja', qa: { lengthRatio: { min: 0.1, max: 3 } } }))).toEqual([])
   })
 
   it('capitalization: skips abbreviations, model codes and values that start with a placeholder', () => {
@@ -201,8 +209,8 @@ describe('checkLocale leftover', () => {
   const de = ctx({ sourceLocale: 'de', targetLocale: 'fr' })
 
   it('reports source-language words left in the output, but not values equal to the source', () => {
-    const entries = [entry('Lieferung bearbeiten', { key: 'edit' }), entry('Lieferschein drucken', { key: 'print' })]
-    const outputs = new Map([['admin::edit::::', 'Modifier la Lieferung'], ['admin::print::::', 'Lieferschein drucken']])
+    const entries = [entry('Lieferung bearbeiten', { key: 'edit' }), entry('Lieferschein ablegen', { key: 'print' })]
+    const outputs = new Map([['admin::edit::::', 'Modifier la Lieferung'], ['admin::print::::', 'Lieferschein ablegen']])
     expect(checkLocale(entries, outputs, de).findings.map(finding => `${finding.key} ${finding.check} ${finding.severity}: ${finding.message}`)).toEqual([
       'edit leftover info: source-language words: Lieferung',
       'print unchanged warning: same as the source',

@@ -10,11 +10,11 @@
     "overview": "Uebersicht_Auftraege"
   },
   "data": {
-    "export": "Verileri dışa aktar",
+    "export": "Vinç verilerini dışa aktar",
     "save": "Değişiklikleri kaydet"
   },
   "delivery": {
-    "edit": "Teslimatı düzenle",
+    "edit": "Teslimatı değiştir",
     "list": "Tüm Lieferungen göster"
   },
   "status": {

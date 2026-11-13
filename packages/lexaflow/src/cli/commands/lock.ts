@@ -1,4 +1,6 @@
-import { createEngine, createLogger, loadLexaflowConfig } from '@bosdev/lexaflow-library'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { createEngine, createLogger, loadLexaflowConfig, mergeLockVersions, parseLock, serializeLock } from '@bosdev/lexaflow-library'
+import { setupLockMergeDriver } from '../lock-merge-driver.js'
 import type { GlobalOptions } from '../../options.js'
 import { isUserError } from '../user-error.js'
 
@@ -48,6 +50,53 @@ export async function lockMergeHandler(opts: LockMergeCliOptions): Promise<numbe
       return 2
     }
     logger.error('Lock merge failed:', error)
+    return 3
+  }
+}
+
+/**
+ * git merge driver (`%O %A %B`): merges the lock files per entry and writes the result to `ours`.
+ * Exit 1 marks the file as conflicted when an entry was changed differently on both sides.
+ */
+export function lockMergeDriverHandler(base: string, ours: string, theirs: string): number {
+  try {
+    // Empty %O: both branches created the lock
+    const read = (path: string) => {
+      const raw = readFileSync(path, 'utf8')
+      return raw.trim() === '' ? { version: 5 as const, entries: {} } : parseLock(raw, path).lock
+    }
+    const result = mergeLockVersions(read(base), read(ours), read(theirs))
+    writeFileSync(ours, serializeLock(result.lock))
+    for (const id of result.conflicts) logger.warn(`Lock entry changed on both sides, kept ours: ${id}`)
+    return result.conflicts.length > 0 ? 1 : 0
+  }
+  catch (error) {
+    logger.error('Lock merge driver failed:', error instanceof Error ? error.message : error)
+    return 2
+  }
+}
+
+export interface LockSetupGitCliOptions extends GlobalOptions {
+  command?: string
+}
+
+export async function lockSetupGitHandler(opts: LockSetupGitCliOptions): Promise<number> {
+  try {
+    const config = await loadLexaflowConfig({ configFile: opts.config, requireAiProvider: false })
+    const setup = setupLockMergeDriver(process.cwd(), config.lockFile, opts.command)
+    if (!setup) {
+      logger.error('Not inside a git repository')
+      return 2
+    }
+    logger.log(`${setup.attributesAdded ? 'Added' : 'Kept'} "${setup.pattern} merge=lexaflow" in .gitattributes; registered the lexaflow merge driver in the local git config`)
+    return 0
+  }
+  catch (error) {
+    if (isUserError(error)) {
+      logger.error(error.message)
+      return 2
+    }
+    logger.error('Lock setup failed:', error)
     return 3
   }
 }

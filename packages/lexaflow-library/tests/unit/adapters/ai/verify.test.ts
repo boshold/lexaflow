@@ -122,18 +122,18 @@ describe('AI translation verifier with protected vue-i18n tokens', () => {
   })
 
   it('restores the raw text of a protected token the model changed', () => {
-    const result = verify('Willkommen im <x id="1">@:{\'app_name\'}</x>', 'Welcome to <x id="1">@:{\'appName\'}</x>')
-    expect(result).toEqual({ ok: true, text: 'Welcome to <x id="1">@:{\'app_name\'}</x>' })
+    const result = verify('Willkommen bei <x id="1">@:{\'product_name\'}</x>', 'Welcome to <x id="1">@:{\'productName\'}</x>')
+    expect(result).toEqual({ ok: true, text: 'Welcome to <x id="1">@:{\'product_name\'}</x>' })
   })
 })
 
 describe('AI translation verifier with pipe plurals', () => {
-  const source = '<x id="1">count</x> Antwort | <x id="2">count</x> Antworten'
+  const source = '<x id="1">count</x> Notiz | <x id="2">count</x> Notizen'
 
   it('rejects a translation with a different number of plural forms', () => {
     const result = verifyItem({
-      source: 'Kommentar | Kommentare',
-      translation: 'Komentarz | Komentarze | Komentarzy',
+      source: 'Gabel | Gabeln',
+      translation: 'Plik | Pliki | Plików',
       pipePluralForms: 2,
       interpolation,
     })
@@ -172,7 +172,7 @@ describe('AI translation verifier with vue-i18n literals', () => {
   }
 
   it('rejects a literal in plain text that the tokenized source does not have', () => {
-    expect(verifyVue('Tag | Tage', "{'{'}count{'}'} den | {'{'}count{'}'} dny")).toEqual({
+    expect(verifyVue('Rad | Räder', "{'{'}count{'}'} den | {'{'}count{'}'} dny")).toEqual({
       ok: false,
       failures: [
         { code: 'literal', reason: "literal {'{'} is not in the source; write braces and other characters as plain text, without {'…'} escapes" },
@@ -196,8 +196,8 @@ describe('AI translation verifier with vue-i18n literals', () => {
 describe('AI translation verifier with CLDR pipe plural categories', () => {
   it('names the expected categories in the failure', () => {
     const result = verifyItem({
-      source: 'Kommentar | Kommentare',
-      translation: 'Komentarz | Komentarze',
+      source: 'Gabel | Gabeln',
+      translation: 'Plik | Pliki',
       pipePluralForms: 3,
       pipePluralCategories: ['one', 'few', 'many'],
       interpolation,
@@ -279,7 +279,7 @@ describe('AI translation verifier echo check', () => {
   })
 
   it('accepts translations, short values and allowlisted raw sources', () => {
-    expect(verifyEcho('Lieferung bearbeiten', 'Editar entrega')).toEqual({ ok: true, text: 'Editar entrega' })
+    expect(verifyEcho('Lieferung bearbeiten', 'Modificar el envío')).toEqual({ ok: true, text: 'Modificar el envío' })
     expect(verifyEcho('OK', 'OK').ok).toBe(true)
     expect(verifyEcho('<x id="1">count</x> Datei', '<x id="1">count</x> Datei', { rawSource: '{{count}} Datei', allowlist: ['{{count}} Datei'] }).ok).toBe(true)
   })

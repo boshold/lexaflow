@@ -129,6 +129,11 @@ export interface OutputConfig {
   pipePlurals?: 'source' | 'cldr'
   /** Per-locale plural categories for `pipePlurals: 'cldr'`, replacing the derived ones */
   pluralForms?: Record<string, PluralForm[]>
+  /**
+   * With `pipePlurals: 'cldr'`: `'last'` (default) maps decimal-only categories to the last form,
+   * `'cldr'` gives them their own form; use `pluralRulesFor` as vue-i18n `pluralRules`
+   */
+  pluralDecimals?: 'last' | 'cldr'
   indent: number
   sortKeys: boolean
   flatKeys: boolean

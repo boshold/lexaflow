@@ -285,6 +285,7 @@ export async function runPipeline(
           sourceLocale: config.sourceLocale,
           targetLocale: locale,
           ...(config.output.pluralForms ? { overrides: config.output.pluralForms } : {}),
+          ...(config.output.pluralDecimals ? { decimals: config.output.pluralDecimals } : {}),
         }),
       })),
       sourceLocale: config.sourceLocale,

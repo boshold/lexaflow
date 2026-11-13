@@ -51,7 +51,7 @@ describe('leftover words', () => {
   it('uses only source words of the minimum length, and the ignore list', () => {
     expect(index([{ source: 'Gabel hoch' }]).find('Gabel hoch', 'Gabel hoch')).toEqual(['Gabel'])
     expect(index([{ source: 'Gabel heben' }], { options: { minLength: 6 } }).find('Gabel heben', 'Gabel')).toEqual([])
-    expect(index([{ source: 'Gabelstapler warten' }], { options: { ignore: ['Gabelstapler'] } }).find('Gabelstapler warten', 'Gabelstapler')).toEqual([])
+    expect(index([{ source: 'Palettenwagen warten' }], { options: { ignore: ['Palettenwagen'] } }).find('Palettenwagen warten', 'Palettenwagen')).toEqual([])
   })
 
   it('ignores homographs: source words the target language uses where the source does not have them', () => {
@@ -66,7 +66,7 @@ describe('leftover words', () => {
   })
 
   it('reports a term the outputs keep systematically', () => {
-    const values = ['Lieferschein drucken', 'Lieferschein senden', 'Lieferschein löschen', 'Lieferschein öffnen', 'Lieferschein suchen']
+    const values = ['Lieferschein ablegen', 'Lieferschein senden', 'Lieferschein löschen', 'Lieferschein öffnen', 'Lieferschein suchen']
       .map(source => ({ source, target: `${source.replace(/ .*/, '')} yazdır` }))
     expect(index(values).find('Lieferschein suchen', 'Lieferschein ara')).toEqual(['Lieferschein'])
   })
@@ -82,6 +82,6 @@ describe('leftover words', () => {
   it('ignores glossary terms kept as they are and allowlisted values', () => {
     expect(index([{ source: 'Lexaflow Cloud öffnen' }], { glossary: { 'Lexaflow Cloud': 'Lexaflow Cloud' } }).find('Lexaflow Cloud öffnen', 'Ouvrir Lexaflow Cloud')).toEqual([])
     expect(index([{ source: 'Kranliste' }], { allowlist: ['Kranliste'] }).find('Kranliste', 'Kranliste')).toEqual([])
-    expect(index([{ source: 'Gabelstapler' }], { glossary: { Gabelstapler: 'chariot élévateur' } }).find('Gabelstapler', 'Gabelstapler')).toEqual(['Gabelstapler'])
+    expect(index([{ source: 'Palettenwagen' }], { glossary: { Palettenwagen: 'transpalette' } }).find('Palettenwagen', 'Palettenwagen')).toEqual(['Palettenwagen'])
   })
 })

@@ -468,7 +468,7 @@ describe('engine.adopt', () => {
 
     expect(result.locales[0]).toMatchObject({ adopted: 1, handEdited: 1 })
     expect(lockFile()).toEqual({
-      version: 4,
+      version: 5,
       entries: { 'common::save::::': { sourceHash: hash('Speichern'), targets: { en: hash('Save it') }, adopted: ['en'] } },
     })
   })
@@ -524,7 +524,7 @@ describe('engine.adopt', () => {
     expect(lockFile().entries['common::save::::']).toEqual({ sourceHash: hash('Speichern'), targets: { en: hash('Save') } })
   })
 
-  it('reads a v3 lock (0.2.0) and rewrites it as v4', async () => {
+  it('reads a v3 lock (0.2.0) and rewrites it as v5', async () => {
     writeEn({ nav: { home: 'Home', about: 'About us' }, save: 'Save' })
     const lockPath = join(testDir, '.lexaflow-lock.json')
     const v3Entry = (value: string, en: string) => ({ sourceHash: hash(value), translatedAt: '2026-01-01T00:00:00.000Z', targets: { en: hash(en) } })
@@ -547,7 +547,7 @@ describe('engine.adopt', () => {
     expect(raw).not.toContain('generatedAt')
     expect(raw).not.toContain('translatedAt')
     expect(lockFile()).toEqual({
-      version: 4,
+      version: 5,
       entries: {
         'common::nav.about::::': { sourceHash: hash('Über uns'), targets: { en: hash('About us') } },
         'common::nav.home::::': { sourceHash: hash('Startseite'), targets: { en: hash('Home') } },

@@ -140,7 +140,7 @@ describe('AI prompt builder', () => {
   it('sends the pipe plural form count per item', () => {
     const batch: AiBatch = {
       items: [
-        { id: '1', key: 'comments', value: 'Kommentar | Kommentare', pipePluralForms: 2 },
+        { id: '1', key: 'comments', value: 'Gabel | Gabeln', pipePluralForms: 2 },
         { id: '2', key: 'save', value: 'Speichern', pipePluralForms: 1 },
       ],
       idMap: new Map([['1', ['common::comments::::']], ['2', ['common::save::::']]]),
@@ -152,7 +152,7 @@ describe('AI prompt builder', () => {
     })) as Record<string, unknown>
 
     expect(payload.items).toEqual([
-      { id: '1', text: 'Kommentar | Kommentare', pipeForms: 2 },
+      { id: '1', text: 'Gabel | Gabeln', pipeForms: 2 },
       { id: '2', text: 'Speichern' },
     ])
   })
@@ -168,13 +168,13 @@ describe('AI prompt builder', () => {
 
   it('names the plural category of each pipe form', () => {
     const batch: AiBatch = {
-      items: [{ id: '1', key: 'comments', value: 'Kommentar | Kommentare', pipePluralForms: 3, pipePluralCategories: ['one', 'few', 'many'] }],
+      items: [{ id: '1', key: 'comments', value: 'Gabel | Gabeln', pipePluralForms: 3, pipePluralCategories: ['one', 'few', 'many'] }],
       idMap: new Map([['1', ['common::comments::::']]]),
     }
     const ctx = { sourceLocale: 'de', targetLocale: 'pl', config: config({ includeKeyContext: false }) }
     const payload = JSON.parse(buildUserPayload(batch, ctx)) as Record<string, unknown>
-    expect(payload.items).toEqual([{ id: '1', text: 'Kommentar | Kommentare', pipeForms: 3, pipeCategories: 'one | few | many' }])
-    const review = JSON.parse(buildReviewPayload(batch, ctx, new Map([['1', 'Komentarz | Komentarze | Komentarzy']]))) as { items: unknown[] }
+    expect(payload.items).toEqual([{ id: '1', text: 'Gabel | Gabeln', pipeForms: 3, pipeCategories: 'one | few | many' }])
+    const review = JSON.parse(buildReviewPayload(batch, ctx, new Map([['1', 'Plik | Pliki | Plików']]))) as { items: unknown[] }
     expect(review.items[0]).toMatchObject({ pipeForms: 3, pipeCategories: 'one | few | many' })
   })
 

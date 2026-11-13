@@ -51,8 +51,8 @@ const PHRASES = [
   'You have {{count}} new messages',
   'Sign out',
   'Settings for {{project}}',
-  'Last updated {{date}}',
-  'Upload failed: {{reason}}',
+  'Last synced {{date}}',
+  'Export stopped: {{reason}}',
 ]
 
 function smokeRequest(): TranslateBatchRequest {

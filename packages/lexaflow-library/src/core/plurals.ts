@@ -42,14 +42,62 @@ export function integerPluralForms(locale: string): PluralForm[] {
   return CLDR_ORDER.filter(form => reached.has(form))
 }
 
+// Decimals with one fraction digit up to 10.9 reach every decimal-only category
+const DECIMAL_PROBES = Array.from({ length: 110 }, (_, index) => index / 10 + 0.1).map(value => Math.round(value * 10) / 10)
+
+export type PluralDecimals = 'last' | 'cldr'
+
+/**
+ * Pipe plural forms of a locale, in CLDR order. With `decimals: 'cldr'`, categories that only decimals select
+ * (cs and sk `many`, pl and ru `other`) get their own form; with `'last'` they share the last form.
+ */
+export function pipePluralForms(locale: string, decimals: PluralDecimals = 'last'): PluralForm[] {
+  if (decimals === 'last') return integerPluralForms(locale)
+  const rules = new Intl.PluralRules(locale)
+  const reached = new Set([...INTEGER_PROBES, ...DECIMAL_PROBES].map(count => rules.select(count)))
+  return CLDR_ORDER.filter(form => reached.has(form))
+}
+
+/** vue-i18n plural rule: `(choice, choicesLength) => index of the pipe form`. */
+export type PluralRule = (choice: number, choicesLength: number) => number
+
+/**
+ * vue-i18n `pluralRules` for `output.pipePlurals: 'cldr'` with `output.pluralDecimals: 'cldr'`: the index of
+ * the form of the CLDR category of `choice`, for integers and decimals. A message with one form more than the
+ * locale has categories starts with a zero form, used for 0.
+ */
+export function pluralRulesFor(
+  locales: readonly string[],
+  overrides?: Readonly<Record<string, PluralForm[]>>,
+): Record<string, PluralRule> {
+  return Object.fromEntries(locales.map((locale) => {
+    const rules = new Intl.PluralRules(locale)
+    const forms = overrides?.[locale] ?? pipePluralForms(locale, 'cldr')
+    const withoutZero: PluralForm[] = forms.filter(form => form !== 'zero')
+    const rule: PluralRule = (choice, choicesLength) => {
+      const count = Math.abs(choice)
+      const category = rules.select(count)
+      if (choicesLength === forms.length + 1) {
+        if (count === 0) return 0
+        return withoutZero.indexOf(category) + 1
+      }
+      const index = forms.indexOf(category)
+      return Math.min(index === -1 ? forms.length - 1 : index, choicesLength - 1)
+    }
+    return [locale, rule]
+  }))
+}
+
 export type PipePluralMode = 'source' | 'cldr'
 
 export interface PipePluralOptions {
   mode: PipePluralMode
   sourceLocale: string
   targetLocale: string
-  /** Per-locale form lists that replace the derived integer categories */
+  /** Per-locale form lists that replace the derived categories */
   overrides?: Record<string, PluralForm[]>
+  /** Own forms for decimal-only categories (`output.pluralDecimals`) */
+  decimals?: PluralDecimals
 }
 
 /**
@@ -63,7 +111,7 @@ export function pipePluralTarget(
   options: PipePluralOptions,
 ): { forms: number; categories?: PluralForm[] } {
   if (options.mode === 'source' || sourceForms < 2) return { forms: sourceForms }
-  const formsOf = (locale: string) => options.overrides?.[locale] ?? integerPluralForms(locale)
+  const formsOf = (locale: string) => options.overrides?.[locale] ?? pipePluralForms(locale, options.decimals)
   const sourceCategories = formsOf(options.sourceLocale)
   const targetCategories = formsOf(options.targetLocale)
   if (sourceForms === sourceCategories.length) {

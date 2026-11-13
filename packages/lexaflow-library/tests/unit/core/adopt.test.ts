@@ -10,7 +10,7 @@ function entry(key: string, value: string): TranslationEntry {
 }
 
 function lockWith(entries: TranslationLock['entries'] = {}): TranslationLock {
-  return { version: 4, entries }
+  return { version: 5, entries }
 }
 
 const greeting = entry('greeting', 'Hallo')

@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 import { createLogger, defineConfig, detectFramework } from '@bosdev/lexaflow-library'
 import type { GlobalOptions } from '../../options.js'
 import { ensureLocalConfigIgnored } from '../provider-picker.js'
+import { setupLockMergeDriver } from '../lock-merge-driver.js'
 
 const logger = createLogger('cli')
 
@@ -78,6 +79,8 @@ export default defineConfig({
   writeFileSync(configPath, configContent)
   logger.info('Created config: lexaflow.config.ts')
   ensureLocalConfigIgnored(cwd)
+  const mergeDriver = setupLockMergeDriver(cwd, '.lexaflow-lock.json')
+  if (mergeDriver) logger.info(`Registered the lock merge driver for ${mergeDriver.pattern} (.gitattributes and local git config)`)
   logger.info('Run `lexaflow translate` to start translating')
 
   return 0

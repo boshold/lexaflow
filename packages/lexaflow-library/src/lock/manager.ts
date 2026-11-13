@@ -5,6 +5,8 @@ import {
   TranslationLockV1Schema,
   TranslationLockV2Schema,
   TranslationLockV3Schema,
+  TranslationLockV4Schema,
+  LOCK_END_KEY,
 } from './schema.js'
 import { hash } from './hasher.js'
 import { LockFileError } from '../core/errors.js'
@@ -17,6 +19,7 @@ export type LockEntry = TranslationLock['entries'][string]
 type LockV1 = z.infer<typeof TranslationLockV1Schema>
 type LockV2 = z.infer<typeof TranslationLockV2Schema>
 type LockV3 = z.infer<typeof TranslationLockV3Schema>
+type LockV4 = z.infer<typeof TranslationLockV4Schema>
 
 const logger = createLogger('lock-manager')
 
@@ -38,7 +41,7 @@ export function withTranslations(
 }
 
 export function emptyLock(): TranslationLock {
-  return { version: 4, entries: {} }
+  return { version: 5, entries: {} }
 }
 
 function migrateV1(v1: LockV1): LockV2 {
@@ -67,7 +70,11 @@ function migrateV2(v2: LockV2): LockV3 {
   }
 }
 
-function migrateV3(v3: LockV3): TranslationLock {
+function migrateV4(v4: LockV4): TranslationLock {
+  return { version: 5, entries: v4.entries }
+}
+
+function migrateV3(v3: LockV3): LockV4 {
   return {
     version: 4,
     entries: Object.fromEntries(
@@ -82,8 +89,9 @@ function sortedRecord(record: Record<string, string>): Record<string, string> {
 
 /**
  * Deterministic layout: entries sorted by id in code-unit order, one line per entry,
- * trailing newline. Equal locks always give equal bytes, and changes to different
- * entries touch different lines, so git can merge them.
+ * trailing newline. Equal locks always give equal bytes. A fixed last line
+ * (`"~": null`) gives every entry line a trailing comma, so adding an entry never
+ * changes another line. `lock merge-driver` merges branches per entry.
  */
 export function serializeLock(lock: TranslationLock): string {
   const ids = Object.keys(lock.entries).sort(compareCodeUnits)
@@ -99,11 +107,12 @@ export function serializeLock(lock: TranslationLock): string {
     }
     return `    ${JSON.stringify(id)}: ${JSON.stringify(value)}`
   })
-  const entries = lines.length > 0 ? `{\n${lines.join(',\n')}\n  }` : '{}'
-  return `{\n  "version": 4,\n  "entries": ${entries}\n}\n`
+  const entries = lines.length > 0 ? `{\n${lines.map(line => `${line},\n`).join('')}    ${JSON.stringify(LOCK_END_KEY)}: null\n  }` : '{}'
+  return `{\n  "version": 5,\n  "entries": ${entries}\n}\n`
 }
 
-function parseLock(raw: string, lockFilePath: string): { lock: TranslationLock; migratedFrom?: number } {
+/** Parses lock file content of any version into the current version. */
+export function parseLock(raw: string, lockFilePath: string): { lock: TranslationLock; migratedFrom?: number } {
   const marker = CONFLICT_MARKER.exec(raw)
   if (marker) {
     const line = raw.slice(0, marker.index).split('\n').length
@@ -125,14 +134,17 @@ function parseLock(raw: string, lockFilePath: string): { lock: TranslationLock; 
   const current = TranslationLockSchema.safeParse(parsed)
   if (current.success) return { lock: current.data }
 
+  const v4 = TranslationLockV4Schema.safeParse(parsed)
+  if (v4.success) return { lock: migrateV4(v4.data), migratedFrom: 4 }
+
   const v3 = TranslationLockV3Schema.safeParse(parsed)
-  if (v3.success) return { lock: migrateV3(v3.data), migratedFrom: 3 }
+  if (v3.success) return { lock: migrateV4(migrateV3(v3.data)), migratedFrom: 3 }
 
   const v2 = TranslationLockV2Schema.safeParse(parsed)
-  if (v2.success) return { lock: migrateV3(migrateV2(v2.data)), migratedFrom: 2 }
+  if (v2.success) return { lock: migrateV4(migrateV3(migrateV2(v2.data))), migratedFrom: 2 }
 
   const v1 = TranslationLockV1Schema.safeParse(parsed)
-  if (v1.success) return { lock: migrateV3(migrateV2(migrateV1(v1.data))), migratedFrom: 1 }
+  if (v1.success) return { lock: migrateV4(migrateV3(migrateV2(migrateV1(v1.data)))), migratedFrom: 1 }
 
   const issue = current.error.issues[0]
   const where = issue && issue.path.length > 0 ? ` at ${issue.path.join('.')}` : ''
@@ -188,7 +200,7 @@ export class LockManager {
 
     const { lock, migratedFrom } = parseLock(raw, this.lockFilePath)
     if (migratedFrom !== undefined) {
-      logger.info(`Migrating lock file from v${migratedFrom} to v4`)
+      logger.info(`Migrating lock file from v${migratedFrom} to v5`)
       this.migrationPending = true
     }
     this.lock = lock

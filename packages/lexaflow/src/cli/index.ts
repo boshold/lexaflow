@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, resolve } from 'node:path'
 import { Command } from 'commander'
@@ -13,7 +13,8 @@ import { glossarySuggestHandler } from './commands/glossary.js'
 import type { GlossarySuggestCliOptions } from './commands/glossary.js'
 import { adoptHandler } from './commands/adopt.js'
 import type { AdoptCliOptions } from './commands/adopt.js'
-import { lockMergeHandler } from './commands/lock.js'
+import { lockMergeDriverHandler, lockMergeHandler, lockSetupGitHandler } from './commands/lock.js'
+import type { LockSetupGitCliOptions } from './commands/lock.js'
 import { initHandler } from './commands/init.js'
 import { providerHandler } from './commands/provider.js'
 import type { ProviderCliOptions } from './commands/provider.js'
@@ -39,12 +40,31 @@ function loadVersion(): string {
 }
 const version = loadVersion()
 
+/** Subcommand flag, then the global flag, then `LEXAFLOW_CONFIG`; undefined falls back to the default lookup. */
+export function resolveConfigOption(...candidates: unknown[]): string | undefined {
+  return candidates.find((value): value is string => typeof value === 'string' && value.length > 0)
+}
+
 const program = new Command()
 
 program
   .name('lexaflow')
   .description('Translation pipeline CLI for i18n projects')
   .version(version)
+  // Program options only before the subcommand, so `lexaflow qa --config x` reaches the subcommand
+  .enablePositionalOptions()
+  .option('--config <path>', 'Config file path for every command (env LEXAFLOW_CONFIG); a subcommand --config wins')
+  .hook('preAction', async (_program, action) => {
+    // Commands without --config (init, lock merge-driver) ignore the global flag and LEXAFLOW_CONFIG
+    if (!action.options.some(option => option.long === '--config')) return
+    const config = resolveConfigOption(action.opts().config, program.opts().config, process.env.LEXAFLOW_CONFIG)
+    if (config === undefined) return
+    if (!existsSync(resolve(config))) {
+      console.error(`Config file not found: ${config}`)
+      await exitAfterFlush(2)
+    }
+    action.setOptionValue('config', config)
+  })
 
 program
   .command('translate', { isDefault: true })
@@ -131,7 +151,9 @@ glossary
   .option('--locales <locales>', 'Comma-separated target locales (required)')
   .option('--out <file>', 'Glossary file to create or extend (.json, .json5, .yaml) (required)')
   .option('--from-glossary <locale>', 'Use the terms of this locale\'s ai.glossary instead of extracting them from the source')
+  .option('--reference-mode <mode>', 'How the --from-glossary translation is sent: hint (meaning only), pivot (plus the en glossary entry), none (default: pivot with an en glossary, else hint)')
   .option('--max-terms <n>', 'Most terms extracted from the source', '50')
+  .option('--wrap', 'Write { "<locale>": { ... } } also for a single locale (default: a flat term map for one locale)')
   .option('--max-cost <usd>', 'Maximum cost in USD')
   .option('--dry', 'Estimate only; send nothing, write nothing')
   .option('--config <path>', 'Config file path override')
@@ -153,6 +175,25 @@ lock
   .action(async (sources: string[], opts: GlobalOptions) => {
     const code = await lockMergeHandler({ ...opts, sources })
     await exitAfterFlush(code)
+  })
+
+lock
+  .command('merge-driver')
+  .description('git merge driver for the lock file (registered by lock setup-git): merges entries of %O %A %B into %A')
+  .argument('<base>', 'Common ancestor (%O)')
+  .argument('<ours>', 'Current version, receives the result (%A)')
+  .argument('<theirs>', 'Other branch (%B)')
+  .action(async (base: string, ours: string, theirs: string) => {
+    await exitAfterFlush(lockMergeDriverHandler(base, ours, theirs))
+  })
+
+lock
+  .command('setup-git')
+  .description('Register the lock merge driver in .gitattributes and the local git config')
+  .option('--config <path>', 'Config file path override')
+  .option('--command <cmd>', 'Command that runs lexaflow in this repository (default: npx --no-install lexaflow)')
+  .action(async (opts: LockSetupGitCliOptions) => {
+    await exitAfterFlush(await lockSetupGitHandler(opts))
   })
 
 program
