@@ -1,3 +1,5 @@
+import { compareCodeUnits } from '../utils/compare.js'
+
 export function setNestedKey(obj: Record<string, unknown>, key: string, value: string): void {
   const parts = key.split('.')
   let current = obj
@@ -13,7 +15,7 @@ export function setNestedKey(obj: Record<string, unknown>, key: string, value: s
 
 export function sortObjectKeys(obj: Record<string, unknown>): Record<string, unknown> {
   const sorted: Record<string, unknown> = {}
-  for (const key of Object.keys(obj).sort()) {
+  for (const key of Object.keys(obj).sort(compareCodeUnits)) {
     const value = obj[key]
     if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
       sorted[key] = sortObjectKeys(value as Record<string, unknown>)

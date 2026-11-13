@@ -259,6 +259,8 @@ describe('Anthropic provider', () => {
       defaultTier: 'paid',
       defaultModel: 'claude-haiku-5-5',
       pricingProviderId: 'anthropic',
+      requestOverheadTokens: 1300,
+      tokenFactor: 1.08,
     })
     expect(effectiveTier({ provider: 'anthropic' })).toBe('paid')
   })
@@ -275,9 +277,9 @@ describe('Anthropic provider', () => {
     })
   })
 
-  it('returns conservative limits for every tier', () => {
-    expect(meta.limits('free', 'claude-haiku-5-5')).toEqual({ rpm: 50, tpm: 50_000 })
-    expect(meta.limits('paid', 'claude-haiku-5-5')).toEqual({ rpm: 50, tpm: 50_000 })
+  it('defaults to usage tier 2 limits', () => {
+    expect(meta.limits('free', 'claude-haiku-5-5')).toEqual({ rpm: 1_000, tpm: 400_000 })
+    expect(meta.limits('paid', 'claude-haiku-5-5')).toEqual({ rpm: 1_000, tpm: 400_000 })
     expect(meta.minReasoning('claude-haiku-5-5')).toBe('none')
   })
 

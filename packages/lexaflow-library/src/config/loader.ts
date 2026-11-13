@@ -17,7 +17,7 @@ import { createLogger } from '../utils/logger.js'
 import { normalizeAiFileConfig } from './ai-normalize.js'
 import { resolveAiProvider, selectAiProvider } from './ai-provider.js'
 import type { AiProviderSelectionInput } from './ai-provider.js'
-import { buildDefaultConfig } from './defaults.js'
+import { buildDefaultConfig, defaultAdapter } from './defaults.js'
 import { DEFERRED_AI_KEYS, parseEnvResolvedConfig, resolveAiEnv, resolveDeeplEnv } from './resolve.js'
 
 const logger = createLogger('config')
@@ -179,9 +179,15 @@ export async function loadAiProviderStatus(
 export async function loadLexaflowConfig(options: LoadConfigOptions = {}): Promise<LexaflowConfig> {
   const { fileConfig, local, sharedDir, sharedAi, localAi, mergedAi } = await loadConfigSources(options)
 
+  const adapter = defaultAdapter({
+    adapter: options.overrides?.adapter ?? local.config.adapter ?? fileConfig?.adapter,
+    ai: mergedAi,
+    deepl: options.overrides?.deepl ?? local.config.deepl ?? fileConfig?.deepl,
+  })
   const { ai: _ai, deepl, ...rest } = {
     ...mergeReplacingArrays({}, local.config, fileConfig ?? {}, buildDefaultConfig()),
     ...options.overrides,
+    ...(adapter && { adapter }),
   }
   const resolvedBase = resolveEnvVars(rest)
   // Unused deepl sections keep their env references, so a missing DeepL key does not block other adapters.

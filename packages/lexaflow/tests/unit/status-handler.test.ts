@@ -66,6 +66,17 @@ describe('statusHandler', () => {
     expect(mockLoadConfig).toHaveBeenCalledWith({ configFile: 'custom.json', requireAiProvider: false })
   })
 
+  it('--locales passes the trimmed locale list to engine.status', async () => {
+    const engine = mockEngine(sampleStatus)
+    mockCreateEngine.mockReturnValue(engine)
+
+    expect(await statusHandler({ locales: 'de, fr' })).toBe(0)
+    expect(engine.status).toHaveBeenCalledWith({ locales: ['de', 'fr'] })
+
+    await statusHandler({})
+    expect(engine.status).toHaveBeenLastCalledWith(undefined)
+  })
+
   it('--json outputs JSON to stdout', async () => {
     const engine = mockEngine(sampleStatus)
     mockCreateEngine.mockReturnValue(engine)

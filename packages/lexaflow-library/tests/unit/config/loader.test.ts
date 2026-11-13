@@ -13,6 +13,7 @@ vi.mock('../../../src/adapters/ai/detect.js', () => detection)
 import { detectFramework, loadAiProviderStatus, loadLexaflowConfig } from '../../../src/config/loader.js'
 import { createEngine } from '../../../src/api/engine.js'
 import { ConfigError } from '../../../src/core/errors.js'
+import type { LexaflowConfig } from '../../../src/types/config.js'
 import { resolveConfig } from '../../../src/config/resolve.js'
 import { resolveAdapter } from '../../../src/adapters/registry.js'
 
@@ -137,6 +138,21 @@ describe('loadLexaflowConfig', () => {
     expect(config.lockFile).toBe('.lexaflow-lock.json')
     expect(config.watch.debounce).toBe(500)
     expect(config.translation.concurrency).toBe(1)
+  })
+
+  it('defaults adapter to ai when only an ai section is configured', async () => {
+    const ai = { provider: 'google', apiKey: 'test-key' }
+    const load = async (config: Record<string, unknown>, overrides?: Partial<LexaflowConfig>) => {
+      const dir = join(tmpDir, String(Math.random()).slice(2))
+      mkdirSync(dir)
+      writeFileSync(join(dir, 'lexaflow.config.json'), JSON.stringify({ targetLocales: ['de'], sourceFiles: ['src/**/*.json'], ...config }))
+      return (await loadLexaflowConfig({ cwd: dir, overrides })).adapter
+    }
+
+    expect(await load({ ai })).toBe('ai')
+    expect(await load({ ai, deepl: { apiKey: 'test-key' } })).toBe('deepl')
+    expect(await load({ adapter: 'deepl', ai, deepl: { apiKey: 'test-key' } })).toBe('deepl')
+    expect(await load({ ai }, { adapter: 'deepl', deepl: { apiKey: 'k' } })).toBe('deepl')
   })
 
   it('overrides file config with programmatic overrides', async () => {

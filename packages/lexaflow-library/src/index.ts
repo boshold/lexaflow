@@ -32,6 +32,7 @@ export type {
   LexaflowEngine,
   TranslateOptions,
   TranslateResult,
+  StatusOptions,
   StatusResult,
   LocaleStatus,
   AdoptOptions,
@@ -83,7 +84,7 @@ export { detectAiProviders } from './adapters/ai/detect.js'
 export type { DetectAiProvidersOptions } from './adapters/ai/detect.js'
 
 // Parsers
-export { parseJson, parseJson5, parseYaml, parseSourceFile } from './parsers/index.js'
+export { parseJson, parseJson5, parseYaml, parseSourceFile, serializeSourceFile } from './parsers/index.js'
 
 // Core
 export { normalizeSource } from './core/normalizer.js'
@@ -108,6 +109,7 @@ export {
   DeepLAdapter,
   groupByContext,
   createBatches,
+  adapterCapabilities,
   resolveAdapter,
   resolveProvider,
   getProviderDefinition,

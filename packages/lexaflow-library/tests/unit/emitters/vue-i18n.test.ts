@@ -209,4 +209,17 @@ describe('VueI18nEmitter.getInterpolationConfig', () => {
     expect(config.prefix).toBe('{')
     expect(config.suffix).toBe('}')
   })
+
+  it('sorts flat keys in code-unit order', () => {
+    const flat = new VueI18nEmitter({ flatKeys: true, sortKeys: true })
+    const entries = ['a_c', 'a.a', 'a.B'].map(key => translated({ baseKey: key, translatedValue: key }))
+    expect(Object.keys(JSON.parse(flat.emit(entries, 'de', 'common')))).toEqual(['a.B', 'a.a', 'a_c'])
+  })
+
+  it('sorts nested keys in code-unit order', () => {
+    const nested = new VueI18nEmitter({ sortKeys: true })
+    const entries = ['a.c', 'a.a', 'a.B', 'B', 'a_c'].map(key => translated({ baseKey: key, translatedValue: key }))
+    const parsed: unknown = JSON.parse(nested.emit(entries, 'de', 'common'))
+    expect(JSON.stringify(parsed)).toBe('{"B":"B","a":{"B":"a.B","a":"a.a","c":"a.c"},"a_c":"a_c"}')
+  })
 })

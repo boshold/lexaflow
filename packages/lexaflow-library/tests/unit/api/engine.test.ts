@@ -177,6 +177,26 @@ describe('createEngine', () => {
     expect(result.locales[0]!.coverage).toBe(50)
   })
 
+  it('status limits the report to --locales and rejects unknown locales', async () => {
+    writeSource(testDir, 'common.json', { 'nav.home': 'Home' })
+    const engine = createEngine({ ...baseConfig(testDir), targetLocales: ['de', 'fr', 'it'] })
+
+    expect((await engine.status({ locales: ['fr', 'de'] })).locales.map(locale => locale.locale)).toEqual(['fr', 'de'])
+    expect((await engine.status()).locales).toHaveLength(3)
+    await expect(engine.status({ locales: ['es'] })).rejects.toThrow('status: not a target locale: es')
+  })
+
+  it('defaults to the ai adapter and builds it only when something is pending', async () => {
+    writeSource(testDir, 'common.json', { 'nav.home': 'Home' })
+    const { adapter: _adapter, ...withoutAdapter } = baseConfig(testDir)
+    // no provider selected: building the adapter would throw AI_PROVIDER_UNRESOLVED
+    const engine = createEngine({ ...withoutAdapter, ai: {} })
+
+    await expect(engine.translate({ keys: 'nothing.*' })).resolves.toMatchObject({ translated: 0, failed: 0 })
+    await expect(engine.translate({ check: true })).resolves.toMatchObject({ pending: 1 })
+    await expect(engine.translate()).rejects.toThrow(/^AI_PROVIDER_UNRESOLVED/)
+  })
+
   it('status detects drifted output', async () => {
     writeSource(testDir, 'common.json', { 'nav.home': 'Home' })
 

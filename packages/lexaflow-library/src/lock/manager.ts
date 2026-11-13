@@ -9,6 +9,7 @@ import {
 import { hash } from './hasher.js'
 import { LockFileError } from '../core/errors.js'
 import { createLogger } from '../utils/logger.js'
+import { compareCodeUnits } from '../utils/compare.js'
 
 export type TranslationLock = z.infer<typeof TranslationLockSchema>
 export type LockEntry = TranslationLock['entries'][string]
@@ -73,12 +74,6 @@ function migrateV3(v3: LockV3): TranslationLock {
       Object.entries(v3.entries).map(([key, entry]) => [key, { sourceHash: entry.sourceHash, targets: entry.targets }]),
     ),
   }
-}
-
-function compareCodeUnits(a: string, b: string): number {
-  if (a < b) return -1
-  if (a > b) return 1
-  return 0
 }
 
 function sortedRecord(record: Record<string, string>): Record<string, string> {

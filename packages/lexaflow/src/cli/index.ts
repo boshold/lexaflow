@@ -45,7 +45,9 @@ program
   .command('translate', { isDefault: true })
   .description('Run the translation pipeline')
   .option('--config <path>', 'Config file path override')
-  .option('--ci', 'CI mode (strict, no prompts)')
+  .option('--check', 'Exit 3 when translations are pending; translates and writes nothing, needs no API key')
+  .option('--non-interactive', 'Never prompt (also when stdin and stdout are terminals)')
+  .option('--ci', 'Legacy: no prompts, and exit with an error when anything was translated')
   .option('--dry', 'Dry run (no writes, no API calls)')
   .option('--max-cost <usd>', 'Maximum run cost in USD')
   .option('--provider <name>', 'Adapter override')
@@ -80,6 +82,7 @@ program
   .description('Show translation coverage status')
   .option('--config <path>', 'Config file path override')
   .option('--json', 'Machine-readable JSON output')
+  .option('--locales <locales>', 'Comma-separated locale filter')
   .action(async (opts: StatusCliOptions) => {
     const code = await statusHandler(opts)
     process.exit(code)

@@ -10,6 +10,8 @@ export interface GlobalOptions {
 }
 
 export interface TranslateCliOptions extends GlobalOptions {
+  check?: boolean
+  nonInteractive?: boolean
   locales?: string
   keys?: string
   force?: boolean
@@ -32,6 +34,7 @@ export function toTranslateOptions(opts: TranslateCliOptions): TranslateOptions 
   return {
     dry: opts.dry,
     ci: opts.ci,
+    ...(opts.check ? { check: true } : {}),
     force: opts.force,
     prune: opts.prune,
     locales: opts.locales ? opts.locales.split(',').map((l) => l.trim()) : undefined,

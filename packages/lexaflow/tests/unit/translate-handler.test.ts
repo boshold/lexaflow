@@ -11,6 +11,7 @@ const loggerWarn = vi.hoisted(() => vi.fn())
 vi.mock('@bosdev/lexaflow-library', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@bosdev/lexaflow-library')>()
   return {
+    adapterCapabilities: actual.adapterCapabilities,
     effectiveTier: actual.effectiveTier,
     isAiProvider: actual.isAiProvider,
     createEngine: vi.fn(),
@@ -344,6 +345,28 @@ describe('translateHandler', () => {
     expect(code).toBe(1)
   })
 
+  it('--check exits 3 when translations are pending and 0 when none are', async () => {
+    const engine = mockEngine({ translate: vi.fn(async () => successResult({ translated: 0, pending: 4 })) })
+    mockCreateEngine.mockReturnValue(engine)
+
+    expect(await translateHandler({ check: true })).toBe(3)
+    expect(engine.translate).toHaveBeenCalledWith(expect.objectContaining({ check: true }))
+    expect(loggerError).toHaveBeenCalledWith('Check failed: 4 translation(s) pending')
+
+    mockCreateEngine.mockReturnValue(mockEngine({ translate: vi.fn(async () => successResult({ translated: 0 })) }))
+    expect(await translateHandler({ check: true })).toBe(0)
+  })
+
+  it('--non-interactive translates normally and passes no check or ci flag', async () => {
+    const engine = mockEngine()
+    mockCreateEngine.mockReturnValue(engine)
+
+    expect(await translateHandler({ nonInteractive: true })).toBe(0)
+    const options = vi.mocked(engine.translate).mock.calls[0]![0]
+    expect(options).not.toHaveProperty('check')
+    expect(options?.ci).toBeUndefined()
+  })
+
   it('exit code 3 on failed translations', async () => {
     const engine = mockEngine({
       translate: vi.fn(async () => successResult({ failed: 2 })),
@@ -434,6 +457,15 @@ describe('translateHandler', () => {
   })
 })
 
+async function expectDeferredAdapter(message: RegExp): Promise<void> {
+  const config = mockCreateEngine.mock.calls.at(-1)![0]
+  const adapter = config?.adapter
+  if (adapter === undefined || typeof adapter === 'string') throw new Error('expected a deferred adapter object')
+  expect(adapter.name).toBe('ai')
+  expect(adapter.capabilities).toMatchObject({ pluralGeneration: true })
+  await expect(adapter.translateBatch({ sourceLocale: 'en', targetLocale: 'de', texts: [] })).rejects.toThrow(message)
+}
+
 describe('translateHandler provider picker', () => {
   const detections: ProviderDetection[] = [
     { provider: 'claude-code', kind: 'subscription', label: 'Claude subscription', state: 'ready' },
@@ -446,6 +478,7 @@ describe('translateHandler provider picker', () => {
   }
 
   async function unresolvedLoader(options: LoadConfigOptions = {}): Promise<LexaflowConfig> {
+    if (options.requireAiProvider === false) return { adapter: 'ai', ai: {} } as LexaflowConfig
     const picked = await options.onUnresolvedAiProvider?.(detections, { configDir: '/project/config' })
     if (picked === undefined) throw configError('AI_PROVIDER_UNRESOLVED: no AI provider selected.')
     return { adapter: 'ai', ai: { provider: picked } } as LexaflowConfig
@@ -475,20 +508,49 @@ describe('translateHandler provider picker', () => {
   it.each([
     ['stdin is not a TTY', false, true],
     ['stdout is not a TTY', true, false],
-  ])('exits 2 with AI_PROVIDER_UNRESOLVED when %s', async (_name, stdin, stdout) => {
+  ])('defers AI_PROVIDER_UNRESOLVED to the first request when %s', async (_name, stdin, stdout) => {
     setTty(stdin, stdout)
+    mockCreateEngine.mockReturnValue(mockEngine())
 
-    expect(await translateHandler({})).toBe(2)
+    expect(await translateHandler({})).toBe(0)
     expect(mockLoadConfig.mock.calls[0]![0]).not.toHaveProperty('onUnresolvedAiProvider')
+    expect(mockLoadConfig.mock.calls[1]![0]).toMatchObject({ requireAiProvider: false })
     expect(pickAiProvider).not.toHaveBeenCalled()
-    expect(loggerError).toHaveBeenCalledWith(expect.stringMatching(/^AI_PROVIDER_UNRESOLVED/))
+    await expectDeferredAdapter(/^AI_PROVIDER_UNRESOLVED/)
   })
 
-  it('exits 2 without a picker in --ci mode even in a TTY', async () => {
+  it.each([
+    ['--ci', { ci: true }],
+    ['--non-interactive', { nonInteractive: true }],
+    ['--check', { check: true }],
+  ])('never shows the picker with %s, even in a TTY', async (_name, opts: TranslateCliOptions) => {
     setTty(true, true)
+    mockCreateEngine.mockReturnValue(mockEngine())
 
-    expect(await translateHandler({ ci: true })).toBe(2)
+    expect(await translateHandler(opts)).toBe(0)
     expect(pickAiProvider).not.toHaveBeenCalled()
+    for (const [options] of mockLoadConfig.mock.calls) expect(options).not.toHaveProperty('onUnresolvedAiProvider')
+  })
+
+  it('--check loads the config without a provider or key', async () => {
+    mockCreateEngine.mockReturnValue(mockEngine())
+
+    expect(await translateHandler({ check: true })).toBe(0)
+    expect(mockLoadConfig).toHaveBeenCalledTimes(1)
+    expect(mockLoadConfig.mock.calls[0]![0]).toMatchObject({ requireAiProvider: false })
+  })
+
+  it('defers AI_KEY_MISSING too, but not other config errors', async () => {
+    mockLoadConfig.mockImplementation(async (options: LoadConfigOptions = {}) => {
+      if (options.requireAiProvider === false) return { adapter: 'ai', ai: {} } as LexaflowConfig
+      throw configError('AI_KEY_MISSING: no API key for provider "anthropic"')
+    })
+    mockCreateEngine.mockReturnValue(mockEngine())
+    expect(await translateHandler({})).toBe(0)
+    await expectDeferredAdapter(/^AI_KEY_MISSING/)
+
+    mockLoadConfig.mockRejectedValue(configError('Invalid config: sourceLocale: Required'))
+    expect(await translateHandler({})).toBe(2)
   })
 
   it('exits 130 when the picker is cancelled', async () => {

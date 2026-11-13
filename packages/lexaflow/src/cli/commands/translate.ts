@@ -1,5 +1,5 @@
-import { createEngine, createLogger, effectiveTier, isAiProvider, loadLexaflowConfig } from '@bosdev/lexaflow-library'
-import type { AiProvider, LexaflowConfig, ProviderDetection, TranslateResult, UsageBilling } from '@bosdev/lexaflow-library'
+import { adapterCapabilities, createEngine, createLogger, effectiveTier, isAiProvider, loadLexaflowConfig } from '@bosdev/lexaflow-library'
+import type { AiProvider, LexaflowConfig, LoadConfigOptions, ProviderDetection, TranslateResult, TranslationAdapter, UsageBilling } from '@bosdev/lexaflow-library'
 import type { TranslateCliOptions } from '../../options.js'
 import { toTranslateOptions } from '../../options.js'
 import { EXIT_CANCELLED, pickAiProvider } from '../provider-picker.js'
@@ -8,8 +8,23 @@ import { isUserError } from '../user-error.js'
 
 const logger = createLogger('cli')
 
+const DEFERRABLE_AI_ERROR = /^AI_(?:PROVIDER_UNRESOLVED|KEY_MISSING)\b/
+
+/** Stands in for an adapter that could not be built; fails only when a request is actually needed. */
+function deferredAdapter(config: LexaflowConfig, error: Error): TranslationAdapter {
+  const fail = (): Promise<never> => Promise.reject(error)
+  return {
+    name: typeof config.adapter === 'string' ? config.adapter : config.adapter.name,
+    capabilities: adapterCapabilities(config.adapter),
+    translateBatch: fail,
+    estimate: fail,
+    checkStatus: fail,
+    validateConfig: () => { throw error },
+  }
+}
+
 function isInteractive(opts: TranslateCliOptions): boolean {
-  return !opts.ci && process.stdin.isTTY === true && process.stdout.isTTY === true
+  return !opts.ci && !opts.nonInteractive && !opts.check && process.stdin.isTTY === true && process.stdout.isTTY === true
 }
 
 export async function translateHandler(opts: TranslateCliOptions): Promise<number> {
@@ -31,19 +46,33 @@ export async function translateHandler(opts: TranslateCliOptions): Promise<numbe
       return 2
     }
 
-    config = await loadLexaflowConfig({
+    const loadOptions: LoadConfigOptions = {
       configFile: opts.config,
       overrides: opts.provider ? { adapter: opts.provider } : undefined,
       aiProvider: opts.aiProvider,
       aiModel: opts.aiModel,
-      ...(isInteractive(opts) ? { onUnresolvedAiProvider } : {}),
-    })
+    }
+    // Provider and key are only needed when something is pending
+    let adapterError: Error | undefined
+    if (opts.check) {
+      config = await loadLexaflowConfig({ ...loadOptions, requireAiProvider: false })
+    }
+    else {
+      try {
+        config = await loadLexaflowConfig({ ...loadOptions, ...(isInteractive(opts) ? { onUnresolvedAiProvider } : {}) })
+      }
+      catch (error) {
+        if (pickerCancelled || !isUserError(error) || !DEFERRABLE_AI_ERROR.test(error.message)) throw error
+        adapterError = error
+        config = await loadLexaflowConfig({ ...loadOptions, requireAiProvider: false })
+      }
+    }
 
     if (opts.includeAdopted && !opts.force) {
       logger.warn('--include-adopted has no effect without --force')
     }
 
-    const engine = createEngine(config)
+    const engine = createEngine(adapterError ? { ...config, adapter: deferredAdapter(config, adapterError) } : config)
     const translateOptions = toTranslateOptions(opts)
 
     if (opts.watch) {
@@ -64,6 +93,10 @@ export async function translateHandler(opts: TranslateCliOptions): Promise<numbe
     logger.log(`Done: ${parts.join(', ')} (${result.duration}ms)`)
     printReports(result, config, maxCost ?? config.translation?.maxCost)
 
+    if (opts.check && result.pending > 0) {
+      logger.error(`Check failed: ${result.pending} translation(s) pending`)
+      return 3
+    }
     if (result.stopped) return 4
     if (result.failed > 0) return 3
     if (opts.ci && result.errors.length > 0) return 1

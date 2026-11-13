@@ -4,7 +4,7 @@ import type { AdapterEstimate, AdapterUsage } from './adapter.js'
 export interface LexaflowEngine {
   translate(options?: TranslateOptions): Promise<TranslateResult>
   validate(): Promise<ValidationResult>
-  status(): Promise<StatusResult>
+  status(options?: StatusOptions): Promise<StatusResult>
   adopt(options: AdoptOptions): Promise<AdoptResult>
   /** Copy entries of older lock files into this config's lock under a new namespace */
   mergeLocks(options: MergeLocksOptions): Promise<MergeLocksResult>
@@ -12,8 +12,16 @@ export interface LexaflowEngine {
   stopWatch(): void
 }
 
+export interface StatusOptions {
+  /** Only these target locales; default all */
+  locales?: string[]
+}
+
 export interface TranslateOptions {
   dry?: boolean
+  /** Count pending work without translating, writing or estimating; no adapter, provider or key is needed */
+  check?: boolean
+  /** Legacy: fail after translating when anything was translated or failed */
   ci?: boolean
   force?: boolean
   locales?: string[]

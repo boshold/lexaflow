@@ -6,7 +6,8 @@ import type { TranslationEntry } from '@bosdev/lexaflow-library'
 
 const mockParse = vi.fn<(content: string, locale: string) => TranslationEntry[]>()
 
-vi.mock('@bosdev/lexaflow-library', () => ({
+vi.mock('@bosdev/lexaflow-library', async importOriginal => ({
+  serializeSourceFile: (await importOriginal<typeof import('@bosdev/lexaflow-library')>()).serializeSourceFile,
   resolveEmitter: vi.fn(() => ({
     name: 'mock',
     parse: mockParse,
@@ -82,7 +83,7 @@ describe('importHandler', () => {
   })
 
   it('returns 2 on unknown format', async () => {
-    vi.mocked(resolveEmitter).mockImplementation(() => {
+    vi.mocked(resolveEmitter).mockImplementationOnce(() => {
       throw new Error('Unknown output format: unknown')
     })
 
@@ -96,5 +97,19 @@ describe('importHandler', () => {
     })
 
     expect(code).toBe(2)
+  })
+
+  it.each([
+    ['source.json5', (content: string) => expect(content).toBe("{\n  'nav.home': 'Startseite',\n}\n")],
+    ['source.yaml', (content: string) => expect(content).toBe('nav.home: Startseite\n')],
+    ['source.yml', (content: string) => expect(content).toBe('nav.home: Startseite\n')],
+    ['source.json', (content: string) => expect(content).toBe('{\n  "nav.home": "Startseite"\n}\n')],
+  ])('writes %s in the format of its extension', async (file, check) => {
+    const inputPath = resolve(testDir, 'de.json')
+    writeFileSync(inputPath, '{}')
+    mockParse.mockReturnValue([{ key: 'nav.home', value: 'Startseite', namespace: 'common', sourceFile: 'de.json' }])
+
+    expect(await importHandler({ format: 'vue-i18n', input: inputPath, output: resolve(testDir, file) })).toBe(0)
+    check(readFileSync(resolve(testDir, file), 'utf-8'))
   })
 })

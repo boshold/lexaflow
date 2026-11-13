@@ -5,6 +5,7 @@ import type { LexaflowConfig } from '../types/config.js'
 import type { TranslateOptions, TranslateResult } from '../types/engine.js'
 import type { PluralForm, TranslationEntry, TranslatedEntry } from '../types/entry.js'
 import type {
+  AdapterCapabilities,
   AdapterEstimate,
   AdapterUsage,
   TranslateBatchRequest,
@@ -47,9 +48,15 @@ export function assertUniqueEntryIds(
   }
 }
 
+/** Builds the adapter only when a request is needed, so runs with nothing pending need no provider or key. */
+export interface LazyAdapter {
+  readonly capabilities?: AdapterCapabilities
+  resolve(): TranslationAdapter
+}
+
 export interface EngineContext {
   config: LexaflowConfig
-  adapter: TranslationAdapter
+  adapter: TranslationAdapter | LazyAdapter
   emitter: OutputEmitter
   cwd: string
 }
@@ -139,7 +146,13 @@ export async function runPipeline(
 ): Promise<TranslateResult> {
   const start = Date.now()
   legacyJoinWarned = false
-  const { config, adapter, emitter, cwd } = ctx
+  const { config, emitter, cwd } = ctx
+  const adapterSource = ctx.adapter
+  let resolvedAdapter: TranslationAdapter | undefined
+  function getAdapter(): TranslationAdapter {
+    resolvedAdapter ??= 'resolve' in adapterSource ? adapterSource.resolve() : adapterSource
+    return resolvedAdapter
+  }
   const errors: TranslateResult['errors'] = []
   let translated = 0
   let skipped = 0
@@ -174,7 +187,7 @@ export async function runPipeline(
   }
 
   const targetLocales = options.locales ?? config.targetLocales
-  const expandPlurals = shouldExpandPlurals(config, adapter.capabilities)
+  const expandPlurals = shouldExpandPlurals(config, adapterSource.capabilities)
   const expectedByLocale = new Map(
     targetLocales.map(locale => [locale, entriesForLocale(allEntries, locale, expandPlurals)]),
   )
@@ -296,10 +309,12 @@ export async function runPipeline(
   const maxCost = options.maxCost ?? config.translation.maxCost
   const estimatePerLocale: Record<string, AdapterEstimate> = {}
   let totalEstimate: AdapterEstimate | undefined
-  if (adapter.estimate && (options.dry || maxCost !== undefined)) {
+  const hasRequests = localeWork.some(work => work.request.texts.length > 0)
+  const estimator = hasRequests && !options.check && (options.dry || maxCost !== undefined) ? getAdapter() : undefined
+  if (estimator?.estimate) {
     for (const work of localeWork) {
       if (work.request.texts.length === 0) continue
-      const estimate = await adapter.estimate(work.request)
+      const estimate = await estimator.estimate(work.request)
       estimatePerLocale[work.locale] = estimate
       totalEstimate = totalEstimate ? sumEstimate(totalEstimate, estimate) : estimate
     }
@@ -309,14 +324,14 @@ export async function runPipeline(
     : undefined
 
   pending = localeWork.reduce((total, work) => total + work.entries.length, 0)
-  const drySkipped = options.dry
+  const drySkipped = options.dry || options.check
     ? localeWork.reduce(
         (total, work) => total + work.expectedEntries.length - work.entries.length,
         0,
       )
     : 0
 
-  if (maxCost !== undefined && totalEstimate) {
+  if (!options.check && maxCost !== undefined && totalEstimate) {
     if (totalEstimate.paidEquivalentUsd === null && totalEstimate.billing === 'subscription') {
       logger.warn(`Cannot enforce maxCost: no price data for ${totalEstimate.model}; continuing (subscription run)`)
     } else if (totalEstimate.paidEquivalentUsd === null) {
@@ -348,7 +363,7 @@ export async function runPipeline(
     }
   }
 
-  if (options.dry) {
+  if (options.dry || options.check) {
     logger.debug(`Dry run completed in ${Date.now() - start}ms`)
     return {
       translated: 0,
@@ -391,7 +406,7 @@ export async function runPipeline(
           const id = entryId(entry)
           idByKey.set(entry.key, idByKey.has(entry.key) ? null : id)
         }
-        const batchResult = await adapter.translateBatch({
+        const batchResult = await getAdapter().translateBatch({
           ...request,
           ...(maxCost !== undefined
             ? { budget: { maxCostUsd: maxCost, spentUsd: totalUsage?.paidEquivalentUsd ?? 0 } }
@@ -418,7 +433,8 @@ export async function runPipeline(
             }
           }
           if (!sourceEntry) continue
-          const detokenized = detokenize(translation.translatedValue, emitterInterp)
+          const { variableSpacing } = tokenize(sourceEntry.value, config.interpolation, { protectVueI18nSyntax: emitterInterp.protectVueI18nSyntax })
+          const detokenized = detokenize(translation.translatedValue, emitterInterp, variableSpacing)
           localeTranslated.push({
             ...sourceEntry,
             translatedValue: detokenized,

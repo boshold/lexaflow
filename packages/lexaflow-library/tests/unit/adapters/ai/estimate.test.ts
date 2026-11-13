@@ -52,11 +52,11 @@ describe('estimateAiRequest', () => {
     expect(result).toMatchInlineSnapshot(`
       {
         "billing": "paid",
-        "costUsd": 0.000334,
+        "costUsd": 0.00035999999999999997,
         "inputTokens": 324,
         "model": "google/translation-model",
-        "outputTokens": 5,
-        "paidEquivalentUsd": 0.000334,
+        "outputTokens": 18,
+        "paidEquivalentUsd": 0.00035999999999999997,
         "requests": 2,
       }
     `)
@@ -97,6 +97,51 @@ describe('estimateAiRequest', () => {
       priceLookup: () => null,
       countTokens: measure,
     })).resolves.toMatchObject({ costUsd: null, paidEquivalentUsd: null })
+  })
+
+  it('prices each request on its own so a long-context tier only applies per request', async () => {
+    // Synthetic tiered price: 5x for requests above 100 input tokens
+    const tiered: PriceLookup = tokens => (tokens.inputTokens > 100 ? 5 : 1) * tokens.inputTokens / 1_000_000
+    const texts = Array.from({ length: 6 }, (_, index) => ({ id: `app::k${index}`, key: `k${index}`, value: `Value ${index}` }))
+    const result = await estimateAiRequest({ sourceLocale: 'en', targetLocale: 'de', texts }, {
+      config: config({ batchSize: 1 }),
+      model: 'translation-model',
+      priceLookup: tiered,
+      countTokens: () => 10,
+    })
+
+    expect(result.requests).toBe(6)
+    expect(result.inputTokens).toBe(120)
+    expect(result.paidEquivalentUsd).toBeCloseTo(120 / 1_000_000, 12)
+  })
+
+  it('adds the JSON around each returned item to the output estimate', async () => {
+    const texts = ['One', 'Two'].map(value => ({ id: `app::${value}`, key: value, value }))
+    const result = await estimateAiRequest({ sourceLocale: 'en', targetLocale: 'de', texts }, {
+      config: config(),
+      model: 'translation-model',
+      priceLookup: price,
+      countTokens: () => 10,
+    })
+
+    // values ceil(20 * 1.3), plus 10 per {"id":"1","text":""}, and 10 for {"items":[]}
+    expect(result.outputTokens).toBe(26 + 2 * 10 + 10)
+  })
+
+  it('applies the anthropic token factor and request overhead', async () => {
+    const options = { model: 'claude-haiku-5-5', priceLookup: price, countTokens: () => 10 }
+    const google = await estimateAiRequest(request(), { ...options, config: config() })
+    const anthropic = await estimateAiRequest(request(), {
+      ...options,
+      config: AiConfigSchema.parse({ provider: 'anthropic', apiKey: 'not-a-real-key', review: false, batchSize: 2 }),
+    })
+
+    // 2 requests; google: instructions 10 + payload 10; anthropic: ceil(10 * 1.08) = 11 each, plus 1300
+    expect(google).toMatchObject({ requests: 2, inputTokens: 2 * 20 })
+    expect(anthropic).toMatchObject({ requests: 2, inputTokens: 2 * (22 + 1300) })
+    // output, 2 + 1 items: values ceil(20 * 1.3) + 2 * 10 + 10 and ceil(10 * 1.3) + 10 + 10
+    expect(google.outputTokens).toBe(26 + 20 + 10 + 13 + 10 + 10)
+    expect(anthropic.outputTokens).toBe(Math.ceil(22 * 1.3) + 22 + 11 + Math.ceil(11 * 1.3) + 11 + 11)
   })
 
   it('estimates through the adapter without model or fetch calls', async () => {

@@ -16,8 +16,8 @@ export const anthropic: ProviderDefinition = {
       url: `https://api.anthropic.com/v1/models/${encodeURIComponent(model)}`,
       headers: { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
     }),
-    // Approximate defaults, 2026-11. Provider 429 responses are authoritative.
-    limits: () => ({ rpm: 50, tpm: 50_000 }),
+    // Roughly usage tier 2, 2026-11. Lower tiers get 429s with retry-after, which the limiter honours; set ai.rateLimit to tune.
+    limits: () => ({ rpm: 1_000, tpm: 400_000 }),
     minReasoning: () => 'none',
     providerOptions: () => ({}),
     isDailyQuotaError: () => false,

@@ -6,6 +6,7 @@ const logger = createLogger('cli')
 
 export interface StatusCliOptions extends GlobalOptions {
   json?: boolean
+  locales?: string
 }
 
 export async function statusHandler(opts: StatusCliOptions): Promise<number> {
@@ -16,7 +17,8 @@ export async function statusHandler(opts: StatusCliOptions): Promise<number> {
     })
 
     const engine = createEngine(config)
-    const result = await engine.status()
+    const locales = opts.locales?.split(',').map(locale => locale.trim()).filter(Boolean)
+    const result = await engine.status(locales ? { locales } : undefined)
 
     if (opts.json) {
       process.stdout.write(JSON.stringify(result, null, 2) + '\n')

@@ -25,12 +25,21 @@ pnpm exec lexaflow translate
 pnpm exec lexaflow translate --dry
 pnpm exec lexaflow translate --locales de,fr --keys 'checkout.*'
 pnpm exec lexaflow translate --watch
-pnpm exec lexaflow status
+pnpm exec lexaflow translate --check
+pnpm exec lexaflow status --locales de
 pnpm exec lexaflow validate
 pnpm exec lexaflow adopt --locales de
 ```
 
-`translate` also accepts `--force`, `--include-adopted`, `--reset-lock`, `--prune`, `--provider <name>` (adapter), `--ai-provider <name>`, `--ai-model <id>`, `--max-cost <usd>`, `--ci`, `--verbose`, `--quiet`, and `--config <path>`. `provider` chooses or lists AI providers. `lock merge` copies older lock files into the current one (see "Namespaces and file layout"). `import` imports an existing vue-i18n, i18next, or nuxt-i18n file. Run `pnpm exec lexaflow --help` or `pnpm exec lexaflow <command> --help` for the full syntax.
+`translate` also accepts `--force`, `--include-adopted`, `--reset-lock`, `--prune`, `--provider <name>` (adapter), `--ai-provider <name>`, `--ai-model <id>`, `--max-cost <usd>`, `--check`, `--non-interactive`, `--ci`, `--verbose`, `--quiet`, and `--config <path>`. `provider` chooses or lists AI providers. `lock merge` copies older lock files into the current one (see "Namespaces and file layout"). `import` imports an existing vue-i18n, i18next, or nuxt-i18n file and writes JSON, JSON5 or YAML depending on the `--output` extension.
+
+For CI:
+
+- `--check` translates and writes nothing. It exits with code 3 when any translation is pending, and 0 otherwise. It needs no provider or API key. Use it for an "are all translations up to date?" job.
+- `--non-interactive` never shows a prompt, also in a terminal. Without a terminal there is no prompt anyway. Use it in a job that translates and commits the result.
+- `--ci` is kept for existing setups: no prompts, and the command exits with an error after translating when anything was translated or failed.
+
+`translate` needs a provider and API key only when something is pending. A run where nothing needs translation, for example `--keys` that match nothing, regenerates the output without them. Run `pnpm exec lexaflow --help` or `pnpm exec lexaflow <command> --help` for the full syntax.
 
 ## Adopting existing translations
 
@@ -140,6 +149,10 @@ export default defineConfig({
 
 Run `pnpm exec lexaflow translate --dry` to inspect the request, token, and list-price estimate without an API call or file write. Then run `pnpm exec lexaflow translate`.
 
+`adapter` defaults to `'ai'` when the config has an `ai` section and no `deepl` section; otherwise it defaults to `'deepl'`.
+
+The estimate counts tokens offline with the `o200k_base` encoding, adds the JSON the model returns around each item, and prices every request on its own, so a long-prompt price tier only applies when a single request exceeds it. For Anthropic it also multiplies the counts by a calibrated factor (1.08) and adds a fixed 1,300 input tokens per request. It is an approximation; the usage summary after the run shows the measured numbers.
+
 The other API providers work the same way. Set the provider's variable from the table and change `provider` and `apiKey`, for example `provider: 'anthropic'` with `apiKey: '$ANTHROPIC_API_KEY'`. If you leave `apiKey` out, lexaflow reads the provider's variable from the environment.
 
 Environment references must match `$NAME`. An unset reference is a config error. Use `$$NAME` when the literal value must be `$NAME`.
@@ -208,7 +221,7 @@ pnpm exec lexaflow provider --list
 pnpm exec lexaflow provider --list --json
 ```
 
-Without a terminal, or with `--ci`, there is no picker. If nothing selects a provider, the run fails with `AI_PROVIDER_UNRESOLVED` and exit code 2. In CI, set `LEXAFLOW_AI_PROVIDER` or pass `--ai-provider`, and use an API provider. `status` and `validate` never need a provider.
+Without a terminal, or with `--non-interactive`, `--check` or `--ci`, there is no picker. If nothing selects a provider and something needs translation, the run fails with `AI_PROVIDER_UNRESOLVED` and exit code 2. In CI, set `LEXAFLOW_AI_PROVIDER` or pass `--ai-provider`, and use an API provider. `status` and `validate` never need a provider.
 
 Switching providers does not retranslate existing strings. The lock file tracks source text, not which provider translated it.
 
@@ -250,7 +263,7 @@ If you have Claude Max, Ultra, or Team, your plan's monthly API credits work wit
 | `review` | `true` | Runs a second pass that returns corrections only |
 | `reviewModel` | translation model | Optional separate model for review |
 | `reviewReasoning` | `low` | Review reasoning, with the same choices as `reasoning` |
-| `temperature` | `0.2` | Generation temperature from 0 to 1 |
+| `temperature` | `0.2` | Generation temperature from 0 to 1. Not sent to models that reject it (Claude 5 models, Claude Opus 4.7 and 4.8, OpenAI o-series, GPT-5 and GPT-6) or to subscription providers |
 | `formality` | `prefer_more` | `default`, `more`, `less`, `prefer_more`, or `prefer_less` |
 | `formalityPerLocale` | `{}` | Formality override by target locale |
 | `glossary` | `{}` | Source-to-target term map by target locale |
@@ -295,7 +308,7 @@ The translation pass requests no reasoning by default. A model can raise this to
 
 ### Rate limits, stops, and budgets
 
-The built-in limits are approximate. Current free-tier defaults are 5 RPM and 250,000 TPM for the default Google model, and 60 RPM and 500,000 TPM for Mistral. Paid defaults are 150 RPM and 1,000,000 TPM for Google, and 300 RPM and 2,000,000 TPM for Mistral. Anthropic defaults to 50 RPM and 50,000 TPM, OpenAI to 500 RPM and 200,000 TPM. Subscription providers have no built-in rate limit; their plan limits apply. Provider 429 responses remain authoritative. Set `ai.rateLimit.rpm`, `tpm`, or `rpd` to use limits from your account.
+The built-in limits are approximate. Current free-tier defaults are 5 RPM and 250,000 TPM for the default Google model, and 60 RPM and 500,000 TPM for Mistral. Paid defaults are 150 RPM and 1,000,000 TPM for Google, and 300 RPM and 2,000,000 TPM for Mistral. Anthropic defaults to 1,000 RPM and 400,000 TPM (roughly usage tier 2; lower tiers get 429 responses with a retry delay, which lexaflow waits for), OpenAI to 500 RPM and 200,000 TPM. Subscription providers have no built-in rate limit; their plan limits apply. Provider 429 responses remain authoritative. Set `ai.rateLimit.rpm`, `tpm`, or `rpd` to use limits from your account.
 
 When a daily quota, persistent rate limit, or budget stops a run, lexaflow writes completed translations and its lock file. It leaves unfinished items pending. Run the same command later to continue. A stopped run exits with code 4. In `--ci` mode it still exits with code 4.
 
@@ -484,6 +497,6 @@ lexaflow sends source strings and prompt context to the selected provider. API k
 | 0 | Success |
 | 1 | CI error result (reserved; translation failures use code 3) |
 | 2 | Invalid config, unset environment reference, invalid `--max-cost`, no or unknown AI provider, missing API key, or a subscription setup error (`AI_SDK_MISSING`, `AI_CLI_MISSING`, `AI_NOT_LOGGED_IN`) |
-| 3 | Translation or command failed |
+| 3 | Translation or command failed; `--check` with pending translations |
 | 4 | Run stopped by quota, plan limit, or budget, including an estimate over budget or missing price data with a cap |
 | 130 | Provider picker cancelled |

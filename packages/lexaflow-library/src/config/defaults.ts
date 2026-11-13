@@ -66,3 +66,9 @@ export function buildDefaultConfig(): LexaflowConfig {
     adapter: 'deepl',
   }
 }
+
+/** `adapter` when none is set: `ai` if only an `ai` section exists, else `deepl`. */
+export function defaultAdapter(config: { adapter?: unknown; ai?: unknown; deepl?: unknown }): 'ai' | 'deepl' | undefined {
+  if (config.adapter !== undefined) return undefined
+  return config.ai !== undefined && config.deepl === undefined ? 'ai' : 'deepl'
+}

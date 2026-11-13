@@ -19,6 +19,20 @@ describe('tokenize', () => {
     expect(restored).toBe('Hello {{name}}!')
   })
 
+  it('keeps whitespace inside the delimiters when variable spacing is passed back', () => {
+    const result = tokenize('Hello { name }, {count} new, {  total}', VUE_CONFIG)
+
+    expect(result.tokenized).toBe('Hello <x id="1">name</x>, <x id="2">count</x> new, <x id="3">total</x>')
+    expect(result.variableSpacing).toEqual(new Map([
+      ['name', { before: ' ', after: ' ' }],
+      ['total', { before: '  ', after: '' }],
+    ]))
+    // the model may reorder tokens; spacing follows the variable name
+    expect(detokenize('<x id="3">total</x> / <x id="2">count</x> - <x id="1">name</x>', VUE_CONFIG, result.variableSpacing))
+      .toBe('{  total} / {count} - { name }')
+    expect(detokenize(result.tokenized, VUE_CONFIG)).toBe('Hello {name}, {count} new, {total}')
+  })
+
   it('multiple variables with sequential IDs', () => {
     const result = tokenize('{{greeting}}, {{name}}! You have {{count}} items.', DEFAULT_CONFIG)
 

@@ -160,6 +160,51 @@ describe('engine (runPipeline)', () => {
     expect(logger.debug).toHaveBeenCalledWith(expect.stringMatching(/^Dry run completed in \d+ms$/))
   })
 
+  it('check mode: counts pending work without an adapter, writes or estimates', async () => {
+    writeSourceFile(testDir, 'common.json', { 'nav.home': 'Home', 'nav.about': 'About' })
+    const resolve = vi.fn((): TranslationAdapter => { throw new Error('adapter must not be built') })
+    const emitter = createMockEmitter()
+    const ctx: EngineContext = { ...createCtx(testDir, undefined, emitter), adapter: { resolve } }
+
+    const result = await runPipeline(ctx, { check: true, maxCost: 1 })
+
+    expect(result).toMatchObject({ translated: 0, pending: 2, failed: 0 })
+    expect(result.estimate).toBeUndefined()
+    expect(resolve).not.toHaveBeenCalled()
+    expect(emitter.emit).not.toHaveBeenCalled()
+    expect(existsSync(join(testDir, '.lexaflow-lock.json'))).toBe(false)
+  })
+
+  it('builds a lazy adapter only when a request is needed', async () => {
+    writeSourceFile(testDir, 'common.json', { 'nav.home': 'Home' })
+    const missingKey = new Error('AI_KEY_MISSING: no API key')
+    const resolve = vi.fn((): TranslationAdapter => { throw missingKey })
+    const lazy = (): EngineContext => ({ ...createCtx(testDir), adapter: { resolve } })
+
+    // nothing matches the key filter: no request, so no provider or key is needed
+    await expect(runPipeline(lazy(), { keys: 'nothing.*' })).resolves.toMatchObject({ translated: 0, failed: 0 })
+    expect(resolve).not.toHaveBeenCalled()
+
+    await expect(runPipeline(lazy())).rejects.toThrow(missingKey)
+    expect(resolve).toHaveBeenCalledTimes(1)
+
+    const adapter = createMockAdapter()
+    const working: EngineContext = { ...createCtx(testDir), adapter: { resolve: () => adapter } }
+    await expect(runPipeline(working)).resolves.toMatchObject({ translated: 1 })
+  })
+
+  it('keeps whitespace inside placeholders of the source', async () => {
+    writeSourceFile(testDir, 'common.json', { greeting: 'Hello {{ name }}, {{count}} new' })
+    const adapter = createMockAdapter(texts => ({
+      translations: texts.map(text => ({ id: text.id, translatedValue: 'Hallo <x id="1">name</x>, <x id="2">count</x> neu' })),
+    }))
+    const emitter = createMockEmitter()
+    await runPipeline(createCtx(testDir, adapter, emitter))
+
+    const emitted = vi.mocked(emitter.emit).mock.calls[0]![0]
+    expect(emitted.map(entry => entry.translatedValue)).toEqual(['Hallo {{ name }}, {{count}} neu'])
+  })
+
   it('force mode: all keys translated', async () => {
     writeSourceFile(testDir, 'common.json', { 'nav.home': 'Home' })
 

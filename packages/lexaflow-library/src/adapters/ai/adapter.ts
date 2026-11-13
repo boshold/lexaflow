@@ -21,7 +21,7 @@ import { estimateAiRequest, REVIEW_OUTPUT_FACTOR, REVIEW_THINKING_ALLOWANCE } fr
 import type { AgentError } from './agent/errors.js'
 import { BudgetExhaustedError, QuotaExhaustedError } from './errors.js'
 import { buildInstructions, buildReviewInstructions, buildReviewPayload, buildUserPayload } from './prompt.js'
-import { effectiveTier, PROVIDER_INFO } from './provider-info.js'
+import { acceptsTemperature, effectiveTier, PROVIDER_INFO } from './provider-info.js'
 import type { ProviderInfo } from './provider-info.js'
 import { resolveProvider } from './providers/index.js'
 import { agentError } from './providers/subscription.js'
@@ -164,15 +164,19 @@ export class AiAdapter implements TranslationAdapter {
     this.info = PROVIDER_INFO[this.config.provider]
     if (this.info.maxConcurrency !== undefined) this.requestSlots = createSemaphore(this.info.maxConcurrency)
     this.billing = this.info.kind === 'subscription' ? 'subscription' : this.tier
-    if (this.info.kind === 'subscription') {
-      logger.debug(`temperature is not supported by ${this.config.provider}; not sent`)
-    }
+
     this.translationConfig = translationConfig
     const resolved = resolveProvider(this.config)
     this.model = models?.model ?? resolved.model
     this.reviewModel = models?.reviewModel ?? resolved.reviewModel
     this.meta = models?.meta ?? resolved.meta
     this.modelName = this.config.model ?? PROVIDER_INFO[this.config.provider].defaultModel
+    if (this.info.kind === 'subscription') {
+      logger.debug(`temperature is not supported by ${this.config.provider}; not sent`)
+    }
+    else if (!acceptsTemperature(this.modelName)) {
+      logger.debug(`temperature is not supported by ${this.modelName}; not sent`)
+    }
     this.instructions = buildInstructions(this.config, {
       pipePlurals: models?.pipePlurals,
       pipePluralCategories: models?.pipePluralCategories,
@@ -652,7 +656,7 @@ export class AiAdapter implements TranslationAdapter {
             model: this.reviewModel,
             instructions: this.reviewInstructions,
             prompt,
-            ...this.temperatureOption(),
+            ...this.temperatureOption(reviewModelName),
             reasoning: clampReasoning(
               this.config.reviewReasoning,
               this.meta.minReasoning(reviewModelName),
@@ -687,8 +691,9 @@ export class AiAdapter implements TranslationAdapter {
     }
   }
 
-  private temperatureOption(): { temperature?: number } {
-    return this.info.kind === 'subscription' ? {} : { temperature: this.config.temperature }
+  private temperatureOption(model = this.modelName): { temperature?: number } {
+    if (this.info.kind === 'subscription' || !acceptsTemperature(model)) return {}
+    return { temperature: this.config.temperature }
   }
 
   private missingPrice(message: string): boolean {

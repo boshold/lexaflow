@@ -1,5 +1,6 @@
 import type { TranslatedEntry } from '../types/entry.js'
 import { entryId } from '../utils/composite-key.js'
+import { compareCodeUnits } from '../utils/compare.js'
 
 export interface MergeOptions {
   prune: boolean
@@ -40,7 +41,7 @@ export function merge(
   const result = [...merged.values()]
 
   // Sort by key for deterministic output
-  result.sort((a, b) => a.key.localeCompare(b.key))
+  result.sort((a, b) => compareCodeUnits(a.key, b.key))
 
   return result
 }

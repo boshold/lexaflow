@@ -1,6 +1,7 @@
 import type { TranslatedEntry, TranslationEntry, PluralForm } from '../types/entry.js'
 import type { OutputEmitter, OutputInterpolationConfig } from '../types/emitter.js'
 import { setNestedKey, sortObjectKeys, flattenObject } from './utils.js'
+import { compareCodeUnits } from '../utils/compare.js'
 import { OUTPUT_PATH_PRESETS, renderPathPattern } from '../utils/path-pattern.js'
 
 interface VueI18nEmitterOptions {
@@ -87,7 +88,7 @@ export class VueI18nEmitter implements OutputEmitter {
     let sorted: Record<string, unknown> = obj
     if (this.sortKeys) {
       sorted = this.flatKeys
-        ? Object.fromEntries(Object.entries(obj).sort(([a], [b]) => a.localeCompare(b)))
+        ? Object.fromEntries(Object.entries(obj).sort(([a], [b]) => compareCodeUnits(a, b)))
         : sortObjectKeys(obj)
     }
     return JSON.stringify(sorted, null, this.indent) + '\n'

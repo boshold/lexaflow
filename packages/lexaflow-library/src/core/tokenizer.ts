@@ -11,6 +11,13 @@ export interface TokenizedValue {
   tokenized: string
   tokens: Map<number, string>
   linkedMessages: LinkedMessage[]
+  /** Whitespace inside the delimiters per variable name (`{ name }`), when the source has any */
+  variableSpacing: Map<string, VariableSpacing>
+}
+
+export interface VariableSpacing {
+  before: string
+  after: string
 }
 
 export interface TokenizeOptions {
@@ -35,11 +42,12 @@ function escapeXml(str: string): string {
 
 export function tokenize(value: string, config: InterpolationConfig, options: TokenizeOptions = {}): TokenizedValue {
   const tokens = new Map<number, string>()
+  const variableSpacing = new Map<string, VariableSpacing>()
   const linkedMessages = detectLinkedMessages(value)
 
   const prefix = escapeRegex(config.prefix)
   const suffix = escapeRegex(config.suffix)
-  const variable = `${prefix}\\s*(\\w+)\\s*${suffix}`
+  const variable = `${prefix}(\\s*)(\\w+)(\\s*)${suffix}`
   const pattern = options.protectVueI18nSyntax
     ? new RegExp(`(${VUE_LINKED}|${VUE_LITERAL})|${variable}`, 'g')
     : new RegExp(variable, 'g')
@@ -57,8 +65,12 @@ export function tokenize(value: string, config: InterpolationConfig, options: To
       parts.push(`<x id="${id}">${escapeXml(verbatim)}</x>`)
     }
     else {
-      const varName = options.protectVueI18nSyntax ? match[2]! : match[1]!
+      const offset = options.protectVueI18nSyntax ? 2 : 1
+      const before = match[offset]!
+      const varName = match[offset + 1]!
+      const after = match[offset + 2]!
       tokens.set(id, varName)
+      if ((before || after) && !variableSpacing.has(varName)) variableSpacing.set(varName, { before, after })
       parts.push(`<x id="${id}">${varName}</x>`)
     }
     id++
@@ -68,21 +80,26 @@ export function tokenize(value: string, config: InterpolationConfig, options: To
     parts.push(escapeXml(value.slice(lastIndex)))
   }
 
-  return { tokenized: parts.join(''), tokens, linkedMessages }
+  return { tokenized: parts.join(''), tokens, linkedMessages, variableSpacing }
 }
 
 function unescapeXml(str: string): string {
   return str.replace(/&gt;/g, '>').replace(/&lt;/g, '<').replace(/&amp;/g, '&')
 }
 
-export function detokenize(tokenized: string, targetConfig: InterpolationConfig & { escapeLiteral?: (text: string) => string }): string {
+export function detokenize(
+  tokenized: string,
+  targetConfig: InterpolationConfig & { escapeLiteral?: (text: string) => string },
+  variableSpacing?: ReadonlyMap<string, VariableSpacing>,
+): string {
   // Step 1: Replace XML tokens with unique placeholders
   const placeholders = new Map<string, string>()
   let result = tokenized.replace(TOKEN_PATTERN, (_match, id: string, content: string) => {
     const placeholder = `__LEXAFLOW_${id}__`
     // Variable tokens get the target syntax; protected tokens carry their raw text
+    const spacing = variableSpacing?.get(content)
     placeholders.set(placeholder, VARIABLE_NAME.test(content)
-      ? `${targetConfig.prefix}${content}${targetConfig.suffix}`
+      ? `${targetConfig.prefix}${spacing?.before ?? ''}${content}${spacing?.after ?? ''}${targetConfig.suffix}`
       : unescapeXml(content))
     return placeholder
   })

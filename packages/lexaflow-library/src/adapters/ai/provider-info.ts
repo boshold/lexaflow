@@ -12,6 +12,8 @@ export interface ProviderInfo {
   maxConcurrency?: number
   defaultBatchSize?: number
   requestOverheadTokens?: number
+  /** Estimate only: provider tokens per o200k_base token, calibrated from measured runs */
+  tokenFactor?: number
 }
 
 export const PROVIDER_INFO: Record<AiProvider, ProviderInfo> = {
@@ -38,6 +40,8 @@ export const PROVIDER_INFO: Record<AiProvider, ProviderInfo> = {
     defaultTier: 'paid',
     defaultModel: 'claude-haiku-5-5',
     pricingProviderId: 'anthropic',
+    requestOverheadTokens: 1300,
+    tokenFactor: 1.08,
   },
   openai: {
     kind: 'api',
@@ -68,6 +72,19 @@ export const PROVIDER_INFO: Record<AiProvider, ProviderInfo> = {
     defaultBatchSize: 80,
     requestOverheadTokens: 12000,
   },
+}
+
+// Models that reject sampling parameters (the SDK drops `temperature` with a warning), 2026-11.
+const MODELS_WITHOUT_TEMPERATURE: readonly RegExp[] = [
+  /claude-(?:opus|sonnet|haiku|fable)-5(?:-|$)/,
+  /claude-opus-4-[78](?:-|$)/,
+  /^o\d/,
+  /^gpt-5(?:-|$)/,
+  /^gpt-(?:[6-9]|\d{2,})(?:\.|-|$)/,
+]
+
+export function acceptsTemperature(model: string): boolean {
+  return !MODELS_WITHOUT_TEMPERATURE.some(pattern => pattern.test(model))
 }
 
 export function isAiProvider(value: string): value is AiProvider {

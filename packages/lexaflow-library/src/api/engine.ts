@@ -1,9 +1,10 @@
 import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import type { LexaflowConfig } from '../types/config.js'
-import type { LexaflowEngine, TranslateOptions, TranslateResult, StatusResult, AdoptOptions, AdoptResult, MergeLocksOptions, MergeLocksResult } from '../types/engine.js'
+import type { LexaflowEngine, TranslateOptions, TranslateResult, StatusOptions, StatusResult, AdoptOptions, AdoptResult, MergeLocksOptions, MergeLocksResult } from '../types/engine.js'
 import type { ValidationResult } from '../types/validation.js'
 import { runPipeline, resolveAndParse } from '../core/engine.js'
+import type { LazyAdapter } from '../core/engine.js'
 import { validate } from '../core/validator.js'
 import { diff, detectDrift } from '../core/differ.js'
 import { adoptLock } from '../core/adopt.js'
@@ -16,13 +17,21 @@ import { adapterCapabilities, resolveAdapter } from '../adapters/registry.js'
 import { resolveEmitter } from '../emitters/registry.js'
 import { createWatcher } from '../watch/watcher.js'
 import { createLogger } from '../utils/logger.js'
-import { buildDefaultConfig } from '../config/defaults.js'
+import { buildDefaultConfig, defaultAdapter } from '../config/defaults.js'
 import { resolveConfig } from '../config/resolve.js'
 
 const logger = createLogger('api')
 
+function lazyAdapter(config: LexaflowConfig): LazyAdapter {
+  return {
+    capabilities: adapterCapabilities(config.adapter),
+    resolve: () => resolveAdapter(config.adapter, config),
+  }
+}
+
 function buildConfig(overrides?: Partial<LexaflowConfig>): LexaflowConfig {
-  return resolveConfig({ ...buildDefaultConfig(), ...overrides })
+  const adapter = defaultAdapter(overrides ?? {})
+  return resolveConfig({ ...buildDefaultConfig(), ...overrides, ...(adapter && { adapter }) })
 }
 
 export function createEngine(configOverrides?: Partial<LexaflowConfig>): LexaflowEngine {
@@ -32,9 +41,8 @@ export function createEngine(configOverrides?: Partial<LexaflowConfig>): Lexaflo
 
   return {
     async translate(options?: TranslateOptions): Promise<TranslateResult> {
-      const adapter = resolveAdapter(config.adapter, config)
       const emitter = resolveEmitter(config.outputFormat, config.output)
-      return runPipeline({ config, adapter, emitter, cwd }, options)
+      return runPipeline({ config, adapter: lazyAdapter(config), emitter, cwd }, options)
     },
 
     async validate(): Promise<ValidationResult> {
@@ -44,7 +52,7 @@ export function createEngine(configOverrides?: Partial<LexaflowConfig>): Lexaflo
       return validate(entries, config.validation, Object.keys(lock.entries))
     },
 
-    async status(): Promise<StatusResult> {
+    async status(options?: StatusOptions): Promise<StatusResult> {
       const { entries } = resolveAndParse(config, cwd)
       const emitter = resolveEmitter(config.outputFormat, config.output)
       const lockManager = new LockManager(config.lockFile)
@@ -52,7 +60,11 @@ export function createEngine(configOverrides?: Partial<LexaflowConfig>): Lexaflo
       const totalKeys = entries.length
       const namespaces = [...new Set(entries.map(e => e.namespace))]
 
-      const locales = config.targetLocales.map((locale) => {
+      const unknown = options?.locales?.filter(locale => !config.targetLocales.includes(locale)) ?? []
+      if (unknown.length > 0) throw new UsageError(`status: not a target locale: ${unknown.join(', ')}`)
+      const targetLocales = options?.locales ?? config.targetLocales
+
+      const locales = targetLocales.map((locale) => {
         const diffResult = diff(entries, lock, [locale], {})
         const missingForLocale = diffResult.missingPerLocale.get(locale) ?? []
 

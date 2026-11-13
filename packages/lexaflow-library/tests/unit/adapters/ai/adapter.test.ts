@@ -13,6 +13,7 @@ import { estimateAiRequest } from '../../../../src/adapters/ai/estimate.js'
 import { createSubscriptionDefinition } from '../../../../src/adapters/ai/providers/subscription.js'
 import type { PriceLookup } from '../../../../src/adapters/ai/usage.js'
 import { scriptedModel } from './mock-model.js'
+import { acceptsTemperature } from '../../../../src/adapters/ai/provider-info.js'
 
 const loggerMocks = vi.hoisted(() => ({
   debug: vi.fn(),
@@ -1109,6 +1110,37 @@ describe('AiAdapter with a subscription provider', () => {
     expect(apiModel.doGenerateCalls[0]?.temperature).toBe(0.7)
   })
 
+  it('does not send temperature to models that reject it', async () => {
+    const rejecting = scriptedModel([output('Hallo')])
+    await new AiAdapter(config('anthropic', { model: 'claude-haiku-5-5', temperature: 0.7 }), translation, { model: rejecting })
+      .translateBatch(request())
+    expect(rejecting.doGenerateCalls[0]?.temperature).toBeUndefined()
+    expect(loggerMocks.debug).toHaveBeenCalledWith('temperature is not supported by claude-haiku-5-5; not sent')
+
+    const accepting = scriptedModel([output('Hallo')])
+    await new AiAdapter(config('anthropic', { model: 'claude-sonnet-4-5', temperature: 0.7 }), translation, { model: accepting })
+      .translateBatch(request())
+    expect(accepting.doGenerateCalls[0]?.temperature).toBe(0.7)
+  })
+
+  it.each([
+    ['claude-haiku-5-5', false],
+    ['claude-sonnet-5', false],
+    ['claude-opus-4-7', false],
+    ['claude-fable-5-1-20261001', false],
+    ['o4-mini', false],
+    ['gpt-5', false],
+    ['gpt-6-luna', false],
+    ['claude-sonnet-4-5', true],
+    ['claude-haiku-4-5', true],
+    ['gpt-5.1', true],
+    ['gpt-4.1', true],
+    ['gemini-3.6-flash', true],
+    ['mistral-small-latest', true],
+  ])('acceptsTemperature(%s) is %s', (model, expected) => {
+    expect(acceptsTemperature(model)).toBe(expected)
+  })
+
   it('enforces the budget at list price when a price is known', async () => {
     const { adapter, runner } = subscription('claude-code', [
       result(itemsText('Eins'), { listPriceUsd: 0.6 }),
@@ -1191,7 +1223,7 @@ describe('AiAdapter with a subscription provider', () => {
 
   it('adds the request overhead per request to estimates', async () => {
     const plain = await estimateAiRequest(request(['One', 'Two']), {
-      config: AiConfigSchema.parse({ provider: 'anthropic', apiKey: 'k', batchSize: 1 }),
+      config: AiConfigSchema.parse({ provider: 'google', apiKey: 'k', batchSize: 1 }),
       model: 'claude-haiku-5-5',
       priceLookup: () => 0,
     })

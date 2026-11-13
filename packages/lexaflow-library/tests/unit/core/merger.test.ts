@@ -40,6 +40,11 @@ describe('merge', () => {
     expect(result.map((e) => e.key)).toEqual(['a', 'm', 'z'])
   })
 
+  it('sorts in code-unit order like jsonsort, not localeCompare', () => {
+    const entries = ['a_c', 'a.a', 'a.B'].map(key => translated({ key, translatedValue: key }))
+    expect(merge(entries, [], { prune: false }).map(e => e.key)).toEqual(['a.B', 'a.a', 'a_c'])
+  })
+
   it('handles empty inputs', () => {
     expect(merge([], [], { prune: false })).toEqual([])
   })

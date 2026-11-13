@@ -30,18 +30,20 @@ export async function estimateAiRequest(
   request: TranslateBatchRequest,
   options: EstimateOptions,
 ): Promise<AdapterEstimate> {
-  const measure = options.countTokens ?? countTokens
+  const count = options.countTokens ?? countTokens
   const batches = await buildBatches(request.texts, {
     batchSize: options.config.batchSize,
     maxTokens: Number.MAX_SAFE_INTEGER,
-    countTokens: measure,
+    countTokens: count,
   })
   const info = PROVIDER_INFO[options.config.provider]
+  const factor = info.tokenFactor ?? 1
+  const measure: TokenCounter = async text => Math.ceil(await count(text) * factor)
   const overhead = info.requestOverheadTokens ?? 0
-  const translation = withOverhead(await estimateTranslations(batches, request, options.config, measure), overhead)
-  const review = options.config.review
+  const translations = withOverhead(await estimateTranslations(batches, request, options.config, measure), overhead)
+  const reviews = options.config.review
     ? withOverhead(await estimateReviews(batches, request, options.config, measure), overhead)
-    : emptyTotals()
+    : []
   const billing: UsageBilling = info.kind === 'subscription' ? 'subscription' : effectiveTier(options.config)
   const provider = {
     name: options.config.provider,
@@ -59,14 +61,14 @@ export async function estimateAiRequest(
     billing,
     options.priceLookup,
   )
-  const translationPrice = translationMeter.priceOf(translation)
-  const reviewPrice = review.requests === 0 ? 0 : reviewMeter.priceOf(review)
-  const listPrice = addPrices(translationPrice, reviewPrice)
+  // Each request is priced on its own, like the usage meter after the run (long-context tiers apply per request)
+  const listPrice = addPrices(priceEach(translations, translationMeter), priceEach(reviews, reviewMeter))
+  const total = sumTotals([...translations, ...reviews])
 
   return {
-    requests: translation.requests + review.requests,
-    inputTokens: translation.inputTokens + review.inputTokens,
-    outputTokens: translation.outputTokens + review.outputTokens,
+    requests: total.requests,
+    inputTokens: total.inputTokens,
+    outputTokens: total.outputTokens,
     costUsd: billing === 'subscription' ? 0 : listPrice === null ? null : billing === 'free' ? 0 : listPrice,
     paidEquivalentUsd: listPrice,
     model: `${options.config.provider}/${options.model}`,
@@ -79,10 +81,10 @@ async function estimateTranslations(
   request: TranslateBatchRequest,
   config: AiConfig,
   measure: TokenCounter,
-): Promise<TokenTotals> {
-  const totals = emptyTotals()
-  const instructions = buildInstructions(config)
-  const instructionTokens = await measure(instructions)
+): Promise<TokenTotals[]> {
+  const requests: TokenTotals[] = []
+  const instructionTokens = await measure(buildInstructions(config))
+  const responseWrapperTokens = await measure(JSON.stringify({ items: [] }))
   for (const batch of batches) {
     const payload = buildUserPayload(batch, {
       sourceLocale: request.sourceLocale,
@@ -91,11 +93,14 @@ async function estimateTranslations(
       config,
     })
     const itemTokens = await sumItemTokens(batch, measure)
-    totals.requests++
-    totals.inputTokens += instructionTokens + await measure(payload)
-    totals.outputTokens += Math.ceil(itemTokens * TRANSLATION_OUTPUT_FACTOR)
+    const itemOverhead = await sumResponseItemOverhead(batch, measure)
+    requests.push({
+      requests: 1,
+      inputTokens: instructionTokens + await measure(payload),
+      outputTokens: Math.ceil(itemTokens * TRANSLATION_OUTPUT_FACTOR) + itemOverhead + responseWrapperTokens,
+    })
   }
-  return totals
+  return requests
 }
 
 async function estimateReviews(
@@ -103,8 +108,8 @@ async function estimateReviews(
   request: TranslateBatchRequest,
   config: AiConfig,
   measure: TokenCounter,
-): Promise<TokenTotals> {
-  const totals = emptyTotals()
+): Promise<TokenTotals[]> {
+  const requests: TokenTotals[] = []
   const instructionTokens = await measure(buildReviewInstructions(config))
   for (const batch of batches) {
     const translations = new Map(batch.items.map(item => [item.id, item.value]))
@@ -116,12 +121,20 @@ async function estimateReviews(
     }, translations)
     const itemTokens = await sumItemTokens(batch, measure)
     const translationGrowth = Math.ceil(itemTokens * (TRANSLATION_OUTPUT_FACTOR - 1))
-    totals.requests++
-    totals.inputTokens += instructionTokens + await measure(payload) + translationGrowth
-    totals.outputTokens += Math.ceil(itemTokens * REVIEW_OUTPUT_FACTOR)
-      + (config.reviewReasoning === 'none' ? 0 : REVIEW_THINKING_ALLOWANCE)
+    requests.push({
+      requests: 1,
+      inputTokens: instructionTokens + await measure(payload) + translationGrowth,
+      outputTokens: Math.ceil(itemTokens * REVIEW_OUTPUT_FACTOR)
+        + (config.reviewReasoning === 'none' ? 0 : REVIEW_THINKING_ALLOWANCE),
+    })
   }
-  return totals
+  return requests
+}
+
+/** JSON the model writes around each translated value: `{"id":"…","text":""},` */
+async function sumResponseItemOverhead(batch: AiBatch, measure: TokenCounter): Promise<number> {
+  const tokens = await Promise.all(batch.items.map(item => measure(`${JSON.stringify({ id: item.id, text: '' })},`)))
+  return tokens.reduce((total, value) => total + value, 0)
 }
 
 async function sumItemTokens(
@@ -132,12 +145,29 @@ async function sumItemTokens(
   return tokens.reduce((total, value) => total + value, 0)
 }
 
-function withOverhead(totals: TokenTotals, overhead: number): TokenTotals {
-  return { ...totals, inputTokens: totals.inputTokens + totals.requests * overhead }
+function withOverhead(requests: TokenTotals[], overhead: number): TokenTotals[] {
+  return requests.map(totals => ({ ...totals, inputTokens: totals.inputTokens + overhead }))
 }
 
-function emptyTotals(): TokenTotals {
-  return { requests: 0, inputTokens: 0, outputTokens: 0 }
+function sumTotals(requests: TokenTotals[]): TokenTotals {
+  return requests.reduce(
+    (total, item) => ({
+      requests: total.requests + item.requests,
+      inputTokens: total.inputTokens + item.inputTokens,
+      outputTokens: total.outputTokens + item.outputTokens,
+    }),
+    { requests: 0, inputTokens: 0, outputTokens: 0 },
+  )
+}
+
+function priceEach(requests: TokenTotals[], meter: UsageMeter): number | null {
+  let total = 0
+  for (const tokens of requests) {
+    const price = meter.priceOf(tokens)
+    if (price === null) return null
+    total += price
+  }
+  return total
 }
 
 function addPrices(first: number | null, second: number | null): number | null {

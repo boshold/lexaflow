@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { resolve, basename, extname } from 'node:path'
-import { createLogger, resolveEmitter } from '@bosdev/lexaflow-library'
+import { createLogger, resolveEmitter, serializeSourceFile } from '@bosdev/lexaflow-library'
 import type { GlobalOptions } from '../../options.js'
 
 const logger = createLogger('cli')
@@ -37,7 +37,7 @@ export async function importHandler(opts: ImportCliOptions): Promise<number> {
       sourceData[entry.key] = entry.value
     }
 
-    writeFileSync(outputPath, JSON.stringify(sourceData, null, 2) + '\n')
+    writeFileSync(outputPath, serializeSourceFile(outputPath, sourceData))
     logger.info(`Imported ${entries.length} keys from ${opts.format} format`)
 
     return 0
