@@ -46,6 +46,10 @@ interface AiAdapterModels {
   interpolation?: InterpolationConfig
   /** Output format uses vue-i18n pipe plurals. */
   pipePlurals?: boolean
+  /** Pipe plurals follow the target locale's categories (`output.pipePlurals: 'cldr'`). */
+  pipePluralCategories?: boolean
+  /** vue-i18n literals and linked messages are sent as tokens; reject invented literals. */
+  protectVueI18nSyntax?: boolean
   clock?: RateLimitClock
   priceLookup?: PriceLookup
 }
@@ -141,6 +145,7 @@ export class AiAdapter implements TranslationAdapter {
   private readonly instructions: string
   private readonly reviewInstructions: string
   private readonly interpolation: InterpolationConfig
+  private readonly protectVueI18nSyntax: boolean
   private readonly clock: RateLimitClock
   private readonly translationLimiter: TrackedRateLimiter
   private readonly reviewLimiter: TrackedRateLimiter
@@ -168,7 +173,11 @@ export class AiAdapter implements TranslationAdapter {
     this.reviewModel = models?.reviewModel ?? resolved.reviewModel
     this.meta = models?.meta ?? resolved.meta
     this.modelName = this.config.model ?? PROVIDER_INFO[this.config.provider].defaultModel
-    this.instructions = buildInstructions(this.config, { pipePlurals: models?.pipePlurals })
+    this.instructions = buildInstructions(this.config, {
+      pipePlurals: models?.pipePlurals,
+      pipePluralCategories: models?.pipePluralCategories,
+    })
+    this.protectVueI18nSyntax = models?.protectVueI18nSyntax ?? false
     this.reviewInstructions = buildReviewInstructions(this.config)
     this.interpolation = models?.interpolation ?? { prefix: '{{', suffix: '}}' }
     this.clock = models?.clock ?? {
@@ -397,6 +406,8 @@ export class AiAdapter implements TranslationAdapter {
           translation: candidate.text,
           maxLength: item.maxLength,
           pipePluralForms: item.pipePluralForms,
+          pipePluralCategories: item.pipePluralCategories,
+          protectVueI18nSyntax: this.protectVueI18nSyntax,
           interpolation: this.interpolation,
         })
         if (verified.ok) return this.fanOut(requestIds, verified.text)
@@ -529,6 +540,8 @@ export class AiAdapter implements TranslationAdapter {
       translation: translated,
       maxLength: item.maxLength,
       pipePluralForms: item.pipePluralForms,
+      pipePluralCategories: item.pipePluralCategories,
+      protectVueI18nSyntax: this.protectVueI18nSyntax,
       interpolation: this.interpolation,
     })
     if (verified.ok) return this.fanOut(requestIds, verified.text)
@@ -572,6 +585,7 @@ export class AiAdapter implements TranslationAdapter {
         batchIndex,
         batchCount,
         interpolation: this.interpolation,
+        protectVueI18nSyntax: this.protectVueI18nSyntax,
         request: reviewItems => this.requestReview(batch, request, reviewItems),
         isStopError: error => error instanceof QuotaExhaustedError
           || error instanceof BudgetExhaustedError

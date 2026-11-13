@@ -20,6 +20,10 @@ function resolvedAiConfig(config: LexaflowConfig): AiConfig {
   return result.config
 }
 
+function isVueFormat(config: LexaflowConfig): boolean {
+  return config.outputFormat === 'vue-i18n' || config.outputFormat === 'nuxt-i18n'
+}
+
 const BUILTIN_ADAPTERS: Record<string, (config: LexaflowConfig) => TranslationAdapter> = {
   deepl: (config) => {
     if (!config.deepl) {
@@ -29,7 +33,9 @@ const BUILTIN_ADAPTERS: Record<string, (config: LexaflowConfig) => TranslationAd
   },
   ai: config => new AiAdapter(resolvedAiConfig(config), config.translation, {
     interpolation: config.interpolation,
-    pipePlurals: config.outputFormat === 'vue-i18n' || config.outputFormat === 'nuxt-i18n',
+    pipePlurals: isVueFormat(config),
+    pipePluralCategories: isVueFormat(config) && config.output.pipePlurals === 'cldr',
+    protectVueI18nSyntax: isVueFormat(config),
   }),
 }
 

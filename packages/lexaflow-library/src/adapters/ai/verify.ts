@@ -9,6 +9,7 @@ export type VerifyFailureCode =
   | 'empty'
   | 'max_length'
   | 'plural_forms'
+  | 'literal'
 
 export interface VerifyFailure {
   code: VerifyFailureCode
@@ -24,6 +25,10 @@ interface VerifyItemInput {
   translation: string
   maxLength?: number
   pipePluralForms?: number
+  /** Target plural category of each pipe form, for the failure message */
+  pipePluralCategories?: string[]
+  /** vue-i18n syntax is protected as tokens, so a literal `{'…'}` in plain text was invented */
+  protectVueI18nSyntax?: boolean
   interpolation: InterpolationConfig
 }
 
@@ -89,6 +94,14 @@ function leftoverMarkup(value: string): string[] {
   return Array.from(withoutTokens.matchAll(MARKUP_PATTERN), match => match[0])
 }
 
+const VUE_LITERAL_PATTERN = /\{'(?:[^'\\]|\\.)*'\}/g
+
+/** vue-i18n literals outside `<x>` tokens. */
+function plainLiterals(value: string): string[] {
+  const plain = value.replace(/<x id="\d+">[^<]*<\/x>/g, '')
+  return Array.from(plain.matchAll(VUE_LITERAL_PATTERN), match => match[0])
+}
+
 export function verifyItem(input: VerifyItemInput): VerifyResult {
   const sourceTokens = parseTokens(input.source)
   const translationTokens = parseTokens(input.translation)
@@ -137,7 +150,15 @@ export function verifyItem(input: VerifyItemInput): VerifyResult {
       failures.push({ code: 'plural_forms', reason: 'plural forms: source is not a plural, translation must not contain "|"' })
     }
     else if (forms !== input.pipePluralForms) {
-      failures.push({ code: 'plural_forms', reason: `plural forms: expected ${input.pipePluralForms} forms separated by " | ", got ${forms}` })
+      const categories = input.pipePluralCategories ? ` (${input.pipePluralCategories.join(' | ')})` : ''
+      failures.push({ code: 'plural_forms', reason: `plural forms: expected ${input.pipePluralForms} forms${categories} separated by " | ", got ${forms}` })
+    }
+  }
+
+  if (input.protectVueI18nSyntax) {
+    const sourceLiterals = plainLiterals(input.source)
+    for (const literal of difference(plainLiterals(text), sourceLiterals, value => value)) {
+      failures.push({ code: 'literal', reason: `literal ${literal} is not in the source; write braces and other characters as plain text, without {'…'} escapes` })
     }
   }
 

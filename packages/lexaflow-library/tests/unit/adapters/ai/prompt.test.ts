@@ -127,6 +127,27 @@ describe('AI prompt builder', () => {
     ])
   })
 
+  it('explains target plural categories only with the cldr option', () => {
+    const resolved = config()
+    const cldr = buildInstructions(resolved, { pipePlurals: true, pipePluralCategories: true })
+    expect(cldr).toContain('one for each listed plural category of the target language in that order')
+    expect(cldr).not.toContain('same order as the source')
+    expect(buildInstructions(resolved, { pipePluralCategories: true })).toBe(buildInstructions(resolved))
+    expect(buildInstructions(resolved, { pipePlurals: true, pipePluralCategories: false })).toBe(buildInstructions(resolved, { pipePlurals: true }))
+  })
+
+  it('names the plural category of each pipe form', () => {
+    const batch: AiBatch = {
+      items: [{ id: '1', key: 'comments', value: 'Kommentar | Kommentare', pipePluralForms: 3, pipePluralCategories: ['one', 'few', 'many'] }],
+      idMap: new Map([['1', ['common::comments::::']]]),
+    }
+    const ctx = { sourceLocale: 'de', targetLocale: 'pl', config: config({ includeKeyContext: false }) }
+    const payload = JSON.parse(buildUserPayload(batch, ctx)) as Record<string, unknown>
+    expect(payload.items).toEqual([{ id: '1', text: 'Kommentar | Kommentare', pipeForms: 3, pipeCategories: 'one | few | many' }])
+    const review = JSON.parse(buildReviewPayload(batch, ctx, new Map([['1', 'Komentarz | Komentarze | Komentarzy']]))) as { items: unknown[] }
+    expect(review.items[0]).toMatchObject({ pipeForms: 3, pipeCategories: 'one | few | many' })
+  })
+
   it('builds the corrections-only review payload', () => {
     const batch: AiBatch = {
       context: 'Checkout button',

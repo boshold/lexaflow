@@ -297,3 +297,22 @@ describe('countPipePluralForms', () => {
     expect(countPipePluralForms(tokenized)).toBe(2)
   })
 })
+
+describe('linked messages with hyphenated keys', () => {
+  const VUE_SYNTAX = { protectVueI18nSyntax: true }
+
+  it.each([
+    ['Datum: @:common.date-format', 'Datum: <x id="1">@:common.date-format</x>', '@:common.date-format', 'common.date-format'],
+    ['@.lower:a-b.c ist klein', '<x id="1">@.lower:a-b.c</x> ist klein', '@.lower:a-b.c', 'a-b.c'],
+    ['Siehe @:a.b.', 'Siehe <x id="1">@:a.b</x>.', '@:a.b', 'a.b'],
+  ])('protects %s fully and keeps a trailing "." out of the key', (value, tokenized, raw, key) => {
+    expect(tokenize(value, VUE_CONFIG, VUE_SYNTAX).tokenized).toBe(tokenized)
+    const [message] = detectLinkedMessages(value)
+    expect(message).toMatchObject({ type: 'vue-i18n', raw, key })
+    expect(detokenize(tokenized, new VueI18nEmitter().getInterpolationConfig())).toBe(value)
+  })
+
+  it('detects the modifier of a hyphenated key', () => {
+    expect(detectLinkedMessages('@.lower:a-b.c')).toEqual([{ type: 'vue-i18n', raw: '@.lower:a-b.c', key: 'a-b.c', modifier: 'lower' }])
+  })
+})

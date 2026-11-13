@@ -3,7 +3,7 @@ import { writeFile, rename, unlink, mkdir } from 'node:fs/promises'
 import { basename, dirname, extname, relative, sep } from 'node:path'
 import type { LexaflowConfig } from '../types/config.js'
 import type { TranslateOptions, TranslateResult } from '../types/engine.js'
-import type { TranslationEntry, TranslatedEntry } from '../types/entry.js'
+import type { PluralForm, TranslationEntry, TranslatedEntry } from '../types/entry.js'
 import type {
   AdapterEstimate,
   AdapterUsage,
@@ -27,7 +27,8 @@ import { createLogger } from '../utils/logger.js'
 import { ConfigError, RunStoppedError } from './errors.js'
 import { matchNamespace } from '../utils/path-pattern.js'
 import { sumUsage } from './usage.js'
-import { entriesForLocale, requiredPluralForms, shouldExpandPlurals } from './plurals.js'
+import { entriesForLocale, pipePluralTarget, requiredPluralForms, shouldExpandPlurals } from './plurals.js'
+import type { PipePluralOptions } from './plurals.js'
 
 const logger = createLogger('engine')
 
@@ -261,7 +262,12 @@ export async function runPipeline(
         pluralForm: item.entry.pluralForm,
         contextVariant: item.entry.contextVariant,
         generated: item.entry.generated,
-        ...pipePluralField(item.entry, item.tokenized, emitterInterp.pipePlurals),
+        ...pipePluralField(item.entry, item.tokenized, emitterInterp.pipePlurals, {
+          mode: config.output.pipePlurals ?? 'source',
+          sourceLocale: config.sourceLocale,
+          targetLocale: locale,
+          ...(config.output.pluralForms ? { overrides: config.output.pluralForms } : {}),
+        }),
       })),
       sourceLocale: config.sourceLocale,
       targetLocale: locale,
@@ -552,9 +558,18 @@ export async function runPipeline(
   return result
 }
 
-function pipePluralField(entry: TranslationEntry, tokenized: string, enabled: boolean | undefined): { pipePluralForms?: number } {
+function pipePluralField(
+  entry: TranslationEntry,
+  tokenized: string,
+  enabled: boolean | undefined,
+  options: PipePluralOptions,
+): { pipePluralForms?: number; pipePluralCategories?: PluralForm[] } {
   if (!enabled || entry.pluralForm !== undefined) return {}
-  return { pipePluralForms: countPipePluralForms(tokenized) }
+  const target = pipePluralTarget(countPipePluralForms(tokenized), options)
+  return {
+    pipePluralForms: target.forms,
+    ...(target.categories ? { pipePluralCategories: target.categories } : {}),
+  }
 }
 
 function sumEstimate(a: AdapterEstimate, b: AdapterEstimate): AdapterEstimate {

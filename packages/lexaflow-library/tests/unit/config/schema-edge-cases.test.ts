@@ -346,3 +346,23 @@ describe('ReservedDollarKeys — edge cases', () => {
     expect(ReservedDollarKeys.options).toHaveLength(16)
   })
 })
+
+describe('output.pipePlurals and output.pluralForms', () => {
+  const base = { targetLocales: ['pl'], sourceFiles: ['src/*.json'], outputFormat: 'vue-i18n', deepl: { apiKey: 'x' } }
+
+  it('leaves pipePlurals unset by default (source form count)', () => {
+    expect(LexaflowConfigSchema.parse(base).output.pipePlurals).toBeUndefined()
+  })
+
+  it('accepts cldr with per-locale plural forms', () => {
+    const config = LexaflowConfigSchema.parse({ ...base, output: { pipePlurals: 'cldr', pluralForms: { ru: ['one', 'few', 'many'] } } })
+    expect(config.output.pipePlurals).toBe('cldr')
+    expect(config.output.pluralForms).toEqual({ ru: ['one', 'few', 'many'] })
+  })
+
+  it('rejects unknown modes, categories and empty form lists', () => {
+    expect(LexaflowConfigSchema.safeParse({ ...base, output: { pipePlurals: 'custom' } }).success).toBe(false)
+    expect(LexaflowConfigSchema.safeParse({ ...base, output: { pluralForms: { ru: ['one', 'several'] } } }).success).toBe(false)
+    expect(LexaflowConfigSchema.safeParse({ ...base, output: { pluralForms: { ru: [] } } }).success).toBe(false)
+  })
+})

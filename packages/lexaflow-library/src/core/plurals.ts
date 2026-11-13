@@ -29,6 +29,53 @@ export function entriesForLocale(
   return expand ? expectedForms(entries, locale) : entries
 }
 
+// 0 to 200 covers every category of ordinary counts; `many` for round millions (es, fr, it, pt) is left out
+const INTEGER_PROBES = Array.from({ length: 201 }, (_, index) => index)
+
+/**
+ * Plural categories that counts from 0 to 200 reach, in CLDR order. `pluralCategories` also
+ * lists decimal-only categories (cs and sk `many`, pl and ru `other`), which a count never selects.
+ */
+export function integerPluralForms(locale: string): PluralForm[] {
+  const rules = new Intl.PluralRules(locale)
+  const reached = new Set(INTEGER_PROBES.map(count => rules.select(count)))
+  return CLDR_ORDER.filter(form => reached.has(form))
+}
+
+export type PipePluralMode = 'source' | 'cldr'
+
+export interface PipePluralOptions {
+  mode: PipePluralMode
+  sourceLocale: string
+  targetLocale: string
+  /** Per-locale form lists that replace the derived integer categories */
+  overrides?: Record<string, PluralForm[]>
+}
+
+/**
+ * Expected pipe plural forms of a translation. `'source'` keeps the source count
+ * (vue-i18n default rules). `'cldr'` maps a source with the source locale's forms to the
+ * target locale's forms, and a source with one more form (a leading zero form) to `zero`
+ * plus the target forms. Other sources keep their count.
+ */
+export function pipePluralTarget(
+  sourceForms: number,
+  options: PipePluralOptions,
+): { forms: number; categories?: PluralForm[] } {
+  if (options.mode === 'source' || sourceForms < 2) return { forms: sourceForms }
+  const formsOf = (locale: string) => options.overrides?.[locale] ?? integerPluralForms(locale)
+  const sourceCategories = formsOf(options.sourceLocale)
+  const targetCategories = formsOf(options.targetLocale)
+  if (sourceForms === sourceCategories.length) {
+    return { forms: targetCategories.length, categories: targetCategories }
+  }
+  if (sourceForms === sourceCategories.length + 1) {
+    const categories: PluralForm[] = ['zero', ...targetCategories.filter(form => form !== 'zero')]
+    return { forms: categories.length, categories }
+  }
+  return { forms: sourceForms }
+}
+
 export function expectedForms(
   entries: TranslationEntry[],
   locale: string,

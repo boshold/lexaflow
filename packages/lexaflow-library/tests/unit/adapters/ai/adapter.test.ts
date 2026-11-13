@@ -163,6 +163,52 @@ describe('AiAdapter', () => {
     expect(result.errors?.[0]?.error).toBe('verify: plural forms: expected 2 forms separated by " | ", got 3 after 2 attempts')
   })
 
+  it('retries a translation with a vue-i18n literal the source does not have', async () => {
+    const model = scriptedModel([
+      output("{'{'}count{'}'} den | {'{'}count{'}'} dny"),
+      output('den | dny'),
+    ])
+    const adapter = new AiAdapter(config('google'), translation, { model, pipePlurals: true, protectVueI18nSyntax: true })
+
+    await expect(adapter.translateBatch({
+      sourceLocale: 'de',
+      targetLocale: 'cs',
+      texts: [{ id: 'app::days', key: 'days', value: 'Tag | Tage', pipePluralForms: 2 }],
+    })).resolves.toMatchObject({ translations: [{ id: 'app::days', translatedValue: 'den | dny' }] })
+    expect(model.doGenerateCalls).toHaveLength(2)
+    expect(JSON.stringify(model.doGenerateCalls[1]!.prompt)).toContain("literal {'{'} is not in the source")
+  })
+
+  it('accepts a vue-i18n literal in plain text without syntax protection', async () => {
+    const model = scriptedModel([output("{'{'}count{'}'} den")])
+    const adapter = new AiAdapter(config('google'), translation, { model })
+
+    await expect(adapter.translateBatch({
+      sourceLocale: 'de',
+      targetLocale: 'cs',
+      texts: [{ id: 'app::day', key: 'day', value: 'Tag' }],
+    })).resolves.toMatchObject({ translations: [{ id: 'app::day', translatedValue: "{'{'}count{'}'} den" }] })
+    expect(model.doGenerateCalls).toHaveLength(1)
+  })
+
+  it('asks for the target plural categories with pipePluralCategories', async () => {
+    const model = scriptedModel([
+      output('Komentarz | Komentarze'),
+      output('Komentarz | Komentarze | Komentarzy'),
+    ])
+    const adapter = new AiAdapter(config('google'), translation, { model, pipePlurals: true, pipePluralCategories: true })
+
+    await expect(adapter.translateBatch({
+      sourceLocale: 'de',
+      targetLocale: 'pl',
+      texts: [{ id: 'app::comments', key: 'comments', value: 'Kommentar | Kommentare', pipePluralForms: 3, pipePluralCategories: ['one', 'few', 'many'] }],
+    })).resolves.toMatchObject({ translations: [{ id: 'app::comments', translatedValue: 'Komentarz | Komentarze | Komentarzy' }] })
+    const first = JSON.stringify(model.doGenerateCalls[0]!.prompt)
+    expect(first).toContain('one for each listed plural category of the target language')
+    expect(first).toContain('\\"pipeCategories\\":\\"one | few | many\\"')
+    expect(JSON.stringify(model.doGenerateCalls[1]!.prompt)).toContain('expected 3 forms (one | few | many)')
+  })
+
   it('repairs tag names locally and fans out duplicates', async () => {
     const model = scriptedModel([output('Hallo <x id="1">Name</x>')])
     const adapter = new AiAdapter(config('google'), translation, { model })

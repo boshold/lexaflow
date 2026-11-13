@@ -45,6 +45,7 @@ function itemForBatch(text: AiRequestText, id: string): AiBatchItem {
     ...(text.contextVariant !== undefined && { contextVariant: text.contextVariant }),
     ...(text.generated !== undefined && { generated: text.generated }),
     ...(text.pipePluralForms !== undefined && { pipePluralForms: text.pipePluralForms }),
+    ...(text.pipePluralCategories !== undefined && { pipePluralCategories: text.pipePluralCategories }),
   }
 }
 

@@ -47,6 +47,8 @@ export const LexaflowConfigSchema = z.object({
       value => value.includes('{locale}'),
       'must contain {locale}',
     ).optional(),
+    pipePlurals: z.enum(['source', 'cldr']).optional(),
+    pluralForms: z.record(z.string(), z.array(z.enum(['zero', 'one', 'two', 'few', 'many', 'other'])).min(1)).optional(),
     indent: z.number().min(0).default(2),
     sortKeys: z.boolean().default(true),
     flatKeys: z.boolean().default(false),

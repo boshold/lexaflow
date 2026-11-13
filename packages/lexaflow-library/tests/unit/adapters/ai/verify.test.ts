@@ -164,3 +164,46 @@ describe('AI translation verifier with pipe plurals', () => {
     expect(verifyItem({ source: 'A', translation: 'A | B', interpolation }).ok).toBe(true)
   })
 })
+
+describe('AI translation verifier with vue-i18n literals', () => {
+  function verifyVue(source: string, translation: string, protectVueI18nSyntax = true) {
+    return verifyItem({ source, translation, interpolation: { prefix: '{', suffix: '}' }, protectVueI18nSyntax })
+  }
+
+  it('rejects a literal in plain text that the tokenized source does not have', () => {
+    expect(verifyVue('Tag | Tage', "{'{'}count{'}'} den | {'{'}count{'}'} dny")).toEqual({
+      ok: false,
+      failures: [
+        { code: 'literal', reason: "literal {'{'} is not in the source; write braces and other characters as plain text, without {'…'} escapes" },
+        { code: 'literal', reason: "literal {'}'} is not in the source; write braces and other characters as plain text, without {'…'} escapes" },
+        { code: 'literal', reason: "literal {'{'} is not in the source; write braces and other characters as plain text, without {'…'} escapes" },
+        { code: 'literal', reason: "literal {'}'} is not in the source; write braces and other characters as plain text, without {'…'} escapes" },
+      ],
+    })
+  })
+
+  it('accepts literals that are protected tokens of the source', () => {
+    expect(verifyVue('Mail an max<x id="1">{\'@\'}</x>example.com', 'Write to max<x id="1">{\'@\'}</x>example.com'))
+      .toEqual({ ok: true, text: 'Write to max<x id="1">{\'@\'}</x>example.com' })
+  })
+
+  it('does not check literals without vue-i18n syntax protection', () => {
+    expect(verifyVue('Tag', "{'{'}Tag{'}'}", false).ok).toBe(true)
+  })
+})
+
+describe('AI translation verifier with CLDR pipe plural categories', () => {
+  it('names the expected categories in the failure', () => {
+    const result = verifyItem({
+      source: 'Kommentar | Kommentare',
+      translation: 'Komentarz | Komentarze',
+      pipePluralForms: 3,
+      pipePluralCategories: ['one', 'few', 'many'],
+      interpolation,
+    })
+    expect(result).toEqual({
+      ok: false,
+      failures: [{ code: 'plural_forms', reason: 'plural forms: expected 3 forms (one | few | many) separated by " | ", got 2' }],
+    })
+  })
+})

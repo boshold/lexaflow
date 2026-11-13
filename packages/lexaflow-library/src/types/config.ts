@@ -1,3 +1,4 @@
+import type { PluralForm } from './entry.js'
 import type { TranslationAdapter } from './adapter.js'
 
 export interface LexaflowConfig {
@@ -109,6 +110,13 @@ export interface OutputConfig {
   namespaceMode: 'merge' | 'separate'
   /** Output path pattern with `{outputDir}`, `{namespace}`, `{locale}`; overrides the `namespaceMode` preset */
   path?: string
+  /**
+   * vue-i18n pipe plurals: `'source'` keeps the source form count (vue-i18n default rules),
+   * `'cldr'` uses the target locale's integer plural categories (custom `pluralRules`).
+   */
+  pipePlurals?: 'source' | 'cldr'
+  /** Per-locale plural categories for `pipePlurals: 'cldr'`, replacing the derived ones */
+  pluralForms?: Record<string, PluralForm[]>
   indent: number
   sortKeys: boolean
   flatKeys: boolean

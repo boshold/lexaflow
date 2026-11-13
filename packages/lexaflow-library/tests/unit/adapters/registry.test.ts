@@ -119,6 +119,28 @@ describe('resolveAdapter', () => {
     expect(adapter.name).toBe('ai')
   })
 
+  it('wires vue-i18n syntax protection and the CLDR pipe plural rule from the output config', () => {
+    const aiConfig = (outputFormat: LexaflowConfig['outputFormat'], pipePlurals?: 'source' | 'cldr'): LexaflowConfig => ({
+      ...minimalConfig,
+      outputFormat,
+      output: { ...minimalConfig.output, ...(pipePlurals ? { pipePlurals } : {}) },
+      ai: { provider: 'google', apiKey: 'secret' },
+    })
+    const wiring = (config: LexaflowConfig) => {
+      const adapter = resolveAdapter('ai', config)
+      const instructions: unknown = Reflect.get(adapter, 'instructions')
+      return {
+        cldrRule: typeof instructions === 'string' && instructions.includes('one for each listed plural category'),
+        pipeRule: typeof instructions === 'string' && instructions.includes('separates the plural forms'),
+        protect: Reflect.get(adapter, 'protectVueI18nSyntax'),
+      }
+    }
+
+    expect(wiring(aiConfig('vue-i18n', 'cldr'))).toEqual({ cldrRule: true, pipeRule: true, protect: true })
+    expect(wiring(aiConfig('nuxt-i18n'))).toEqual({ cldrRule: false, pipeRule: true, protect: true })
+    expect(wiring(aiConfig('i18next', 'cldr'))).toEqual({ cldrRule: false, pipeRule: false, protect: false })
+  })
+
   it('lets LEXAFLOW_AI_PROVIDER override ai.provider in a raw config', () => {
     vi.stubEnv('LEXAFLOW_AI_PROVIDER', 'anthropic')
     vi.stubEnv('ANTHROPIC_API_KEY', '')

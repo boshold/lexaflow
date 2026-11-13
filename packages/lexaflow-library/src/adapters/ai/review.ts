@@ -15,6 +15,7 @@ export interface ReviewBatchContext {
   batchIndex: number
   batchCount: number
   interpolation: InterpolationConfig
+  protectVueI18nSyntax?: boolean
   request(items: ReviewItem[]): Promise<{
     corrections: Array<{ id: string; text: string; reason: string }>
   }>
@@ -65,6 +66,8 @@ export async function reviewBatch(
       translation: correction.text,
       maxLength: original.item.maxLength,
       pipePluralForms: original.item.pipePluralForms,
+      pipePluralCategories: original.item.pipePluralCategories,
+      protectVueI18nSyntax: ctx.protectVueI18nSyntax,
       interpolation: ctx.interpolation,
     })
     if (!verified.ok) {

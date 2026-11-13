@@ -53,6 +53,8 @@ export interface TranslateBatchRequest {
     generated?: boolean
     /** vue-i18n pipe plural: number of `|`-separated forms the translation must keep */
     pipePluralForms?: number
+    /** With `output.pipePlurals: 'cldr'`: the target plural category of each form, in order */
+    pipePluralCategories?: PluralForm[]
   }>
   sourceLocale: string
   targetLocale: string

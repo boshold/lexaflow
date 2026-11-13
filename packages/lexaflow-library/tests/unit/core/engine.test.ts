@@ -1088,6 +1088,63 @@ describe('engine: vue-i18n syntax in translated output', () => {
     })
   }
 
+  it('sends the target plural categories with output.pipePlurals cldr', async () => {
+    writeSourceFile(testDir, 'de.json', {
+      comments: 'Kommentar | Kommentare',
+      days: 'keine Tage | {count} Tag | {count} Tage',
+      save: 'Speichern',
+    })
+    const seen: Array<TranslateBatchRequest['texts'][number] & { locale: string }> = []
+    const adapter: TranslationAdapter = {
+      ...createMockAdapter(),
+      translateBatch: vi.fn(async (request: TranslateBatchRequest) => {
+        seen.push(...request.texts.map(text => ({ ...text, locale: request.targetLocale })))
+        return { translations: request.texts.map(text => ({ id: text.id, translatedValue: text.value })) }
+      }),
+    }
+    const ctx = createCtx(testDir, adapter, new VueI18nEmitter(), {
+      sourceLocale: 'de',
+      targetLocales: ['pl', 'cs', 'en'],
+      interpolation: { prefix: '{', suffix: '}' },
+      output: { namespaceMode: 'merge', indent: 2, sortKeys: true, flatKeys: false, pipePlurals: 'cldr', pluralForms: { cs: ['one', 'few', 'many', 'other'] } },
+    })
+
+    await runPipeline(ctx)
+
+    const byLocale = (locale: string) => Object.fromEntries(seen
+      .filter(text => text.locale === locale)
+      .map(text => [text.key, [text.pipePluralForms, text.pipePluralCategories?.join(' | ')]]))
+    expect(byLocale('pl')).toEqual({
+      comments: [3, 'one | few | many'],
+      days: [4, 'zero | one | few | many'],
+      save: [1, undefined],
+    })
+    expect(byLocale('cs')).toEqual({
+      comments: [4, 'one | few | many | other'],
+      days: [5, 'zero | one | few | many | other'],
+      save: [1, undefined],
+    })
+    expect(byLocale('en')).toEqual({
+      comments: [2, 'one | other'],
+      days: [3, 'zero | one | other'],
+      save: [1, undefined],
+    })
+  })
+
+  it('keeps the source form count by default', async () => {
+    writeSourceFile(testDir, 'de.json', { comments: 'Kommentar | Kommentare' })
+    const seen: TranslateBatchRequest['texts'] = []
+    const adapter = createMockAdapter((texts) => {
+      seen.push(...texts)
+      return { translations: texts.map(text => ({ id: text.id, translatedValue: text.value })) }
+    })
+
+    await runPipeline(createCtx(testDir, adapter, new VueI18nEmitter(), { sourceLocale: 'de', targetLocales: ['pl'], interpolation: { prefix: '{', suffix: '}' } }))
+
+    expect(seen[0]).toMatchObject({ pipePluralForms: 2 })
+    expect(seen[0]).not.toHaveProperty('pipePluralCategories')
+  })
+
   it('does not send a pipe plural form count without vue-i18n output', async () => {
     writeSourceFile(testDir, 'en.json', { comments: 'Comment | Comments' })
     const seen: TranslateBatchRequest['texts'] = []

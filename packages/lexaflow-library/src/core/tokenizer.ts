@@ -21,7 +21,9 @@ export interface TokenizeOptions {
 const TOKEN_PATTERN = /<x id="(\d+)">([^<]+)<\/x>/g
 const VARIABLE_NAME = /^\w+$/
 const VUE_LITERAL = String.raw`\{'(?:[^'\\]|\\.)*'\}`
-const VUE_LINKED = String.raw`@(?:\.\w+)?:(?:${VUE_LITERAL}|\w+(?:\.\w+)*)`
+// Key segments allow `-` (`@:common.date-format`); a trailing `.` ends the sentence, not the key
+const VUE_LINKED_KEY = String.raw`[\w-]+(?:\.[\w-]+)*`
+const VUE_LINKED = String.raw`@(?:\.\w+)?:(?:${VUE_LITERAL}|${VUE_LINKED_KEY})`
 
 function escapeRegex(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -125,7 +127,7 @@ export function detectLinkedMessages(value: string): LinkedMessage[] {
   }
 
   // vue-i18n: @.modifier:key.path, @:key.path or @:{'key.path'}
-  const vuePattern = /@(?:\.(\w+))?:(?:\{'([^']*)'\}|([\w.]+))/g
+  const vuePattern = new RegExp(String.raw`@(?:\.(\w+))?:(?:\{'([^']*)'\}|(${VUE_LINKED_KEY}))`, 'g')
   for (const match of value.matchAll(vuePattern)) {
     const msg: LinkedMessage = { type: 'vue-i18n', raw: match[0], key: (match[2] ?? match[3])! }
     if (match[1]) msg.modifier = match[1]

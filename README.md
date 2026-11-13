@@ -339,6 +339,60 @@ export default defineI18nConfig(() => ({
 }))
 ```
 
+### vue-i18n pipe plurals
+
+With vue-i18n or nuxt-i18n output, a value like `Comment | Comments` is a pipe plural. By default (`output.pipePlurals: 'source'`) every translation keeps the number of forms of the source, which matches vue-i18n's default rules: 2 forms are `one | other`, 3 forms are `zero | one | other`.
+
+Apps that set `pluralRules` for languages with more forms use `output.pipePlurals: 'cldr'`. A source with as many forms as the source locale has (2 for English or German) then gets one form per plural category of the target locale. A source with one form more keeps its leading zero form. The prompt names the category of each form, and the verifier rejects a translation with a different count.
+
+| Target | 2-form source | 3-form source (`zero \| one \| other`) |
+| --- | --- | --- |
+| en, de, es, ... | `one \| other` | `zero \| one \| other` |
+| cs, sk | `one \| few \| other` | `zero \| one \| few \| other` |
+| pl, ru, uk | `one \| few \| many` | `zero \| one \| few \| many` |
+
+The categories are those that the counts 0 to 200 reach, in CLDR order. Categories only used for decimals are left out (`many` in Czech and Slovak, `other` in Polish and Russian), and so is the `many` that Spanish, French, Italian and Portuguese use only for round millions. `output.pluralForms` sets the list per locale instead:
+
+```ts
+output: {
+  pipePlurals: 'cldr',
+  pluralForms: { fr: ['one', 'many', 'other'] },
+}
+```
+
+Values with structured `$one` / `$few` keys are not affected; they follow `translation.fillPluralForms` (see above).
+
+The app needs matching rules. This one maps each count to its category's form, maps decimals to the last form and handles a leading zero form (`choicesLength` one larger than the number of categories). The decimal mapping is an approximation: grammatically, decimals are `other` in Russian and Polish (closer to the `few` form) and `many` in Czech and Slovak, and neither has its own form here:
+
+```ts
+const pipeForms: Record<string, string[]> = {
+  cs: ['one', 'few', 'other'],
+  sk: ['one', 'few', 'other'],
+  pl: ['one', 'few', 'many'],
+  ru: ['one', 'few', 'many'],
+}
+
+function pipePluralRule(locale: string) {
+  const forms = pipeForms[locale]!
+  const rules = new Intl.PluralRules(locale)
+  return (choice: number, choicesLength: number) => {
+    const offset = choicesLength === forms.length + 1 ? 1 : 0
+    if (offset === 1 && choice === 0) return 0
+    if (!Number.isInteger(choice)) return choicesLength - 1
+    const index = forms.indexOf(rules.select(choice))
+    return Math.min(offset + (index < 0 ? forms.length - 1 : index), choicesLength - 1)
+  }
+}
+
+export default defineI18nConfig(() => ({
+  pluralRules: Object.fromEntries(Object.keys(pipeForms).map(locale => [locale, pipePluralRule(locale)])),
+}))
+```
+
+Switching an existing project to `'cldr'` does not change source hashes, so existing translations are not retranslated on their own. Rerun the pipe plurals after the switch, for example `lexaflow translate --locales cs,pl,ru,sk --force --keys '<plural keys>'` (`--force` keeps hand edits accepted with `adopt`; add `--include-adopted` to redo those too).
+
+With vue-i18n syntax protection, literals such as `{'@'}` and linked messages such as `@:common.date-format` are sent as protected tokens. A translation that adds a literal of its own (for example `{'{'}count{'}'}`) fails the check and is retried.
+
 ## Namespaces and file layout
 
 Each source file is one namespace. Entry ids in the lock carry the namespace (`shop::cart.title::::`), so one lock file serves all namespaces of a config.
