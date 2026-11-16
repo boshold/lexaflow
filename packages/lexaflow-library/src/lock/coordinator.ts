@@ -99,13 +99,18 @@ function ownerFilename(owner: WriteOwner): string {
   return `${owner.pid}-${owner.token}.owner`
 }
 
-function isDead(pid: number): boolean {
+export function writeOwnerLiveness(pid: number): 'alive' | 'dead' | 'unknown' {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return 'unknown'
   try {
     process.kill(pid, 0)
-    return false
+    return 'alive'
   } catch (error) {
-    return hasCode(error, 'ESRCH')
+    return hasCode(error, 'ESRCH') ? 'dead' : 'unknown'
   }
+}
+
+function isDead(pid: number): boolean {
+  return writeOwnerLiveness(pid) === 'dead'
 }
 
 async function removeEmptyDirectory(directory: string): Promise<void> {

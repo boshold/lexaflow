@@ -130,7 +130,7 @@ async function journalSnapshot(scope: CanonicalScope): Promise<{ journal: Transa
   return { journal, hash: captured.hash }
 }
 
-async function inspectGuards(journal: TransactionJournal): Promise<RecoveryGuardInspection[]> {
+export async function inspectTransactionGuards(journal: TransactionJournal): Promise<RecoveryGuardInspection[]> {
   const guards: RecoveryGuardInspection[] = []
   for (const resource of journal.resources) {
     const guard = writeResourceGuardPath(resource.path)
@@ -200,7 +200,7 @@ export async function inspectPendingTransaction(scope: RecoveryScope): Promise<T
   if (captured === null) return null
   const resources = await inspectResources(captured.journal)
   const outcome = recoveryOutcome(captured.journal, resources)
-  const guards = await inspectGuards(captured.journal)
+  const guards = await inspectTransactionGuards(captured.journal)
   const ownerStatus = guards.some(guard => guard.state === 'unknown') ? 'unknown'
     : guards.some(guard => guard.owner !== null && JSON.stringify(guard.owner) === JSON.stringify(captured.journal.owner)) ? 'guarded' : 'released'
   return { journal: captured.journal, journalPath: canonical.journalPath, ownerStatus, guards, outcome, resources }
