@@ -13,7 +13,7 @@ import { SourceEntrySchema, SourceTreeSchema, type SourceDirectiveValue, type So
 import { compareCodeUnits } from '../utils/compare.js'
 import { canonicalJson, createEntryId, createGroupId } from '../utils/identity.js'
 import { OUTPUT_PATH_PRESETS, renderPathPattern } from '../utils/path-pattern.js'
-import { DEFAULT_COUNT_VARIABLES, pipePluralTarget, requiredPluralForms } from './plurals.js'
+import { DEFAULT_COUNT_VARIABLES, pipePluralFormsFor, pipePluralTarget, requiredPluralForms } from './plurals.js'
 import { SourceCatalogError } from './source-catalog.js'
 import { countPipePluralForms, parseTokens, tokenize } from './tokenizer.js'
 
@@ -189,13 +189,21 @@ function buildGroups(
       let requiredForms: PluralForm[] = [...sourceCategories]
       let targetForms = sourceForms
       if (vue && !sourceOutput) {
-        const target = pipePluralTarget(sourceForms, {
-          mode: pipeMode, sourceLocale: config.sourceLocale, targetLocale: locale,
-          overrides: config.output.pluralForms, decimals,
-        }, countMessage)
-        targetForms = target.forms
-        if (target.categories) requiredForms = target.categories
-        else if (structured && fill) requiredForms = PLURAL_ORDER.filter(form => sourceCategories.includes(form) || requiredPluralForms(locale).includes(form))
+        if (structured && pipeMode === 'cldr') {
+          const targetCategories = pipePluralFormsFor(locale, { overrides: config.output.pluralForms, decimals })
+          requiredForms = sourceCategories.includes('zero')
+            ? ['zero', ...targetCategories.filter(form => form !== 'zero')]
+            : [...targetCategories]
+          targetForms = requiredForms.length
+        } else {
+          const target = pipePluralTarget(sourceForms, {
+            mode: pipeMode, sourceLocale: config.sourceLocale, targetLocale: locale,
+            overrides: config.output.pluralForms, decimals,
+          }, countMessage)
+          targetForms = target.forms
+          if (target.categories) requiredForms = target.categories
+          else if (structured && fill) requiredForms = PLURAL_ORDER.filter(form => sourceCategories.includes(form) || requiredPluralForms(locale).includes(form))
+        }
       } else if (!vue && structured && fill) {
         requiredForms = PLURAL_ORDER.filter(form => sourceCategories.includes(form) || requiredPluralForms(locale).includes(form))
       }

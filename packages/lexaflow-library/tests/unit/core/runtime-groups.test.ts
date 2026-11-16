@@ -78,6 +78,54 @@ describe('runtime group definitions', () => {
     expect(group.render.targetForms).toBe(4)
   })
 
+  it.each([
+    { forms: { $zero: 'Keine', $other: 'Viele' }, expected: ['zero', 'one', 'few', 'many'] },
+    { forms: { $zero: 'Keine', $one: 'Eine', $other: 'Viele' }, expected: ['zero', 'one', 'few', 'many'] },
+    { forms: { $zero: 'Keine', $one: 'Eine', $few: 'Wenige', $other: 'Viele' }, expected: ['zero', 'one', 'few', 'many'] },
+    { forms: { $other: 'Viele' }, expected: ['one', 'few', 'many'] },
+    { forms: { $one: 'Eine', $other: 'Viele' }, expected: ['one', 'few', 'many'] },
+    { forms: { $one: 'Eine', $few: 'Wenige', $other: 'Viele' }, expected: ['one', 'few', 'many'] },
+  ])('uses named structured categories instead of branch count %#', ({ forms, expected }) => {
+    const options = config()
+    options.targetLocales = ['pl']
+    options.output.pipePlurals = 'cldr'
+    const group = first(groups({ pages: forms }, options))
+    expect(group.requiredForms).toEqual(expected)
+    expect(group.members.map(member => member.entry.pluralForm)).toEqual(expected)
+    expect(group.render.targetForms).toBe(expected.length)
+    const zero = group.members.find(member => member.entry.pluralForm === 'zero')
+    if (Object.hasOwn(forms, '$zero')) {
+      expect(zero?.recipe).toBe('source')
+      expect(zero?.entry.value).toBe('Keine')
+    } else expect(zero).toBeUndefined()
+  })
+
+  it.each([
+    { locale: 'ja', zero: true, expected: ['zero', 'other'] },
+    { locale: 'ja', zero: false, expected: ['other'] },
+    { locale: 'ar', zero: true, expected: ['zero', 'one', 'two', 'few', 'many', 'other'] },
+    { locale: 'ar', zero: false, expected: ['zero', 'one', 'two', 'few', 'many', 'other'] },
+  ])('retains explicit zero without duplicating native target zero: $locale/$zero', ({ locale, zero, expected }) => {
+    const options = config()
+    options.targetLocales = [locale]
+    options.output.pipePlurals = 'cldr'
+    const forms = zero ? { $zero: 'Keine', $other: 'Viele' } : { $other: 'Viele' }
+    const group = first(groups({ pages: forms }, options))
+    expect(group.requiredForms).toEqual(expected)
+    expect(new Set(group.requiredForms).size).toBe(expected.length)
+    const zeroMember = group.members.find(member => member.entry.pluralForm === 'zero')
+    if (locale === 'ar') expect(zeroMember?.recipe).toBe(zero ? 'source' : 'clone-other')
+  })
+
+  it('keeps an explicit zero before overridden target categories regardless of source branch count', () => {
+    const options = config()
+    options.targetLocales = ['pl']
+    options.output.pipePlurals = 'cldr'
+    options.output.pluralForms = { pl: ['many', 'one', 'zero', 'few'] }
+    expect(first(groups({ pages: { $zero: 'Keine', $other: 'Viele' } }, options)).requiredForms)
+      .toEqual(['zero', 'many', 'one', 'few'])
+  })
+
   it('uses count signals and raw pipe syntax without confusing literal pipes', () => {
     const options = config()
     options.targetLocales = ['pl']
