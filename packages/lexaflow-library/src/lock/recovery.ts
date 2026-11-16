@@ -3,7 +3,7 @@ import { constants, promises as fs } from 'node:fs'
 import path from 'node:path'
 import { z } from 'zod'
 import { assertWriteLease, canonicalWriteResource, withWriteResources, writeResourceGuardPath, type WriteControl, type WriteLease } from './coordinator.js'
-import { persistTransactionJournal, transactionJournalPath, TransactionJournalSchema, TransactionOwnerSchema, withTransactionJournalMutation, type TransactionJournal, type TransactionResource } from './transaction.js'
+import { isReservedTransactionResource, persistTransactionJournal, transactionJournalPath, TransactionJournalSchema, TransactionOwnerSchema, withTransactionJournalMutation, type TransactionJournal, type TransactionResource } from './transaction.js'
 import { parseGroupLock } from './v8-codec.js'
 
 export interface RecoveryScope {
@@ -78,6 +78,8 @@ async function canonicalScope(scope: RecoveryScope): Promise<CanonicalScope> {
     Promise.all(scope.resources.map(canonicalWriteResource)),
   ])
   const journalPath = transactionJournalPath(anchor)
+  const reserved = resources.filter(isReservedTransactionResource)
+  if (reserved.length > 0) conflict(reserved, 'Data and lock destinations cannot use reserved transaction artifact paths')
   if (new Set(resources).size !== resources.length || resources.includes(journalPath)
     || !resources.includes(anchor) || (projectLockPath === null
       ? resources.length !== 1

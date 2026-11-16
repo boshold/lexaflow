@@ -8,7 +8,7 @@ import { build } from 'tsdown'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { withWriteResources, writeResourceGuardPath } from '../../src/lock/coordinator.js'
 import { inspectPendingTransaction, recoverPendingTransaction } from '../../src/lock/recovery.js'
-import { commitGroupTransaction, transactionArtifactPath, transactionJournalPath, TransactionJournalSchema, type GroupTransactionPlan, type TransactionBarrier, type TransactionJournal } from '../../src/lock/transaction.js'
+import { commitGroupTransaction, transactionArtifactPath, transactionJournalPath, TransactionJournalSchema, withTransactionJournalMutation, type GroupTransactionPlan, type TransactionBarrier, type TransactionJournal } from '../../src/lock/transaction.js'
 import { emptyGroupLock, parseGroupLock, serializeGroupLock, withGroupTarget } from '../../src/lock/v8-codec.js'
 
 let root: string
@@ -127,6 +127,50 @@ function crashWriter(plan: GroupTransactionPlan, point: TransactionBarrier, repl
   })
   return { child, ready }
 }
+async function childCommitCode(file: string): Promise<string> {
+  const script = `
+    import { promises as fs } from 'node:fs';
+    import { createHash } from 'node:crypto';
+    import { commitGroupTransaction } from ${JSON.stringify(transactionUrl)};
+    const file = ${JSON.stringify(file)};
+    const before = await fs.readFile(file);
+    try {
+      await commitGroupTransaction({ locale: null, sources: [], project: null,
+        outputs: [{ kind: 'authoring', snapshot: { file, hash: createHash('sha256').update(before).digest('hex') }, bytes: 'child replacement' }] });
+      process.send('unexpected-completion');
+    } catch (error) { process.send(error.code ?? String(error)); }
+    process.disconnect();
+  `
+  const child = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: ['ignore', 'ignore', 'pipe', 'ipc'] })
+  children.push(child)
+  let stderr = ''
+  child.stderr?.on('data', chunk => { stderr += String(chunk) })
+  const result = await new Promise<string>((resolve, reject) => {
+    const cleanup = () => { clearTimeout(timer); child.off('message', onMessage); child.off('exit', onExit); child.off('error', onError) }
+    const onMessage = (message: unknown) => {
+      cleanup()
+      if (typeof message === 'string') resolve(message)
+      else reject(new Error(`Unexpected child result: ${String(message)}`))
+    }
+    const onExit = () => { cleanup(); reject(new Error(`Child exited without result: ${stderr}`)) }
+    const onError = (error: Error) => { cleanup(); reject(error) }
+    const timer = setTimeout(() => { cleanup(); reject(new Error(`Child result timeout: ${stderr}`)) }, 12000)
+    child.on('message', onMessage); child.on('exit', onExit); child.on('error', onError)
+  })
+  if (child.exitCode === null && child.signalCode === null) {
+    await new Promise<void>((resolve, reject) => {
+      const onExit = () => { clearTimeout(timer); resolve() }
+      const timer = setTimeout(() => {
+        child.off('exit', onExit)
+        reject(new Error('Child did not exit after reporting its result'))
+      }, 12000)
+      child.once('exit', onExit)
+    })
+  }
+  expect(child.exitCode).toBe(0)
+  return result
+}
+
 async function killAtBarrier(writer: ReturnType<typeof crashWriter>) {
   await writer.ready
   const exited = once(writer.child, 'exit')
@@ -460,5 +504,108 @@ describe('destination-only import recovery', () => {
     await expect(recoverPendingTransaction({ ...fixture.request, resources: [fixture.file, extra] })).rejects.toMatchObject({ code: 'RECOVERY_CONFLICT' })
     expect(await fs.readFile(extra, 'utf8')).toBe('external file')
     expect(await fs.readFile(fixture.file, 'utf8')).toBe('{"source":"Before"}\n')
+  })
+})
+
+describe('reserved transaction resource paths', () => {
+  const id = '12345678-1234-4234-8234-123456789abc'
+  const reservedNames = [
+    'output.lexaflow-transaction.json',
+    `output.lexaflow-transaction.json.${id}.stage`,
+    `output.lexaflow-${id}.stage`,
+    `output.lexaflow-${id}.backup`,
+    'output.lexaflow-write',
+    `output.lexaflow-write.${id}.stage`,
+  ]
+
+  it.each(reservedNames.flatMap(name => [name, path.join(name, 'nested.json')]))('rejects reserved output and lock resource %s before mutation', async name => {
+    const file = path.join(root, name)
+    await expect(commitGroupTransaction({ locale: null, sources: [], project: null,
+      outputs: [{ kind: 'authoring', snapshot: { file, hash: null }, bytes: 'replacement' }],
+    })).rejects.toMatchObject({ code: 'TRANSACTION_INVALID' })
+    await expect(commitGroupTransaction({ locale: null, sources: [], outputs: [],
+      project: { snapshot: { file, hash: null }, expectedRevision: 0 },
+    })).rejects.toMatchObject({ code: 'TRANSACTION_INVALID' })
+    await expect(recoverPendingTransaction({ anchor: file, projectLockPath: null, resources: [file] })).rejects.toMatchObject({ code: 'RECOVERY_CONFLICT' })
+    expect(await fs.readdir(root)).toEqual([])
+  })
+
+  it('rejects a normal-looking symlink resolving to a reserved destination', async () => {
+    const file = path.join(root, 'normal.json')
+    const target = path.join(root, reservedNames[0]!)
+    await fs.writeFile(target, 'original evidence')
+    await fs.symlink(target, file)
+    await expect(commitGroupTransaction({ locale: null, sources: [], project: null,
+      outputs: [{ kind: 'authoring', snapshot: await snapshot(file), bytes: 'replacement' }],
+    })).rejects.toMatchObject({ code: 'TRANSACTION_INVALID' })
+    await expect(recoverPendingTransaction({ anchor: file, projectLockPath: null, resources: [file] })).rejects.toMatchObject({ code: 'RECOVERY_CONFLICT' })
+    expect(await fs.readFile(target, 'utf8')).toBe('original evidence')
+    expect((await fs.lstat(file)).isSymbolicLink()).toBe(true)
+  })
+
+  it.each(['.lexaflow-lock.json', 'lexaflow.config.ts', 'source.lexaflow.json', 'output.lexaflow-not-a-uuid.stage',
+    'output.lexaflow-not-a-uuid.backup', 'output.lexaflow-write.not-a-uuid.stage', 'output.lexaflow-transaction.json.not-a-uuid.stage'])('permits ordinary destination %s', async name => {
+    const file = path.join(root, name)
+    expect(await commitGroupTransaction({ locale: null, sources: [], project: null,
+      outputs: [{ kind: 'authoring', snapshot: { file, hash: null }, bytes: 'ordinary content' }],
+    })).toMatchObject({ changed: true, revision: null })
+    expect(await fs.readFile(file, 'utf8')).toBe('ordinary content')
+    expect(await fs.readdir(root)).toEqual([name])
+  })
+
+  it.each(['project', 'standalone'] as const)('rejects replacing a prepared %s journal from independent and shared leases', async kind => {
+    const fixture = kind === 'project' ? await projectFixture() : await standaloneFixture()
+    const forbidden = transactionJournalPath(fixture.request.anchor)
+    await withWriteResources([...fixture.request.resources, forbidden], async lease => {
+      const paused = Promise.withResolvers<void>()
+      const resume = Promise.withResolvers<void>()
+      const running = commitGroupTransaction({ ...fixture.plan, lease, barrier: async point => {
+        if (point === 'prepared') { paused.resolve(); await resume.promise }
+      } })
+      await paused.promise
+      try {
+        const evidence = await captureEvidence(fixture.request.anchor)
+        const competing: GroupTransactionPlan = { locale: null, sources: [], project: null,
+          outputs: [{ kind: 'authoring', snapshot: await snapshot(forbidden), bytes: 'replace journal' }] }
+        await expect(commitGroupTransaction(competing)).rejects.toMatchObject({ code: 'TRANSACTION_INVALID' })
+        await expect(commitGroupTransaction({ ...competing, lease })).rejects.toMatchObject({ code: 'TRANSACTION_INVALID' })
+        expect(await childCommitCode(forbidden)).toBe('TRANSACTION_INVALID')
+        expect(await captureEvidence(fixture.request.anchor)).toEqual(evidence)
+        await expectNoJournal(forbidden)
+      } finally {
+        resume.resolve()
+        expect(await running).toMatchObject({ changed: true })
+      }
+    })
+    await expectNoJournal(fixture.request.anchor)
+  })
+
+  it('rejects a future journal as data before its owner transaction exists', async () => {
+    const fixture = await standaloneFixture()
+    const forbidden = transactionJournalPath(fixture.file)
+    await expect(commitGroupTransaction({ locale: null, sources: [], project: null,
+      outputs: [{ kind: 'authoring', snapshot: { file: forbidden, hash: null }, bytes: 'future collision' }],
+    })).rejects.toMatchObject({ code: 'TRANSACTION_INVALID' })
+    await expectNoJournal(fixture.file)
+    await expectNoJournal(forbidden)
+    expect(await commitGroupTransaction(fixture.plan)).toMatchObject({ changed: true })
+    expect(await fs.readFile(fixture.file, 'utf8')).toBe('{"source":"After"}\n')
+    expect(await fs.readdir(root)).toEqual(['authoring.json'])
+  })
+
+  it.each(['journal-to-data', 'data-to-journal'] as const)('reserves the union of journal and data paths: %s', async direction => {
+    const data = path.join(root, 'data.json')
+    const journal = transactionJournalPath(data)
+    const otherJournal = transactionJournalPath(path.join(root, 'other.json'))
+    const first = direction === 'journal-to-data' ? { journal, resources: [data] } : { journal: otherJournal, resources: [journal] }
+    const second = direction === 'journal-to-data' ? { journal: otherJournal, resources: [journal] } : { journal, resources: [data] }
+    await withTransactionJournalMutation(first.journal, first.resources, async () => {
+      let entered = false
+      await expect(withTransactionJournalMutation(second.journal, second.resources, async () => { entered = true })).rejects.toMatchObject({ code: 'TRANSACTION_BUSY' })
+      expect(entered).toBe(false)
+    })
+    let entered = false
+    await withTransactionJournalMutation(second.journal, second.resources, async () => { entered = true })
+    expect(entered).toBe(true)
   })
 })

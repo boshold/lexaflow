@@ -6,7 +6,7 @@ import { z } from 'zod'
 import { mergeGroupedValues, parseGroupedDocument, readGroupedValue, serializeGroupedDocument, type RuntimeContainer, type RuntimeValue } from '../emitters/grouped.js'
 import type { RuntimeGroup } from '../types/runtime-group.js'
 import { SourcePathSchema, type SourcePath } from '../types/source-tree.js'
-import { assertWriteLease, canonicalWriteResource, withWriteResources, type WriteLease } from './coordinator.js'
+import { assertWriteLease, canonicalWriteResource, withWriteResources, writeResourceGuardPath, type WriteLease } from './coordinator.js'
 import { emptyGroupLock, parseGroupLock, serializeGroupLock, withGroupTarget } from './v8-codec.js'
 import { GroupHashSchema, type TargetState } from './v8-schema.js'
 
@@ -102,25 +102,33 @@ export class TransactionError extends Error {
   }
 }
 
-const activeJournals = new Set<string>()
-const activeWriteResources = new Set<string>()
+const activeMutationPaths = new Set<string>()
 
 /** A resource lease can be shared by concurrent callbacks; its journal still has one mutator. */
 export async function withTransactionJournalMutation<T>(journalPath: string, resources: readonly string[], operation: () => Promise<T>): Promise<T> {
-  if (activeJournals.has(journalPath) || resources.some(resource => activeWriteResources.has(resource))) {
+  const reserved = [...new Set([journalPath, ...resources])]
+  if (reserved.some(resource => activeMutationPaths.has(resource))) {
     throw new TransactionError('TRANSACTION_BUSY', journalPath, 'Transaction journal or resource is already being mutated')
   }
-  activeJournals.add(journalPath)
-  for (const resource of resources) activeWriteResources.add(resource)
+  for (const resource of reserved) activeMutationPaths.add(resource)
   try { return await operation() }
   finally {
-    activeJournals.delete(journalPath)
-    for (const resource of resources) activeWriteResources.delete(resource)
+    for (const resource of reserved) activeMutationPaths.delete(resource)
   }
 }
 
+const journalSuffix = '.lexaflow-transaction.json'
+const uuidPattern = '[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}'
+const reservedStagePattern = new RegExp(`(?:\\.lexaflow-${uuidPattern}\\.(?:stage|backup)|\\.lexaflow-transaction\\.json\\.${uuidPattern}\\.stage|\\.lexaflow-write\\.${uuidPattern}\\.stage)$`)
+
+/** Data and lock paths cannot occupy the transaction protocol's files or directories. */
+export function isReservedTransactionResource(resource: string): boolean {
+  return path.resolve(resource).split(path.sep).some(component => component.endsWith(journalSuffix)
+    || component.endsWith(writeResourceGuardPath('')) || reservedStagePattern.test(component))
+}
+
 export function transactionJournalPath(anchor: string): string {
-  return `${path.resolve(anchor)}.lexaflow-transaction.json`
+  return `${path.resolve(anchor)}${journalSuffix}`
 }
 export function transactionArtifactPath(resource: string, id: string, kind: 'stage' | 'backup'): string {
   return `${resource}.lexaflow-${id}.${kind}`
@@ -201,6 +209,8 @@ export async function commitGroupTransaction(plan: GroupTransactionPlan): Promis
   const outputPaths = await Promise.all(plan.outputs.map(output => canonicalWriteResource(output.snapshot.file)))
   const lockPath = plan.project === null ? null : await canonicalWriteResource(plan.project.snapshot.file)
   const resources = [...outputPaths, ...(lockPath === null ? [] : [lockPath])]
+  const reserved = resources.find(isReservedTransactionResource)
+  if (reserved !== undefined) throw new TransactionError('TRANSACTION_INVALID', reserved, 'Data and lock destinations cannot use reserved transaction artifact paths')
   if (new Set(resources).size !== resources.length) {
     throw new TransactionError('TRANSACTION_INVALID', '', 'Output and project lock resources must be distinct')
   }
