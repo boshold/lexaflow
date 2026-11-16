@@ -508,7 +508,9 @@ export default defineI18nConfig(() => ({
 
 With vue-i18n or nuxt-i18n output, a value like `Crane | Cranes` is a pipe plural. By default (`output.pipePlurals: 'source'`) every translation keeps the number of forms of the source, which matches vue-i18n's default rules: 2 forms are `one | other`, 3 forms are `zero | one | other`.
 
-Apps that set `pluralRules` for languages with more forms use `output.pipePlurals: 'cldr'`. A source with as many forms as the source locale has (2 for English or German) then gets one form per plural category of the target locale. A source with one form more keeps its leading zero form. The prompt names the category of each form, and the verifier rejects a translation with a different count.
+Apps that set `pluralRules` for languages with more forms use `output.pipePlurals: 'cldr'`. A source with as many forms as the source locale has (2 for English or German) then gets one form per plural category of the target locale. A source with one form more keeps its leading zero form. The model returns these forms as a list keyed by category (`forms: [{ category, text }]`), not as one string with ` | ` between them, and Lexaflow joins them in the locale's category order, so a form cannot land in the wrong place. Each form must be the complete message for its count. A missing, duplicate or unknown category, an empty form or a form with a raw pipe fails verification and is retried, like a piped string in place of the list. Values with `output.pipePlurals: 'source'` and i18next keep the plain string.
+
+The mode assumes the app applies CLDR plural rules (`pluralRules`) to every target locale. A target locale that still runs on vue-i18n's default rule picks the last form for 0, so its forms do not match the categories Lexaflow writes and checks, and `qa` reports `plural-forms` findings about the 0 case. Give that locale the forms its rule actually picks with `output.pluralForms` (for example `pluralForms: { cs: ['zero', 'one', 'other'] }` for three forms under the default rule: 0, 1, everything else), or lower the check with `qa.severity: { 'plural-forms': 'info' }` (or `'off'`).
 
 | Target | 2-form source | 3-form source (`zero \| one \| other`) |
 | --- | --- | --- |
@@ -572,7 +574,7 @@ output: {
 }
 ```
 
-`qa` (`pipe-plurals`) accepts the full set or one form for a count message whose source has one form, and reports anything else, for example `expected 1 or 3 plural form(s) (one | few | other), got 2`. A value with a stray pipe (two parts in a locale with three forms) does not make the key a count message; it is still reported. A `review` correction may have the full set or one form. Entries that are not count messages keep the rule that a translation must not contain a raw pipe. `output.pipePlurals: 'source'` and i18next are unchanged.
+`qa` (`pipe-plurals`) accepts the full set or one form for a count message whose source has one form, and reports anything else, for example `expected 1 or 3 plural form(s) (one | few | other), got 2`. A value with a stray pipe (two parts in a locale with three forms) does not make the key a count message; it is still reported. A `review` correction may have the full set, or one entry with category `other`, which means one wording for every count and is written as one form. Entries that are not count messages keep the rule that a translation must not contain a raw pipe. `output.pipePlurals: 'source'` and i18next are unchanged.
 
 Not detected: a key without a count placeholder whose code passes a count (`t('files', { count })` with a source like `Dateien ausgewählt`), as long as no locale has plural forms yet. Write the plural once in any target locale (for example the hand-written English) and accept it with `adopt`; the key is then a count message for every locale.
 
@@ -623,6 +625,7 @@ pnpm exec lexaflow qa --since origin/main
 | `placeholders` | error | A placeholder, linked message (`@:key`) or HTML tag of the source is missing in the output, or the output has one the source does not |
 | `literal` | error | vue-i18n and nuxt-i18n: a literal such as `{'|'}` that is not in the source (escapes the emitter writes for braces and `@` in plain text, `{'{'}` and `{'@'}`, are fine), or a source literal that is missing |
 | `pipe-plurals` | error | vue-i18n and nuxt-i18n: the number of `|` forms differs from the expected count for `output.pipePlurals` (`'source'`: the source count; `'cldr'`: the target locale's categories; a [count message](#count-messages) with a one-form source: the categories or one form) |
+| `plural-forms` | warning | vue-i18n and nuxt-i18n, a value with two or more `|` forms: a form has fewer sentences than another form, its text is shorter than `qa.pluralForms.minLengthRatio` (default 0.4) of the longest form, or its placeholders differ from the other forms. A form whose category matches exactly one integer (`one` in English or Czech, a leading `zero`, `two` in Arabic; not `one` in Russian, which also covers 21) may leave out the count and be short. Checked only when the number of forms is right. Differences the source's own forms show (a pipe between two alternative texts, a dash as the zero form) are not reported. With `'cldr'`, a locale whose app uses vue-i18n's default rule gets findings about the 0 case, see [vue-i18n pipe plurals](#vue-i18n-pipe-plurals) |
 | `max-length` | error | The output is longer than the source's `$maxLength` |
 | `empty` | error | The output is empty |
 | `glossary` | warning | A source value contains an `ai.glossary` term for the locale, but the output does not contain its translation. Case-insensitive, whole words; each word of the translation may end differently, with limits per language group of the target locale. By default, words of five or more letters may lose up to two final letters (the stem keeps at least four), and any word may then carry up to three more letters. Slavic languages (cs, sk, pl, ru, uk, bg, hr, sr, sl) may carry up to four more letters and drop a vowel before the final consonant (`zámek` matches `zámku`, `domek` matches `domku`; `vozík` does not match `vozidlo`). Agglutinative languages (tr, fi, hu, et) may carry up to eight more letters (`numarası` matches `numarasından`). Words of three letters or fewer only take up to three more letters in every language. So plurals and case endings count (`neumático` matches `Neumáticos`, `transpaleta manual` matches `transpaletas manuales`, `faktura` matches `fakturze`, `заказ` matches `заказа`). Changes inside the stem, such as `dům` to `domu`, are still reported |
@@ -672,7 +675,7 @@ pnpm exec lexaflow qa --locales es --json | jq -r '[.findings[] | select(.check 
 
 The command exits with 1 when there are errors and 0 when there are only warnings.
 
-Findings that `lexaflow review` already accepted (see [Review memory](#review-memory)) are hidden: they are not listed, not counted in `errors`, `warnings` and `infos`, and never fail `--baseline` or `--since`. The text output ends with `N finding(s) accepted by review (show with --include-reviewed)`; `--include-reviewed` lists them again. This applies only to warnings and infos of the reviewed checks (`glossary`, `unchanged`, `length`, `capitalization`, `encoding`, `leftover`, `inconsistent`) whose check the reviewer accepted for the current value, with an unchanged source. Errors are never hidden. `--json` always contains them, with `reviewed: true`, and counts them in `reviewed`.
+Findings that `lexaflow review` already accepted (see [Review memory](#review-memory)) are hidden: they are not listed, not counted in `errors`, `warnings` and `infos`, and never fail `--baseline` or `--since`. The text output ends with `N finding(s) accepted by review (show with --include-reviewed)`; `--include-reviewed` lists them again. This applies only to warnings and infos of the reviewed checks (`glossary`, `unchanged`, `length`, `capitalization`, `encoding`, `leftover`, `inconsistent`, `plural-forms`) whose check the reviewer accepted for the current value, with an unchanged source. Errors are never hidden. `--json` always contains them, with `reviewed: true`, and counts them in `reviewed`.
 
 A baseline lets CI fail only on new findings. `--write-baseline <file>` writes one line per finding (locale, check, a hash of the output value and the entry id, tab separated, sorted), so the file diffs well in git. `--baseline <file>` then hides the known findings and exits with 1 when a new error or warning appears. A changed output value counts as new. Write the baseline again after you fixed or accepted findings. `--write-baseline` writes the file before any comparison and always exits with 0; together with `--baseline` on the same file, every finding is therefore known. With `--json` and `--baseline`, the output has an extra `newFindings` array next to the full `findings`.
 
@@ -700,6 +703,7 @@ qa: {
   leftover: { minLength: 6, ignore: ['Palettenwagen'] },
   unchanged: { internationalShare: 0.5 },
   inconsistent: { minOccurrences: 3 },
+  pluralForms: { minLengthRatio: 0.4 },
 },
 ```
 
@@ -794,7 +798,7 @@ pnpm exec lexaflow review --baseline qa-baseline.txt --json
 
 What is sent:
 
-- Findings of `glossary`, `unchanged`, `length`, `capitalization`, `encoding` and `inconsistent` with severity `warning` or `error`, and `leftover` findings at any severity except `off` (as in the [flagged review pass](#reviewing-only-flagged-items)).
+- Findings of `glossary`, `unchanged`, `length`, `capitalization`, `encoding`, `inconsistent` and `plural-forms` with severity `warning` or `error`, and `leftover` findings at any severity except `off` (as in the [flagged review pass](#reviewing-only-flagged-items)).
 - `info` findings of the other checks only when the check is named with `--checks`: `--checks inconsistent` sends the `inconsistent` findings at their default `info`, `--checks unchanged` also sends values that most other locales keep unchanged (international words), and `--checks length` sends `length` findings at their default `info`. A default run stays focused on likely errors; raise `qa.severity.inconsistent` to `warning` to include `inconsistent` in every run.
 - `--min-severity warning` sends only findings of severity `warning` or `error`, also for named checks and for `leftover`. `review --checks unchanged --min-severity warning` reviews the likely untranslated values without the international words.
 - Values with a `placeholders`, `literal` or `pipe-plurals` finding are never sent: review cannot repair them safely. Rerun them with `translate --force --keys`. They are counted as `structural`, as are values whose placeholders do not match the source.

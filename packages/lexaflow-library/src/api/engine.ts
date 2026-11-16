@@ -208,6 +208,7 @@ export function createEngine(configOverrides?: Partial<LexaflowConfig>): Lexaflo
           sourceInterpolation: config.interpolation,
           output,
           pipePlurals: config.output.pipePlurals ?? 'source',
+          ...(config.output.countVariables ? { countVariables: config.output.countVariables } : {}),
           ...(config.output.pluralForms ? { pluralForms: config.output.pluralForms } : {}),
           ...(config.output.pluralDecimals ? { pluralDecimals: config.output.pluralDecimals } : {}),
           countMessages,

@@ -13,6 +13,7 @@ import { hash } from '../../src/lock/hasher.js'
 import { LockManager, withTranslations } from '../../src/lock/manager.js'
 import type { LexaflowConfig, OutputConfig } from '../../src/types/config.js'
 import type { TranslateResult } from '../../src/types/engine.js'
+import { outputItems } from '../unit/adapters/ai/forms.js'
 import { scriptedModel } from '../unit/adapters/ai/mock-model.js'
 import type { ScriptedResponse } from '../unit/adapters/ai/mock-model.js'
 
@@ -46,7 +47,7 @@ function model(answer: (item: PayloadItem, locale: string) => string, seen: Arra
       const locale = payload.targetLanguage.code
       seen.push(...payload.items.map(item => ({ ...item, locale })))
       return {
-        content: [{ type: 'text', text: JSON.stringify({ items: payload.items.map(item => ({ id: item.id, text: answer(item, locale) })) }) }],
+        content: [{ type: 'text', text: JSON.stringify({ items: outputItems(payload.items, item => answer(item, locale)) }) }],
         finishReason: { unified: 'stop', raw: 'stop' },
         usage: { inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 5, text: 5, reasoning: 0 } },
         response: { modelId: 'mock-model' },
@@ -186,7 +187,7 @@ describe('count messages: target plural forms', () => {
     const result = await p.translate(item => `${item.text} | ${item.text}`)
 
     expect(result.failed).toBe(1)
-    expect(result.errors[0]?.error).toContain('expected 3 forms (one | few | other)')
+    expect(result.errors[0]?.error).toContain('category other missing; return one forms entry for each category (one | few | other)')
   })
 
   it('writes the source locale output of a one-form source unchanged', async () => {
@@ -210,7 +211,8 @@ describe('count messages: review', () => {
       protectVueI18nSyntax: true,
     })
   }
-  const correction = (text: string): ScriptedResponse => ({ json: { corrections: [{ id: '1', text, reason: 'Glossary term' }] } })
+  const correction = (forms: Array<{ category: string; text: string }>): ScriptedResponse => ({ json: { corrections: [{ id: '1', text: '', forms, reason: 'Glossary term' }] } })
+  const cldr = (texts: string[]): Array<{ category: string; text: string }> => texts.map((text, index) => ({ category: ['one', 'few', 'other'][index] ?? 'other', text }))
   const collapsed = (item: PayloadItem): string => Array.from({ length: item.pipeForms ?? 1 }, () => '<x id="1">count</x> položek vybráno').join(' | ')
 
   it('corrects a collapsed value with one form', async () => {
@@ -218,10 +220,37 @@ describe('count messages: review', () => {
     await p.translate(collapsed)
     expect(p.values('cs').selected).toBe('{count} položek vybráno')
 
-    const result = await runReview({ config: p.config, adapter: reviewer(p, [correction('<x id="1">count</x> souborů vybráno')]), emitter, cwd: p.dir })
+    const result = await runReview({ config: p.config, adapter: reviewer(p, [correction([{ category: 'other', text: '<x id="1">count</x> souborů vybráno' }])]), emitter, cwd: p.dir })
 
     expect(result.locales[0]).toMatchObject({ reviewed: 1, corrected: 1, dropped: 0 })
     expect(p.values('cs').selected).toBe('{count} souborů vybráno')
+  })
+
+  it.each([
+    ['one entry with a category other than other', [{ category: 'one', text: '<x id="1">count</x> soubor vybrán' }]],
+    ['a piped text instead of forms', []],
+  ])('drops a correction of a count message with %s', async (_case, forms) => {
+    const p = project({ selected: '{count} Datei ausgewählt' }, ['cs'], {}, { cs: { Datei: 'soubor' } })
+    await p.translate(collapsed)
+    const response: ScriptedResponse = { json: { corrections: [{ id: '1', text: '<x id="1">count</x> soubor | <x id="1">count</x> soubory | <x id="1">count</x> souborů', forms, reason: 'Glossary term' }] } }
+
+    const result = await runReview({ config: p.config, adapter: reviewer(p, [response]), emitter, cwd: p.dir })
+
+    expect(result.locales[0]).toMatchObject({ reviewed: 1, corrected: 0, dropped: 1 })
+    expect(p.values('cs').selected).toBe('{count} položek vybráno')
+  })
+
+  it('reviews a plural-forms finding with checks plural-forms', async () => {
+    const p = project({ saved: 'Fertig. {count} Datei gespeichert. | Fertig. {count} Dateien gespeichert.' }, ['en'])
+    await p.translate(() => 'Done. <x id="1">count</x> file saved. | <x id="1">count</x> files saved.')
+    const adapter = reviewer(p, [correction([{ category: 'one', text: 'Done. <x id="1">count</x> file saved.' }, { category: 'other', text: 'Done. <x id="1">count</x> files saved.' }])])
+    const reviewModel = z.instanceof(MockLanguageModelV4).parse(Reflect.get(adapter, 'reviewModel'))
+
+    const result = await runReview({ config: p.config, adapter, emitter, cwd: p.dir }, { checks: ['plural-forms'] })
+
+    expect(result.locales[0]).toMatchObject({ selected: 1, corrected: 1, dropped: 0 })
+    expect(JSON.stringify(reviewModel.doGenerateCalls[0]!.prompt)).toContain('plural-forms: form 2 (other) has fewer sentences than form 1 (one)')
+    expect(p.values('en').saved).toBe('Done. {count} file saved. | Done. {count} files saved.')
   })
 
   it('corrects a collapsed value with the full set and collapses equal forms', async () => {
@@ -230,8 +259,8 @@ describe('count messages: review', () => {
     const full = '<x id="1">count</x> soubor vybrán | <x id="1">count</x> soubory vybrány | <x id="1">count</x> souborů vybráno'
 
     const result = await runReview({ config: p.config, adapter: reviewer(p, [{ json: { corrections: [
-      { id: '1', text: full, reason: 'Glossary term' },
-      { id: '2', text: 'soubor <x id="1">count</x> | soubor <x id="1">count</x> | soubor <x id="1">count</x>', reason: 'Glossary term' },
+      { id: '1', text: '', forms: cldr(full.split(' | ')), reason: 'Glossary term' },
+      { id: '2', text: '', forms: cldr(['soubor <x id="1">count</x>', 'soubor <x id="1">count</x>', 'soubor <x id="1">count</x>']).reverse(), reason: 'Glossary term' },
     ] } }]), emitter, cwd: p.dir })
 
     expect(result.locales[0]).toMatchObject({ reviewed: 2, corrected: 2, dropped: 0 })

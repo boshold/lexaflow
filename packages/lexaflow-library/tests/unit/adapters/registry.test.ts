@@ -130,7 +130,7 @@ describe('resolveAdapter', () => {
       const adapter = resolveAdapter('ai', config)
       const instructions: unknown = Reflect.get(adapter, 'instructions')
       return {
-        cldrRule: typeof instructions === 'string' && instructions.includes('one for each listed plural category'),
+        cldrRule: typeof instructions === 'string' && instructions.includes('for each listed plural category of the target language'),
         pipeRule: typeof instructions === 'string' && instructions.includes('separates the plural forms'),
         protect: Reflect.get(adapter, 'protectVueI18nSyntax'),
       }

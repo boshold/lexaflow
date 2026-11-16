@@ -1,9 +1,27 @@
 import { z } from 'zod'
 
+const PluralCategorySchema = z.enum(['zero', 'one', 'two', 'few', 'many', 'other'])
+
+/**
+ * Plural forms keyed by category, for items with `pipeCategories`. A list, not an object with dynamic keys, and
+ * a required field (empty for other items): strict JSON schema allows neither dynamic keys nor optional fields.
+ */
+const FormsSchema = z.array(z.object({ category: PluralCategorySchema, text: z.string() }))
+export type ModelForms = z.infer<typeof FormsSchema>
+
 export const TranslationResponseSchema = z.object({
   items: z.array(z.object({
     id: z.string(),
     text: z.string(),
+  })),
+})
+
+/** For batches with at least one item with `pipeCategories` */
+export const PluralTranslationResponseSchema = z.object({
+  items: z.array(z.object({
+    id: z.string(),
+    text: z.string(),
+    forms: FormsSchema,
   })),
 })
 
@@ -14,3 +32,36 @@ export const ReviewResponseSchema = z.object({
     reason: z.string(),
   })),
 })
+
+/** For review batches with at least one item with `pipeCategories` */
+export const PluralReviewResponseSchema = z.object({
+  corrections: z.array(z.object({
+    id: z.string(),
+    text: z.string(),
+    forms: FormsSchema,
+    reason: z.string(),
+  })),
+})
+
+/** Parses the output of either translation schema */
+export const TranslationOutputSchema = z.object({
+  items: z.array(z.object({ id: z.string(), text: z.string(), forms: FormsSchema.optional() })),
+})
+export type TranslationOutput = z.infer<typeof TranslationOutputSchema>
+
+/** Parses the output of either review schema */
+export const ReviewOutputSchema = z.object({
+  corrections: z.array(z.object({ id: z.string(), text: z.string(), forms: FormsSchema.optional(), reason: z.string() })),
+})
+export type ReviewOutput = z.infer<typeof ReviewOutputSchema>
+
+/** A model answer for one item: the text, or the forms for an item with `pipeCategories` */
+export interface ModelText {
+  text: string
+  forms?: ModelForms
+}
+
+/** The answer as one string, for logs and for the previous attempt of a retry */
+export function attemptText(answer: ModelText): string {
+  return answer.forms && answer.forms.length > 0 ? JSON.stringify(answer.forms) : answer.text
+}

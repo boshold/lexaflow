@@ -15,6 +15,7 @@ import { LockManager } from '../../src/lock/manager.js'
 import type { TranslationLock } from '../../src/lock/manager.js'
 import type { AiConfig, LexaflowConfig, OutputConfig } from '../../src/types/config.js'
 import type { TranslateOptions, TranslateResult } from '../../src/types/engine.js'
+import { outputItems } from '../unit/adapters/ai/forms.js'
 import { scriptedModel } from '../unit/adapters/ai/mock-model.js'
 import type { ScriptedResponse } from '../unit/adapters/ai/mock-model.js'
 
@@ -57,10 +58,7 @@ function translator(sent: SentItem[], answer?: (item: PayloadItem, locale: strin
       const payload = PayloadSchema.parse(JSON.parse(userText(options.prompt)))
       const locale = payload.targetLanguage.code
       sent.push(...payload.items.map(item => ({ locale, text: item.text })))
-      const items = payload.items.map(item => ({
-        id: item.id,
-        text: answer?.(item, locale) ?? Array.from({ length: item.pipeForms ?? 1 }, () => `${locale} ${item.text}`).join(' | '),
-      }))
+      const items = outputItems(payload.items, item => answer?.(item, locale) ?? Array.from({ length: item.pipeForms ?? 1 }, () => `${locale} ${item.text}`).join(' | '))
       return {
         content: [{ type: 'text', text: JSON.stringify({ items }) }],
         finishReason: { unified: 'stop', raw: 'stop' },

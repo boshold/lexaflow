@@ -114,6 +114,7 @@ export async function runReview(ctx: ReviewContext, options: ReviewOptions = {})
       sourceInterpolation: config.interpolation,
       output: emitterInterp,
       pipePlurals: config.output.pipePlurals ?? 'source',
+      ...(config.output.countVariables ? { countVariables: config.output.countVariables } : {}),
       ...(config.output.pluralForms ? { pluralForms: config.output.pluralForms } : {}),
       ...(config.output.pluralDecimals ? { pluralDecimals: config.output.pluralDecimals } : {}),
       countMessages: countIds,

@@ -10,15 +10,16 @@ import { isExactEcho, localeLanguage } from './echo.js'
 import { LeftoverIndex, normalizeWord, stemWord } from './leftover.js'
 import { ConsistencyIndex } from './consistency.js'
 import type { OtherTranslation } from './consistency.js'
-import { pipePluralTarget } from './plurals.js'
+import { DEFAULT_COUNT_VARIABLES, pipePluralFormsFor, pipePluralTarget } from './plurals.js'
 import type { PluralDecimals } from './plurals.js'
 import type { PipePluralMode } from './plurals.js'
-import { countPipePluralForms, detectLinkedMessages, detokenize, parseTokens, tokenize } from './tokenizer.js'
+import { countPipePluralForms, detectLinkedMessages, detokenize, parseTokens, splitPipePluralForms, tokenize } from './tokenizer.js'
 
 export const DEFAULT_SEVERITY: Record<QaCheck, QaSeverity> = {
   'placeholders': 'error',
   'literal': 'error',
   'pipe-plurals': 'error',
+  'plural-forms': 'warning',
   'max-length': 'error',
   'empty': 'error',
   'glossary': 'warning',
@@ -100,6 +101,8 @@ export interface QaValueContext {
   pluralDecimals?: PluralDecimals
   /** Ids of count messages whose source has one form (`oneFormCountMessages`) */
   countMessages?: ReadonlySet<string>
+  /** Placeholders that hold the count (`output.countVariables`); default `count` and `n` */
+  countVariables?: readonly string[]
   glossary: Record<string, Record<string, string>>
   qa: QaConfig
   /** Source-language words for the `leftover` check; `checkLocale` builds it */
@@ -426,6 +429,12 @@ export function checkValue(
     }
   }
 
+  // A wrong number of forms is a `pipe-plurals` error; the forms are compared only when the number fits
+  if (ctx.output.pipePlurals && output.pipeForms >= 2 && !findings.some(finding => finding.check === 'pipe-plurals')) {
+    const issues = pluralFormIssues(entry, target, ctx)
+    if (issues.length > 0) findings.push({ check: 'plural-forms', message: issues.join('; ') })
+  }
+
   if (entry.maxLength !== undefined && target.length > entry.maxLength) {
     findings.push({ check: 'max-length', message: `${target.length} characters, limit is ${entry.maxLength}` })
   }
@@ -650,4 +659,130 @@ export function checkUnmapped(
     })
   }
   return { findings, checked: reported.length }
+}
+
+export const DEFAULT_PLURAL_FORMS_RATIO = 0.4
+const PLURAL_PROBES = Array.from({ length: 201 }, (_, index) => index)
+// Sentence end: `.`, `!`, `?` or `。` followed by whitespace or the end
+const SENTENCE_END = /[.!?。](?=\s|$)/u
+
+interface FormCategory {
+  label: string
+  /** The category matches exactly one integer, so the form may leave out the count */
+  single: boolean
+}
+
+/**
+ * Categories of `locale` (`output.pluralForms` and `pluralDecimals` applied); `withZero`: 0 has a form of its own.
+ * A `zero` the locale's CLDR rules never select (added by an override) is the form for 0; a CLDR `zero` is probed
+ * like the other categories (lv: 0, 10 to 20, 30, ...).
+ */
+function localeCategories(locale: string, ctx: QaValueContext, withZero: boolean): FormCategory[] {
+  const rules = new Intl.PluralRules(locale)
+  const probes = withZero ? PLURAL_PROBES.slice(1) : PLURAL_PROBES
+  const matches = (category: string): number => probes.filter(count => rules.select(count) === category).length
+  return pipePluralFormsFor(locale, {
+    ...(ctx.pluralForms ? { overrides: ctx.pluralForms } : {}),
+    ...(ctx.pluralDecimals ? { decimals: ctx.pluralDecimals } : {}),
+  }).map(category => ({
+    label: category,
+    single: category === 'zero' && PLURAL_PROBES.every(count => rules.select(count) !== 'zero') ? true : matches(category) === 1,
+  }))
+}
+
+/**
+ * Category of each pipe form of a value in `locale`: the locale's categories (`'cldr'`, with a leading zero form
+ * when there is one form more), or vue-i18n's default rule for 2 (`one | other`) and 3 forms (`zero | one | other`).
+ * Undefined when the number of forms fits neither; `pipe-plurals` reports that.
+ */
+function pipeFormCategories(forms: number, locale: string, ctx: QaValueContext): FormCategory[] | undefined {
+  const zero = { label: 'zero', single: true }
+  const cldr = localeCategories(locale, ctx, false)
+  if (ctx.pipePlurals === 'cldr') {
+    if (forms === cldr.length) return cldr
+    if (forms === cldr.length + 1) return [zero, ...localeCategories(locale, ctx, true)]
+  }
+  if (forms === 2) return [{ label: 'one', single: true }, { label: 'other', single: false }]
+  if (forms === 3) return [zero, { label: 'one', single: true }, { label: 'other', single: false }]
+  if (forms === cldr.length) return cldr
+  return undefined
+}
+
+interface FormProblems {
+  name: string
+  label: string
+  /** The category matches exactly one integer */
+  single: boolean
+  /** Name of the form with more sentences, when this one has fewer */
+  fewerSentencesThan?: string
+  /** Name of the longest form, when this one is much shorter (also for a single-integer form) */
+  shorterThan?: string
+  /** Placeholders other forms of the value have; a single-integer form may leave out the count */
+  missing: string[]
+}
+
+/** Problems of each form of a pipe plural value in `locale`, before the source is taken into account. */
+function formProblems(value: string, interpolation: InterpolationConfig, locale: string, ctx: QaValueContext): FormProblems[] | undefined {
+  const { tokenized, tokens } = tokenize(value, interpolation, { protectVueI18nSyntax: ctx.output.protectVueI18nSyntax === true })
+  const texts = splitPipePluralForms(tokenized)
+  if (texts.length < 2) return undefined
+  const categories = pipeFormCategories(texts.length, locale, ctx)
+  if (categories === undefined) return undefined
+  const forms = texts.map((text, index) => {
+    const plain = tokenizedParts(text, tokens, text).plain.replace(/\s+/g, ' ').trim()
+    const label = categories[index]?.label ?? 'other'
+    return {
+      name: `form ${index + 1} (${label})`,
+      label,
+      single: categories[index]?.single === true,
+      variables: new Set(parseTokens(text).flatMap(token => tokens.get(Number(token.id)) ?? [])),
+      sentences: plain.split(SENTENCE_END).filter(sentence => sentence.trim().length > 0).length,
+      length: plain.length,
+    }
+  })
+  const ratio = ctx.qa.pluralForms?.minLengthRatio ?? DEFAULT_PLURAL_FORMS_RATIO
+  const mostSentences = forms.reduce((best, form) => form.sentences > best.sentences ? form : best)
+  const longest = forms.reduce((best, form) => form.length > best.length ? form : best)
+  const countVariables = ctx.countVariables ?? DEFAULT_COUNT_VARIABLES
+  const all = new Set(forms.flatMap(form => [...form.variables]))
+  // Short values vary a lot in length between forms ("{count} ملف"); as in the `length` check
+  const compareLength = longest.length >= MIN_LENGTH_FOR_RATIO
+  return forms.map(form => ({
+    name: form.name,
+    label: form.label,
+    single: form.single,
+    ...(form.sentences < mostSentences.sentences && { fewerSentencesThan: mostSentences.name }),
+    ...(compareLength && form.length < longest.length * ratio && { shorterThan: longest.name }),
+    missing: [...all].filter(name => !form.variables.has(name) && !(form.single && countVariables.includes(name))),
+  }))
+}
+
+/**
+ * Forms of one pipe plural value that lost content: fewer sentences than another form, text much shorter than the
+ * longest form, or other placeholders. A form whose category matches exactly one integer may leave out the count
+ * and be short ("None", "One"). A problem the source's form of the same category already has is not
+ * reported, since the source's forms differ the same way; a category the source has no form for compares with
+ * every source form except zero. A source form that leaves out the count where its own locale allows it (de `one`:
+ * "1 Datei") does not excuse a target form without the count.
+ */
+function pluralFormIssues(entry: TranslationEntry, target: string, ctx: QaValueContext): string[] {
+  const forms = formProblems(target, ctx.output, ctx.targetLocale, ctx)
+  if (forms === undefined) return []
+  // Sentences and length of the source as written; its placeholders with the count exemption of the source locale
+  const source = formProblems(entry.value, ctx.sourceInterpolation, ctx.sourceLocale, ctx) ?? []
+  // A category the source has no form for (added for the target) compares with every source form except zero
+  const counterparts = (label: string): FormProblems[] => {
+    const same = source.find(form => form.label === label)
+    if (same) return [same]
+    return label === 'zero' ? [] : source.filter(form => form.label !== 'zero')
+  }
+  const issues: string[] = []
+  for (const form of forms) {
+    const shown = counterparts(form.label)
+    if (form.fewerSentencesThan && !shown.some(other => other.fewerSentencesThan)) issues.push(`${form.name} has fewer sentences than ${form.fewerSentencesThan}`)
+    else if (form.shorterThan && !form.single && !shown.some(other => other.shorterThan)) issues.push(`${form.name} is much shorter than ${form.shorterThan}`)
+    const missing = form.missing.filter(name => !shown.some(other => other.missing.includes(name)))
+    if (missing.length > 0) issues.push(`${form.name} lacks ${missing.map(name => `{${name}}`).join(', ')}`)
+  }
+  return issues
 }

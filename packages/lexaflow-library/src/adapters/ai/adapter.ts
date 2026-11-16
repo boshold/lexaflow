@@ -27,7 +27,7 @@ import type { AiBatch, AiBatchItem } from './batcher.js'
 import { estimateAiRequest, estimateAiReview, REVIEW_OUTPUT_FACTOR, REVIEW_THINKING_ALLOWANCE } from './estimate.js'
 import type { AgentError } from './agent/errors.js'
 import { BudgetExhaustedError, QuotaExhaustedError } from './errors.js'
-import { buildInstructions, buildReviewInstructions, buildReviewPayload, buildUserPayload, hasLocaleInstructions } from './prompt.js'
+import { buildInstructions, buildReviewInstructions, buildReviewPayload, buildUserPayload, formCategories, hasLocaleInstructions } from './prompt.js'
 import type { InstructionOptions } from './prompt.js'
 import { acceptsTemperature, effectiveTier, PROVIDER_INFO } from './provider-info.js'
 import type { ProviderInfo } from './provider-info.js'
@@ -38,7 +38,8 @@ import { createRateLimiter } from './rate-limit.js'
 import type { RateLimitClock, TrackedRateLimiter } from './rate-limit.js'
 import { reviewBatch } from './review.js'
 import type { ReviewItem } from './review.js'
-import { ReviewResponseSchema, TranslationResponseSchema } from './response.js'
+import { attemptText, PluralReviewResponseSchema, PluralTranslationResponseSchema, ReviewOutputSchema, ReviewResponseSchema, TranslationOutputSchema, TranslationResponseSchema } from './response.js'
+import type { ModelText, ReviewOutput, TranslationOutput } from './response.js'
 import { AiConfigSchema } from './schema.js'
 import { countTokens } from './tokens.js'
 import { UsageMeter } from './usage.js'
@@ -93,7 +94,7 @@ interface BatchStats {
 
 interface EchoedItem {
   item: AiBatchItem
-  attempt: string
+  attempt: ModelText
   problem: string
 }
 
@@ -240,8 +241,8 @@ export class AiAdapter implements TranslationAdapter {
     this.instructions = buildInstructions(this.config, this.instructionOptions)
     this.protectVueI18nSyntax = models?.protectVueI18nSyntax ?? false
     this.qa = models?.qa ?? {}
-    this.reviewInstructions = buildReviewInstructions(this.config)
-    this.flaggedReviewInstructions = buildReviewInstructions(this.config, undefined, true)
+    this.reviewInstructions = buildReviewInstructions(this.config, undefined, false, this.instructionOptions.pipePluralCategories === true)
+    this.flaggedReviewInstructions = buildReviewInstructions(this.config, undefined, true, this.instructionOptions.pipePluralCategories === true)
     this.interpolation = models?.interpolation ?? { prefix: '{{', suffix: '}}' }
     this.clock = models?.clock ?? {
       now: () => Date.now(),
@@ -471,7 +472,7 @@ export class AiAdapter implements TranslationAdapter {
     batch: AiBatch,
     request: TranslateBatchRequest,
     context?: RetryContext,
-  ): Promise<{ items: Array<{ id: string; text: string }> }> {
+  ): Promise<TranslationOutput> {
     const start = Date.now()
     const basePrompt = buildUserPayload(batch, {
       sourceLocale: request.sourceLocale,
@@ -503,7 +504,9 @@ export class AiAdapter implements TranslationAdapter {
             ...this.temperatureOption(),
             reasoning: clampReasoning(this.config.reasoning, this.meta.minReasoning(this.modelName)),
             maxRetries: 0,
-            output: Output.object({ schema: TranslationResponseSchema }),
+            output: batch.items.some(item => formCategories(item) !== undefined)
+              ? Output.object({ schema: PluralTranslationResponseSchema })
+              : Output.object({ schema: TranslationResponseSchema }),
             providerOptions: this.meta.providerOptions({ instructionsHash: hash(instructions) }),
           }),
         ),
@@ -525,18 +528,18 @@ export class AiAdapter implements TranslationAdapter {
     }
     logger.debug(`Response ${request.sourceLocale} → ${request.targetLocale}: ${batch.items.length} item(s), ${Date.now() - start}ms`)
     if (result.finishReason === 'length') throw new NoOutputGeneratedError()
-    return result.output
+    return TranslationOutputSchema.parse(result.output)
   }
 
   private async retryItem(
     item: AiBatchItem,
     requestIds: string[],
     request: TranslateBatchRequest,
-    initialAttempt: string | undefined,
+    initialAttempt: ModelText | undefined,
     initialProblem: string,
     initialEcho = false,
   ): Promise<BatchResult> {
-    let previousAttempt = initialAttempt
+    let previousAttempt = initialAttempt && attemptText(initialAttempt)
     let problem = initialProblem
     // The problem sent with this attempt is an echo: the model was told to keep names, codes and loanwords
     let echoHinted = initialEcho
@@ -550,18 +553,18 @@ export class AiAdapter implements TranslationAdapter {
           problem = 'id missing from model output'
           continue
         }
-        const verified = this.verify(item, candidate.text, request)
+        const verified = this.verify(item, candidate, request)
         if (verified.ok) return this.fanOut(requestIds, verified.text)
         const onlyEcho = verified.failures.every(failure => failure.code === 'echo')
         if (echoHinted && onlyEcho) {
-          const accepted = this.verify(item, candidate.text, request, false)
+          const accepted = this.verify(item, candidate, request, false)
           if (accepted.ok) {
             logger.debug(`${request.targetLocale}: accepted an echo of item ${item.id} after a single-item request`)
             return { ...this.fanOut(requestIds, accepted.text), acceptedEchoIds: requestIds }
           }
         }
         echoHinted = verified.failures.some(failure => failure.code === 'echo')
-        previousAttempt = candidate.text
+        previousAttempt = attemptText(candidate)
         problem = problemOf(verified.failures)
       } catch (error) {
         if (NoObjectGeneratedError.isInstance(error) || NoOutputGeneratedError.isInstance(error)) {
@@ -621,14 +624,14 @@ export class AiAdapter implements TranslationAdapter {
   private async collect(
     batch: AiBatch,
     request: TranslateBatchRequest,
-    output: Array<{ id: string; text: string }>,
+    output: TranslationOutput['items'],
     stats?: BatchStats,
   ): Promise<BatchResult> {
     const known = new Set(batch.items.map(item => item.id))
     if (output.some(item => !known.has(item.id))) {
       logger.warn('Ignored model output with an unknown id')
     }
-    const byId = new Map(output.filter(item => known.has(item.id)).map(item => [item.id, item.text]))
+    const byId = new Map(output.filter(item => known.has(item.id)).map(item => [item.id, item]))
     // A single item is retried alone as before; echoes of a larger batch go to a smaller batch
     const echoed: EchoedItem[] | undefined = batch.items.length > 1 ? [] : undefined
     const process = (item: AiBatchItem): Promise<BatchResult> =>
@@ -671,7 +674,7 @@ export class AiAdapter implements TranslationAdapter {
     item: AiBatchItem,
     requestIds: string[],
     request: TranslateBatchRequest,
-    translated: string | undefined,
+    translated: ModelText | undefined,
     echoed?: EchoedItem[],
     stats?: BatchStats,
   ): Promise<BatchResult> {
@@ -696,10 +699,12 @@ export class AiAdapter implements TranslationAdapter {
     )
   }
 
-  private verify(item: AiBatchItem, translation: string, request: TranslateBatchRequest, checkEcho = true): VerifyResult {
+  private verify(item: AiBatchItem, answer: ModelText, request: TranslateBatchRequest, checkEcho = true): VerifyResult {
+    const categories = formCategories(item)
     return verifyItem({
       source: item.value,
-      translation,
+      translation: answer.text,
+      ...(categories !== undefined && { formCategories: categories, forms: answer.forms ?? [] }),
       maxLength: item.maxLength,
       pipePluralForms: item.pipePluralForms,
       pipePluralCategories: item.pipePluralCategories,
@@ -741,7 +746,7 @@ export class AiAdapter implements TranslationAdapter {
         ...(batch.context !== undefined && { context: batch.context }),
       }
       logger.debug(`${request.targetLocale}: ${items.length} echoed item(s) re-requested in a smaller batch`)
-      let output: Array<{ id: string; text: string }>
+      let output: TranslationOutput['items']
       try {
         output = (await this.requestBatch(subBatch, request)).items
       } catch (error) {
@@ -978,7 +983,7 @@ export class AiAdapter implements TranslationAdapter {
     request: ReviewScope,
     items: ReviewItem[],
     flagged: boolean,
-  ): Promise<{ corrections: Array<{ id: string; text: string; reason: string }> }> {
+  ): Promise<ReviewOutput> {
     const start = Date.now()
     const reviewModelName = this.config.reviewModel ?? this.modelName
     const reviewBatchValue: AiBatch = {
@@ -1021,7 +1026,9 @@ export class AiAdapter implements TranslationAdapter {
               this.meta.minReasoning(reviewModelName),
             ),
             maxRetries: 0,
-            output: Output.object({ schema: ReviewResponseSchema }),
+            output: items.some(item => formCategories(item.item) !== undefined)
+              ? Output.object({ schema: PluralReviewResponseSchema })
+              : Output.object({ schema: ReviewResponseSchema }),
             providerOptions: this.meta.providerOptions({ instructionsHash: hash(reviewInstructions) }),
           }),
         ),
@@ -1039,7 +1046,7 @@ export class AiAdapter implements TranslationAdapter {
         },
       )
       if (result.finishReason === 'length') throw new NoOutputGeneratedError()
-      const output = result.output
+      const output = ReviewOutputSchema.parse(result.output)
       logger.debug(
         `Review response ${request.sourceLocale} → ${request.targetLocale}: ${output.corrections.length} correction(s), ${Date.now() - start}ms`,
       )
@@ -1059,8 +1066,8 @@ export class AiAdapter implements TranslationAdapter {
     if (!built) {
       built = {
         translation: buildInstructions(this.config, { ...this.instructionOptions, targetLocale: locale }),
-        review: buildReviewInstructions(this.config, locale),
-        flaggedReview: buildReviewInstructions(this.config, locale, true),
+        review: buildReviewInstructions(this.config, locale, false, this.instructionOptions.pipePluralCategories === true),
+        flaggedReview: buildReviewInstructions(this.config, locale, true, this.instructionOptions.pipePluralCategories === true),
       }
       this.localeInstructions.set(locale, built)
     }

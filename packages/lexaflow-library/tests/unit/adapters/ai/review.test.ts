@@ -10,7 +10,7 @@ function item(id: string, source: string, translation: string): ReviewItem {
   return { item: { id, key: id, value: source }, translation }
 }
 
-function context(corrections: Array<{ id: string; text: string; reason: string }> = []): ReviewBatchContext {
+function context(corrections: Array<{ id: string; text: string; reason: string; forms?: Array<{ category: 'zero' | 'one' | 'two' | 'few' | 'many' | 'other'; text: string }> }> = []): ReviewBatchContext {
   return {
     locale: 'de',
     batchIndex: 1,
@@ -47,7 +47,12 @@ describe('reviewBatch', () => {
   it('accepts a correction that repeats a placeholder in an added CLDR form', async () => {
     const source = '<x id="1">count</x> Auftrag | <x id="2">count</x> Aufträge'
     const text = '<x id="1">count</x> zamówienie | <x id="2">count</x> zamówienia | <x id="2">count</x> zamówień'
-    const result = await reviewBatch(context([{ id: '1', text, reason: 'Genitive plural' }]), [{
+    const forms = [
+      { category: 'many' as const, text: '<x id="2">count</x> zamówień' },
+      { category: 'one' as const, text: '<x id="1">count</x> zamówienie' },
+      { category: 'few' as const, text: '<x id="2">count</x> zamówienia' },
+    ]
+    const result = await reviewBatch(context([{ id: '1', text: '', forms, reason: 'Genitive plural' }]), [{
       item: { id: '1', key: 'orders', value: source, pipePluralForms: 3, pipePluralCategories: ['one', 'few', 'many'] },
       translation: '<x id="1">count</x> zamówienie | <x id="2">count</x> zamówienia | <x id="2">count</x> zamówienia',
     }])
