@@ -32,6 +32,15 @@ export const RuntimeRenderProfileSchema = z.strictObject({
   fillPluralForms: z.boolean(),
   sourceForms: z.number().int().positive(),
   targetForms: z.number().int().positive(),
+  sourceFormIndices: z.array(z.number().int().nonnegative()).nullable(),
+}).superRefine((profile, ctx) => {
+  if (profile.sourceFormIndices === null) return
+  if (profile.sourceFormIndices.length !== profile.targetForms) {
+    ctx.addIssue({ code: 'custom', path: ['sourceFormIndices'], message: 'Source form mapping must match the target form count' })
+  }
+  for (const [index, sourceIndex] of profile.sourceFormIndices.entries()) {
+    if (sourceIndex >= profile.sourceForms) ctx.addIssue({ code: 'custom', path: ['sourceFormIndices', index], message: 'Source form index is out of range' })
+  }
 })
 export type RuntimeRenderProfile = z.infer<typeof RuntimeRenderProfileSchema>
 

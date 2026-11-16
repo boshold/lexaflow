@@ -1,4 +1,4 @@
 // Browser-safe entry for app code: no Node.js imports
-export { pipePluralForms, pluralRulesFor } from './core/plurals.js'
-export type { PluralDecimals, PluralRule } from './core/plurals.js'
+export { pipePluralForms, pluralRuleForProfile, pluralRulesFor, resolvePluralProfile } from './core/plural-profile.js'
+export type { PipePluralMode, PipePluralOptions, PluralDecimals, PluralProfileInput, PluralRule, PluralRuleOptions, ResolvedPluralProfile } from './core/plural-profile.js'
 export type { PluralForm } from './types/entry.js'

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { expectedForms, integerPluralForms, isCountMessage, oneFormCountMessages, pipePluralForms, pipePluralTarget, pluralRulesFor, requiredPluralForms } from '../../../src/core/plurals.js'
+import { expectedForms, integerPluralForms, isCountMessage, oneFormCountMessages, pipePluralForms, pipePluralTarget, pluralRuleForProfile, pluralRulesFor, requiredPluralForms, resolvePluralProfile } from '../../../src/core/plurals.js'
 import type { CountMessageScope } from '../../../src/core/plurals.js'
 import { emptyLock } from '../../../src/lock/manager.js'
 import type { LexaflowConfig } from '../../../src/types/config.js'
@@ -90,6 +90,7 @@ describe('pipePluralTarget', () => {
   it('keeps the source count in source mode', () => {
     expect(pipePluralTarget(2, { mode: 'source', sourceLocale: 'de', targetLocale: 'pl' })).toEqual({ forms: 2 })
     expect(pipePluralTarget(3, { mode: 'source', sourceLocale: 'de', targetLocale: 'ru' })).toEqual({ forms: 3 })
+    expect(pipePluralTarget(2, { mode: 'source', sourceLocale: 'cs', targetLocale: 'pl' })).toEqual({ forms: 2 })
   })
 
   it.each([
@@ -112,7 +113,7 @@ describe('pipePluralTarget', () => {
     expect(pipePluralTarget(2, cldr('ru', { de: ['one', 'other', 'many'] }))).toEqual({ forms: 2 })
   })
 
-  it('leaves single values and unknown form counts alone', () => {
+  it('keeps legacy single values and unsupported opaque counts until grouped activation', () => {
     expect(pipePluralTarget(1, cldr('pl'))).toEqual({ forms: 1 })
     expect(pipePluralTarget(5, cldr('pl'))).toEqual({ forms: 5 })
   })
@@ -284,5 +285,71 @@ describe('oneFormCountMessages', () => {
     expect(oneFormCountMessages(entries, scope({}, { config: config({ pipePlurals: 'source' }) })).size).toBe(0)
     expect(oneFormCountMessages(entries, scope({}, { output: { prefix: '{', suffix: '}' } })).size).toBe(0)
     expect(oneFormCountMessages([source('items', '{count} Dateien', { pluralForm: 'other' })], scope()).size).toBe(0)
+  })
+})
+
+
+describe('resolved plural profiles', () => {
+  const sourceOptions = { mode: 'source', sourceLocale: 'cs', targetLocale: 'pl', decimals: 'last' } satisfies import('../../../src/core/plurals.js').PipePluralOptions
+
+  it('keeps opaque Vue two/three-form source layouts independent of locale', () => {
+    expect(resolvePluralProfile({ sourceForms: 2 }, sourceOptions)).toMatchObject({ forms: 2, categories: ['one', 'other'], sourceFormIndices: [0, 1] })
+    expect(resolvePluralProfile({ sourceForms: 3 }, sourceOptions)).toMatchObject({ forms: 3, categories: ['zero', 'one', 'other'], sourceFormIndices: [0, 1, 2] })
+    expect(resolvePluralProfile({ sourceForms: 1 }, sourceOptions)).toMatchObject({ forms: 1 })
+  })
+
+  it('normalizes named zero/other and one/other into distinguishable source profiles', () => {
+    const options = { ...sourceOptions, sourceLocale: 'de' }
+    expect(resolvePluralProfile({ sourceForms: 2, sourceCategories: ['zero', 'other'] }, options)).toMatchObject({ forms: 3, categories: ['zero', 'one', 'other'] })
+    expect(resolvePluralProfile({ sourceForms: 2, sourceCategories: ['one', 'other'] }, options)).toMatchObject({ forms: 2, categories: ['one', 'other'] })
+  })
+
+  it('maps explicit CLDR categories independently of branch count', () => {
+    const options = { ...sourceOptions, mode: 'cldr' } satisfies import('../../../src/core/plurals.js').PipePluralOptions
+    expect(resolvePluralProfile({ sourceForms: 2, sourceCategories: ['zero', 'other'] }, options).categories).toEqual(['zero', 'one', 'few', 'many'])
+    expect(resolvePluralProfile({ sourceForms: 3, sourceCategories: ['one', 'few', 'other'] }, options).categories).toEqual(['one', 'few', 'many'])
+  })
+
+  it('refuses unsupported opaque and named source-mode layouts with guidance', () => {
+    expect(() => resolvePluralProfile({ sourceForms: 4 }, sourceOptions)).toThrow('one, two or three forms')
+    expect(() => resolvePluralProfile({ sourceForms: 2, sourceCategories: ['two', 'other'] }, sourceOptions)).toThrow('use CLDR mode')
+    expect(() => resolvePluralProfile({ sourceForms: 5 }, { ...sourceOptions, mode: 'cldr' })).toThrow('matching pluralForms override')
+    expect(() => resolvePluralProfile({ sourceForms: 0 }, sourceOptions)).toThrow('positive integer')
+    expect(() => resolvePluralProfile({ sourceForms: 2, sourceCategories: ['other'] }, sourceOptions)).toThrow('match the form count')
+  })
+
+  it('keeps zero first and the remaining configured category order', () => {
+    const options = { ...sourceOptions, mode: 'cldr', overrides: { pl: ['many', 'zero', 'one', 'few'] } } satisfies import('../../../src/core/plurals.js').PipePluralOptions
+    expect(resolvePluralProfile({ sourceForms: 2, sourceCategories: ['one', 'other'] }, options).categories).toEqual(['zero', 'many', 'one', 'few'])
+    expect(pluralRulesFor(['pl'], options.overrides).pl?.(0, 4)).toBe(0)
+    expect(options.overrides.pl).toEqual(['many', 'zero', 'one', 'few'])
+  })
+
+  it('falls back to the final actual form when an override omits a category, including leading zero', () => {
+    const rule = pluralRulesFor(['cs'], { cs: ['one', 'other'] }).cs
+    if (!rule) throw new Error('Missing Czech rule')
+    expect(rule(3, 2)).toBe(1)
+    expect(rule(3, 3)).toBe(2)
+    expect(rule(0, 3)).toBe(0)
+    for (const count of [0, 1, 2, 5, 22, 0.5, 1.5, -2, Number.NaN, Number.POSITIVE_INFINITY]) {
+      for (const length of [1, 2, 3, 4]) {
+        const index = rule(count, length)
+        expect(Number.isInteger(index)).toBe(true)
+        expect(index).toBeGreaterThanOrEqual(0)
+        expect(index).toBeLessThan(length)
+      }
+    }
+    expect(() => rule(1, 0)).toThrow('positive integer')
+  })
+
+  it('treats a collapsed value as one form for every count', () => {
+    const profile = resolvePluralProfile({ sourceForms: 2 }, sourceOptions)
+    const rule = pluralRuleForProfile(profile)
+    for (const count of [0, 1, 2, 5, 22, 0.5, 1.5]) expect(rule(count, 1)).toBe(0)
+  })
+
+  it('rejects empty, duplicate and invalid override categories', () => {
+    expect(() => pluralRulesFor(['pl'], { pl: [] })).toThrow('nonempty')
+    expect(() => pluralRulesFor(['pl'], { pl: ['one', 'one'] })).toThrow('unique')
   })
 })

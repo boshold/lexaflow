@@ -6,7 +6,7 @@ import { buildRuntimeGroups, buildSourceRuntimeGroups, groupInputHash } from '..
 import { buildSourceCatalog, parseSourceCatalog, SourceCatalogError } from '../../../src/core/source-catalog.js'
 import type { LexaflowConfig } from '../../../src/types/config.js'
 import type { RuntimeGroup } from '../../../src/types/runtime-group.js'
-import { ObservedRuntimeGroupSchema } from '../../../src/types/runtime-group.js'
+import { ObservedRuntimeGroupSchema, RuntimeGroupSchema } from '../../../src/types/runtime-group.js'
 import type { SourceCatalog } from '../../../src/types/source-tree.js'
 
 function config(): LexaflowConfig {
@@ -194,6 +194,9 @@ describe('runtime group definitions', () => {
     expect(groups({ pages: { $one: 'Eine', $other: 'Viele' } }, options)).toHaveLength(2)
     options.outputFormat = 'vue-i18n'
     options.translation.fillPluralForms = true
+    expect(() => groups({ pages: { $one: 'Eine', $other: 'Viele' } }, options)).toThrow('requires CLDR mode')
+    options.output.pipePlurals = 'cldr'
+    options.output.pluralDecimals = 'cldr'
     expect(first(groups({ pages: { $one: 'Eine', $other: 'Viele' } }, options)).requiredForms)
       .toEqual(['one', 'few', 'many', 'other'])
   })
@@ -216,7 +219,7 @@ describe('runtime group definitions', () => {
       .toEqual([['list', 0, 'pages_one'], ['list', 0, 'pages_other']])
   })
 
-  it('builds a separate unexpanded source-locale definition without changing targets', () => {
+  it('builds a separate source-locale definition without changing targets', () => {
     const options = config()
     options.targetLocales = ['pl']
     options.output.pipePlurals = 'cldr'
@@ -292,6 +295,15 @@ describe('runtime address validation', () => {
     options.targetLocales = ['pl']
     options.output.pipePlurals = 'cldr'
     expect(() => groups({ pages: { $one: 'Eine', $few: 'Wenige' } }, options)).toThrow('source $other anchor')
+  })
+})
+
+describe('source form mapping boundaries', () => {
+  it('rejects source indices outside the original pipe or with the wrong target width', () => {
+    const group = first(groups({ value: 'one|other' }))
+    expect(RuntimeGroupSchema.safeParse({ ...group, render: { ...group.render, sourceFormIndices: [0] } }).success).toBe(false)
+    expect(RuntimeGroupSchema.safeParse({ ...group, render: { ...group.render, sourceFormIndices: [0, 2] } }).success).toBe(false)
+    expect(RuntimeGroupSchema.safeParse(group).success).toBe(true)
   })
 })
 
@@ -384,7 +396,10 @@ describe('whole-group source fingerprints', () => {
         if (name === undefined || namespace === undefined) throw new Error('Invalid fixture definition')
         return parseSourceCatalog(resolve(fixtures, name), readFileSync(resolve(fixtures, name), 'utf8'), { namespace })
       })
-    const result = fromCatalogs(sources, config())
+    const options = config()
+    expect(() => fromCatalogs(sources, options)).toThrow('use CLDR mode')
+    options.output.pipePlurals = 'cldr'
+    const result = fromCatalogs(sources, options)
     expect(new Set(result.map(group => group.sourceMembers[0]?.entry.namespace))).toEqual(new Set(['', 'workshop', 'account']))
     expect(result.some(group => group.runtimeKey.some(segment => typeof segment === 'number'))).toBe(true)
     expect(result.filter(group => group.sourceMembers.some(member => member.entry.baseKey === 'workshop.members.message')).map(group => group.runtimeKey))

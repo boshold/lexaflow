@@ -13,7 +13,7 @@ import { SourceEntrySchema, SourceTreeSchema, type SourceDirectiveValue, type So
 import { compareCodeUnits } from '../utils/compare.js'
 import { canonicalJson, createEntryId, createGroupId } from '../utils/identity.js'
 import { OUTPUT_PATH_PRESETS, renderPathPattern } from '../utils/path-pattern.js'
-import { DEFAULT_COUNT_VARIABLES, pipePluralFormsFor, pipePluralTarget, requiredPluralForms } from './plurals.js'
+import { DEFAULT_COUNT_VARIABLES, requiredPluralForms, resolvePluralProfile, type ResolvedPluralProfile } from './plurals.js'
 import { SourceCatalogError } from './source-catalog.js'
 import { countPipePluralForms, parseTokens, tokenize } from './tokenizer.js'
 
@@ -174,7 +174,7 @@ function buildGroups(
       fail(first.entry, 'A runtime leaf cannot combine $value and structured plural members', true)
     }
     const vue = config.outputFormat !== 'i18next'
-    const pipeMode = sourceOutput ? 'source' : config.output.pipePlurals ?? 'source'
+    const pipeMode = config.output.pipePlurals ?? 'source'
     const decimals = config.output.pluralDecimals ?? 'last'
     const countVariables = [...new Set(config.output.countVariables ?? DEFAULT_COUNT_VARIABLES)].sort(compareCodeUnits)
     const tokens = tokenize(first.entry.value, config.interpolation, { protectVueI18nSyntax: vue }).tokenized
@@ -188,21 +188,25 @@ function buildGroups(
     for (const locale of [...new Set(locales)].sort(compareCodeUnits)) {
       let requiredForms: PluralForm[] = [...sourceCategories]
       let targetForms = sourceForms
-      if (vue && !sourceOutput) {
-        if (structured && pipeMode === 'cldr') {
-          const targetCategories = pipePluralFormsFor(locale, { overrides: config.output.pluralForms, decimals })
-          requiredForms = sourceCategories.includes('zero')
-            ? ['zero', ...targetCategories.filter(form => form !== 'zero')]
-            : [...targetCategories]
-          targetForms = requiredForms.length
-        } else {
-          const target = pipePluralTarget(sourceForms, {
+      let sourceFormIndices: readonly number[] | undefined
+      if (vue) {
+        let profile: ResolvedPluralProfile
+        try {
+          profile = resolvePluralProfile({ sourceForms, ...(structured ? { sourceCategories } : {}), countMessage }, {
             mode: pipeMode, sourceLocale: config.sourceLocale, targetLocale: locale,
             overrides: config.output.pluralForms, decimals,
-          }, countMessage)
-          targetForms = target.forms
-          if (target.categories) requiredForms = target.categories
-          else if (structured && fill) requiredForms = PLURAL_ORDER.filter(form => sourceCategories.includes(form) || requiredPluralForms(locale).includes(form))
+          })
+        } catch (error) {
+          if (error instanceof RangeError) fail(first.entry, error.message)
+          throw error
+        }
+        targetForms = profile.forms
+        sourceFormIndices = profile.sourceFormIndices
+        if (profile.categories) requiredForms = [...profile.categories]
+        if (structured && pipeMode === 'source' && fill) {
+          if (requiredPluralForms(locale).some(form => !requiredForms.includes(form))) {
+            fail(first.entry, 'Vue target plural expansion beyond the source profile requires CLDR mode; use pluralDecimals cldr for decimal-only categories')
+          }
         }
       } else if (!vue && structured && fill) {
         requiredForms = PLURAL_ORDER.filter(form => sourceCategories.includes(form) || requiredPluralForms(locale).includes(form))
@@ -232,6 +236,7 @@ function buildGroups(
         fillPluralForms: fill,
         sourceForms,
         targetForms,
+        sourceFormIndices: sourceFormIndices ?? null,
       }
 
       const addGroup = (members: RuntimeGroupMember[], sourceMembers: RuntimeSourceMember[], forms: PluralForm[]) => {
