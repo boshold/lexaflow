@@ -209,7 +209,7 @@ describe('TranslationLockSchema', () => {
   it('validates sample lock file', () => {
     const result = TranslationLockSchema.parse(lockSample)
 
-    expect(result.version).toBe(5)
+    expect(result.version).toBe(6)
     expect(Object.keys(result.entries)).toHaveLength(2)
     expect(result.entries['common::nav.home::::']?.targets).toHaveProperty('de')
   })

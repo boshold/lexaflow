@@ -79,11 +79,12 @@ The lock file records a hash of each source text and of each translation. It is 
 - entries sorted by id (code-unit order), one line per entry, with a trailing newline
 - no timestamps, so a run that changes nothing leaves the file untouched
 - adopted hand edits are listed per entry in `adopted`
+- locales whose value was written as a count message (see [Count messages](#count-messages)) are listed in `count`
 - a fixed last line `"~": null`, so every entry line ends with a comma and adding an entry never changes another line
 
 ```json
 {
-  "version": 5,
+  "version": 6,
   "entries": {
     "common::nav.home::::": {"sourceHash":"a1b2c3d4e5f6","targets":{"de":"f1a2b3c4d5e6","fr":"0a1b2c3d4e5f"},"adopted":["fr"]},
     "~": null
@@ -99,11 +100,11 @@ pnpm exec lexaflow lock setup-git
 
 It adds `<lock file> merge=lexaflow` to `.gitattributes` (commit it) and sets `merge.lexaflow.driver` to `npx --no-install lexaflow lock merge-driver %O %A %B` in the local git config (`--command 'pnpm exec lexaflow'` changes the command). `lexaflow init` does this for new projects. Git config is not shared, so every clone runs `lock setup-git` once, for example from a `prepare` script.
 
-The driver reads the three versions of the lock and merges each entry: additions, deletions and edits from either side are kept, and when both sides kept an entry's source hash, their target hashes are merged per locale. When both sides changed the same entry differently, it keeps ours, prints the id and exits with 1, so git reports a conflict in a file that is still valid JSON. Check the listed ids, run `lexaflow status` (and `translate` if it reports changes), then `git add` the lock. Without the driver, git falls back to its text merge, which reports such cases as ordinary conflicts.
+The driver reads the three versions of the lock and merges each entry: additions, deletions and edits from either side are kept, and when both sides kept an entry's source hash, their target hashes are merged per locale and their `count` lists are joined. When both sides changed the same entry differently, it keeps ours, prints the id and exits with 1, so git reports a conflict in a file that is still valid JSON. Check the listed ids, run `lexaflow status` (and `translate` if it reports changes), then `git add` the lock. Without the driver, git falls back to its text merge, which reports such cases as ordinary conflicts.
 
 The end line `"~": null` keeps every entry line ending with a comma, so adding an entry changes one line in the diff.
 
-Lock files from earlier versions (v1 to v4) are read and rewritten as v5 on the next write. A lock file that exists but cannot be read, for example because of unresolved merge conflict markers, stops `translate` and `adopt` with exit code 2 and names the file. Resolve the conflict, or pass `--reset-lock` to start from an empty lock on purpose (with `adopt`, that accepts every current output value as the baseline).
+Lock files from earlier versions (v1 to v5) are read and rewritten as v6 on the next write. Lexaflow 0.5.0 and older cannot read a v6 lock: they report it as "not a valid lock at version" and suggest deleting it. Do not delete it; upgrade every developer and CI job to 0.6.0 or later together. A lock with a version newer than the installed Lexaflow knows fails with a message that names both versions. A lock file that exists but cannot be read, for example because of unresolved merge conflict markers, stops `translate` and `adopt` with exit code 2 and names the file. Resolve the conflict, or pass `--reset-lock` to start from an empty lock on purpose (with `adopt`, that accepts every current output value as the baseline).
 
 ## DeepL
 
@@ -520,6 +521,32 @@ export default defineI18nConfig(() => ({
 }))
 ```
 
+#### Count messages
+
+Whether a translation needs plural forms depends on the target language, not on the source. German `{count} Dateien ausgewählt` has one form, English needs `{count} file selected | {count} files selected`, Czech three forms. With `output.pipePlurals: 'cldr'`, such an entry is a count message: every target gets one form per plural category of its locale, like a source with pipe forms. The model must return the full set; when all forms are equal (Turkish or Japanese wording that does not change with the count), one form is written.
+
+An entry without `$one` / `$other` keys is a count message when one of these holds:
+
+1. The source has two or more pipe forms.
+2. The source has one form with a placeholder named in `output.countVariables` (default `['count', 'n']`). vue-i18n picks the form from a named `count` or `n` value. Set your own names, or `[]` to turn this signal off.
+3. An existing output value of any target locale has two or more forms and exactly as many as that locale's plural set. A plural written once by hand, in any target locale, marks the key for all locales. All target locales are read, also in a run limited with `--locales`.
+4. The lock lists a locale in `count` for this source text (memory of 2 and 3).
+
+```ts
+output: {
+  pipePlurals: 'cldr',
+  countVariables: ['count', 'n', 'total'],
+}
+```
+
+`qa` (`pipe-plurals`) accepts the full set or one form for a count message whose source has one form, and reports anything else, for example `expected 1 or 3 plural form(s) (one | few | other), got 2`. A value with a stray pipe (two parts in a locale with three forms) does not make the key a count message; it is still reported. A `review` correction may have the full set or one form. Entries that are not count messages keep the rule that a translation must not contain a raw pipe. `output.pipePlurals: 'source'` and i18next are unchanged.
+
+Not detected: a key without a count placeholder whose code passes a count (`t('files', { count })` with a source like `Dateien ausgewählt`), as long as no locale has plural forms yet. Write the plural once in any target locale (for example the hand-written English) and accept it with `adopt`; the key is then a count message for every locale.
+
+Removing the count from a source: while any locale still has a full plural set for the key, the key stays a count message (signal 3), so its retranslation gets the full set again. For a text without a count the model normally writes equal forms, which are collapsed to one form, so the output looks the same. To turn a key back into a plain message by hand, give every locale one form (edit the output files and `adopt` them, or retranslate) and remove `count` from the key's lock entry.
+
+Upgrading from 0.5.0: values translated before were written with one form. `translate --check` and `--dry` report each count message whose value still has one form in a locale with more plural forms as pending, with a line `N count message(s) need plural forms`, and the next `translate` gives them their forms and records the locale in `count`. This happens once. Adopted values are never retranslated for this; values that already have the full set are recorded in `count` the next time the locale is written. `--keys` limits the run as usual.
+
 #### Decimal plural forms
 
 With `output.pluralDecimals: 'cldr'` (default `'last'`), decimals get their grammatical form too: the categories that only decimals select become forms of their own, in CLDR order. Czech, Slovak, Polish and Russian then have 4 forms (`one | few | many | other`); other languages are unchanged. The verifier and `qa` (`pipe-plurals`) expect the same list, and `output.pluralForms` still overrides it per locale.
@@ -562,7 +589,7 @@ pnpm exec lexaflow qa --since origin/main
 | --- | --- | --- |
 | `placeholders` | error | A placeholder, linked message (`@:key`) or HTML tag of the source is missing in the output, or the output has one the source does not |
 | `literal` | error | vue-i18n and nuxt-i18n: a literal such as `{'@'}` that is not in the source (brace escapes the emitter writes, `{'{'}`, are fine), or a source literal that is missing |
-| `pipe-plurals` | error | vue-i18n and nuxt-i18n: the number of `|` forms differs from the expected count for `output.pipePlurals` (`'source'`: the source count; `'cldr'`: the target locale's categories) |
+| `pipe-plurals` | error | vue-i18n and nuxt-i18n: the number of `|` forms differs from the expected count for `output.pipePlurals` (`'source'`: the source count; `'cldr'`: the target locale's categories; a [count message](#count-messages) with a one-form source: the categories or one form) |
 | `max-length` | error | The output is longer than the source's `$maxLength` |
 | `empty` | error | The output is empty |
 | `glossary` | warning | A source value contains an `ai.glossary` term for the locale, but the output does not contain its translation. Case-insensitive, whole words; each word of the translation may end differently: words of five or more letters may lose up to two final letters (the stem keeps at least four), and any word may then carry up to three more letters. So plurals and case endings count (`neumático` matches `Neumáticos`, `transpaleta manual` matches `transpaletas manuales`, `faktura` matches `fakturze`, `заказ` matches `заказа`). Changes inside the stem, such as `dowód` to `dowodu`, are still reported |

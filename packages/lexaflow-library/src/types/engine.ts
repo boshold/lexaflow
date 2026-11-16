@@ -66,6 +66,8 @@ export interface TranslateResult {
   reviewFlagged?: Record<string, { flagged: number; total: number }>
   /** Batch sizes the adapter lowered per locale (`ai.adaptiveBatch`) */
   batchSizeChanges?: Record<string, BatchSizeChange[]>
+  /** Pending values of count messages that still have one form where the locale has more plural forms */
+  countPending?: number
 }
 
 export interface StatusResult {

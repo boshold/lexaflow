@@ -12,8 +12,9 @@ type Pick3<T> = { value: T | undefined; conflict: boolean }
 function canonical(entry: LockEntry | undefined): string {
   if (entry === undefined) return ''
   const targets = Object.entries(entry.targets).sort(([a], [b]) => compareCodeUnits(a, b))
-  const adopted = [...new Set(entry.adopted ?? [])].filter(locale => locale in entry.targets).sort(compareCodeUnits)
-  return JSON.stringify([entry.sourceHash, targets, adopted])
+  const markers = (locales: readonly string[] | undefined): string[] =>
+    [...new Set(locales ?? [])].filter(locale => locale in entry.targets).sort(compareCodeUnits)
+  return JSON.stringify([entry.sourceHash, targets, markers(entry.adopted), markers(entry.count)])
 }
 
 /** Three-way pick: the side that changed; ours when both changed differently. */
@@ -24,7 +25,7 @@ function pick<T>(base: T | undefined, ours: T | undefined, theirs: T | undefined
   return { value: ours, conflict: true }
 }
 
-/** Both sides kept the source hash: merge the target hashes and adopted markers per locale. */
+/** Both sides kept the source hash: merge the target hashes and adopted markers per locale, count markers as a union. */
 function mergeTargets(base: LockEntry | undefined, ours: LockEntry, theirs: LockEntry): Pick3<LockEntry> {
   const baseEntry = base?.sourceHash === ours.sourceHash ? base : undefined
   const locales = [...new Set([...Object.keys(ours.targets), ...Object.keys(theirs.targets)])].sort(compareCodeUnits)
@@ -41,7 +42,8 @@ function mergeTargets(base: LockEntry | undefined, ours: LockEntry, theirs: Lock
     targets[locale] = target.value
     if (marker.value === true) adopted.push(locale)
   }
-  return { value: { sourceHash: ours.sourceHash, targets, ...(adopted.length > 0 ? { adopted } : {}) }, conflict }
+  const count = [...new Set([...ours.count ?? [], ...theirs.count ?? []])].filter(locale => locale in targets).sort(compareCodeUnits)
+  return { value: { sourceHash: ours.sourceHash, targets, ...(adopted.length > 0 ? { adopted } : {}), ...(count.length > 0 ? { count } : {}) }, conflict }
 }
 
 /**

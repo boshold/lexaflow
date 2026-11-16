@@ -18,11 +18,11 @@ import type { SuggestGlossaryOptions, SuggestGlossaryResult } from '../core/glos
 import { validate } from '../core/validator.js'
 import { diff, detectDrift } from '../core/differ.js'
 import { adoptLock } from '../core/adopt.js'
-import { entriesForLocale, shouldExpandPlurals } from '../core/plurals.js'
+import { entriesForLocale, oneFormCountMessages, shouldExpandPlurals } from '../core/plurals.js'
 import { UsageError } from '../core/errors.js'
 import { parseOutputContent, readExistingOutput } from '../core/engine.js'
 import { GitRefReader } from '../core/git.js'
-import { LockManager } from '../lock/manager.js'
+import { LockManager, serializeLock } from '../lock/manager.js'
 import { mergeLockEntries } from '../lock/merge.js'
 import { adapterCapabilities, resolveAdapter } from '../adapters/registry.js'
 import { resolveEmitter } from '../emitters/registry.js'
@@ -150,6 +150,9 @@ export function createEngine(configOverrides?: Partial<LexaflowConfig>): Lexaflo
         cache.set(locale, value)
         return value
       }
+      const lock = await new LockManager(config.lockFile).read()
+      const output = emitter.getInterpolationConfig()
+      const countMessages = oneFormCountMessages(entries, { config, output, lock, outputs: locale => read(locale).outputs })
       const leftoverOn = config.qa?.severity?.leftover !== 'off'
       const leftoverLocales = leftoverOn
         ? config.targetLocales.filter(locale => localeLanguage(locale) !== localeLanguage(config.sourceLocale))
@@ -164,10 +167,11 @@ export function createEngine(configOverrides?: Partial<LexaflowConfig>): Lexaflo
           sourceLocale: config.sourceLocale,
           targetLocale: locale,
           sourceInterpolation: config.interpolation,
-          output: emitter.getInterpolationConfig(),
+          output,
           pipePlurals: config.output.pipePlurals ?? 'source',
           ...(config.output.pluralForms ? { pluralForms: config.output.pluralForms } : {}),
           ...(config.output.pluralDecimals ? { pluralDecimals: config.output.pluralDecimals } : {}),
+          countMessages,
           glossary: config.ai?.glossary ?? {},
           qa: config.qa ?? {},
           otherTargets,
@@ -244,8 +248,9 @@ export function createEngine(configOverrides?: Partial<LexaflowConfig>): Lexaflo
       }
       const lockManager = new LockManager(config.lockFile)
       const lock = await lockManager.read()
+      const before = serializeLock(lock)
       const counts = mergeLockEntries(lock, inputs)
-      const write = !options.dry && (counts.added > 0 || lockManager.hasPendingMigration())
+      const write = !options.dry && (serializeLock(lock) !== before || lockManager.hasPendingMigration())
       if (write) await lockManager.write(lock)
       return { ...counts, written: write }
     },

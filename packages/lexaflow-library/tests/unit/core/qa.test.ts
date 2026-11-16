@@ -80,6 +80,18 @@ describe('checkValue', () => {
       .toEqual(['pipe-plurals: expected 3 plural form(s) (one | many | other), got 2'])
   })
 
+  it('pipe-plurals: a one-form count message accepts the full target set or one form', () => {
+    const counted = (targetLocale: string): QaValueContext => ctx({ targetLocale, pipePlurals: 'cldr', countMessages: new Set(['admin::orders.title::::']) })
+    expect(checks('{count} Dateien ausgewählt', '{count} file selected | {count} files selected', counted('en'))).toEqual([])
+    expect(checks('{count} Dateien ausgewählt', '{count} vybraných souborů', counted('cs'))).toEqual([])
+    expect(checks('{count} Dateien ausgewählt', '{count} soubor | {count} souborů', counted('cs'))).toEqual([
+      'pipe-plurals: expected 1 or 3 plural form(s) (one | few | other), got 2',
+    ])
+    expect(checks('{count} Dateien ausgewählt', '{count} files | {count} files', ctx({ targetLocale: 'en', pipePlurals: 'cldr' }))).toEqual([
+      'pipe-plurals: expected 1 plural form(s), got 2',
+    ])
+  })
+
   it('pipe-plurals: cldr decimals expect a form for the decimal-only category', () => {
     const polish = ctx({ targetLocale: 'pl', pipePlurals: 'cldr', pluralDecimals: 'cldr' })
     expect(checks('one item | {count} items', 'jeden | {count} elementy | {count} elementów | {count} elementu', polish)).toEqual([])

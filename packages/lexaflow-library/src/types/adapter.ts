@@ -61,6 +61,8 @@ export interface TranslateBatchRequest {
     pipePluralForms?: number
     /** With `output.pipePlurals: 'cldr'`: the target plural category of each form, in order */
     pipePluralCategories?: PluralForm[]
+    /** Count message with a one-form source: equal forms collapse to one; a review correction may have one form */
+    countMessage?: boolean
   }>
   sourceLocale: string
   targetLocale: string

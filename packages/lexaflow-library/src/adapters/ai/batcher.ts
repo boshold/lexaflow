@@ -48,6 +48,7 @@ function itemForBatch(text: AiRequestText, id: string): AiBatchItem {
     ...(text.generated !== undefined && { generated: text.generated }),
     ...(text.pipePluralForms !== undefined && { pipePluralForms: text.pipePluralForms }),
     ...(text.pipePluralCategories !== undefined && { pipePluralCategories: text.pipePluralCategories }),
+    ...(text.countMessage === true && { countMessage: true }),
   }
 }
 

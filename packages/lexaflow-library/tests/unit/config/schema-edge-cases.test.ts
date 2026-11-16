@@ -246,7 +246,7 @@ describe('DeepLConfigSchema — edge cases', () => {
 describe('TranslationLockSchema — edge cases', () => {
   it('accepts empty entries object', () => {
     const result = TranslationLockSchema.parse({
-      version: 5,
+      version: 6,
       entries: {},
     })
     expect(Object.keys(result.entries)).toHaveLength(0)
@@ -254,7 +254,7 @@ describe('TranslationLockSchema — edge cases', () => {
 
   it('accepts entry with empty targets', () => {
     const result = TranslationLockSchema.parse({
-      version: 5,
+      version: 6,
       entries: {
         'ns::key::::': {
           sourceHash: 'abc',
@@ -267,7 +267,7 @@ describe('TranslationLockSchema — edge cases', () => {
 
   it('rejects entry missing sourceHash', () => {
     const result = TranslationLockSchema.safeParse({
-      version: 5,
+      version: 6,
       entries: {
         'ns::key': {
           targets: {},
@@ -279,7 +279,7 @@ describe('TranslationLockSchema — edge cases', () => {
 
   it('rejects targets with non-string values', () => {
     const result = TranslationLockSchema.safeParse({
-      version: 5,
+      version: 6,
       entries: {
         'ns::key': {
           sourceHash: 'abc',
@@ -309,7 +309,7 @@ describe('TranslationLockSchema — edge cases', () => {
 
   it('accepts adopted locales', () => {
     const result = TranslationLockSchema.parse({
-      version: 5,
+      version: 6,
       entries: { 'ns::key::::': { sourceHash: 'abc', targets: { de: 'def' }, adopted: ['de'] } },
     })
     expect(result.entries['ns::key::::']!.adopted).toEqual(['de'])
@@ -317,7 +317,7 @@ describe('TranslationLockSchema — edge cases', () => {
 
   it('rejects missing entries field', () => {
     const result = TranslationLockSchema.safeParse({
-      version: 5,
+      version: 6,
     })
     expect(result.success).toBe(false)
   })

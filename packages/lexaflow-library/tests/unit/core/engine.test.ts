@@ -446,7 +446,7 @@ describe('engine (runPipeline)', () => {
     const written = TranslationLockSchema.parse(
       JSON.parse(readFileSync(join(testDir, '.lexaflow-lock.json'), 'utf-8')),
     )
-    expect(written.version).toBe(5)
+    expect(written.version).toBe(6)
     expect(written.entries['common::nav.home::::']).toBeDefined()
     expect(written.entries['common::nav.home']).toBeUndefined()
   })
@@ -481,7 +481,7 @@ describe('engine (runPipeline)', () => {
     await runPipeline(ctx, { prune: true })
 
     const lockAfter = JSON.parse(readFileSync(join(testDir, '.lexaflow-lock.json'), 'utf-8'))
-    expect(lockAfter.version).toBe(5)
+    expect(lockAfter.version).toBe(6)
     expect(lockAfter.entries['common::nav.home::::']).toBeDefined()
     expect(lockAfter.entries['common::nav.old::::']).toBeUndefined()
   })
@@ -722,7 +722,7 @@ describe('engine (runPipeline)', () => {
     const lock = JSON.parse(
       readFileSync(join(testDir, '.lexaflow-lock.json'), 'utf-8'),
     ) as { version: number; entries: Record<string, unknown> }
-    expect(lock.version).toBe(5)
+    expect(lock.version).toBe(6)
     expect(lock.entries['common::cart.items::one::']).toBeDefined()
     expect(lock.entries['common::cart.items::other::']).toBeDefined()
     expect(lock.entries['common::cart.items::::']).toBeUndefined()
@@ -1222,6 +1222,26 @@ describe('engine: vue-i18n syntax in translated output', () => {
       sk: [4, 'one | few | many | other'],
       fr: [2, 'one | other'],
     })
+  })
+
+  it('marks a one-form source as a count message from a plural translation in a locale outside the run', async () => {
+    writeSourceFile(testDir, 'de.json', { attachments: 'Anhänge: {total}', save: 'Speichern' })
+    writeFileSync(join(testDir, 'output', 'en.json'), JSON.stringify({ attachments: 'Attachment: {total} | Attachments: {total}' }))
+    const seen: TranslateBatchRequest['texts'] = []
+    const adapter = createMockAdapter((texts) => {
+      seen.push(...texts)
+      return { translations: texts.map(text => ({ id: text.id, translatedValue: text.value })) }
+    })
+    const ctx = createCtx(testDir, adapter, new VueI18nEmitter(), {
+      sourceLocale: 'de',
+      targetLocales: ['en', 'cs'],
+      interpolation: { prefix: '{', suffix: '}' },
+      output: { namespaceMode: 'merge', indent: 2, sortKeys: true, flatKeys: false, pipePlurals: 'cldr' },
+    })
+
+    await runPipeline(ctx, { locales: ['cs'] })
+
+    expect(Object.fromEntries(seen.map(text => [text.key, text.countMessage ?? false]))).toEqual({ attachments: true, save: false })
   })
 
   it('keeps the source form count by default', async () => {

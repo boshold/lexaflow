@@ -75,10 +75,12 @@ export function adoptLock(
       marked = []
     }
     const handEdited = [...marked, ...(handEditedById.get(id) ?? [])]
+    const count = existing?.sourceHash === sourceHash ? existing.count ?? [] : []
     lock.entries[id] = {
       sourceHash,
       targets: { ...targets, ...adopted },
       ...(handEdited.length > 0 ? { adopted: handEdited } : {}),
+      ...(count.length > 0 ? { count } : {}),
     }
   }
 

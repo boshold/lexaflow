@@ -227,11 +227,11 @@ describe('carrying over locks from one config per namespace', () => {
   it('lock merge keeps adopted markers and reports conflicts without overwriting', async () => {
     writeOldSetup()
     write(oldLocks.shop, JSON.stringify({
-      version: 5,
+      version: 6,
       entries: { 'de::cart::::': { sourceHash: hash('Warenkorb'), targets: { en: hash('Basket') }, adopted: ['en'] } },
     }))
     write('i18n/lexaflow.lock.json', JSON.stringify({
-      version: 5,
+      version: 6,
       entries: { '::save::::': { sourceHash: hash('Speichern'), targets: { en: hash('Store') } } },
     }))
     const engine = createEngine(config(mockAdapter()))

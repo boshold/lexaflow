@@ -53,6 +53,7 @@ export const LexaflowConfigSchema = z.object({
     pipePlurals: z.enum(['source', 'cldr']).optional(),
     pluralDecimals: z.enum(['last', 'cldr']).optional(),
     pluralForms: z.record(z.string(), z.array(z.enum(['zero', 'one', 'two', 'few', 'many', 'other'])).min(1)).optional(),
+    countVariables: z.array(z.string()).optional(),
     indent: z.number().min(0).default(2),
     sortKeys: z.boolean().default(true),
     flatKeys: z.boolean().default(false),
@@ -146,16 +147,25 @@ export const TranslationLockV3Schema = z.object({
   })),
 })
 
-export const TranslationLockEntrySchema = z.strictObject({
+export const TranslationLockEntryV5Schema = z.strictObject({
   sourceHash: z.string(),
   targets: z.record(z.string(), z.string()),
   /** Locales whose value was edited by hand and accepted with `adopt` */
   adopted: z.array(z.string()).optional(),
 })
 
+export const TranslationLockEntrySchema = z.strictObject({
+  sourceHash: z.string(),
+  targets: z.record(z.string(), z.string()),
+  /** Locales whose value was edited by hand and accepted with `adopt` */
+  adopted: z.array(z.string()).optional(),
+  /** Locales whose value was written as a count message with the target's plural forms */
+  count: z.array(z.string()).optional(),
+})
+
 export const TranslationLockV4Schema = z.strictObject({
   version: z.literal(4),
-  entries: z.record(z.string(), TranslationLockEntrySchema),
+  entries: z.record(z.string(), TranslationLockEntryV5Schema),
 })
 
 /** Last line of the serialized entries, so every entry line ends with a comma */
@@ -171,7 +181,14 @@ function withoutEndKey(value: unknown): unknown {
   return { ...shape.data, entries }
 }
 
-export const TranslationLockSchema = z.preprocess(withoutEndKey, z.strictObject({
+export const TranslationLockV5Schema = z.preprocess(withoutEndKey, z.strictObject({
   version: z.literal(5),
+  entries: z.record(z.string(), TranslationLockEntryV5Schema),
+}))
+
+export const LOCK_VERSION = 6
+
+export const TranslationLockSchema = z.preprocess(withoutEndKey, z.strictObject({
+  version: z.literal(LOCK_VERSION),
   entries: z.record(z.string(), TranslationLockEntrySchema),
 }))

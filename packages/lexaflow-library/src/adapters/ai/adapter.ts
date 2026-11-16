@@ -697,6 +697,7 @@ export class AiAdapter implements TranslationAdapter {
       maxLength: item.maxLength,
       pipePluralForms: item.pipePluralForms,
       pipePluralCategories: item.pipePluralCategories,
+      countMessage: item.countMessage,
       protectVueI18nSyntax: this.protectVueI18nSyntax,
       interpolation: this.interpolation,
       ...(checkEcho && { echo: this.echoOptions(item, request) }),

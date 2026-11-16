@@ -134,6 +134,11 @@ export interface OutputConfig {
    * `'cldr'` gives them their own form; use `pluralRulesFor` as vue-i18n `pluralRules`
    */
   pluralDecimals?: 'last' | 'cldr'
+  /**
+   * With `pipePlurals: 'cldr'`: a one-form source with a placeholder of one of these names is a count
+   * message and gets the target locale's plural forms. Default `['count', 'n']`; `[]` turns this off
+   */
+  countVariables?: string[]
   indent: number
   sortKeys: boolean
   flatKeys: boolean

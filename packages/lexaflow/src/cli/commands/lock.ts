@@ -1,5 +1,5 @@
 import { readFileSync, writeFileSync } from 'node:fs'
-import { createEngine, createLogger, loadLexaflowConfig, mergeLockVersions, parseLock, serializeLock } from '@bosdev/lexaflow-library'
+import { createEngine, createLogger, emptyLock, loadLexaflowConfig, mergeLockVersions, parseLock, serializeLock } from '@bosdev/lexaflow-library'
 import { setupLockMergeDriver } from '../lock-merge-driver.js'
 import type { GlobalOptions } from '../../options.js'
 import { isUserError } from '../user-error.js'
@@ -63,7 +63,7 @@ export function lockMergeDriverHandler(base: string, ours: string, theirs: strin
     // Empty %O: both branches created the lock
     const read = (path: string) => {
       const raw = readFileSync(path, 'utf8')
-      return raw.trim() === '' ? { version: 5 as const, entries: {} } : parseLock(raw, path).lock
+      return raw.trim() === '' ? emptyLock() : parseLock(raw, path).lock
     }
     const result = mergeLockVersions(read(base), read(ours), read(theirs))
     writeFileSync(ours, serializeLock(result.lock))

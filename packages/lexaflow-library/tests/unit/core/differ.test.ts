@@ -10,7 +10,7 @@ function entry(key: string, value: string, namespace = 'common'): TranslationEnt
 }
 
 function emptyLock(): TranslationLock {
-  return { version: 5, entries: {} }
+  return { version: 6, entries: {} }
 }
 
 function logWithEntries(

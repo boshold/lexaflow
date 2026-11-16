@@ -21,15 +21,23 @@ export function withNamespace(id: string, namespace: string): string {
   return separator === -1 ? `${namespace}::${id}` : `${namespace}${id.slice(separator)}`
 }
 
-function sameEntry(a: TranslationLock['entries'][string], b: TranslationLock['entries'][string]): boolean {
+type Entry = TranslationLock['entries'][string]
+
+/** Same source, targets and adopted markers; count markers are merged per locale. */
+function sameEntry(a: Entry, b: Entry): boolean {
   return JSON.stringify([a.sourceHash, Object.entries(a.targets).sort(), [...a.adopted ?? []].sort()])
     === JSON.stringify([b.sourceHash, Object.entries(b.targets).sort(), [...b.adopted ?? []].sort()])
 }
 
+function withCount(entry: Entry, other: Entry): Entry {
+  const count = [...new Set([...entry.count ?? [], ...other.count ?? []])].sort()
+  return { ...entry, ...(count.length > 0 && { count }) }
+}
+
 /**
  * Copies entries of older locks into `target` under a new namespace, keeping source and
- * target hashes and adopted markers, so nothing is retranslated and no hand edit is lost.
- * Mutates `target`. Existing target entries win.
+ * target hashes, adopted and count markers, so nothing is retranslated and no hand edit is lost.
+ * Mutates `target`. Existing target entries win; count markers of equal entries are merged.
  */
 export function mergeLockEntries(target: TranslationLock, inputs: LockMergeInput[]): LockMergeCounts {
   const counts: LockMergeCounts = { added: 0, unchanged: 0, conflicts: [] }
@@ -41,6 +49,7 @@ export function mergeLockEntries(target: TranslationLock, inputs: LockMergeInput
         target.entries[newId] = structuredClone(entry)
         counts.added++
       } else if (sameEntry(existing, entry)) {
+        target.entries[newId] = withCount(existing, entry)
         counts.unchanged++
       } else {
         counts.conflicts.push(newId)

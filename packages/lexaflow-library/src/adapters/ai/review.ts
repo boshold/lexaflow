@@ -77,6 +77,8 @@ export async function reviewBatch(
       maxLength: original.item.maxLength,
       pipePluralForms: original.item.pipePluralForms,
       pipePluralCategories: original.item.pipePluralCategories,
+      countMessage: original.item.countMessage,
+      acceptOneForm: true,
       protectVueI18nSyntax: ctx.protectVueI18nSyntax,
       interpolation: ctx.interpolation,
       ...(ctx.echo && { echo: ctx.echo(original.item) }),

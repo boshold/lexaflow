@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { tokenize, detokenize, detectLinkedMessages, parseTokens, countPipePluralForms, tokenizeWithSourceIds } from '../../../src/core/tokenizer.js'
+import { tokenize, detokenize, detectLinkedMessages, parseTokens, countPipePluralForms, tokenizeWithSourceIds, splitPipePluralForms, collapseEqualPipeForms } from '../../../src/core/tokenizer.js'
 import type { InterpolationConfig } from '../../../src/types/config.js'
 import { VueI18nEmitter } from '../../../src/emitters/vue-i18n.js'
 import { NuxtI18nEmitter } from '../../../src/emitters/nuxt-i18n.js'
@@ -357,5 +357,22 @@ describe('tokenizeWithSourceIds', () => {
       protectVueI18nSyntax: true,
       literalText: raw => raw === '{\'@\'}' ? '@' : undefined,
     })).toBe('Crane <x id="1">name</x> @')
+  })
+})
+
+describe('splitPipePluralForms and collapseEqualPipeForms', () => {
+  it('splits at pipes outside tokens and literals', () => {
+    expect(splitPipePluralForms('a <x id="1">x|y</x> | b {\'|\'} c')).toEqual(['a <x id="1">x|y</x> ', ' b {\'|\'} c'])
+  })
+
+  it('collapses equal forms and keeps the outer whitespace', () => {
+    expect(collapseEqualPipeForms('<x id="1">count</x> Dateien | <x id="2">count</x> Dateien')).toBe('<x id="1">count</x> Dateien')
+    expect(collapseEqualPipeForms('<x id="1">count</x> Anhänge:  | <x id="2">count</x> Anhänge: ')).toBe('<x id="1">count</x> Anhänge: ')
+    expect(collapseEqualPipeForms(' Anhänge |  Anhänge')).toBe(' Anhänge')
+  })
+
+  it('keeps different forms and single forms', () => {
+    expect(collapseEqualPipeForms('<x id="1">count</x> Datei | <x id="1">count</x> Dateien')).toBe('<x id="1">count</x> Datei | <x id="1">count</x> Dateien')
+    expect(collapseEqualPipeForms(' Datei ')).toBe(' Datei ')
   })
 })

@@ -16,7 +16,7 @@ afterEach(() => {
 
 function lockWith(keys: string[], edits: Record<string, string> = {}): TranslationLock {
   return {
-    version: 5,
+    version: 6,
     entries: Object.fromEntries(keys.map(key => [`app::${key}::::`, { sourceHash: hash(key), targets: { de: edits[key] ?? hash(`${key}-de`) } }])),
   }
 }

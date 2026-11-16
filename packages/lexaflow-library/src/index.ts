@@ -63,7 +63,9 @@ export {
   TranslationLockV2Schema,
   TranslationLockV3Schema,
   TranslationLockV4Schema,
+  TranslationLockV5Schema,
   LOCK_END_KEY,
+  LOCK_VERSION,
   ReservedDollarKeys,
 } from './config/schema.js'
 
@@ -149,7 +151,7 @@ export type { ProviderMeta, ProviderLimits, FatalProviderError, ProviderDefiniti
 export { VueI18nEmitter, I18nextEmitter, NuxtI18nEmitter, resolveEmitter } from './emitters/index.js'
 
 // Lock
-export { hash, LockManager, parseLock, serializeLock } from './lock/index.js'
+export { emptyLock, hash, LockManager, parseLock, serializeLock } from './lock/index.js'
 export { mergeLockVersions } from './lock/three-way.js'
 export type { LockMergeResult } from './lock/three-way.js'
 export type { TranslationLock } from './lock/index.js'

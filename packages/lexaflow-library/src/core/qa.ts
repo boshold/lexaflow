@@ -49,6 +49,8 @@ export interface QaValueContext {
   pipePlurals: PipePluralMode
   pluralForms?: Record<string, PluralForm[]>
   pluralDecimals?: PluralDecimals
+  /** Ids of count messages whose source has one form (`oneFormCountMessages`) */
+  countMessages?: ReadonlySet<string>
   glossary: Record<string, Record<string, string>>
   qa: QaConfig
   /** Source-language words for the `leftover` check; `checkLocale` builds it */
@@ -278,16 +280,20 @@ export function checkValue(
   }
 
   if (ctx.output.pipePlurals && entry.pluralForm === undefined) {
+    const countMessage = source.pipeForms === 1 && ctx.countMessages?.has(entryId(entry)) === true
     const expected = pipePluralTarget(source.pipeForms, {
       mode: ctx.pipePlurals,
       sourceLocale: ctx.sourceLocale,
       targetLocale: ctx.targetLocale,
       ...(ctx.pluralForms ? { overrides: ctx.pluralForms } : {}),
       ...(ctx.pluralDecimals ? { decimals: ctx.pluralDecimals } : {}),
-    })
-    if (output.pipeForms !== expected.forms) {
+    }, countMessage)
+    // A count message with equal forms is written as one form
+    const collapsed = countMessage && output.pipeForms === 1
+    if (output.pipeForms !== expected.forms && !collapsed) {
       const categories = expected.categories ? ` (${expected.categories.join(' | ')})` : ''
-      findings.push({ check: 'pipe-plurals', message: `expected ${expected.forms} plural form(s)${categories}, got ${output.pipeForms}` })
+      const forms = countMessage && expected.forms > 1 ? `1 or ${expected.forms}` : `${expected.forms}`
+      findings.push({ check: 'pipe-plurals', message: `expected ${forms} plural form(s)${categories}, got ${output.pipeForms}` })
     }
   }
 

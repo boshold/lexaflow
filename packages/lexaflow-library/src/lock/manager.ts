@@ -1,12 +1,14 @@
 import { readFile, writeFile, rename, unlink } from 'node:fs/promises'
-import type { z } from 'zod'
+import { z } from 'zod'
 import {
   TranslationLockSchema,
   TranslationLockV1Schema,
   TranslationLockV2Schema,
   TranslationLockV3Schema,
   TranslationLockV4Schema,
+  TranslationLockV5Schema,
   LOCK_END_KEY,
+  LOCK_VERSION,
 } from './schema.js'
 import { hash } from './hasher.js'
 import { LockFileError } from '../core/errors.js'
@@ -20,6 +22,7 @@ type LockV1 = z.infer<typeof TranslationLockV1Schema>
 type LockV2 = z.infer<typeof TranslationLockV2Schema>
 type LockV3 = z.infer<typeof TranslationLockV3Schema>
 type LockV4 = z.infer<typeof TranslationLockV4Schema>
+type LockV5 = z.infer<typeof TranslationLockV5Schema>
 
 const logger = createLogger('lock-manager')
 
@@ -27,21 +30,28 @@ const CONFLICT_MARKER = /^(?:<{7}|={7}|>{7}|\|{7})(?:\s|$)/m
 
 /**
  * New lock entry after translating some locales. A changed source hash invalidates
- * the targets and adopted markers of all other locales, so they get retranslated.
+ * the targets, adopted markers and count markers of all other locales, so they get retranslated.
+ * `countLocales` are added to the count markers.
  */
 export function withTranslations(
   existing: LockEntry | undefined,
   sourceHash: string,
   targetHashes: Record<string, string>,
+  countLocales: readonly string[] = [],
 ): LockEntry {
   const sameSource = existing?.sourceHash === sourceHash
   const targets = { ...(sameSource ? existing.targets : {}), ...targetHashes }
   const adopted = (sameSource ? existing.adopted ?? [] : []).filter(locale => !(locale in targetHashes))
-  return { sourceHash, targets, ...(adopted.length > 0 ? { adopted } : {}) }
+  const count = [...new Set([...(sameSource ? existing.count ?? [] : []), ...countLocales])]
+  return { sourceHash, targets, ...(adopted.length > 0 ? { adopted } : {}), ...(count.length > 0 ? { count } : {}) }
 }
 
 export function emptyLock(): TranslationLock {
-  return { version: 5, entries: {} }
+  return { version: LOCK_VERSION, entries: {} }
+}
+
+function migrateV5(v5: LockV5): TranslationLock {
+  return { version: LOCK_VERSION, entries: v5.entries }
 }
 
 function migrateV1(v1: LockV1): LockV2 {
@@ -70,7 +80,7 @@ function migrateV2(v2: LockV2): LockV3 {
   }
 }
 
-function migrateV4(v4: LockV4): TranslationLock {
+function migrateV4(v4: LockV4): LockV5 {
   return { version: 5, entries: v4.entries }
 }
 
@@ -97,18 +107,20 @@ export function serializeLock(lock: TranslationLock): string {
   const ids = Object.keys(lock.entries).sort(compareCodeUnits)
   const lines = ids.map((id) => {
     const entry = lock.entries[id]!
-    const adopted = [...new Set(entry.adopted ?? [])]
-      .filter(locale => locale in entry.targets)
-      .sort(compareCodeUnits)
+    const markers = (locales: readonly string[] | undefined): string[] =>
+      [...new Set(locales ?? [])].filter(locale => locale in entry.targets).sort(compareCodeUnits)
+    const adopted = markers(entry.adopted)
+    const count = markers(entry.count)
     const value: LockEntry = {
       sourceHash: entry.sourceHash,
       targets: sortedRecord(entry.targets),
       ...(adopted.length > 0 ? { adopted } : {}),
+      ...(count.length > 0 ? { count } : {}),
     }
     return `    ${JSON.stringify(id)}: ${JSON.stringify(value)}`
   })
   const entries = lines.length > 0 ? `{\n${lines.map(line => `${line},\n`).join('')}    ${JSON.stringify(LOCK_END_KEY)}: null\n  }` : '{}'
-  return `{\n  "version": 5,\n  "entries": ${entries}\n}\n`
+  return `{\n  "version": ${LOCK_VERSION},\n  "entries": ${entries}\n}\n`
 }
 
 /** Parses lock file content of any version into the current version. */
@@ -131,20 +143,30 @@ export function parseLock(raw: string, lockFilePath: string): { lock: Translatio
     )
   }
 
+  const version = z.looseObject({ version: z.number() }).safeParse(parsed)
+  if (version.success && version.data.version > LOCK_VERSION) {
+    throw new LockFileError(
+      `Lock file ${lockFilePath} has version ${version.data.version}, but this Lexaflow reads lock versions up to ${LOCK_VERSION}. Upgrade Lexaflow to the version that wrote this lock; do not delete or reset it.`,
+    )
+  }
+
   const current = TranslationLockSchema.safeParse(parsed)
   if (current.success) return { lock: current.data }
 
+  const v5 = TranslationLockV5Schema.safeParse(parsed)
+  if (v5.success) return { lock: migrateV5(v5.data), migratedFrom: 5 }
+
   const v4 = TranslationLockV4Schema.safeParse(parsed)
-  if (v4.success) return { lock: migrateV4(v4.data), migratedFrom: 4 }
+  if (v4.success) return { lock: migrateV5(migrateV4(v4.data)), migratedFrom: 4 }
 
   const v3 = TranslationLockV3Schema.safeParse(parsed)
-  if (v3.success) return { lock: migrateV4(migrateV3(v3.data)), migratedFrom: 3 }
+  if (v3.success) return { lock: migrateV5(migrateV4(migrateV3(v3.data))), migratedFrom: 3 }
 
   const v2 = TranslationLockV2Schema.safeParse(parsed)
-  if (v2.success) return { lock: migrateV4(migrateV3(migrateV2(v2.data))), migratedFrom: 2 }
+  if (v2.success) return { lock: migrateV5(migrateV4(migrateV3(migrateV2(v2.data)))), migratedFrom: 2 }
 
   const v1 = TranslationLockV1Schema.safeParse(parsed)
-  if (v1.success) return { lock: migrateV4(migrateV3(migrateV2(migrateV1(v1.data)))), migratedFrom: 1 }
+  if (v1.success) return { lock: migrateV5(migrateV4(migrateV3(migrateV2(migrateV1(v1.data))))), migratedFrom: 1 }
 
   const issue = current.error.issues[0]
   const where = issue && issue.path.length > 0 ? ` at ${issue.path.join('.')}` : ''
@@ -200,7 +222,7 @@ export class LockManager {
 
     const { lock, migratedFrom } = parseLock(raw, this.lockFilePath)
     if (migratedFrom !== undefined) {
-      logger.info(`Migrating lock file from v${migratedFrom} to v5`)
+      logger.info(`Migrating lock file from v${migratedFrom} to v${LOCK_VERSION}`)
       this.migrationPending = true
     }
     this.lock = lock

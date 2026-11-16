@@ -233,6 +233,36 @@ describe('createEngine', () => {
     await expect(engine.qa({ locales: ['es'] })).rejects.toThrow('qa: not a target locale: es')
   })
 
+  it('qa treats a key as a count message when one locale has a hand-written plural', async () => {
+    writeSource(testDir, 'common.json', { attachments: 'Anhänge: {total}', notes: 'Notizen: {total}' })
+    const { adapter: _adapter, ...withoutAdapter } = baseConfig(testDir)
+    const config: Partial<LexaflowConfig> = {
+      ...withoutAdapter,
+      sourceLocale: 'de',
+      targetLocales: ['en', 'cs', 'sk'],
+      adapter: 'ai',
+      ai: {},
+      output: { namespaceMode: 'merge', indent: 2, sortKeys: true, flatKeys: false, pipePlurals: 'cldr' },
+      interpolation: { prefix: '{', suffix: '}' },
+      qa: { severity: { leftover: 'off' } },
+    }
+    const emitter = new VueI18nEmitter({ namespaceMode: 'merge' })
+    const write = (locale: string, values: Record<string, string>) => {
+      const entries = Object.entries(values).map(([key, value]) => ({ key, baseKey: key, namespace: 'common', value: '', translatedValue: value, targetLocale: locale }))
+      writeFileSync(emitter.getOutputPath(join(testDir, 'output'), locale, 'common'), emitter.emit(entries, locale, 'common'))
+    }
+    write('en', { attachments: 'Attachment: {total} | Attachments: {total}', notes: 'Notes: {total}' })
+    write('cs', { attachments: 'Přílohy: {total}', notes: 'Poznámka: {total} | Poznámky: {total}' })
+    write('sk', { attachments: 'Príloha: {total} | Prílohy: {total}', notes: 'Poznámky: {total}' })
+
+    const result = await createEngine(config).qa()
+
+    expect(result.findings.map(finding => [finding.locale, finding.key, finding.message])).toEqual([
+      ['cs', 'notes', 'expected 1 plural form(s), got 2'],
+      ['sk', 'attachments', 'expected 1 or 3 plural form(s) (one | few | other), got 2'],
+    ])
+  })
+
   it('suggestGlossary validates its options and drafts entries from the config glossary', async () => {
     writeSource(testDir, 'common.json', { title: 'Invoice' })
     const adapter: TranslationAdapter = {
@@ -468,7 +498,7 @@ describe('engine.adopt', () => {
 
     expect(result.locales[0]).toMatchObject({ adopted: 1, handEdited: 1 })
     expect(lockFile()).toEqual({
-      version: 5,
+      version: 6,
       entries: { 'common::save::::': { sourceHash: hash('Speichern'), targets: { en: hash('Save it') }, adopted: ['en'] } },
     })
   })
@@ -524,7 +554,7 @@ describe('engine.adopt', () => {
     expect(lockFile().entries['common::save::::']).toEqual({ sourceHash: hash('Speichern'), targets: { en: hash('Save') } })
   })
 
-  it('reads a v3 lock (0.2.0) and rewrites it as v5', async () => {
+  it('reads a v3 lock (0.2.0) and rewrites it as v6', async () => {
     writeEn({ nav: { home: 'Home', about: 'About us' }, save: 'Save' })
     const lockPath = join(testDir, '.lexaflow-lock.json')
     const v3Entry = (value: string, en: string) => ({ sourceHash: hash(value), translatedAt: '2026-01-01T00:00:00.000Z', targets: { en: hash(en) } })
@@ -547,7 +577,7 @@ describe('engine.adopt', () => {
     expect(raw).not.toContain('generatedAt')
     expect(raw).not.toContain('translatedAt')
     expect(lockFile()).toEqual({
-      version: 5,
+      version: 6,
       entries: {
         'common::nav.about::::': { sourceHash: hash('Über uns'), targets: { en: hash('About us') } },
         'common::nav.home::::': { sourceHash: hash('Startseite'), targets: { en: hash('Home') } },

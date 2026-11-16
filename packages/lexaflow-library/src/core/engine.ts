@@ -12,7 +12,7 @@ import type {
   TranslateBatchRequest,
   TranslationAdapter,
 } from '../types/adapter.js'
-import type { OutputEmitter } from '../types/emitter.js'
+import type { OutputEmitter, OutputInterpolationConfig } from '../types/emitter.js'
 import type { TranslationLock } from '../lock/manager.js'
 import { parseSourceFile } from '../parsers/detect.js'
 import { normalizeSource } from './normalizer.js'
@@ -29,7 +29,7 @@ import { createLogger } from '../utils/logger.js'
 import { ConfigError, RunStoppedError } from './errors.js'
 import { matchNamespace } from '../utils/path-pattern.js'
 import { sumEstimate, sumUsage } from './usage.js'
-import { entriesForLocale, pipePluralTarget, requiredPluralForms, shouldExpandPlurals } from './plurals.js'
+import { countPendingEntries, entriesForLocale, oneFormCountMessages, outputPipeForms, pipePluralFormsFor, pipePluralTarget, requiredPluralForms, shouldExpandPlurals } from './plurals.js'
 import type { PipePluralOptions } from './plurals.js'
 import { localeLanguage } from './echo.js'
 import { leftoverIndexForLocale } from './qa.js'
@@ -237,6 +237,14 @@ export async function runPipeline(
 
   const emitterInterp = emitter.getInterpolationConfig()
   const namespaces = [...new Set(allEntries.map((entry) => entry.namespace))]
+  const readOutputs = outputReader(
+    emitter,
+    config.outputDir,
+    namespaces,
+    locale => expectedByLocale.get(locale) ?? entriesForLocale(allEntries, locale, expandPlurals),
+  )
+  const countIds = oneFormCountMessages(allEntries, { config, output: emitterInterp, lock, outputs: readOutputs })
+  const formsOf = (locale: string): number => pipePluralFormsFor(locale, { overrides: config.output.pluralForms, decimals: config.output.pluralDecimals }).length
   const localeWork = targetLocales.map((locale) => {
     const expectedEntries = expectedByLocale.get(locale) ?? allEntries
     const localeDiff = diff(expectedEntries, lock, [locale], diffOptions)
@@ -258,19 +266,19 @@ export async function runPipeline(
       const matchedKeys = new Set(matchKeys(filteredMissing.map((entry) => entry.key), options.keys))
       filteredMissing = filteredMissing.filter((entry) => matchedKeys.has(entry.key))
     }
-    const localeOutputs = new Map<string, string>()
-    for (const ns of namespaces) {
-      const sourceEntries = expectedEntries.filter((entry) => entry.namespace === ns)
-      const existing = readExistingOutput(emitter, config.outputDir, locale, ns, sourceEntries)
-      for (const [key, value] of existing) {
-        localeOutputs.set(key, value)
-      }
-    }
+    const localeOutputs = readOutputs(locale)
     const driftOutputsByLocale = new Map([[locale, localeOutputs]])
     const driftResult = detectDrift(expectedEntries, lock, [locale], driftOutputsByLocale)
     const driftedForLocale = (driftResult.get(locale) ?? [])
       .filter(e => !toTranslateKeySet.has(entryId(e)))
-    const entries = [...toTranslate, ...filteredMissing, ...driftedForLocale]
+    const queued = new Set([...toTranslate, ...filteredMissing, ...driftedForLocale].map(entryId))
+    let countPending = countPendingEntries(expectedEntries, locale, { countIds, lock, outputs: localeOutputs, output: emitterInterp, forms: formsOf(locale) })
+      .filter(entry => !queued.has(entryId(entry)))
+    if (options.keys) {
+      const matchedKeys = new Set(matchKeys(countPending.map((entry) => entry.key), options.keys))
+      countPending = countPending.filter((entry) => matchedKeys.has(entry.key))
+    }
+    const entries = [...toTranslate, ...filteredMissing, ...driftedForLocale, ...countPending]
     const rawEntries = entries.filter(entry => entry.isRaw)
     const normalEntries = entries.filter(entry => !entry.isRaw)
     assertUniqueEntryIds(normalEntries)
@@ -297,7 +305,7 @@ export async function runPipeline(
           targetLocale: locale,
           ...(config.output.pluralForms ? { overrides: config.output.pluralForms } : {}),
           ...(config.output.pluralDecimals ? { decimals: config.output.pluralDecimals } : {}),
-        }),
+        }, countIds.has(item.id)),
       })),
       sourceLocale: config.sourceLocale,
       targetLocale: locale,
@@ -312,9 +320,11 @@ export async function runPipeline(
       localeOutputs,
       expectedEntries,
       localeDiff,
+      countPending: countPending.length,
       sourceById: new Map(tokenized.map(item => [item.id, item.entry])),
     }
   })
+  const countPending = localeWork.reduce((total, work) => total + work.countPending, 0)
 
   if (flaggedLeftoverReview(config, adapterSource)) {
     const sourceLanguage = localeLanguage(config.sourceLocale)
@@ -394,6 +404,7 @@ export async function runPipeline(
         duration: Date.now() - start,
         estimate,
         stopped,
+        ...(countPending > 0 ? { countPending } : {}),
       }
       if (options.ci) throw new RunStoppedError(result)
       return result
@@ -410,6 +421,7 @@ export async function runPipeline(
       errors: [],
       duration: Date.now() - start,
       ...(estimate ? { estimate } : {}),
+      ...(countPending > 0 ? { countPending } : {}),
     }
   }
 
@@ -569,8 +581,9 @@ export async function runPipeline(
         const id = entryId(entry)
         lock.entries[id] = withTranslations(lock.entries[id], hash(entry.value), {
           [entry.targetLocale]: hash(entry.translatedValue),
-        })
+        }, countIds.has(id) ? [locale] : [])
       }
+      markFullCountForms(lock, locale, notTranslating, work.localeOutputs, { countIds, output: emitterInterp, forms: formsOf(locale) })
       await lockManager.write(lock)
     }
     if (aborted) {
@@ -629,6 +642,26 @@ export async function runPipeline(
   return result
 }
 
+/** Marks count messages whose unchanged value in `locale` already has the locale's plural forms. */
+function markFullCountForms(
+  lock: TranslationLock,
+  locale: string,
+  entries: readonly TranslationEntry[],
+  outputs: ReadonlyMap<string, string>,
+  scope: { countIds: ReadonlySet<string>; output: OutputInterpolationConfig; forms: number },
+): void {
+  if (scope.forms < 2) return
+  for (const entry of entries) {
+    const id = entryId(entry)
+    const lockEntry = lock.entries[id]
+    const value = outputs.get(id)
+    if (!scope.countIds.has(id) || lockEntry === undefined || value === undefined) continue
+    if (lockEntry.sourceHash !== hash(entry.value) || lockEntry.targets[locale] !== hash(value)) continue
+    if (lockEntry.count?.includes(locale) || outputPipeForms(value, scope.output) !== scope.forms) continue
+    lock.entries[id] = withTranslations(lockEntry, lockEntry.sourceHash, {}, [locale])
+  }
+}
+
 /** `review: 'flagged'` on the AI adapter with the `leftover` check on: the review pass needs a `leftover` index */
 function flaggedLeftoverReview(config: LexaflowConfig, adapter: TranslationAdapter | LazyAdapter): boolean {
   const isAi = config.adapter === 'ai' || ('name' in adapter && adapter.name === 'ai')
@@ -640,12 +673,37 @@ export function pipePluralField(
   tokenized: string,
   enabled: boolean | undefined,
   options: PipePluralOptions,
-): { pipePluralForms?: number; pipePluralCategories?: PluralForm[] } {
+  /** Count message with a one-form source (`oneFormCountMessages`) */
+  countMessage = false,
+): { pipePluralForms?: number; pipePluralCategories?: PluralForm[]; countMessage?: boolean } {
   if (!enabled || entry.pluralForm !== undefined) return {}
-  const target = pipePluralTarget(countPipePluralForms(tokenized), options)
+  const target = pipePluralTarget(countPipePluralForms(tokenized), options, countMessage)
   return {
     pipePluralForms: target.forms,
     ...(target.categories ? { pipePluralCategories: target.categories } : {}),
+    ...(countMessage && { countMessage: true }),
+  }
+}
+
+/** Existing outputs per locale, read once; `entries` gives the expected entries of a locale. */
+export function outputReader(
+  emitter: OutputEmitter,
+  outputDir: string,
+  namespaces: readonly string[],
+  entries: (locale: string) => TranslationEntry[],
+): (locale: string) => Map<string, string> {
+  const cache = new Map<string, Map<string, string>>()
+  return (locale) => {
+    const cached = cache.get(locale)
+    if (cached) return cached
+    const localeEntries = entries(locale)
+    const outputs = new Map<string, string>()
+    for (const ns of namespaces) {
+      const sourceEntries = localeEntries.filter(entry => entry.namespace === ns)
+      for (const [id, value] of readExistingOutput(emitter, outputDir, locale, ns, sourceEntries)) outputs.set(id, value)
+    }
+    cache.set(locale, outputs)
+    return outputs
   }
 }
 

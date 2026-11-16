@@ -1,6 +1,6 @@
 import { detectEcho } from '../../core/echo.js'
 import type { EchoOptions } from '../../core/echo.js'
-import { countPipePluralForms, detectLinkedMessages, detokenize, parseTokens } from '../../core/tokenizer.js'
+import { collapseEqualPipeForms, countPipePluralForms, detectLinkedMessages, detokenize, parseTokens } from '../../core/tokenizer.js'
 import type { InterpolationConfig } from '../../types/config.js'
 
 export type VerifyFailureCode =
@@ -30,6 +30,10 @@ interface VerifyItemInput {
   pipePluralForms?: number
   /** Target plural category of each pipe form, for the failure message */
   pipePluralCategories?: string[]
+  /** Count message with a one-form source: equal forms collapse to one */
+  countMessage?: boolean
+  /** With `countMessage`: one form is valid too (review of a collapsed value) */
+  acceptOneForm?: boolean
   /** vue-i18n syntax is protected as tokens, so a literal `{'…'}` in plain text was invented */
   protectVueI18nSyntax?: boolean
   interpolation: InterpolationConfig
@@ -200,14 +204,16 @@ export function verifyItem(input: VerifyItemInput): VerifyResult {
     failures.push({ code: 'empty', reason: 'text is empty' })
   }
 
+  const oneFormValid = input.countMessage === true && input.acceptOneForm === true
   if (input.pipePluralForms !== undefined) {
     const forms = countPipePluralForms(text)
     if (input.pipePluralForms === 1 && forms > 1) {
       failures.push({ code: 'plural_forms', reason: 'plural forms: source is not a plural, translation must not contain "|"' })
     }
-    else if (forms !== input.pipePluralForms) {
+    else if (forms !== input.pipePluralForms && !(oneFormValid && forms === 1)) {
       const categories = input.pipePluralCategories ? ` (${input.pipePluralCategories.join(' | ')})` : ''
-      failures.push({ code: 'plural_forms', reason: `plural forms: expected ${input.pipePluralForms} forms${categories} separated by " | ", got ${forms}` })
+      const expected = oneFormValid ? `1 or ${input.pipePluralForms}` : `${input.pipePluralForms}`
+      failures.push({ code: 'plural_forms', reason: `plural forms: expected ${expected} forms${categories} separated by " | ", got ${forms}` })
     }
   }
 
@@ -237,5 +243,6 @@ export function verifyItem(input: VerifyItemInput): VerifyResult {
     }
   }
 
-  return failures.length === 0 ? { ok: true, text } : { ok: false, failures }
+  if (failures.length > 0) return { ok: false, failures }
+  return { ok: true, text: input.countMessage ? collapseEqualPipeForms(text) : text }
 }

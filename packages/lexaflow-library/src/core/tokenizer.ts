@@ -128,6 +128,35 @@ export function countPipePluralForms(value: string): number {
   return value.replace(PIPE_IGNORED, '').split('|').length
 }
 
+const PIPE_SPLIT = new RegExp(`<x id="\\d+">[^<]*</x>|${VUE_LITERAL}|\\|`, 'g')
+
+/** vue-i18n pipe plural forms of a value, untrimmed; `|` inside tokens and literals does not split. */
+export function splitPipePluralForms(value: string): string[] {
+  const forms: string[] = []
+  let start = 0
+  for (const match of value.matchAll(PIPE_SPLIT)) {
+    if (match[0] !== '|') continue
+    forms.push(value.slice(start, match.index))
+    start = match.index + 1
+  }
+  forms.push(value.slice(start))
+  return forms
+}
+
+/**
+ * One form when all pipe forms of a tokenized value are equal after trimming (token ids aside); keeps the
+ * leading whitespace of the first form and the trailing whitespace of the last.
+ */
+export function collapseEqualPipeForms(value: string): string {
+  const forms = splitPipePluralForms(value)
+  if (forms.length < 2) return value
+  const normalized = forms.map(form => form.trim().replace(/<x id="\d+">/g, '<x>'))
+  if (!normalized.every(form => form === normalized[0])) return value
+  const leading = /^\s*/.exec(forms[0]!)![0]
+  const trailing = /\s*$/.exec(forms[forms.length - 1]!)![0]
+  return `${leading}${forms[0]!.trim()}${trailing}`
+}
+
 export interface SourceIdOptions extends TokenizeOptions {
   /** Plain text of a protected token the output format wrote as an escape (`{'@'}`), else undefined */
   literalText?: (raw: string) => string | undefined

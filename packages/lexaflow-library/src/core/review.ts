@@ -14,7 +14,7 @@ import { atomicWrite, namespacesByOutputPath, pipePluralField, readExistingOutpu
 import type { LazyAdapter } from './engine.js'
 import { UsageError } from './errors.js'
 import { merge } from './merger.js'
-import { entriesForLocale, requiredPluralForms, shouldExpandPlurals } from './plurals.js'
+import { entriesForLocale, oneFormCountMessages, requiredPluralForms, shouldExpandPlurals } from './plurals.js'
 import { checkLocale } from './qa.js'
 import { newQaFindings } from './qa-baseline.js'
 import { detokenize, tokenize, tokenizeWithSourceIds } from './tokenizer.js'
@@ -95,6 +95,7 @@ export async function runReview(ctx: ReviewContext, options: ReviewOptions = {})
     cache.set(locale, value)
     return value
   }
+  const countIds = oneFormCountMessages(entries, { config, output: emitterInterp, lock, outputs: locale => read(locale).outputs })
   const leftoverLocales = config.qa?.severity?.leftover !== 'off'
     ? config.targetLocales.filter(locale => localeLanguage(locale) !== localeLanguage(config.sourceLocale))
     : []
@@ -113,6 +114,7 @@ export async function runReview(ctx: ReviewContext, options: ReviewOptions = {})
       pipePlurals: config.output.pipePlurals ?? 'source',
       ...(config.output.pluralForms ? { pluralForms: config.output.pluralForms } : {}),
       ...(config.output.pluralDecimals ? { pluralDecimals: config.output.pluralDecimals } : {}),
+      countMessages: countIds,
       glossary: config.ai?.glossary ?? {},
       qa: config.qa ?? {},
       otherTargets: id => others.flatMap(other => read(other).outputs.get(id) ?? []),
@@ -186,7 +188,7 @@ export async function runReview(ctx: ReviewContext, options: ReviewOptions = {})
           targetLocale: locale,
           ...(config.output.pluralForms ? { overrides: config.output.pluralForms } : {}),
           ...(config.output.pluralDecimals ? { decimals: config.output.pluralDecimals } : {}),
-        }),
+        }, countIds.has(id)),
         translation,
         flags,
       })
@@ -302,7 +304,7 @@ export async function runReview(ctx: ReviewContext, options: ReviewOptions = {})
       }
       for (const entry of corrected) {
         const id = entryId(entry)
-        lock.entries[id] = withTranslations(lock.entries[id], hash(entry.value), { [locale]: hash(entry.translatedValue) })
+        lock.entries[id] = withTranslations(lock.entries[id], hash(entry.value), { [locale]: hash(entry.translatedValue) }, countIds.has(id) ? [locale] : [])
       }
       await lockManager.write(lock)
       correctedIds[locale] = corrected.map(entry => entryId(entry)).sort()

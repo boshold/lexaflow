@@ -3,7 +3,7 @@ import { mergeLockVersions } from '../../../src/lock/three-way.js'
 import type { LockEntry, TranslationLock } from '../../../src/lock/manager.js'
 
 function lock(entries: Record<string, LockEntry>): TranslationLock {
-  return { version: 5, entries }
+  return { version: 6, entries }
 }
 const kran: LockEntry = { sourceHash: 's1', targets: { de: 'd1', fr: 'f1' } }
 
@@ -32,6 +32,18 @@ describe('mergeLockVersions', () => {
       lock: lock({ kran: { sourceHash: 's1', targets: { de: 'd2', es: 'e1', fr: 'f2' }, adopted: ['fr'] } }),
       conflicts: [],
     })
+  })
+
+  it('merges count markers as a union when both kept the source hash', () => {
+    const file: LockEntry = { sourceHash: 's1', targets: { de: 'd1', fr: 'f1' } }
+    const base = lock({ file })
+    const ours = lock({ file: { ...file, targets: { de: 'd2', fr: 'f1' }, count: ['de'] } })
+    const theirs = lock({ file: { ...file, targets: { de: 'd1', fr: 'f2' }, count: ['fr'] } })
+    expect(mergeLockVersions(base, ours, theirs)).toEqual({
+      lock: lock({ file: { sourceHash: 's1', targets: { de: 'd2', fr: 'f2' }, count: ['de', 'fr'] } }),
+      conflicts: [],
+    })
+    expect(mergeLockVersions(base, lock({ file: { ...file, count: ['de'] } }), base)).toEqual({ lock: lock({ file: { ...file, count: ['de'] } }), conflicts: [] })
   })
 
   it('merges adopted markers per locale', () => {
