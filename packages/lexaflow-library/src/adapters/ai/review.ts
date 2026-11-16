@@ -6,6 +6,7 @@ import { formCategories } from './prompt.js'
 import type { ReviewOutput } from './response.js'
 import { attemptText } from './response.js'
 import { verifyItem } from './verify.js'
+import type { TextChecks } from './verify.js'
 
 const logger = createLogger('ai')
 
@@ -24,6 +25,8 @@ export interface ReviewBatchContext {
   protectVueI18nSyntax?: boolean
   /** Echo check for corrections; a correction that repeats the source is dropped */
   echo?: (item: AiBatchItem) => EchoOptions
+  /** Mis-decoded characters and foreign-script letters drop a correction */
+  textChecks?: TextChecks
   request(items: ReviewItem[]): Promise<ReviewOutput>
   isStopError(error: unknown): boolean
 }
@@ -88,6 +91,7 @@ export async function reviewBatch(
       protectVueI18nSyntax: ctx.protectVueI18nSyntax,
       interpolation: ctx.interpolation,
       ...(ctx.echo && { echo: ctx.echo(original.item) }),
+      ...(ctx.textChecks && { textChecks: ctx.textChecks }),
     })
     if (!verified.ok) {
       const problem = verified.failures.map(failure => failure.reason).join('; ')

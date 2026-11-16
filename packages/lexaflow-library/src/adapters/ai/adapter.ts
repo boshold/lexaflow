@@ -45,6 +45,7 @@ import { countTokens } from './tokens.js'
 import { UsageMeter } from './usage.js'
 import type { PriceLookup } from './usage.js'
 import { verifyItem } from './verify.js'
+import type { TextChecks } from './verify.js'
 import type { VerifyResult } from './verify.js'
 import type { EchoOptions } from '../../core/echo.js'
 
@@ -712,7 +713,17 @@ export class AiAdapter implements TranslationAdapter {
       protectVueI18nSyntax: this.protectVueI18nSyntax,
       interpolation: this.interpolation,
       ...(checkEcho && { echo: this.echoOptions(item, request) }),
+      textChecks: this.textChecks(request.targetLocale),
     })
+  }
+
+  private textChecks(targetLocale: string): TextChecks {
+    return {
+      targetLocale,
+      encoding: this.qa.severity?.encoding !== 'off',
+      script: this.qa.severity?.script !== 'off',
+      allow: localeListFor(this.qa.script?.allow, targetLocale),
+    }
   }
 
   private echoOptions(item: AiBatchItem, request: ReviewScope): EchoOptions {
@@ -813,6 +824,7 @@ export class AiAdapter implements TranslationAdapter {
         interpolation: this.interpolation,
         protectVueI18nSyntax: this.protectVueI18nSyntax,
         echo: item => this.echoOptions(item, request),
+        textChecks: this.textChecks(request.targetLocale),
         request: reviewItems => this.requestReview(batch, request, reviewItems, false),
         isStopError: error => error instanceof QuotaExhaustedError
           || error instanceof BudgetExhaustedError
@@ -950,6 +962,7 @@ export class AiAdapter implements TranslationAdapter {
             interpolation: this.interpolation,
             protectVueI18nSyntax: this.protectVueI18nSyntax,
             echo: item => this.echoOptions(item, request),
+            textChecks: this.textChecks(request.targetLocale),
             request: reviewItems => this.requestReview(batch, request, reviewItems, true),
             isStopError: error => error instanceof QuotaExhaustedError
               || error instanceof BudgetExhaustedError

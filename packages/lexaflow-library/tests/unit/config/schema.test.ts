@@ -17,6 +17,9 @@ describe('LexaflowConfigSchema', () => {
     expect(LexaflowConfigSchema.parse({ ...validMinimalConfig, qa }).qa).toEqual(qa)
     expect(LexaflowConfigSchema.parse(validMinimalConfig).qa).toBeUndefined()
     expect(LexaflowConfigSchema.safeParse({ ...validMinimalConfig, qa: { severity: { spelling: 'error' } } }).success).toBe(false)
+    const script = { script: { allow: { '*': ['Ω'], ru: ['ЛxМxН'] } }, severity: { script: 'off', encoding: 'error' } }
+    expect(LexaflowConfigSchema.parse({ ...validMinimalConfig, qa: script }).qa).toEqual(script)
+    expect(LexaflowConfigSchema.safeParse({ ...validMinimalConfig, qa: { script: { allow: 'Ω' } } }).success).toBe(false)
   })
 
   it('parses valid minimal config with defaults applied', () => {

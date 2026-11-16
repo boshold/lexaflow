@@ -7,6 +7,8 @@ import type { PluralForm, TranslationEntry } from '../types/entry.js'
 import type { LeftoverWordCount, QaCheck, QaConfig, QaFinding, QaSeverity } from '../types/qa.js'
 import { entryId } from '../utils/composite-key.js'
 import { isExactEcho, localeLanguage } from './echo.js'
+import { misDecoded } from './encoding.js'
+import { scriptIssues } from './script.js'
 import { LeftoverIndex, normalizeWord, stemWord } from './leftover.js'
 import { ConsistencyIndex } from './consistency.js'
 import type { OtherTranslation } from './consistency.js'
@@ -27,6 +29,7 @@ export const DEFAULT_SEVERITY: Record<QaCheck, QaSeverity> = {
   'length': 'info',
   'capitalization': 'warning',
   'encoding': 'warning',
+  'script': 'warning',
   'leftover': 'info',
   'inconsistent': 'info',
 }
@@ -38,57 +41,6 @@ const MIN_LENGTH_FOR_RATIO = 10
 
 const VUE_LITERAL = /^\{'(?:[^'\\]|\\.)*'\}$/
 const MARKUP = /<\/?[A-Za-z][^<>]*>/g
-// UTF-8 read as Windows-1252: a lead byte Â Ã Ä Å (U+0080 to U+017F: Latin-1 and Latin Extended-A)
-// followed by a continuation byte, shown as U+0080-U+00BF or the cp1252 characters of 0x80-0x9F
-// ("Ã¶", "Å‚", "Ä›", "Å¾"). Also "â€" (punctuation), C1 controls and U+FFFD.
-// "Âge" or "Åsa" have a letter after the capital, not a continuation byte.
-const CP1252_CONTINUATION = '\\u0080-\\u00BF\\u20AC\\u201A\\u0192\\u201E\\u2026\\u2020\\u2021\\u02C6\\u2030\\u0160\\u2039\\u0152\\u017D\\u2018\\u2019\\u201C\\u201D\\u2022\\u2013\\u2014\\u02DC\\u2122\\u0161\\u203A\\u0153\\u017E\\u0178'
-const MOJIBAKE = new RegExp(`[\\u00C2-\\u00C5][${CP1252_CONTINUATION}]|\\u00E2\\u20AC|[\\u0080-\\u009F]|\\uFFFD`)
-// UTF-8 read as cp1250: a lead byte shown as Â Ă Ä Ĺ followed by a symbol of the cp1250 upper half
-// ("Ĺ‚" for "ł", "Ĺ›" for "ś", "Ă¤" for "ä"). Romanian upper case Ă is a letter, so Ă before
-// punctuation that closes a word (… ’ ” ») is not counted. No-break space and soft hyphen are left out
-// in both code pages: they follow real letters in typeset text.
-const CP1250_SYMBOLS = '\\u20AC\\u201A\\u201E\\u2020\\u2021\\u2030\\u2039\\u2018\\u201C\\u2022\\u2013\\u2014\\u2122\\u203A\\u02C7\\u02D8\\u00A4\\u00A6\\u00A7\\u00A8\\u00A9\\u00AB\\u00AC\\u00AE\\u00B0\\u00B1\\u02DB\\u00B4\\u00B5\\u00B6\\u00B7\\u00B8\\u02DD'
-const CP1250_CLOSERS = '\\u2026\\u2019\\u201D\\u00BB'
-const MOJIBAKE_CP1250 = new RegExp(`[\\u00C2\\u00C4\\u0139][${CP1250_SYMBOLS}${CP1250_CLOSERS}]|\\u0102[${CP1250_SYMBOLS}]`)
-// UTF-8 read as cp1251: Р or С (lead bytes D0, D1) followed by a symbol of the cp1251 upper half or a
-// Cyrillic letter outside the target language's alphabet ("Рџ" for "П", "Р°" for "а", "СЂ" for "р").
-// Real text has Р/С before quotes and dashes («СССР», ОС—Linux), so a value needs two pairs, one of
-// them not typographic punctuation; a mis-decoded word gives one pair per letter.
-const CP1251_SYMBOLS = '\\u201A\\u201E\\u2026\\u2020\\u2021\\u20AC\\u2030\\u2039\\u2018\\u2019\\u201C\\u201D\\u2022\\u2013\\u2014\\u2122\\u203A\\u00A4\\u00A6\\u00A7\\u00A9\\u00AB\\u00AC\\u00AE\\u00B0\\u00B1\\u00B5\\u00B6\\u00B7\\u2116\\u00BB'
-const CP1251_PUNCTUATION = '\u00BB\u00AB\u201D\u201C\u201E\u2019\u2018\u2026\u2014\u2013\u2039\u203A'
-const CP1251_LETTERS = 'ЂђЃѓЉљЊњЌќЋћЏџЈјЅѕЎўІіЇїЄєҐґ'
-/** Cyrillic letters outside Russian that belong to the alphabet of a target language */
-const CYRILLIC_ALPHABETS: Record<string, string> = {
-  uk: 'ІіЇїЄєҐґ',
-  be: 'ЎўІі',
-  sr: 'ЂђЈјЉљЊњЋћЏџ',
-  mk: 'ЃѓЅѕЈјЉљЊњЌќЏџ',
-}
-const cp1251Patterns = new Map<string, RegExp>()
-
-function cp1251Pattern(locale: string): RegExp {
-  const language = localeLanguage(locale)
-  const cached = cp1251Patterns.get(language)
-  if (cached) return cached
-  const own = CYRILLIC_ALPHABETS[language] ?? ''
-  const letters = [...CP1251_LETTERS].filter(letter => !own.includes(letter)).join('')
-  const pattern = new RegExp(`[\\u0420\\u0421][${CP1251_SYMBOLS}${letters}]`, 'g')
-  cp1251Patterns.set(language, pattern)
-  return pattern
-}
-
-function cp1251Mojibake(text: string, locale: string): string | undefined {
-  const pairs = [...text.matchAll(cp1251Pattern(locale))].map(match => match[0])
-  if (pairs.length < 2) return undefined
-  return pairs.find(pair => !CP1251_PUNCTUATION.includes(pair.slice(1)))
-}
-
-/** First mis-decoded character sequence in `text` for the target locale. */
-function mojibake(text: string, locale: string): string | undefined {
-  return (MOJIBAKE.exec(text) ?? MOJIBAKE_CP1250.exec(text))?.[0] ?? cp1251Mojibake(text, locale)
-}
-
 export interface QaValueContext {
   sourceLocale: string
   targetLocale: string
@@ -258,7 +210,7 @@ function unchangedFinding(qa: QaConfig, evidence: UnchangedEvidence | undefined)
   return { check: 'unchanged', message: 'same as the source' }
 }
 
-/** The warning checks that only look at text: glossary, unchanged, length, capitalization, encoding. */
+/** The warning checks that only look at text: glossary, unchanged, length, capitalization, encoding, script. */
 function textWarnings(
   sourceValue: string,
   /** Source as written in the source file, for `unchangedAllowlist` */
@@ -300,10 +252,13 @@ function textWarnings(
     }
   }
 
-  const misDecoded = mojibake(target, ctx.targetLocale)
-  if (misDecoded !== undefined && mojibake(sourceValue, ctx.targetLocale) === undefined) {
-    findings.push({ check: 'encoding', message: `mis-decoded characters "${misDecoded}"` })
+  const garbled = misDecoded(target, ctx.targetLocale)
+  if (garbled !== undefined && misDecoded(sourceValue, ctx.targetLocale) === undefined) {
+    findings.push({ check: 'encoding', message: `mis-decoded characters "${garbled}"` })
   }
+
+  const scripts = scriptIssues(source.plain, output.plain, ctx.targetLocale, localeListFor(ctx.qa.script?.allow, ctx.targetLocale))
+  if (scripts.length > 0) findings.push({ check: 'script', message: scripts.join('; ') })
 
   return findings
 }

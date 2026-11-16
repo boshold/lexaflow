@@ -14,6 +14,7 @@ import { createSubscriptionDefinition } from '../../../../src/adapters/ai/provid
 import type { PriceLookup } from '../../../../src/adapters/ai/usage.js'
 import { scriptedModel, translatorModel } from './mock-model.js'
 import { acceptsTemperature } from '../../../../src/adapters/ai/provider-info.js'
+import { misDecoded } from '../../../../src/core/encoding.js'
 
 const loggerMocks = vi.hoisted(() => ({
   debug: vi.fn(),
@@ -179,6 +180,64 @@ describe('AiAdapter', () => {
     })).resolves.toMatchObject({ translations: [{ id: 'app::days', translatedValue: 'den | dny' }] })
     expect(model.doGenerateCalls).toHaveLength(2)
     expect(JSON.stringify(model.doGenerateCalls[1]!.prompt)).toContain("literal {'{'} is not in the source")
+  })
+
+  it.each([
+    { name: 'mis-decoded characters', source: 'The café', wrong: 'Das CafĂŠ', right: 'Das Café', problem: 'encoding: mis-decoded characters' },
+    { name: 'letters of a foreign script', source: 'Pear', wrong: 'Birne 梨', right: 'Birne', problem: 'script: letters of a script de does not use (梨)' },
+  ])('retries a translation with $name', async ({ source, wrong, right, problem }) => {
+    const model = scriptedModel([output(wrong), output(right)])
+    const adapter = new AiAdapter(config('google'), translation, { model })
+
+    await expect(adapter.translateBatch(request([source]))).resolves.toMatchObject({ translations: [{ id: 'app::key0', translatedValue: right }] })
+    expect(model.doGenerateCalls).toHaveLength(2)
+    expect(JSON.stringify(model.doGenerateCalls[1]!.prompt)).toContain(problem)
+  })
+
+  it('fails a value that keeps foreign-script letters after the retries, and accepts a mixed word or an allowed letter', async () => {
+    const wrong = output('Hruška 梨')
+    const failing = new AiAdapter(config('google'), translation, { model: scriptedModel([wrong, wrong, wrong]) })
+    const failed = await failing.translateBatch({ sourceLocale: 'en', targetLocale: 'cs', texts: [{ id: 'app::pear', key: 'pear', value: 'Pear' }] })
+    expect(failed.translations).toEqual([])
+    expect(failed.errors?.[0]?.error).toBe('verify: script: letters of a script cs does not use (梨); write the text in the script of cs after 2 attempts')
+
+    const mixed = new AiAdapter(config('google'), translation, { model: scriptedModel([output('Сундук ЛxМxН')]) })
+    await expect(mixed.translateBatch({ sourceLocale: 'en', targetLocale: 'ru', texts: [{ id: 'app::chest', key: 'chest', value: 'Chest' }] }))
+      .resolves.toMatchObject({ translations: [{ id: 'app::chest', translatedValue: 'Сундук ЛxМxН' }] })
+
+    const allowed = new AiAdapter(config('google'), translation, { model: scriptedModel([output('Dachwinkel α')]), qa: { script: { allow: { de: ['α'] } } } })
+    await expect(allowed.translateBatch({ sourceLocale: 'en', targetLocale: 'de', texts: [{ id: 'app::angle', key: 'angle', value: 'Roof angle' }] }))
+      .resolves.toMatchObject({ translations: [{ id: 'app::angle', translatedValue: 'Dachwinkel α' }] })
+
+    const off = new AiAdapter(config('google'), translation, { model: scriptedModel([output('Das CafĂŠ')]), qa: { severity: { encoding: 'off' } } })
+    await expect(off.translateBatch({ sourceLocale: 'en', targetLocale: 'de', texts: [{ id: 'app::cafe', key: 'cafe', value: 'The café' }] }))
+      .resolves.toMatchObject({ translations: [{ id: 'app::cafe', translatedValue: 'Das CafĂŠ' }] })
+  })
+
+  it('retries a certain own-script finding and writes an uncertain one, which qa reports', async () => {
+    const certain = scriptedModel([output('Р”Р°Р№ РµРјСѓ'), output('Дай ему')])
+    const retried = new AiAdapter(config('google'), translation, { model: certain })
+    await expect(retried.translateBatch({ sourceLocale: 'en', targetLocale: 'ru', texts: [{ id: 'app::give', key: 'give', value: 'Give' }] }))
+      .resolves.toMatchObject({ translations: [{ id: 'app::give', translatedValue: 'Дай ему' }] })
+    expect(certain.doGenerateCalls).toHaveLength(2)
+
+    const uncertain = scriptedModel([output('ЗАМІРІРІ')])
+    const written = new AiAdapter(config('google'), translation, { model: uncertain })
+    await expect(written.translateBatch({ sourceLocale: 'en', targetLocale: 'uk', texts: [{ id: 'app::label', key: 'label', value: 'LABEL' }] }))
+      .resolves.toMatchObject({ translations: [{ id: 'app::label', translatedValue: 'ЗАМІРІРІ' }] })
+    expect(uncertain.doGenerateCalls).toHaveLength(1)
+    expect(misDecoded('ЗАМІРІРІ', 'uk')).toBe('РІ')
+  })
+
+  it('drops a review correction with letters of a foreign script', async () => {
+    const model = scriptedModel([output('Birne')])
+    const reviewModel = scriptedModel([corrections('Birne 梨')])
+    const adapter = new AiAdapter(config('google', { review: true, reviewModel: 'gemini-2.5-pro' }), translation, { model, reviewModel })
+
+    await expect(adapter.translateBatch(request(['Pear']))).resolves.toMatchObject({
+      translations: [{ id: 'app::key0', translatedValue: 'Birne' }],
+    })
+    expect(loggerMocks.debug).toHaveBeenCalledWith(expect.stringContaining('script: letters of a script de does not use (梨)'))
   })
 
   it('accepts a vue-i18n literal in plain text without syntax protection', async () => {
