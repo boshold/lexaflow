@@ -572,7 +572,7 @@ For Polish, `{count} plik | {count} pliki | {count} plików | {count} pliku` the
 
 Switching an existing project to `'cldr'` does not change source hashes, so existing translations are not retranslated on their own. Rerun the pipe plurals after the switch, for example `lexaflow translate --locales cs,pl,ru,sk --force --keys '<plural keys>'` (`--force` keeps hand edits accepted with `adopt`; add `--include-adopted` to redo those too).
 
-With vue-i18n syntax protection, literals such as `{'@'}` and linked messages such as `@:common.date-format` are sent as protected tokens. A translation that adds a literal of its own (for example `{'{'}count{'}'}`) fails the check and is retried.
+With vue-i18n syntax protection, literals such as `{'@'}` and linked messages such as `@:common.date-format` are sent as protected tokens. Braces and `@` in plain text (`info@example.com`) are written as literals (`info{'@'}example.com`), so the vue-i18n compiler renders them as written. A translation that adds a literal of its own (for example `{'{'}count{'}'}`) fails the check and is retried.
 
 ## Checking the output
 
@@ -591,7 +591,7 @@ pnpm exec lexaflow qa --since origin/main
 | Check | Default | Finds |
 | --- | --- | --- |
 | `placeholders` | error | A placeholder, linked message (`@:key`) or HTML tag of the source is missing in the output, or the output has one the source does not |
-| `literal` | error | vue-i18n and nuxt-i18n: a literal such as `{'@'}` that is not in the source (brace escapes the emitter writes, `{'{'}`, are fine), or a source literal that is missing |
+| `literal` | error | vue-i18n and nuxt-i18n: a literal such as `{'|'}` that is not in the source (escapes the emitter writes for braces and `@` in plain text, `{'{'}` and `{'@'}`, are fine), or a source literal that is missing |
 | `pipe-plurals` | error | vue-i18n and nuxt-i18n: the number of `|` forms differs from the expected count for `output.pipePlurals` (`'source'`: the source count; `'cldr'`: the target locale's categories; a [count message](#count-messages) with a one-form source: the categories or one form) |
 | `max-length` | error | The output is longer than the source's `$maxLength` |
 | `empty` | error | The output is empty |
@@ -601,7 +601,7 @@ pnpm exec lexaflow qa --since origin/main
 | `capitalization` | warning | The output starts with an upper case letter where the source starts lower case, or the other way round. Values that start with a placeholder, an abbreviation (`ABC`, `XL`) or a code with a digit (`X200`), and scripts without case are skipped |
 | `leftover` | info | The output still contains words of the source language, see [Source-language leftovers](#source-language-leftovers) |
 | `inconsistent` | info | The same source text has a majority translation in the locale and this value differs from it, see [Inconsistent translations](#inconsistent-translations) |
-| `encoding` | warning | UTF-8 read as Windows-1252 or Latin-1: `Â`, `Ã`, `Ä` or `Å` followed by a continuation byte (`Ã¶`, `Å‚`, `Ä›`, `Å¾`), `â€`, C1 control characters (U+0080 to U+009F), or the replacement character U+FFFD. Real text such as `Âge`, `Åsa` or Czech, Polish, Slovak, Romanian and Turkish letters is not flagged |
+| `encoding` | warning | UTF-8 read as Windows-1252 or Latin-1: `Â`, `Ã`, `Ä` or `Å` followed by a continuation byte (`Ã¶`, `Å‚`, `Ä›`, `Å¾`), `â€`, C1 control characters (U+0080 to U+009F), or the replacement character U+FFFD. UTF-8 read as Windows-1250: `Â`, `Ă`, `Ä` or `Ĺ` followed by a symbol of that code page (`Ĺ‚`, `Ĺ›`, `Ă¶`). UTF-8 read as Windows-1251: at least two pairs of `Р` or `С` followed by a symbol or by a Cyrillic letter outside the target language's alphabet (`РџСЂ`, `РґР°`), one of them not a quote, dash or ellipsis, so `«СССР»` or `ОС—Linux` is not flagged. Real text such as `Âge`, `Åsa`, Romanian `Ă` before closing punctuation, or Czech, Polish, Slovak, Romanian, Turkish, Russian and Ukrainian letters is not flagged |
 
 Severities are `error`, `warning` and `info`. `info` findings are listed but never fail a run.
 

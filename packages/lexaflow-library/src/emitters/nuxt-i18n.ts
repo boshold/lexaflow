@@ -1,6 +1,7 @@
 import type { TranslatedEntry, TranslationEntry } from '../types/entry.js'
 import type { OutputEmitter, OutputInterpolationConfig } from '../types/emitter.js'
 import { VueI18nEmitter } from './vue-i18n.js'
+import { escapeVueI18nLiteral } from './utils.js'
 
 interface NuxtI18nEmitterOptions {
   indent?: number
@@ -42,7 +43,7 @@ export class NuxtI18nEmitter implements OutputEmitter {
     return {
       prefix: '{',
       suffix: '}',
-      escapeLiteral: (text) => text.replace(/[{}]/g, (ch) => ch === '{' ? "{'{'}" : "{'}'}"),
+      escapeLiteral: escapeVueI18nLiteral,
       protectVueI18nSyntax: true,
       pipePlurals: true,
     }

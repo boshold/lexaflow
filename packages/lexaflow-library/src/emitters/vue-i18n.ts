@@ -1,6 +1,6 @@
 import type { TranslatedEntry, TranslationEntry, PluralForm } from '../types/entry.js'
 import type { OutputEmitter, OutputInterpolationConfig } from '../types/emitter.js'
-import { setNestedKey, sortObjectKeys, flattenObject } from './utils.js'
+import { escapeVueI18nLiteral, setNestedKey, sortObjectKeys, flattenObject } from './utils.js'
 import { compareCodeUnits } from '../utils/compare.js'
 import { OUTPUT_PATH_PRESETS, renderPathPattern } from '../utils/path-pattern.js'
 
@@ -155,7 +155,7 @@ export class VueI18nEmitter implements OutputEmitter {
     return {
       prefix: '{',
       suffix: '}',
-      escapeLiteral: (text) => text.replace(/[{}]/g, (ch) => ch === '{' ? "{'{'}" : "{'}'}"),
+      escapeLiteral: escapeVueI18nLiteral,
       protectVueI18nSyntax: true,
       pipePlurals: true,
     }

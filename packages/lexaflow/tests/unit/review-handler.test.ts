@@ -107,6 +107,29 @@ describe('reviewHandler', () => {
     expect(loggerError).toHaveBeenCalledWith('Invalid --min-severity: expected info or warning')
   })
 
+  it('says corrections are written only when a stopped run sent values', async () => {
+    const lines = (): string[] => loggerLog.mock.calls.map(([line]) => String(line))
+    const base = result().locales[0]!
+    const estimateStop = { reason: 'budget' as const, message: 'Estimate $2.00 exceeds budget $1.00; nothing sent' }
+    const nothingSent = { ...base, reviewed: 0, corrected: 0, unchanged: 0, notSent: 2 }
+
+    engineReturning(result({ locales: [nothingSent], correctedIds: {}, stopped: estimateStop }))
+    await expect(reviewHandler({ dry: true, maxCost: '1' })).resolves.toBe(4)
+    expect(lines()).toContain('Stopped: Estimate $2.00 exceeds budget $1.00; nothing sent. Raise --max-cost to run it.')
+    expect(lines().some(line => line.includes('are written'))).toBe(false)
+
+    loggerLog.mockClear()
+    engineReturning(result({ locales: [nothingSent], correctedIds: {}, stopped: estimateStop }))
+    await expect(reviewHandler({ maxCost: '1' })).resolves.toBe(4)
+    expect(lines()).toContain('Stopped: Estimate $2.00 exceeds budget $1.00; nothing sent. Raise --max-cost or rerun later.')
+    expect(lines().some(line => line.includes('are written'))).toBe(false)
+
+    loggerLog.mockClear()
+    engineReturning(result({ locales: [{ ...base, reviewed: 1, notSent: 1 }], stopped: { reason: 'budget', message: 'budget $0.50 reached' } }))
+    await expect(reviewHandler({})).resolves.toBe(4)
+    expect(lines()).toContain('Stopped: budget $0.50 reached. Corrections so far are written; raise --max-cost or rerun later.')
+  })
+
   it('exits 4 on a cost stop and 3 when review requests failed', async () => {
     engineReturning(result({ stopped: { reason: 'budget', message: 'Estimate $2.00 exceeds budget $1.00; nothing sent' } }))
     await expect(reviewHandler({})).resolves.toBe(4)

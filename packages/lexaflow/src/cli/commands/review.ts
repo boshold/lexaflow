@@ -54,6 +54,12 @@ function renderLocale(result: ReviewLocaleResult, dry: boolean): string {
   return `${result.locale}: ${result.selected} with findings, ${counts.join(', ')}${skips.length > 0 ? `; skipped ${skips.join(', ')}` : ''}`
 }
 
+function stopHint(result: ReviewRunResult, dry: boolean): string {
+  if (dry) return 'Raise --max-cost to run it.'
+  const sent = result.locales.some(locale => locale.reviewed > 0)
+  return sent ? 'Corrections so far are written; raise --max-cost or rerun later.' : 'Raise --max-cost or rerun later.'
+}
+
 function printReport(result: ReviewRunResult, config: LexaflowConfig, maxCost: number | undefined, dry: boolean): void {
   for (const locale of result.locales) logger.log(renderLocale(locale, dry))
   const report = result.usage ?? result.estimate
@@ -65,7 +71,7 @@ function printReport(result: ReviewRunResult, config: LexaflowConfig, maxCost: n
     if (budgetLine !== undefined) logger.log(budgetLine)
   }
   if (dry) logger.log('Dry run: nothing sent, nothing written')
-  if (result.stopped) logger.log(`Stopped: ${result.stopped.message}. Corrections so far are written; raise --max-cost or rerun later.`)
+  if (result.stopped) logger.log(`Stopped: ${result.stopped.message}. ${stopHint(result, dry)}`)
 }
 
 export async function reviewHandler(opts: ReviewCliOptions): Promise<number> {

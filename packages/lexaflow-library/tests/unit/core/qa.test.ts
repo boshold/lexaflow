@@ -50,9 +50,10 @@ describe('checkValue', () => {
     expect(checks('Hello {{ name }}', 'Hallo {name}', ctx({ sourceInterpolation: { prefix: '{{', suffix: '}}' } }))).toEqual([])
   })
 
-  it('literal: flags invented vue-i18n literals but not brace escapes written by the emitter', () => {
-    expect(checks('Email: name@example.com', "E-Mail: name{'@'}example.com")).toEqual([
-      "literal: literal {'@'} is not in the source",
+  it('literal: flags invented vue-i18n literals but not brace and @ escapes written by the emitter', () => {
+    expect(checks('Email: name@example.com', "E-Mail: name{'@'}example.com")).toEqual([])
+    expect(checks('A or B', "A {'|'} B")).toEqual([
+      "literal: literal {'|'} is not in the source",
     ])
     expect(checks("Price {'{'}net{'}'}", 'Preis netto')).toEqual([
       "literal: literal {'{'} missing; literal {'}'} missing",
@@ -262,6 +263,114 @@ describe('checkValue', () => {
     ['fr', 'Âge « Être » – Élément'],
   ])('encoding: real %s text stays clean', (targetLocale, text) => {
     expect(checks('Some text here', text, ctx({ targetLocale, qa: { lengthRatio: { min: 0.1, max: 10 } } })).filter(finding => finding.startsWith('encoding'))).toEqual([])
+  })
+
+  it('encoding: UTF-8 read as cp1250 and cp1251', () => {
+    const at = (targetLocale: string) => ctx({ targetLocale, qa: { lengthRatio: { min: 0.1, max: 10 } } })
+    expect(checks('Small', 'MaĹ‚y', at('pl'))).toEqual(['encoding: mis-decoded characters "Ĺ‚"'])
+    expect(checks('Send', 'WyĹ›lij', at('pl'))).toEqual(['encoding: mis-decoded characters "Ĺ›"'])
+    expect(checks('Change size', 'GrĂ¶Ăźe Ă¤ndern', at('de'))).toEqual(['encoding: mis-decoded characters "Ă¶"'])
+    expect(checks('Hello', 'Ä…', at('pl'))).toEqual(['encoding: mis-decoded characters "Ä…"'])
+    expect(checks('Hello world', 'РџСЂРёРІРµС‚ РјРёСЂ', at('ru'))).toEqual(['encoding: mis-decoded characters "Рџ"'])
+    expect(checks('Yes', 'РґР°', at('ru'))).toEqual(['encoding: mis-decoded characters "Рґ"'])
+    expect(checks('Save file', 'РЎРѕС…СЂР°РЅРёС‚СЊ', at('ru'))).toEqual(['encoding: mis-decoded characters "РЎ"'])
+    expect(checks('Year', 'Рік', at('uk'))).toEqual([])
+  })
+
+  it.each([
+    ['Привет', 'Рџ'],
+    ['Заказ', 'Р°'],
+    ['Сохранить', 'РЎ'],
+    ['ёлка', 'Рє'],
+  ])('encoding: mis-decoded Russian word %s is reported', (word, pair) => {
+    const misDecoded = new TextDecoder('windows-1251').decode(new TextEncoder().encode(word))
+    expect(checks('Some text', misDecoded, ctx({ targetLocale: 'ru', qa: { lengthRatio: { min: 0.1, max: 10 } } })))
+      .toEqual([`encoding: mis-decoded characters "${pair}"`])
+  })
+
+  it.each([
+    'в «СССР»',
+    '«МЧС»',
+    'ОС…',
+    'ОС—Linux',
+    'раздел «С»',
+    '«Р»-вариант',
+    '“СССР”',
+    'без НДС» и ФНС—отчёт',
+    'ПФР„ и ПФР“',
+    '«СССР» и «МЧС»',
+    'НДС — 20 %',
+  ])('encoding: Р or С before quotes and dashes in real Russian text stays clean: %s', (text) => {
+    expect(checks('Some text', text, ctx({ targetLocale: 'ru', qa: { lengthRatio: { min: 0.1, max: 10 } } })).filter(finding => finding.startsWith('encoding'))).toEqual([])
+  })
+
+  const sentences: Record<string, string[]> = {
+    pl: [
+      'Zapisz zmiany przed zamknięciem okna.',
+      'Wybierz plik, który chcesz przesłać.',
+      'Łączna kwota zostanie naliczona po potwierdzeniu.',
+      'Żadne dane nie zostały usunięte.',
+      'Ostatnia aktualizacja: wczoraj o 14:30.',
+      'Śledź status zamówienia w czasie rzeczywistym.',
+      'Hasło musi zawierać co najmniej osiem znaków.',
+      'Ćwiczenie zostało ukończone — gratulacje!',
+      'Źródło danych jest niedostępne „chwilowo”.',
+      'Użytkownik: „Jan Kowalski” – aktywny…',
+    ],
+    cs: [
+      'Uložte změny před zavřením okna.',
+      'Vyberte soubor, který chcete nahrát.',
+      'Účet byl úspěšně vytvořen.',
+      'Žádná data nebyla smazána.',
+      'Poslední aktualizace: včera ve 14:30.',
+      'Šablona „Faktura“ – výchozí…',
+      'Heslo musí obsahovat nejméně osm znaků.',
+      'Čtení souboru selhalo, zkuste to znovu.',
+      'Řádek č. 5 obsahuje chybu.',
+      'Ďakujeme — změny jsou uloženy.',
+    ],
+    ru: [
+      'Сохраните изменения перед закрытием окна.',
+      'Выберите файл, который хотите загрузить.',
+      'Счёт успешно создан.',
+      'С уважением, команда поддержки.',
+      'Последнее обновление: вчера в 14:30.',
+      'Раздел «Настройки» — общие параметры…',
+      'Пароль должен содержать не менее восьми символов.',
+      'Ссылка устарела, запросите новую.',
+      'Р/с № 40702810 открыт в банке.',
+      'СПАСИБО! Ваш заказ №125 принят.',
+    ],
+    ro: [
+      'Salvați modificările înainte de a închide fereastra.',
+      'Selectați fișierul pe care doriți să îl încărcați.',
+      'Contul a fost creat cu succes.',
+      'ATENȚIE: ACȚIUNEA ESTE DEFINITIVĂ…',
+      'Ultima actualizare: ieri la 14:30.',
+      'Secțiunea „SETĂRI” — parametri generali.',
+      'Parola trebuie să conțină cel puțin opt caractere.',
+      'Țara și orașul sunt obligatorii.',
+      'ÎNCHIDEȚI FEREASTRA ACTIVĂ» și reîncercați.',
+      'Ăsta este ultimul pas – confirmați.',
+    ],
+    tr: [
+      'Pencereyi kapatmadan önce değişiklikleri kaydedin.',
+      'Yüklemek istediğiniz dosyayı seçin.',
+      'Hesap başarıyla oluşturuldu.',
+      'Hiçbir veri silinmedi.',
+      'Son güncelleme: dün 14:30.',
+      'İşlem tamamlandı — teşekkürler…',
+      'Şifre en az sekiz karakter içermelidir.',
+      'Çıkış yapmak istediğinize emin misiniz?',
+      'Ödeme “onaylandı”, fatura gönderildi.',
+      'Ürün KÂR marjı ve Ğ harfi doğru görünüyor.',
+    ],
+  }
+
+  it.each(Object.entries(sentences))('encoding: ten real %s sentences stay clean', (targetLocale, texts) => {
+    for (const text of texts) {
+      expect(checks('Some text here', text, ctx({ targetLocale, qa: { lengthRatio: { min: 0.1, max: 10 } } })).filter(finding => finding.startsWith('encoding'))).toEqual([])
+    }
   })
 })
 

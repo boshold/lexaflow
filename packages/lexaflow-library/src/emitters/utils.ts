@@ -41,3 +41,11 @@ export function flattenObject(
   }
   return result
 }
+
+/**
+ * vue-i18n message syntax: literal braces and `@` in plain text as literals (`{'{'}`, `{'@'}`).
+ * Linked messages (`@:key`) are protected tokens and never reach this function.
+ */
+export function escapeVueI18nLiteral(text: string): string {
+  return text.replace(/[{}@]/g, char => `{'${char}'}`)
+}

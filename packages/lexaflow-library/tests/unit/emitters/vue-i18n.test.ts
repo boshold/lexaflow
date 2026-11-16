@@ -210,6 +210,10 @@ describe('VueI18nEmitter.getInterpolationConfig', () => {
     expect(config.suffix).toBe('}')
   })
 
+  it('escapes literal braces and @ in plain text', () => {
+    expect(new VueI18nEmitter().getInterpolationConfig().escapeLiteral?.('a{b}c@d')).toBe("a{'{'}b{'}'}c{'@'}d")
+  })
+
   it('sorts flat keys in code-unit order', () => {
     const flat = new VueI18nEmitter({ flatKeys: true, sortKeys: true })
     const entries = ['a_c', 'a.a', 'a.B'].map(key => translated({ baseKey: key, translatedValue: key }))

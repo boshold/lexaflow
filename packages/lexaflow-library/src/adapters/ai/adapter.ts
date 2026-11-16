@@ -898,7 +898,7 @@ export class AiAdapter implements TranslationAdapter {
 
   /**
    * Review requests for items with flags, in batches of `batchSize`; the translation of each batch
-   * item is the one of its first request id.
+   * item is the one of its first request id, its flags the union of the flags of all its request ids.
    */
   private async runReviewBatches(
     request: ReviewScope,
@@ -930,10 +930,12 @@ export class AiAdapter implements TranslationAdapter {
           return
         }
         const items: ReviewItem[] = batch.items.flatMap((item) => {
-          const requestId = batch.idMap.get(item.id)?.[0]
+          const groupIds = batch.idMap.get(item.id) ?? []
+          const requestId = groupIds[0]
           const translation = requestId === undefined ? undefined : translatedById.get(requestId)
           if (requestId === undefined || translation === undefined) return []
-          return [{ item, translation, flags: flagsById.get(requestId) ?? [] }]
+          const flags = [...new Set(groupIds.flatMap(id => flagsById.get(id) ?? []))]
+          return [{ item, translation, flags }]
         })
         try {
           const reviewed = await reviewBatch({

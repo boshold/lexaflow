@@ -620,3 +620,43 @@ describe('review inconsistent', () => {
     expect(p.values('doc').e).toBe('Save changes')
   })
 })
+
+describe('review of grouped values', () => {
+  it('sends one item with the flags of every value of the group and remembers each value with its own checks', async () => {
+    const p = await project(
+      { doc: { first: 'Datei öffnen', second: 'Datei öffnen' } },
+      { 'Datei öffnen': 'Open document' },
+      {},
+      { en: { Datei: 'file' } },
+    )
+    writeFileSync(join(p.dir, 'output', 'en', 'doc.json'), JSON.stringify({ first: 'open document', second: 'open document' }))
+    await setLock(p, (entries) => {
+      entries['doc::first::::']!.targets.en = hash('open document')
+      entries['doc::second::::']!.targets.en = hash('open document')
+    })
+    const outputs = new Map([['doc::first::::', 'open document'], ['doc::second::::', 'open document']])
+    const { findings } = checkLocale([
+      { namespace: 'doc', key: 'first', value: 'Datei öffnen' },
+      { namespace: 'doc', key: 'second', value: 'Datei öffnen' },
+    ], outputs, {
+      sourceLocale: 'de',
+      targetLocale: 'en',
+      sourceInterpolation: p.config.interpolation,
+      output: emitter.getInterpolationConfig(),
+      pipePlurals: 'source',
+      glossary: p.ai.glossary,
+      qa: {},
+    })
+    const baseline = new Set(findings.filter(finding => finding.key === 'first' && finding.check === 'capitalization').map(qaFindingFingerprint))
+    const { adapter, reviewModel } = reviewer(p, [{ json: { corrections: [] } }])
+
+    await runReview({ config: p.config, adapter, emitter, cwd: p.dir }, { baseline })
+
+    expect(reviewModel.doGenerateCalls).toHaveLength(1)
+    expect(sent(reviewModel).map(item => item.flags?.map(flag => flag.split(':')[0]))).toEqual([['glossary', 'capitalization']])
+    const lock = await new LockManager(p.config.lockFile).read()
+    const memory = (checks: string[]): string => `${hash('open document')}:${checks.join(',')}`
+    expect(lock.entries['doc::first::::']?.reviewed).toEqual({ en: memory(['glossary']) })
+    expect(lock.entries['doc::second::::']?.reviewed).toEqual({ en: memory(['capitalization', 'glossary']) })
+  })
+})
