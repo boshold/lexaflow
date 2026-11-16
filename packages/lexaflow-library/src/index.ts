@@ -52,6 +52,14 @@ export type {
   ValidationIssue,
 } from './types/index.js'
 
+export type {
+  GroupTranslationMode, GroupHumanEdits, GroupConfig, GroupConfigInput, GroupDiagnostic,
+  GroupGatePolicy, GroupCommandError, GroupExecutionControl, GroupEngineOptions,
+  GroupTranslateOptions, GroupTranslateResult, GroupStatusResult, GroupQaResult,
+  GroupQaReport, GroupReviewOptions, GroupReviewResult, GroupAdoptResult,
+  GroupImportOptions, GroupImportResult, GroupImportCatalog, GroupEngineServices, GroupEngine,
+} from './types/group-engine.js'
+
 // Schemas
 export {
   LexaflowConfigSchema,

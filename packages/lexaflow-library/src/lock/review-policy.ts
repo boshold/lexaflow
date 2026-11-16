@@ -14,14 +14,18 @@ import type { QaCheck } from '../types/qa.js'
 // Bump when check semantics change, even if their configuration is unchanged.
 export const REVIEW_CHECK_REVISION = '3'
 
-const ReviewTermNotesSchema = z.preprocess((input) => {
+export const ReviewTermNotesSchema = z.preprocess((input) => {
   if (typeof input !== 'object' || input === null || Array.isArray(input)) return undefined
   const prototype: unknown = Object.getPrototypeOf(input)
   if (prototype !== Object.prototype && prototype !== null) return undefined
   return Object.entries(input).map(([term, value]) => [term, { [term === '__proto__' ? 'term' : term]: value }])
 }, z.array(z.tuple([z.string(), AiConfigSchema.shape.termNotes])))
   // Zod records omit __proto__; validate its value under a safe key, then restore it.
-  .transform(entries => Object.fromEntries(entries.map(([term, notes]) => [term, Object.values(notes)[0]])))
+  .transform(entries => {
+    const notes = new Map<string, z.output<typeof AiConfigSchema.shape.termNotes>[string]>()
+    for (const [term, parsed] of entries) for (const note of Object.values(parsed)) notes.set(term, note)
+    return Object.fromEntries(notes)
+  })
   .default({})
 
 const ReviewPolicySchema = z.object({

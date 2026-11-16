@@ -1,0 +1,171 @@
+import { Writable } from 'node:stream'
+import { stripVTControlCharacters } from 'node:util'
+import { Command, CommanderError } from 'commander'
+import { z } from 'zod'
+import type { GroupCommandError } from '@bosdev/lexaflow-library'
+
+const commandErrorSchema = z.object({
+  name: z.literal('GroupCommandError'),
+  code: z.string().regex(/^[A-Z][A-Z0-9_]{0,127}$/),
+  message: z.string().min(1).max(2000),
+  exitCode: z.number().int().min(1).max(255),
+  file: z.string().optional(),
+  key: z.string().optional(),
+  locale: z.string().optional(),
+})
+
+export interface JsonReporterOptions {
+  json: boolean
+  stdout: Writable
+  stderr: Writable
+  env?: NodeJS.ProcessEnv
+  isTTY?: boolean
+}
+
+export interface JsonReporter {
+  readonly json: boolean
+  readonly progressEnabled: boolean
+  result(value: unknown, terminalText?: string): Promise<void>
+  error(error: unknown): Promise<number>
+  log(message: string): Promise<void>
+}
+
+function commandError(error: unknown): GroupCommandError {
+  const parsed = commandErrorSchema.safeParse(error)
+  if (parsed.success) return parsed.data
+  if (error instanceof CommanderError) {
+    const message = error.code === 'commander.optionMissingArgument'
+      ? 'A required option value is missing.'
+      : error.code === 'commander.missingMandatoryOptionValue'
+        ? 'A required option is missing.'
+        : error.code === 'commander.unknownOption'
+          ? 'Unknown command option.'
+          : 'Invalid command arguments.'
+    return { name: 'GroupCommandError', code: 'INVALID_OPTIONS', message, exitCode: 2 }
+  }
+  return { name: 'GroupCommandError', code: 'INTERNAL_ERROR', message: 'Command failed.', exitCode: 3 }
+}
+
+export function rawArgumentsRequestJson(args: readonly string[]): boolean {
+  for (const arg of args) {
+    if (arg === '--') return false
+    if (arg === '--json' || arg.startsWith('--json=')) return true
+  }
+  return false
+}
+
+export function createJsonReporter(options: JsonReporterOptions): JsonReporter {
+  const broken = new WeakSet<Writable>()
+  const writeErrors = new WeakSet<Error>()
+  const env = options.env ?? process.env
+  let emitted = false
+
+  async function write(stream: Writable, text: string): Promise<void> {
+    if (broken.has(stream)) return
+    if (stream.destroyed) {
+      if (stream.errored && !('code' in stream.errored && stream.errored.code === 'EPIPE')) {
+        writeErrors.add(stream.errored)
+        throw stream.errored
+      }
+      return
+    }
+    await new Promise<void>((resolve, reject) => {
+      let settled = false
+      let fallback: NodeJS.Immediate | undefined
+      function cleanup(): void {
+        stream.removeListener('error', onError)
+        if (fallback) clearImmediate(fallback)
+      }
+      function finish(error?: Error | null): void {
+        if (settled) return
+        settled = true
+        cleanup()
+        if (error && 'code' in error && error.code === 'EPIPE') {
+          broken.add(stream)
+          resolve()
+        } else if (error) {
+          writeErrors.add(error)
+          reject(error)
+        } else {
+          resolve()
+        }
+      }
+      function onError(error: Error): void {
+        finish(error)
+      }
+      stream.on('error', onError)
+      try {
+        stream.write(text, (error) => {
+          if (settled) return
+          if (error) {
+            // Writable emits its error after the write callback.
+            fallback = setImmediate(() => finish(error))
+          } else {
+            finish()
+          }
+        })
+      } catch (error) {
+        if (error instanceof Error) finish(error)
+        else finish(new Error('Output write failed.'))
+      }
+    })
+  }
+
+  return {
+    json: options.json,
+    progressEnabled: !options.json && options.isTTY === true && env.NO_COLOR === undefined && env.TERM !== 'dumb',
+    async result(value, terminalText) {
+      if (emitted) return
+      if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+        throw new TypeError('Command result must be an object.')
+      }
+      const text = options.json || terminalText === undefined
+        ? JSON.stringify(value, null, options.json ? undefined : 2)
+        : stripVTControlCharacters(terminalText)
+      if (text === undefined || (options.json && !text.startsWith('{'))) {
+        throw new TypeError('Command result must serialize to an object.')
+      }
+      emitted = true
+      await write(options.stdout, `${text}\n`)
+    },
+    async error(error) {
+      if (error instanceof Error && writeErrors.has(error)) throw error
+      const safe = commandError(error)
+      if (!emitted) {
+        emitted = true
+        const { code, message, file, key, locale } = safe
+        if (options.json) {
+          await write(options.stdout, `${JSON.stringify({ error: { code, message, file, key, locale } })}\n`)
+        } else {
+          await write(options.stderr, `${stripVTControlCharacters(message)}\n`)
+        }
+      }
+      return safe.exitCode
+    },
+    async log(message) {
+      await write(options.stderr, `${stripVTControlCharacters(message)}\n`)
+    },
+  }
+}
+
+export function installJsonErrorHandling(program: Command, reporter: JsonReporter): void {
+  program.configureOutput({ writeErr: () => {}, ...(reporter.json ? { writeOut: () => {} } : {}) })
+  program.showHelpAfterError(false).showSuggestionAfterError(false).exitOverride()
+  for (const child of program.commands) installJsonErrorHandling(child, reporter)
+}
+
+export async function runReportedCommand(
+  program: Command,
+  args: readonly string[],
+  reporter: JsonReporter,
+  actionExit: () => number = () => 0,
+): Promise<number> {
+  installJsonErrorHandling(program, reporter)
+  try {
+    await program.parseAsync([...args], { from: 'user' })
+    return actionExit()
+  } catch (error) {
+    if (error instanceof CommanderError && error.exitCode === 0) return 0
+    return reporter.error(error)
+  }
+}

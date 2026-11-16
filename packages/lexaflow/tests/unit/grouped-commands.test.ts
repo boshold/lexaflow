@@ -1,0 +1,276 @@
+import { Writable } from 'node:stream'
+import { resolve } from 'node:path'
+import { Command } from 'commander'
+import { describe, expect, it, vi } from 'vitest'
+import { ConfigError, LockFileError, RunStoppedError, newQaFindings, qaFindingFingerprint } from '@bosdev/lexaflow-library'
+import type { GroupCommandError, GroupEngine, QaFinding } from '@bosdev/lexaflow-library'
+import { createGroupedCommandHandlers } from '../../src/cli/grouped-commands.js'
+import { createJsonReporter, rawArgumentsRequestJson, runReportedCommand } from '../../src/cli/json-reporter.js'
+import { adoptResult, createFakeGroupEngine, qaResult, reviewResult, statusResult, translationResult } from '../helpers/group-engine.js'
+
+function harness(overrides: Partial<GroupEngine> = {}, options: { env?: NodeJS.ProcessEnv; globalConfig?: string; json?: boolean } = {}) {
+  let stdout = ''
+  let stderr = ''
+  const engine = createFakeGroupEngine(overrides)
+  const engineFactory = vi.fn(async () => ({ engine, sourceLocale: 'de' }))
+  const importCatalog = vi.fn(async () => ({ imported: 2, written: true, diagnostics: [] }))
+  const baseline = { read: vi.fn(async (): Promise<ReadonlySet<string>> => new Set()), write: vi.fn(async () => {}) }
+  const reporter = createJsonReporter({
+    json: options.json ?? true,
+    stdout: new Writable({ write(chunk: Buffer, _encoding, done) { stdout += chunk.toString(); done() } }),
+    stderr: new Writable({ write(chunk: Buffer, _encoding, done) { stderr += chunk.toString(); done() } }),
+    env: {}, isTTY: false,
+  })
+  const handlers = createGroupedCommandHandlers({ engineFactory, importCatalog, reporter, baseline, cwd: '/project', env: options.env ?? {}, globalConfig: options.globalConfig })
+  return { engine, engineFactory, importCatalog, baseline, reporter, handlers, stdout: () => stdout, stderr: () => stderr, json: (): unknown => JSON.parse(stdout) }
+}
+
+function finding(patch: Partial<QaFinding> = {}): QaFinding {
+  return { id: '["main",["job"]]', locale: 'en', namespace: 'main', key: 'job', check: 'script', severity: 'warning', message: 'Unexpected script', source: 'Auftrag', target: 'Order漢', ...patch }
+}
+
+describe('injected grouped routes', () => {
+  it('parses translate policy, scoped filters and provider overrides before one invocation', async () => {
+    const test = harness({ translate: vi.fn(async () => translationResult({ translated: 1, handWritten: ['fr'] })) })
+    expect(await test.handlers.translate({ mode: 'missing', humanEdits: 'replace', locales: 'en, fr,en', keys: 'nav.*', maxCost: '1.25', aiProvider: 'anthropic', aiModel: 'test-model', provider: 'ai', nonInteractive: true })).toBe(0)
+    expect(test.engine.translate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ mode: 'missing', humanEdits: 'replace', locales: ['en', 'fr'], keys: 'nav.*', maxCost: 1.25 }))
+    expect(test.engineFactory).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ cwd: '/project', provider: 'ai', aiProvider: 'anthropic', aiModel: 'test-model', requireAiProvider: true, nonInteractive: true }))
+    expect(test.json()).toMatchObject({ handWritten: ['fr'] })
+    expect(test.stderr()).toBe('')
+  })
+
+  it.each([
+    { mode: 'all' }, { humanEdits: 'erase' }, { locales: '' }, { locales: 'en,,fr' }, { keys: ' ' },
+    { mode: 'missing', force: true }, { mode: 'missing', prune: true }, { mode: 'missing', resetLock: true },
+    { includeAdopted: true }, { includeAdopted: true, force: true, humanEdits: 'preserve' },
+    { json: true, watch: true }, { unknown: true }, { aiProvider: 'other' },
+    { maxCost: ' ' }, { maxCost: '0' }, { maxCost: '-1' }, { maxCost: 'NaN' }, { maxCost: 'Infinity' }, { maxCost: '0x10' },
+  ])('rejects invalid translate input before creating an engine: %j', async input => {
+    const test = harness()
+    expect(await test.handlers.translate(input)).toBe(2)
+    expect(test.engineFactory).not.toHaveBeenCalled()
+    expect(test.json()).toMatchObject({ error: { code: 'INVALID_OPTIONS' } })
+  })
+
+  it('maps include-adopted to explicit replacement and carries legacy flags', async () => {
+    const test = harness()
+    expect(await test.handlers.translate({ force: true, includeAdopted: true, prune: true, resetLock: true, dry: true, ci: true, quiet: true })).toBe(0)
+    expect(test.engine.translate).toHaveBeenCalledWith(expect.objectContaining({ humanEdits: 'replace', includeAdopted: true, force: true, prune: true, resetLock: true, dry: true, ci: true }))
+    expect(test.engineFactory).toHaveBeenCalledWith(expect.objectContaining({ requireAiProvider: false, nonInteractive: true }))
+  })
+
+  it.each([
+    [{ config: 'command.ts' }, { globalConfig: 'global.ts', env: { LEXAFLOW_CONFIG: 'env.ts' } }, 'command.ts'],
+    [{}, { globalConfig: 'global.ts', env: { LEXAFLOW_CONFIG: 'env.ts' } }, 'global.ts'],
+    [{}, { env: { LEXAFLOW_CONFIG: 'env.ts' } }, 'env.ts'],
+    [{}, { env: { LEXAFLOW_CONFIG: ' ' } }, undefined],
+  ])('retains config precedence', async (input, options, expected) => {
+    const test = harness({}, options)
+    await test.handlers.validate(input)
+    expect(test.engineFactory).toHaveBeenCalledWith(expect.objectContaining({ config: expected, requireAiProvider: false }))
+  })
+
+  it('uses offline check/dry factory readiness and forwards legacy watch without output', async () => {
+    const check = harness()
+    await check.handlers.translate({ check: true })
+    expect(check.engineFactory).toHaveBeenCalledWith(expect.objectContaining({ requireAiProvider: false }))
+    const watch = harness({}, { json: false })
+    expect(await watch.handlers.translate({ watch: true, mode: 'missing' })).toBe(0)
+    expect(watch.engine.watch).toHaveBeenCalledWith(expect.objectContaining({ mode: 'missing' }))
+    expect(watch.engine.translate).not.toHaveBeenCalled()
+    expect(watch.stdout()).toBe('')
+    const jsonWatch = harness()
+    expect(await jsonWatch.handlers.translate({ watch: true })).toBe(2)
+    expect(jsonWatch.engineFactory).not.toHaveBeenCalled()
+  })
+
+  it('reports validation failure and descriptive status without completeness failure', async () => {
+    const invalid = harness({ validate: vi.fn(async () => ({ errors: [{ rule: 'source', key: 'broken', message: 'Invalid source' }], warnings: [], isValid: false })) })
+    expect(await invalid.handlers.validate({})).toBe(2)
+    expect(invalid.json()).toMatchObject({ isValid: false })
+    const status = harness({ status: vi.fn(async () => statusResult({ totalKeys: 2, locales: [{ locale: 'fr', translated: 1, missing: 1, outdated: 1, drifted: 0, coverage: 50, invalid: 0, protected: 1, untracked: 1, countPending: 0, handWritten: true }] })) })
+    expect(await status.handlers.status({ locales: 'fr' })).toBe(0)
+    expect(status.engine.status).toHaveBeenCalledWith({ locales: ['fr'] })
+    expect(status.json()).toMatchObject({ locales: [{ handWritten: true }] })
+  })
+
+  it('requires adoption locales and retains invalid adoption reports', async () => {
+    const invalid = harness()
+    expect(await invalid.handlers.adopt({})).toBe(2)
+    expect(invalid.engineFactory).not.toHaveBeenCalled()
+    const test = harness({ adopt: vi.fn(async () => adoptResult({ invalid: 1 })) })
+    expect(await test.handlers.adopt({ locales: 'en', dry: true, resetLock: true })).toBe(2)
+    expect(test.engine.adopt).toHaveBeenCalledWith({ locales: ['en'], dry: true, resetLock: true })
+    expect(test.json()).toMatchObject({ invalid: 1 })
+  })
+
+  it('merges lock paths containing equals and keeps explicit conflicts successful', async () => {
+    const test = harness({ mergeLocks: vi.fn(async () => ({ added: 1, unchanged: 0, conflicts: ['pair'], written: false })) })
+    expect(await test.handlers.merge({ sources: ['file=old.json=namespace', 'root.json='], dry: true })).toBe(0)
+    expect(test.engine.mergeLocks).toHaveBeenCalledWith({ sources: [{ file: 'file=old.json', namespace: 'namespace' }, { file: 'root.json', namespace: '' }], dry: true })
+    expect(test.json()).toMatchObject({ conflicts: ['pair'] })
+    const invalid = harness()
+    expect(await invalid.handlers.merge({ sources: ['no-separator'] })).toBe(2)
+    expect(invalid.engineFactory).not.toHaveBeenCalled()
+  })
+
+  it('imports without loading ambient config or constructing a facade', async () => {
+    const test = harness({}, { globalConfig: '/missing/global.ts', env: { LEXAFLOW_CONFIG: '/missing/env.ts' } })
+    expect(await test.handlers.import({ config: '/missing/ignored.ts', format: 'nuxt-i18n', input: 'old.json', output: 'source.json', locale: 'de' })).toBe(0)
+    expect(test.engineFactory).not.toHaveBeenCalled()
+    expect(test.importCatalog).toHaveBeenCalledExactlyOnceWith({ format: 'nuxt-i18n', input: 'old.json', output: 'source.json', locale: 'de', cwd: '/project' })
+    expect(test.json()).toEqual({ imported: 2, written: true, diagnostics: [] })
+    const invalid = harness()
+    expect(await invalid.handlers.import({ format: 'unknown', input: 'a', output: 'b' })).toBe(2)
+    expect(invalid.importCatalog).not.toHaveBeenCalled()
+  })
+})
+
+describe('partial results and safe failures', () => {
+  it.each([
+    [{ pending: 2 }, {}, 3], [{ pending: 2 }, { dry: true }, 0], [{ pending: 2 }, { check: true }, 3],
+    [{ failed: 1 }, {}, 3], [{ cancelled: true }, {}, 130], [{ deadlineExceeded: true }, {}, 3],
+    [{ stopped: { reason: 'budget', message: 'Stopped', pending: 2 } }, {}, 4],
+    [{ translated: 1 }, { ci: true }, 3],
+  ] satisfies Array<[Parameters<typeof translationResult>[0], Record<string, unknown>, number]>)('keeps normal partial JSON and exit mapping', async (patch, options, exit) => {
+    const result = translationResult(patch)
+    const test = harness({ translate: vi.fn(async () => result) })
+    expect(await test.handlers.translate(options)).toBe(exit)
+    expect(test.json()).toEqual(result)
+    expect(test.stdout().trim().split('\n')).toHaveLength(1)
+  })
+
+  it('preserves result-bearing legacy RunStoppedError exactly once', async () => {
+    const result = translationResult({ translated: 1, pending: 2, stopped: { reason: 'quota', message: 'Quota reached', pending: 2 } })
+    const test = harness({ translate: vi.fn(async () => { throw new RunStoppedError(result) }) })
+    expect(await test.handlers.translate({ ci: true })).toBe(4)
+    expect(test.json()).toEqual(result)
+  })
+
+  it.each([
+    [new ConfigError('secret credential'), 'CONFIG_INVALID'],
+    [new LockFileError('secret lock contents'), 'LOCK_INVALID'],
+    [Object.assign(new Error('raw lock payload'), { name: 'GroupLockError', code: 'LOCK_UNSUPPORTED_VERSION' }), 'LOCK_VERSION_UNSUPPORTED'],
+    [{ name: 'GroupCommandError', code: 'SOURCE_INVALID', message: 'Source file is invalid.', exitCode: 2 } satisfies GroupCommandError, 'SOURCE_INVALID'],
+  ])('maps supported domain errors without raw details', async (error, code) => {
+    const test = harness({ validate: vi.fn(async () => { throw error }) })
+    expect(await test.handlers.validate({})).toBe(2)
+    expect(test.json()).toMatchObject({ error: { code } })
+    expect(test.stdout()).not.toMatch(/secret|credential|raw lock payload/)
+  })
+
+  it('redacts an arbitrary SDK exception and uses a normal terminal summary', async () => {
+    const test = harness({ validate: vi.fn(async () => { throw new Error('sk-test-secret and raw prompt') }) })
+    expect(await test.handlers.validate({})).toBe(3)
+    expect(test.json()).toEqual({ error: { code: 'INTERNAL_ERROR', message: 'Command failed.' } })
+    const terminal = harness({}, { json: false })
+    await terminal.handlers.translate({})
+    expect(terminal.stdout()).toBe('0 translated, 0 pending, 0 failed\n')
+  })
+
+  it('reports config loading errors from an injected factory once', async () => {
+    const test = harness()
+    test.engineFactory.mockRejectedValue(new ConfigError('private env content'))
+    expect(await test.handlers.status({ config: 'invalid.ts' })).toBe(2)
+    expect(test.json()).toMatchObject({ error: { code: 'CONFIG_INVALID' } })
+    expect(test.engine.status).not.toHaveBeenCalled()
+  })
+})
+
+describe('QA and review report contracts', () => {
+  it('does not fail unfiltered warning findings and includes leftoverWords', async () => {
+    const result = qaResult({ findings: [finding({ check: 'leftover', words: ['Auftrag'] })], warnings: 1 })
+    const test = harness({ qa: vi.fn(async () => result) })
+    expect(await test.handlers.qa({ locales: 'en', keys: 'job', limit: '0' })).toBe(0)
+    expect(test.json()).toEqual({ ...result, leftoverWords: [{ word: 'Auftrag', findings: 1, locales: ['en'] }] })
+    expect(test.engine.qa).toHaveBeenCalledWith({ locales: ['en'], keys: 'job', since: undefined })
+    const failed = harness({ qa: vi.fn(async () => qaResult({ findings: [finding({ severity: 'error' })], errors: 1 })) })
+    expect(await failed.handlers.qa({})).toBe(1)
+  })
+
+  it('filters baselines, ignores reviewed findings for failure and fails new warnings', async () => {
+    const known = finding({ target: 'Known漢' })
+    const fresh = finding({ key: 'fresh', id: 'fresh', target: 'Fresh漢' })
+    const reviewed = finding({ key: 'accepted', id: 'accepted', reviewed: true, target: 'Reviewed漢' })
+    const result = qaResult({ findings: [known, fresh, reviewed], warnings: 2, reviewed: 1 })
+    const test = harness({ qa: vi.fn(async () => result) })
+    const baseline = new Set([qaFindingFingerprint(known)])
+    test.baseline.read.mockResolvedValue(baseline)
+    expect(await test.handlers.qa({ baseline: 'baseline.txt', includeReviewed: true })).toBe(1)
+    expect(test.baseline.read).toHaveBeenCalledWith(resolve('/project', 'baseline.txt'))
+    expect(test.json()).toMatchObject({ newFindings: newQaFindings(result.findings, baseline) })
+    const accepted = harness({ qa: vi.fn(async () => qaResult({ findings: [reviewed], errors: 0, reviewed: 1, newFindings: [reviewed], since: 'main' })) })
+    expect(await accepted.handlers.qa({ since: 'main' })).toBe(0)
+  })
+
+  it('writes only the explicit QA baseline through its injected seam and exits successfully', async () => {
+    const result = qaResult({ findings: [finding({ severity: 'error' })], errors: 1 })
+    const test = harness({ qa: vi.fn(async () => result) })
+    expect(await test.handlers.qa({ writeBaseline: 'new.baseline' })).toBe(0)
+    expect(test.baseline.write).toHaveBeenCalledWith(resolve('/project', 'new.baseline'), result.findings)
+    expect(test.engine.translate).not.toHaveBeenCalled()
+  })
+
+  it('refuses missing baselines before factory construction and reports write failures honestly', async () => {
+    const missing = harness()
+    missing.baseline.read.mockRejectedValue(new Error('private file contents'))
+    expect(await missing.handlers.review({ baseline: 'missing.txt' })).toBe(2)
+    expect(missing.engineFactory).not.toHaveBeenCalled()
+    expect(missing.json()).toMatchObject({ error: { code: 'BASELINE_INVALID' } })
+    expect(missing.stdout()).not.toContain('private')
+    const failedWrite = harness()
+    failedWrite.baseline.write.mockRejectedValue(new Error('private filesystem details'))
+    expect(await failedWrite.handlers.qa({ writeBaseline: 'new.txt' })).toBe(3)
+    expect(failedWrite.json()).toMatchObject({ error: { code: 'WRITE_FAILED' } })
+  })
+
+  it.each([{ since: 'main', baseline: 'old' }, { since: 'main', writeBaseline: 'new' }, { limit: '-1' }, { limit: '1.1' }, { limit: ' ' }])('rejects invalid QA options before I/O', async input => {
+    const test = harness()
+    expect(await test.handlers.qa(input)).toBe(2)
+    expect(test.engineFactory).not.toHaveBeenCalled()
+    expect(test.baseline.read).not.toHaveBeenCalled()
+    expect(test.baseline.write).not.toHaveBeenCalled()
+  })
+
+  it('retains script/plural-forms filters and hand-written review counters', async () => {
+    const locale = { locale: 'fr', selected: 1, toReview: 0, reviewed: 0, notSent: 0, corrected: 0, unchanged: 0, dropped: 0, failed: 0, skipped: { handWritten: 1, adopted: 0, pending: 0, drifted: 0, reviewed: 0, structural: 0 } }
+    const test = harness({ review: vi.fn(async () => reviewResult({ locales: [locale] })) })
+    expect(await test.handlers.review({ checks: 'script,plural-forms', locales: 'fr', dry: true, recheck: true, minSeverity: 'warning', maxCost: '2', baseline: 'known.txt' })).toBe(0)
+    expect(test.engine.review).toHaveBeenCalledWith(expect.objectContaining({ checks: ['script', 'plural-forms'], locales: ['fr'], dry: true, recheck: true, minSeverity: 'warning', maxCost: 2, baseline: new Set() }))
+    expect(test.json()).toMatchObject({ locales: [{ skipped: { handWritten: 1 } }] })
+    expect(test.engineFactory).toHaveBeenCalledWith(expect.objectContaining({ requireAiProvider: false }))
+    const failed = harness({ review: vi.fn(async () => reviewResult({ locales: [{ ...locale, failed: 1 }] })) })
+    expect(await failed.handlers.review({})).toBe(3)
+    const invalid = harness()
+    expect(await invalid.handlers.review({ checks: 'empty' })).toBe(2)
+    expect(invalid.engineFactory).not.toHaveBeenCalled()
+  })
+
+  it.each([[{ cancelled: true }, 130], [{ deadlineExceeded: true }, 3], [{ stopped: { reason: 'quota', message: 'Quota' } }, 4]] satisfies Array<[Parameters<typeof reviewResult>[0], number]>)('maps partial review outcomes', async (patch, code) => {
+    const test = harness({ review: vi.fn(async () => reviewResult(patch)) })
+    expect(await test.handlers.review({})).toBe(code)
+    expect(test.json()).toEqual(reviewResult(patch))
+  })
+})
+
+describe('isolated root integration', () => {
+  it.each([[['validate', '--json', '--unknown']], [['status', '--json', '--locales']]])('reports Commander errors before any factory call', async args => {
+    const test = harness({}, { json: rawArgumentsRequestJson(args) })
+    const program = new Command()
+    program.command('validate').option('--json').action(async opts => { await test.handlers.validate(opts) })
+    program.command('status').option('--json').option('--locales <list>').action(async opts => { await test.handlers.status(opts) })
+    expect(await runReportedCommand(program, args, test.reporter)).toBe(2)
+    expect(test.json()).toMatchObject({ error: { code: 'INVALID_OPTIONS' } })
+    expect(test.engineFactory).not.toHaveBeenCalled()
+  })
+
+  it('returns a captured command exit without a second error envelope', async () => {
+    const test = harness({ translate: vi.fn(async () => translationResult({ pending: 2 })) })
+    let exit = 0
+    const program = new Command()
+    program.command('translate').option('--json').action(async opts => { exit = await test.handlers.translate(opts) })
+    expect(await runReportedCommand(program, ['translate', '--json'], test.reporter, () => exit)).toBe(3)
+    expect(test.json()).toMatchObject({ pending: 2 })
+    expect(test.stdout()).not.toContain('"error":')
+  })
+})
