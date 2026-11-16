@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
+import { AiConfigSchema } from '../adapters/ai/schema.js'
 import { LexaflowConfigSchema } from '../config/schema.js'
 import { DEFAULT_SEVERITY, DEFAULT_LENGTH_RATIO, DEFAULT_INTERNATIONAL_SHARE, DEFAULT_PLURAL_FORMS_RATIO } from '../core/qa.js'
 import { DEFAULT_LEFTOVER_MIN_LENGTH } from '../core/leftover.js'
@@ -11,7 +12,17 @@ import type { TargetState } from './v8-schema.js'
 import type { QaCheck } from '../types/qa.js'
 
 // Bump when check semantics change, even if their configuration is unchanged.
-export const REVIEW_CHECK_REVISION = '2'
+export const REVIEW_CHECK_REVISION = '3'
+
+const ReviewTermNotesSchema = z.preprocess((input) => {
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) return undefined
+  const prototype: unknown = Object.getPrototypeOf(input)
+  if (prototype !== Object.prototype && prototype !== null) return undefined
+  return Object.entries(input).map(([term, value]) => [term, { [term === '__proto__' ? 'term' : term]: value }])
+}, z.array(z.tuple([z.string(), AiConfigSchema.shape.termNotes])))
+  // Zod records omit __proto__; validate its value under a safe key, then restore it.
+  .transform(entries => Object.fromEntries(entries.map(([term, notes]) => [term, Object.values(notes)[0]])))
+  .default({})
 
 const ReviewPolicySchema = z.object({
   glossary: z.preprocess((input) => {
@@ -20,6 +31,7 @@ const ReviewPolicySchema = z.object({
     return prototype === Object.prototype || prototype === null ? Object.entries(input) : undefined
   }, z.array(z.tuple([z.string(), z.string()]))).transform(entries => Object.fromEntries(entries)).default({}),
   qa: LexaflowConfigSchema.shape.qa,
+  termNotes: ReviewTermNotesSchema,
   customInstructions: z.array(z.string()).default([]),
   formality: z.string().default('prefer_more'),
   checkRevision: z.string().min(1).default(REVIEW_CHECK_REVISION),
@@ -31,6 +43,7 @@ export function reviewPolicyHash(input: unknown): string {
   const qa = policy.qa ?? {}
   return createHash('sha256').update(canonicalJson({
     glossary: policy.glossary,
+    termNotes: policy.termNotes,
     customInstructions: policy.customInstructions,
     formality: policy.formality,
     checkRevision: policy.checkRevision,

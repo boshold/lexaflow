@@ -4,7 +4,8 @@ import { buildSourceCatalog } from '../../../src/core/source-catalog.js'
 import { buildRuntimeGroups, groupInputHash } from '../../../src/core/runtime-groups.js'
 import { QA_CHECKS } from '../../../src/types/qa.js'
 import { DEFAULT_SEVERITY } from '../../../src/core/qa.js'
-import { acceptedGroupChecks, reviewPolicyHash, withAcceptedGroupChecks } from '../../../src/lock/review-policy.js'
+import { acceptedGroupChecks, REVIEW_CHECK_REVISION, reviewPolicyHash, withAcceptedGroupChecks } from '../../../src/lock/review-policy.js'
+import type { AiConfig } from '../../../src/types/config.js'
 import type { TargetState } from '../../../src/lock/v8-schema.js'
 import { TargetStateSchema } from '../../../src/lock/v8-schema.js'
 import { emptyGroupLock, parseGroupLock, serializeGroupLock, withGroupTarget } from '../../../src/lock/v8-codec.js'
@@ -51,14 +52,60 @@ describe('group review policy', () => {
     expect(() => reviewPolicyHash({ glossary: JSON.parse('{"__proto__":2}') })).toThrow()
   })
 
+  it('normalizes term notes with the shared AI schema', () => {
+    expect(REVIEW_CHECK_REVISION).toBe('3')
+    expect(reviewPolicyHash({ termNotes: {} })).toBe(context.policyHash)
+    expect(reviewPolicyHash({ termNotes: { paper: ' Product material ' } }))
+      .toBe(reviewPolicyHash({ termNotes: { paper: { note: 'Product material' } } }))
+    expect(reviewPolicyHash({ termNotes: { paper: { note: ' Material ', forms: [' papers ', '*sheet'] }, fold: 'Action' } }))
+      .toBe(reviewPolicyHash({ termNotes: { fold: { note: 'Action' }, paper: { note: 'Material', forms: ['papers', '*sheet'] } } }))
+  })
+
+  it.each([
+    { paper: { note: 'A document', forms: ['papers'] } },
+    { paper: { note: 'Material', forms: ['sheet'] } },
+    { paper: { note: 'Material' } },
+  ])('invalidates accepted findings after a note or form edit %#', (termNotes) => {
+    const original = { ...context, policyHash: reviewPolicyHash({ termNotes: { paper: { note: 'Material', forms: ['papers'] } } }) }
+    const reviewed = withAcceptedGroupChecks(target, original, ['glossary', 'encoding'])
+    expect([...acceptedGroupChecks(reviewed, original)]).toEqual(['encoding', 'glossary'])
+    expect([...acceptedGroupChecks(reviewed, { ...original, policyHash: reviewPolicyHash({ termNotes }) })]).toEqual([])
+    expect(reviewed.valueHash).toBe(target.valueHash)
+    expect(reviewed.inputHash).toBe(target.inputHash)
+  })
+
+  it('retains own prototype-like term notes and rejects inherited records', () => {
+    for (const term of ['__proto__', 'constructor', 'toString']) {
+      const termNotes: unknown = JSON.parse(`{"${term}":"Meaning"}`)
+      expect(reviewPolicyHash({ termNotes })).not.toBe(context.policyHash)
+    }
+    expect(() => reviewPolicyHash({ termNotes: JSON.parse('{"__proto__":2}') })).toThrow()
+    expect(reviewPolicyHash({ termNotes: Object.assign(Object.create(null), { paper: 'Meaning' }) }))
+      .toBe(reviewPolicyHash({ termNotes: { paper: 'Meaning' } }))
+    expect(() => reviewPolicyHash({ termNotes: Object.create({ paper: 'Inherited' }) })).toThrow()
+  })
+
+  it.each([
+    null, [], 'Meaning',
+    { paper: '' }, { paper: 'x'.repeat(201) }, { ' ': 'Meaning' },
+    { paper: { note: 'Meaning', extra: true } }, { paper: { note: 'Meaning', forms: ['*sheet*'] } },
+    { paper: { note: 'Meaning', forms: Array.from({ length: 21 }, () => 'sheet') } },
+  ])('rejects malformed term notes with shared schema validation %#', (termNotes) => {
+    expect(() => reviewPolicyHash({ termNotes })).toThrow()
+  })
+
   it('keeps input hashes portable and independent of review policy', () => {
-    function input(file: string, outputDir: string, policyRatio: number, scriptAllow: string[]) {
+    function input(file: string, outputDir: string, policyRatio: number, scriptAllow: string[], termNotes: AiConfig['termNotes'], model: string) {
       const catalog = buildSourceCatalog({ page: { $one: 'Eine Seite', $other: 'Viele Seiten', $context: 'Page count' } }, { file, namespace: 'app' })
       const config = { ...buildDefaultConfig(), sourceLocale: 'de', targetLocales: ['en'], outputDir,
+        ai: { ...buildDefaultConfig().ai, termNotes, model },
         qa: { pluralForms: { minLengthRatio: policyRatio }, script: { allow: scriptAllow } } }
       return buildRuntimeGroups(catalog.entries, new Map([[file, catalog.tree]]), config).map(groupInputHash)
     }
-    expect(input('/first/source.json', '/first/output', 0.4, [])).toEqual(input('/other/source.json', '/other/output', 0.8, ['Brand']))
+    const original = input('/first/source.json', '/first/output', 0.4, [], {}, 'first')
+    for (const termNotes of [{ paper: { note: 'Material' } }, { paper: { note: 'Document', forms: ['sheets'] } }]) {
+      expect(input('/other/source.json', '/other/output', 0.8, ['Brand'], termNotes, 'other')).toEqual(original)
+    }
   })
 
   it('preserves script allowance case and canonicalizes locale map keys', () => {
