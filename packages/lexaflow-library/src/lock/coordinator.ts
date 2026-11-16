@@ -33,6 +33,30 @@ export class WriteResourceError extends Error {
 }
 
 const heldResources = new Set<string>()
+const activeLeases = new WeakMap<WriteLease, { resources: readonly string[]; owner: WriteOwner; record: string }>()
+
+/** Validate a caller-held lease without reacquiring its non-reentrant guards. */
+export async function assertWriteLease(lease: WriteLease, resources: readonly string[]): Promise<void> {
+  const active = activeLeases.get(lease)
+  const canonical = await Promise.all(resources.map(canonicalWriteResource))
+  if (!active || JSON.stringify(lease.owner) !== active.record
+    || canonical.some(resource => !active.resources.includes(resource) || !heldResources.has(resource))) {
+    throw new WriteResourceError(canonical, 'Write lease is inactive or does not cover required resources')
+  }
+  for (const resource of canonical) {
+    const guard = writeResourceGuardPath(resource)
+    try {
+      const names = await fs.readdir(guard)
+      if (names.length !== 1 || names[0] !== ownerFilename(active.owner)
+        || await fs.readFile(path.join(guard, ownerFilename(active.owner)), 'utf8') !== active.record) {
+        throw new WriteResourceError(canonical, 'Write lease ownership changed')
+      }
+    } catch (cause) {
+      if (cause instanceof WriteResourceError) throw cause
+      throw new WriteResourceError(canonical, 'Write lease guard is unavailable')
+    }
+  }
+}
 
 function hasCode(error: unknown, code: string): boolean {
   return error instanceof Error && 'code' in error && error.code === code
@@ -206,7 +230,10 @@ export async function withWriteResources<T>(
       }
     }
     if (control.signal?.aborted) throw new WriteResourceError(canonical, 'Write acquisition cancelled')
-    return await operation({ resources: canonical, owner })
+    const lease: WriteLease = { resources: canonical, owner }
+    activeLeases.set(lease, { resources: [...canonical], owner: { ...owner }, record })
+    try { return await operation(lease) }
+    finally { activeLeases.delete(lease) }
   } finally {
     const cleanup = await Promise.allSettled(releases.reverse().map(release => release()))
     const failure = cleanup.find(result => result.status === 'rejected')

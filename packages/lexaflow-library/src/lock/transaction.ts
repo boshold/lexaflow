@@ -1,0 +1,313 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { promises as fs } from 'node:fs'
+import path from 'node:path'
+import { z } from 'zod'
+import { emitGroupedDocument, parseGroupedDocument, readGroupedValue, type RuntimeContainer, type RuntimeValue } from '../emitters/grouped.js'
+import type { RuntimeGroup } from '../types/runtime-group.js'
+import { SourcePathSchema, type SourcePath } from '../types/source-tree.js'
+import { assertWriteLease, canonicalWriteResource, withWriteResources, type WriteLease } from './coordinator.js'
+import { emptyGroupLock, parseGroupLock, serializeGroupLock, withGroupTarget } from './v8-codec.js'
+import { GroupHashSchema, type TargetState } from './v8-schema.js'
+
+const AbsolutePathSchema = z.string().min(1).refine(value => path.isAbsolute(value) && path.resolve(value) === value)
+const RevisionSchema = z.number().int().nonnegative()
+export const TransactionResourceSchema = z.strictObject({
+  path: AbsolutePathSchema,
+  beforeHash: GroupHashSchema.nullable(),
+  afterHash: GroupHashSchema,
+  backupPath: AbsolutePathSchema.nullable(),
+  stagedPath: AbsolutePathSchema,
+  replaced: z.boolean(),
+})
+export const TransactionJournalSchema = z.strictObject({
+  version: z.literal(1),
+  id: z.uuid(),
+  locale: z.string().min(1).nullable(),
+  projectLockPath: AbsolutePathSchema.nullable(),
+  beforeRevision: RevisionSchema.nullable(),
+  afterRevision: RevisionSchema.nullable(),
+  state: z.enum(['prepared', 'committing', 'committed']),
+  resources: z.array(TransactionResourceSchema).min(1),
+  owner: z.strictObject({ pid: z.number().int().positive(), startedAt: z.iso.datetime(), token: z.uuid() }),
+}).superRefine((journal, ctx) => {
+  if (journal.projectLockPath === null
+    ? journal.beforeRevision !== null || journal.afterRevision !== null
+    : journal.beforeRevision === null || journal.afterRevision !== journal.beforeRevision + 1) {
+    ctx.addIssue({ code: 'custom', message: 'Invalid project revision transition' })
+  }
+  const paths = new Set<string>()
+  for (const resource of journal.resources) {
+    if (paths.has(resource.path)) ctx.addIssue({ code: 'custom', message: 'Duplicate transaction resource' })
+    paths.add(resource.path)
+    if (resource.stagedPath !== transactionArtifactPath(resource.path, journal.id, 'stage')
+      || resource.backupPath !== (resource.beforeHash === null ? null : transactionArtifactPath(resource.path, journal.id, 'backup'))) {
+      ctx.addIssue({ code: 'custom', message: 'Resource artifacts must be adjacent and transaction-bound' })
+    }
+  }
+  if (journal.projectLockPath !== null && journal.resources.at(-1)?.path !== journal.projectLockPath) {
+    ctx.addIssue({ code: 'custom', message: 'The project lock must be the final transaction resource' })
+  }
+  if (journal.state === 'prepared' && journal.resources.some(resource => resource.replaced)
+    || journal.state === 'committed' && journal.resources.some(resource => !resource.replaced)) {
+    ctx.addIssue({ code: 'custom', message: 'Journal progress does not match its phase' })
+  }
+})
+export type TransactionJournal = z.infer<typeof TransactionJournalSchema>
+export type TransactionResource = z.infer<typeof TransactionResourceSchema>
+export type TransactionBarrier = 'staged' | 'prepared' | 'before-replace' | 'after-replace' | 'committed'
+
+export interface TransactionSnapshot {
+  readonly file: string
+  readonly hash: string | null
+}
+export type TransactionPrune = { readonly kind: 'property'; readonly path: SourcePath }
+  | { readonly kind: 'array-tail'; readonly path: SourcePath; readonly length: number }
+export type TransactionOutput = {
+  readonly kind: 'runtime'
+  readonly snapshot: TransactionSnapshot
+  readonly groups: readonly RuntimeGroup[]
+  readonly values: ReadonlyMap<string, string>
+  readonly containers?: readonly RuntimeContainer[]
+  readonly prunes?: readonly TransactionPrune[]
+} | {
+  readonly kind: 'authoring'
+  readonly snapshot: TransactionSnapshot
+  readonly bytes: Uint8Array | string
+}
+export interface GroupTransactionPlan {
+  readonly locale: string | null
+  readonly sources: readonly TransactionSnapshot[]
+  readonly outputs: readonly TransactionOutput[]
+  readonly project: {
+    readonly snapshot: TransactionSnapshot
+    readonly expectedRevision: number
+    readonly patches?: readonly { readonly id: string; readonly target?: TargetState }[]
+  } | null
+  readonly lease?: WriteLease
+  readonly barrier?: (point: TransactionBarrier, journal: TransactionJournal) => void | Promise<void>
+}
+export interface GroupTransactionResult {
+  changed: boolean
+  revision: number | null
+  journalPath: string | null
+}
+export type TransactionErrorCode = 'SOURCE_CHANGED' | 'OUTPUT_CHANGED' | 'LOCK_CHANGED' | 'TRANSACTION_INVALID' | 'RECOVERY_REQUIRED'
+export class TransactionError extends Error {
+  constructor(readonly code: TransactionErrorCode, readonly file: string, detail: string) {
+    super(`${code} ${file}: ${detail}`)
+    this.name = 'TransactionError'
+  }
+}
+
+export function transactionJournalPath(anchor: string): string {
+  return `${path.resolve(anchor)}.lexaflow-transaction.json`
+}
+export function transactionArtifactPath(resource: string, id: string, kind: 'stage' | 'backup'): string {
+  return `${resource}.lexaflow-${id}.${kind}`
+}
+function fingerprint(bytes: Uint8Array | string): string {
+  return createHash('sha256').update(bytes).digest('hex')
+}
+function hasCode(error: unknown, code: string): boolean {
+  return error instanceof Error && 'code' in error && error.code === code
+}
+async function readBytes(file: string): Promise<Uint8Array | null> {
+  try { return await fs.readFile(file) }
+  catch (cause) { if (hasCode(cause, 'ENOENT')) return null; throw cause }
+}
+async function compareSnapshot(snapshot: TransactionSnapshot, code: TransactionErrorCode): Promise<Uint8Array | null> {
+  z.string().min(1).parse(snapshot.file)
+  GroupHashSchema.nullable().parse(snapshot.hash)
+  const bytes = await readBytes(snapshot.file)
+  if ((bytes === null ? null : fingerprint(bytes)) !== snapshot.hash) {
+    throw new TransactionError(code, snapshot.file, 'Original planning snapshot no longer matches disk')
+  }
+  return bytes
+}
+async function writeFlushed(file: string, bytes: Uint8Array | string, created?: () => void): Promise<void> {
+  const handle = await fs.open(file, 'wx')
+  created?.()
+  try { await handle.writeFile(bytes); await handle.sync() }
+  finally { await handle.close() }
+}
+async function persistJournal(file: string, journal: TransactionJournal): Promise<void> {
+  const stage = `${file}.${journal.id}.stage`
+  let created = false
+  try {
+    await writeFlushed(stage, JSON.stringify(TransactionJournalSchema.parse(journal), null, 2) + '\n', () => { created = true })
+    await fs.rename(stage, file)
+  } finally { if (created) await fs.rm(stage, { force: true }) }
+}
+interface PreparedWrite {
+  file: string
+  before: Uint8Array | null
+  after: Uint8Array | string
+}
+
+function pruneRuntimeDocument(document: RuntimeValue, output: Extract<TransactionOutput, { kind: 'runtime' }>): RuntimeValue {
+  for (const prune of output.prunes ?? []) {
+    const address = SourcePathSchema.parse(prune.path)
+    const overlaps = output.groups.some(group => output.values.has(group.id)
+      && address.every((segment, index) => group.runtimeKey[index] === segment)
+      && (prune.kind === 'property' || typeof group.runtimeKey[address.length] === 'number'
+        && Number(group.runtimeKey[address.length]) >= prune.length))
+    if (overlaps) throw new TransactionError('TRANSACTION_INVALID', output.snapshot.file, 'Pruned addresses cannot also receive values')
+    if (prune.kind === 'array-tail') {
+      const observed = readGroupedValue(document, address)
+      const length = z.number().int().nonnegative().parse(prune.length)
+      if (!observed.present || observed.blockedAt !== undefined || !Array.isArray(observed.value) || length > observed.value.length) {
+        throw new TransactionError('TRANSACTION_INVALID', output.snapshot.file, 'Array prune requires a complete contiguous tail')
+      }
+      observed.value.length = length
+    } else {
+      const key = address.at(-1)
+      const parent = readGroupedValue(document, address.slice(0, -1))
+      if (typeof key !== 'string' || !parent.present || parent.blockedAt !== undefined
+        || parent.value === null || typeof parent.value !== 'object' || Array.isArray(parent.value)) {
+        throw new TransactionError('TRANSACTION_INVALID', output.snapshot.file, 'Property prune requires an object parent; array indices cannot be removed')
+      }
+      delete parent.value[key]
+    }
+  }
+  return document
+}
+
+/** Recoverable local-process commits; arbitrary external editor races remain possible. */
+export async function commitGroupTransaction(plan: GroupTransactionPlan): Promise<GroupTransactionResult> {
+  if (plan.project === null && (plan.locale !== null || plan.outputs.length !== 1 || plan.outputs[0]?.kind !== 'authoring')) {
+    throw new TransactionError('TRANSACTION_INVALID', '', 'Standalone import requires exactly one authoring destination')
+  }
+  z.string().min(1).nullable().parse(plan.locale)
+  const outputPaths = await Promise.all(plan.outputs.map(output => canonicalWriteResource(output.snapshot.file)))
+  const lockPath = plan.project === null ? null : await canonicalWriteResource(plan.project.snapshot.file)
+  const resources = [...outputPaths, ...(lockPath === null ? [] : [lockPath])]
+  if (new Set(resources).size !== resources.length) {
+    throw new TransactionError('TRANSACTION_INVALID', '', 'Output and project lock resources must be distinct')
+  }
+  const anchor = lockPath ?? outputPaths[0]
+  if (anchor === undefined) throw new TransactionError('TRANSACTION_INVALID', '', 'Missing transaction anchor')
+  const journalPath = transactionJournalPath(anchor)
+  if (resources.includes(journalPath)
+    || (await Promise.all(plan.sources.map(source => canonicalWriteResource(source.file)))).includes(journalPath)) {
+    throw new TransactionError('TRANSACTION_INVALID', journalPath, 'Transaction journal cannot overlap an input or destination')
+  }
+  const operation = async (lease: WriteLease): Promise<GroupTransactionResult> => {
+    const validateLease = async () => {
+      await assertWriteLease(lease, resources)
+      const current = await Promise.all([
+        ...plan.outputs.map(output => canonicalWriteResource(output.snapshot.file)),
+        ...(plan.project === null ? [] : [canonicalWriteResource(plan.project.snapshot.file)]),
+      ])
+      if (current.some((file, index) => file !== resources[index])) {
+        throw new TransactionError('TRANSACTION_INVALID', '', 'A write resource alias changed after planning')
+      }
+    }
+    await validateLease()
+    if (await readBytes(journalPath) !== null) {
+      throw new TransactionError('RECOVERY_REQUIRED', journalPath, 'Existing transaction must be recovered before replanning')
+    }
+    for (const source of plan.sources) await compareSnapshot(source, 'SOURCE_CHANGED')
+    const writes: PreparedWrite[] = []
+    for (const [index, output] of plan.outputs.entries()) {
+      const file = outputPaths[index]!
+      const before = await compareSnapshot(output.snapshot, 'OUTPUT_CHANGED')
+      if (output.kind === 'runtime' && (output.groups.some(group => path.resolve(group.outputPath) !== path.resolve(output.snapshot.file)
+        || plan.locale !== null && group.locale !== plan.locale))) {
+        throw new TransactionError('TRANSACTION_INVALID', file, 'Runtime groups must match the output and selected locale')
+      }
+      const after = output.kind === 'authoring' ? typeof output.bytes === 'string' ? output.bytes : Uint8Array.from(output.bytes)
+        : emitGroupedDocument(output.groups, output.values, {
+          ...(before === null ? (output.prunes?.length ? { existing: pruneRuntimeDocument({}, output) } : {})
+            : { existing: pruneRuntimeDocument(parseGroupedDocument(Buffer.from(before).toString('utf8')), output) }),
+          ...(output.containers === undefined ? {} : { containers: output.containers }),
+        })
+      if (before === null || fingerprint(before) !== fingerprint(after)) writes.push({ file, before, after })
+    }
+    let beforeRevision: number | null = null
+    if (plan.project !== null && lockPath !== null) {
+      const before = await compareSnapshot(plan.project.snapshot, 'LOCK_CHANGED')
+      const lock = before === null ? emptyGroupLock() : parseGroupLock(Buffer.from(before).toString('utf8'), lockPath)
+      if (lock.revision !== plan.project.expectedRevision) {
+        throw new TransactionError('LOCK_CHANGED', lockPath, 'Original project revision no longer matches')
+      }
+      beforeRevision = lock.revision
+      let next = lock
+      const ids = new Set<string>()
+      for (const patch of plan.project.patches ?? []) {
+        if (plan.locale === null || ids.has(patch.id)) {
+          throw new TransactionError('TRANSACTION_INVALID', lockPath, 'Target patches require a locale and unique group IDs')
+        }
+        ids.add(patch.id)
+        next = withGroupTarget(next, patch.id, plan.locale, patch.target)
+      }
+      if (writes.length > 0 || serializeGroupLock(next) !== serializeGroupLock(lock)) {
+        const after = serializeGroupLock({ ...next, revision: lock.revision + 1 })
+        writes.push({ file: lockPath, before, after })
+      }
+    }
+    if (writes.length === 0) return { changed: false, revision: beforeRevision, journalPath: null }
+    const id = randomUUID()
+    const journal: TransactionJournal = {
+      version: 1, id, locale: plan.locale, projectLockPath: lockPath, beforeRevision,
+      afterRevision: beforeRevision === null ? null : beforeRevision + 1,
+      state: 'prepared', owner: { ...lease.owner },
+      resources: writes.map(write => ({
+        path: write.file, beforeHash: write.before === null ? null : fingerprint(write.before), afterHash: fingerprint(write.after),
+        backupPath: write.before === null ? null : transactionArtifactPath(write.file, id, 'backup'),
+        stagedPath: transactionArtifactPath(write.file, id, 'stage'), replaced: false,
+      })),
+    }
+    const cleanupPaths: string[] = []
+    let published = false
+    const barrier = async (point: TransactionBarrier) => {
+      await plan.barrier?.(point, TransactionJournalSchema.parse(journal))
+    }
+    try {
+      for (const [index, write] of writes.entries()) {
+        const resource = journal.resources[index]!
+        await writeFlushed(resource.stagedPath, write.after, () => { cleanupPaths.push(resource.stagedPath) })
+        if (resource.backupPath !== null && write.before !== null) {
+          const backup = resource.backupPath
+          await writeFlushed(backup, write.before, () => { cleanupPaths.push(backup) })
+        }
+      }
+      await barrier('staged')
+      await validateLease()
+      for (const source of plan.sources) await compareSnapshot(source, 'SOURCE_CHANGED')
+      for (const output of plan.outputs) await compareSnapshot(output.snapshot, 'OUTPUT_CHANGED')
+      if (plan.project !== null) await compareSnapshot(plan.project.snapshot, 'LOCK_CHANGED')
+      await persistJournal(journalPath, journal)
+      published = true
+      await barrier('prepared')
+      journal.state = 'committing'
+      await persistJournal(journalPath, journal)
+      for (const resource of journal.resources) {
+        await barrier('before-replace')
+        await validateLease()
+        for (const source of plan.sources) await compareSnapshot(source, 'SOURCE_CHANGED')
+        for (const output of plan.outputs) {
+          const file = await canonicalWriteResource(output.snapshot.file)
+          const progress = journal.resources.find(entry => entry.path === file)
+          await compareSnapshot({ file, hash: progress?.replaced ? progress.afterHash : output.snapshot.hash }, 'OUTPUT_CHANGED')
+        }
+        if (plan.project !== null && lockPath !== null) {
+          await compareSnapshot({ file: lockPath, hash: plan.project.snapshot.hash }, 'LOCK_CHANGED')
+        }
+        await fs.rename(resource.stagedPath, resource.path)
+        resource.replaced = true
+        await persistJournal(journalPath, journal)
+        await barrier('after-replace')
+      }
+      journal.state = 'committed'
+      await persistJournal(journalPath, journal)
+      await barrier('committed')
+      for (const artifact of cleanupPaths) await fs.rm(artifact, { force: true })
+      await fs.rm(journalPath)
+      return { changed: true, revision: journal.afterRevision, journalPath }
+    } finally {
+      // Published journals own their evidence until successful cleanup or recovery.
+      if (!published) for (const artifact of cleanupPaths) await fs.rm(artifact, { force: true })
+    }
+  }
+  return plan.lease === undefined ? withWriteResources(resources, operation) : operation(plan.lease)
+}
