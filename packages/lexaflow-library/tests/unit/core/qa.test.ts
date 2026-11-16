@@ -7,6 +7,7 @@ import { LeftoverIndex } from '../../../src/core/leftover.js'
 import { VueI18nEmitter } from '../../../src/emitters/vue-i18n.js'
 import { I18nextEmitter } from '../../../src/emitters/i18next.js'
 import type { TranslationEntry } from '../../../src/types/entry.js'
+import { PLURAL_FORMS_CASES } from './plural-forms-cases.js'
 
 const vue = new VueI18nEmitter().getInterpolationConfig()
 
@@ -68,6 +69,96 @@ describe('checkValue', () => {
     expect(checks('one item | {count} items', 'jeden | {count} | {count}', ctx({ targetLocale: 'pl' }))).toEqual([
       'pipe-plurals: expected 2 plural form(s), got 3',
     ])
+  })
+
+  describe('plural-forms', () => {
+    const cldr = (targetLocale: string, overrides: Partial<QaValueContext> = {}): QaValueContext => ctx({ targetLocale, pipePlurals: 'cldr', ...overrides })
+    const forms = (source: string, target: string, context: QaValueContext): string[] => checks(source, target, context).filter(line => line.startsWith('plural-forms'))
+
+    it('reports a form that lost the lead sentence', () => {
+      expect(forms('Liste fertig. {count} Lied gewählt. | Liste fertig. {count} Lieder gewählt.', 'List done. {count} song chosen. | {count} songs chosen.', cldr('en'))).toEqual([
+        'plural-forms: form 2 (other) has fewer sentences than form 1 (one)',
+      ])
+    })
+
+    it('does not report a one form without the count in a locale where one is exactly 1', () => {
+      expect(forms('{count} Datei | {count} Dateien', '1 song | {count} songs', cldr('en'))).toEqual([])
+      expect(forms('{count} Datei | {count} Dateien', 'jedna píseň | {count} písně | {count} písní', cldr('cs'))).toEqual([])
+      expect(forms('one song | {count} songs', '1 song | {count} songs', ctx())).toEqual([])
+    })
+
+    it('reports a one form without the count where one also covers 21 and 31', () => {
+      expect(forms('{count} Datei | {count} Dateien', 'одна песня | {count} песни | {count} песен', cldr('ru'))).toEqual([
+        'plural-forms: form 1 (one) lacks {count}',
+      ])
+    })
+
+    it('does not report a legitimate short zero form', () => {
+      expect(forms('{count} Datei ausgewählt | {count} Dateien ausgewählt', 'None | {count} file selected | {count} files selected', cldr('en'))).toEqual([])
+    })
+
+    it('reports a form much shorter than the longest and other placeholders', () => {
+      expect(forms('{count} Lied im Album {album} | {count} Lieder im Album {album}', '{count} píseň v albu {album} | {count} písně v albu {album} | {count} x', cldr('cs'))).toEqual([
+        'plural-forms: form 3 (other) is much shorter than form 1 (one); form 3 (other) lacks {album}',
+      ])
+      expect(forms('{count} Lied im Album {album} | {count} Lieder im Album {album}', '{count} píseň v albu {album} | {count} písně v albu {album} | {count} x', cldr('cs', { qa: { pluralForms: { minLengthRatio: 0.05 } } }))).toEqual([
+        'plural-forms: form 3 (other) lacks {album}',
+      ])
+    })
+
+    it('splits sentences at ., !, ? and 。 followed by a space or the end, not inside placeholders or literals', () => {
+      expect(forms('{count} Datei | {count} Dateien', '{count} file. Saved! | {count} files.Saved', cldr('en'))).toEqual([
+        'plural-forms: form 2 (other) has fewer sentences than form 1 (one)',
+      ])
+      expect(forms('{count} Datei | {count} Dateien', "{count} file {'.'} saved | {count} files saved", cldr('en'))).toEqual([])
+      expect(forms('{count} Datei | {count} Dateien', '{count}件。保存しました | {count}件。保存しました', cldr('ja', { pluralForms: { ja: ['one', 'other'] } }))).toEqual([])
+    })
+
+    it('does not report what the forms of the source already show', () => {
+      const de = (targetLocale: string): QaValueContext => cldr(targetLocale, { sourceLocale: 'de' })
+      expect(forms('Erster Text | Zweiter Text {id}', 'First text | Second text {id}', de('en'))).toEqual([])
+      expect(forms('Erster Text | Zweiter Text {id}', 'První text | Druhý text {id} | Druhý text {id}', de('cs'))).toEqual([])
+      expect(forms('– | {count} Stunde | {count} Stunden (gesamt)', '– | {count} час | {count} часа | {count} часов (всего)', de('ru'))).toEqual([])
+      expect(forms('– | {count} Stunde | {count} Stunden (gesamt)', '– | {count} hour | {count} hours (total)', de('en'))).toEqual([])
+    })
+
+    it('still reports a lost sentence when the forms of the source have it', () => {
+      expect(forms('Fertig. {count} Datei. | Fertig. {count} Dateien.', 'Done. {count} file. | {count} files.', cldr('en', { sourceLocale: 'de' }))).toEqual([
+        'plural-forms: form 2 (other) has fewer sentences than form 1 (one)',
+      ])
+      expect(forms('Erster Text | Zweiter Text {id}', '{id} první | {id} druhý | druhý', cldr('cs', { sourceLocale: 'de' }))).toEqual([
+        'plural-forms: form 3 (other) lacks {id}',
+      ])
+    })
+
+    it('decides a single integer over 1 to 200 when a zero form takes 0', () => {
+      expect(forms('Kein Lied | Ein Lied | {n} Lieder', 'Aucune chanson | Une chanson | {n} chansons', cldr('fr', { sourceLocale: 'de' }))).toEqual([])
+      expect(forms('{n} Lied | {n} Lieder', 'Une chanson | {n} chansons', cldr('fr', { sourceLocale: 'de' }))).toEqual([
+        'plural-forms: form 1 (one) lacks {n}',
+      ])
+    })
+
+    it('treats zero in an output.pluralForms override as one integer', () => {
+      const defaultRule = cldr('cs', { sourceLocale: 'de', pluralForms: { cs: ['zero', 'one', 'other'] } })
+      expect(forms('{count} Datei | {count} Dateien', 'Žádná píseň | Jedna píseň | {count} písní', defaultRule)).toEqual([])
+    })
+
+    it.each(PLURAL_FORMS_CASES)('$name: reported $report', ({ sourceLocale, source, targetLocale, target, pluralForms, report }) => {
+      const found = forms(source, target, cldr(targetLocale, { sourceLocale, ...(pluralForms && { pluralForms }) }))
+      expect(found.length > 0).toBe(report)
+    })
+
+    it('skips the length rule when the longest form is short', () => {
+      const arabic = cldr('ar', { sourceLocale: 'de' })
+      expect(forms('{count} Datei | {count} Dateien', 'لا ملفات | ملف واحد | ملفان | {count} ملفات | {count} ملفًا | {count} ملف', arabic)).toEqual([])
+      expect(forms('{count} Datei | {count} Dateien', 'لا توجد ملفات محددة | ملف واحد | ملفان | {count} ملفات | {count} ملفًا | {count} ملف', arabic)).toEqual([
+        'plural-forms: form 4 (few) is much shorter than form 1 (zero); form 5 (many) is much shorter than form 1 (zero); form 6 (other) is much shorter than form 1 (zero)',
+      ])
+    })
+
+    it('leaves a wrong number of forms to pipe-plurals', () => {
+      expect(checks('{count} Datei | {count} Dateien', 'x | {count} soubory', cldr('cs'))).toEqual(['pipe-plurals: expected 3 plural form(s) (one | few | other), got 2'])
+    })
   })
 
   it('pipe-plurals: cldr mode expects the target locale categories', () => {

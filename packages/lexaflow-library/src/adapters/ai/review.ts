@@ -2,6 +2,9 @@ import type { EchoOptions } from '../../core/echo.js'
 import type { InterpolationConfig } from '../../types/config.js'
 import { createLogger } from '../../utils/logger.js'
 import type { AiBatchItem } from './batcher.js'
+import { formCategories } from './prompt.js'
+import type { ReviewOutput } from './response.js'
+import { attemptText } from './response.js'
 import { verifyItem } from './verify.js'
 
 const logger = createLogger('ai')
@@ -21,9 +24,7 @@ export interface ReviewBatchContext {
   protectVueI18nSyntax?: boolean
   /** Echo check for corrections; a correction that repeats the source is dropped */
   echo?: (item: AiBatchItem) => EchoOptions
-  request(items: ReviewItem[]): Promise<{
-    corrections: Array<{ id: string; text: string; reason: string }>
-  }>
+  request(items: ReviewItem[]): Promise<ReviewOutput>
   isStopError(error: unknown): boolean
 }
 
@@ -74,9 +75,11 @@ export async function reviewBatch(
       logger.debug(`${ctx.locale}: ignored review correction for unknown or duplicate id ${correction.id}`)
       continue
     }
+    const categories = formCategories(original.item)
     const verified = verifyItem({
       source: original.item.value,
       translation: correction.text,
+      ...(categories !== undefined && { formCategories: categories, forms: correction.forms ?? [] }),
       maxLength: original.item.maxLength,
       pipePluralForms: original.item.pipePluralForms,
       pipePluralCategories: original.item.pipePluralCategories,
@@ -88,7 +91,7 @@ export async function reviewBatch(
     })
     if (!verified.ok) {
       const problem = verified.failures.map(failure => failure.reason).join('; ')
-      logger.debug(`${ctx.locale}: dropped review correction for ${correction.id} (${truncate(correction.reason)}; ${problem})`)
+      logger.debug(`${ctx.locale}: dropped review correction for ${correction.id} (${truncate(correction.reason)}; ${problem}): ${truncate(attemptText(correction))}`)
       dropped++
       droppedIds.add(correction.id)
       continue

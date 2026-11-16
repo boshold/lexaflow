@@ -1,0 +1,111 @@
+import { describe, expect, it, vi } from 'vitest'
+import { AiAdapter } from '../../../../src/adapters/ai/adapter.js'
+import { AiConfigSchema } from '../../../../src/adapters/ai/schema.js'
+import type { PluralForm } from '../../../../src/types/entry.js'
+import { scriptedModel } from './mock-model.js'
+import type { ScriptedResponse } from './mock-model.js'
+
+vi.mock('../../../../src/utils/logger.js', () => ({ createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn() }) }))
+
+type Form = [PluralForm, string]
+
+const forms = (...entries: Form[]): ScriptedResponse => ({
+  json: { items: [{ id: '1', text: '', forms: entries.map(([category, text]) => ({ category, text })) }] },
+})
+
+function adapter(responses: ScriptedResponse[], retries = 1) {
+  const model = scriptedModel(responses)
+  const ai = AiConfigSchema.parse({ provider: 'google', apiKey: 'not-a-real-key', review: false })
+  return {
+    model,
+    adapter: new AiAdapter(ai, { concurrency: 1, retries, failureMode: 'continue' }, { model, pipePlurals: true, pipePluralCategories: true, interpolation: { prefix: '{', suffix: '}' } }),
+  }
+}
+
+function translate(target: ReturnType<typeof adapter>['adapter'], locale: string, categories: PluralForm[], value = '<x id="1">count</x> Datei | <x id="1">count</x> Dateien', countMessage = false) {
+  return target.translateBatch({
+    sourceLocale: 'de',
+    targetLocale: locale,
+    texts: [{ id: 'app::files', key: 'files', value, pipePluralForms: categories.length, pipePluralCategories: categories, ...(countMessage && { countMessage }) }],
+  })
+}
+
+describe('plural forms keyed by category', () => {
+  const c = '<x id="1">count</x>'
+  it.each<[string, PluralForm[], Form[], string]>([
+    ['en', ['one', 'other'], [['other', `${c} files`], ['one', `${c} file`]], `${c} file | ${c} files`],
+    ['cs', ['one', 'few', 'other'], [['few', `${c} soubory`], ['other', `${c} souborů`], ['one', `${c} soubor`]], `${c} soubor | ${c} soubory | ${c} souborů`],
+    ['ar', ['zero', 'one', 'two', 'few', 'many', 'other'], [['many', `${c} f5`], ['two', `${c} f3`], ['other', `${c} f6`], ['zero', `${c} f1`], ['few', `${c} f4`], ['one', `${c} f2`]], `${c} f1 | ${c} f2 | ${c} f3 | ${c} f4 | ${c} f5 | ${c} f6`],
+  ])('joins the forms for %s in the category order, whatever order they arrive in', async (locale, categories, entries, expected) => {
+    const { adapter: target, model } = adapter([forms(...entries)])
+
+    const result = await translate(target, locale, categories)
+
+    expect(result.translations).toEqual([{ id: 'app::files', translatedValue: expected }])
+    expect(model.doGenerateCalls).toHaveLength(1)
+  })
+
+  it.each<[string, Form[], string]>([
+    ['a missing category', [['one', '<x id="1">count</x> soubor'], ['few', '<x id="1">count</x> soubory']], 'category other missing'],
+    ['a duplicate category', [['one', '<x id="1">count</x> soubor'], ['few', '<x id="1">count</x> soubory'], ['few', '<x id="1">count</x> soubory'], ['other', '<x id="1">count</x> souborů']], 'category few twice'],
+    ['a category of another language', [['one', '<x id="1">count</x> soubor'], ['few', '<x id="1">count</x> soubory'], ['many', '<x id="1">count</x> souboru'], ['other', '<x id="1">count</x> souborů']], 'category many is not a category of the target language'],
+    ['an empty form', [['one', '<x id="1">count</x> soubor'], ['few', ' '], ['other', '<x id="1">count</x> souborů']], 'a form is empty'],
+    ['a piped form', [['one', '<x id="1">count</x> soubor | <x id="1">count</x> soubory'], ['few', '<x id="1">count</x> soubory'], ['other', '<x id="1">count</x> souborů']], 'a form contains "|"'],
+    ['no forms list', [], 'no forms list'],
+  ])('fails verify and retries for %s', async (_case, entries, problem) => {
+    const full: Form[] = [['one', '<x id="1">count</x> soubor'], ['few', '<x id="1">count</x> soubory'], ['other', '<x id="1">count</x> souborů']]
+    const { adapter: target, model } = adapter([forms(...entries), forms(...full)])
+
+    const result = await translate(target, 'cs', ['one', 'few', 'other'])
+
+    expect(result.translations).toEqual([{ id: 'app::files', translatedValue: '<x id="1">count</x> soubor | <x id="1">count</x> soubory | <x id="1">count</x> souborů' }])
+    expect(model.doGenerateCalls).toHaveLength(2)
+    expect(JSON.stringify(model.doGenerateCalls[1]!.prompt)).toContain(problem.replaceAll('"', '\\\\\\"'))
+  })
+
+  it('fails a piped text in place of the forms list', async () => {
+    const piped: ScriptedResponse = { json: { items: [{ id: '1', text: '<x id="1">count</x> file | <x id="1">count</x> files', forms: [] }] } }
+    const { adapter: target } = adapter([piped], 0)
+
+    const result = await translate(target, 'en', ['one', 'other'])
+
+    expect(result.translations).toEqual([])
+    expect(result.errors[0]?.error).toContain('no forms list')
+  })
+
+  it('writes equal forms of a one-form source as one form', async () => {
+    const { adapter: target } = adapter([forms(['other', 'Celkem: <x id="1">count</x>'], ['one', 'Celkem: <x id="1">count</x>'], ['few', 'Celkem: <x id="1">count</x>'])])
+
+    const result = await translate(target, 'cs', ['one', 'few', 'other'], 'Gesamt: <x id="1">count</x>', true)
+
+    expect(result.translations).toEqual([{ id: 'app::files', translatedValue: 'Celkem: <x id="1">count</x>' }])
+  })
+
+  it('does not accept one form other for a translation', async () => {
+    const { adapter: target } = adapter([forms(['other', 'Celkem: <x id="1">count</x>'])], 0)
+
+    const result = await translate(target, 'cs', ['one', 'few', 'other'], 'Gesamt: <x id="1">count</x>', true)
+
+    expect(result.errors[0]?.error).toContain('category one, few missing')
+  })
+
+  it('keeps the text response for items without categories in the same batch', async () => {
+    const model = scriptedModel([{ json: { items: [{ id: '1', text: 'n soubor | n soubory | n souborů', forms: [] }, { id: '2', text: 'Uložit', forms: [] }] } }])
+    const ai = AiConfigSchema.parse({ provider: 'google', apiKey: 'not-a-real-key', review: false })
+    const target = new AiAdapter(ai, { concurrency: 1, retries: 0, failureMode: 'continue' }, { model, pipePlurals: true, pipePluralCategories: true })
+
+    const result = await target.translateBatch({
+      sourceLocale: 'de',
+      targetLocale: 'cs',
+      texts: [
+        { id: 'app::files', key: 'files', value: 'n Datei | n Dateien | n Dateien', pipePluralForms: 3 },
+        { id: 'app::save', key: 'save', value: 'Speichern' },
+      ],
+    })
+
+    expect(result.translations).toEqual([
+      { id: 'app::files', translatedValue: 'n soubor | n soubory | n souborů' },
+      { id: 'app::save', translatedValue: 'Uložit' },
+    ])
+  })
+})

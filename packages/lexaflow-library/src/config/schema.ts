@@ -86,6 +86,7 @@ export const LexaflowConfigSchema = z.object({
     }).optional(),
     unchanged: z.object({ internationalShare: z.number().gt(0).max(1).optional() }).optional(),
     inconsistent: z.object({ minOccurrences: z.number().int().min(2).optional() }).optional(),
+    pluralForms: z.object({ minLengthRatio: z.number().gt(0).max(1).optional() }).optional(),
     severity: z.partialRecord(z.enum(QA_CHECKS), z.enum(['error', 'warning', 'info', 'off'])).optional(),
   }).optional(),
   adapter: z.union([z.string(), z.custom<TranslationAdapter>()]).default('deepl'),

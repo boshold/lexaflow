@@ -2,6 +2,7 @@ export const QA_CHECKS = [
   'placeholders',
   'literal',
   'pipe-plurals',
+  'plural-forms',
   'max-length',
   'empty',
   'glossary',
@@ -34,6 +35,8 @@ export interface QaConfig {
   unchanged?: { internationalShare?: number }
   /** `inconsistent` check: how often the majority translation of a source must occur (default 3) */
   inconsistent?: { minOccurrences?: number }
+  /** `plural-forms` check: a form shorter than this share of the longest form of the value is reported (default 0.4) */
+  pluralForms?: { minLengthRatio?: number }
   /** Severity per check; `off` disables it */
   severity?: Partial<Record<QaCheck, QaSeverity | 'off'>>
 }

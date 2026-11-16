@@ -172,7 +172,8 @@ describe('AI prompt builder', () => {
   it('explains target plural categories only with the cldr option', () => {
     const resolved = config()
     const cldr = buildInstructions(resolved, { pipePlurals: true, pipePluralCategories: true })
-    expect(cldr).toContain('one for each listed plural category of the target language in that order')
+    expect(cldr).toContain('return the forms in "forms", one entry {"category", "text"} for each listed plural category of the target language')
+    expect(cldr).toContain('with every sentence of the source')
     expect(cldr).not.toContain('same order as the source')
     expect(buildInstructions(resolved, { pipePluralCategories: true })).toBe(buildInstructions(resolved))
     expect(buildInstructions(resolved, { pipePlurals: true, pipePluralCategories: false })).toBe(buildInstructions(resolved, { pipePlurals: true }))

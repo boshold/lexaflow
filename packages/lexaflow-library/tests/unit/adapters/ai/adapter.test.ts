@@ -194,9 +194,10 @@ describe('AiAdapter', () => {
   })
 
   it('asks for the target plural categories with pipePluralCategories', async () => {
+    const forms = (...texts: Array<[string, string]>) => ({ json: { items: [{ id: '1', text: '', forms: texts.map(([category, text]) => ({ category, text })) }] } })
     const model = scriptedModel([
-      output('Plik | Pliki'),
-      output('Plik | Pliki | Plików'),
+      forms(['one', 'Plik'], ['few', 'Pliki']),
+      forms(['many', 'Plików'], ['one', 'Plik'], ['few', 'Pliki']),
     ])
     const adapter = new AiAdapter(config('google'), translation, { model, pipePlurals: true, pipePluralCategories: true })
 
@@ -206,9 +207,9 @@ describe('AiAdapter', () => {
       texts: [{ id: 'app::comments', key: 'comments', value: 'Gabel | Gabeln', pipePluralForms: 3, pipePluralCategories: ['one', 'few', 'many'] }],
     })).resolves.toMatchObject({ translations: [{ id: 'app::comments', translatedValue: 'Plik | Pliki | Plików' }] })
     const first = JSON.stringify(model.doGenerateCalls[0]!.prompt)
-    expect(first).toContain('one for each listed plural category of the target language')
+    expect(first).toContain('for each listed plural category of the target language')
     expect(first).toContain('\\"pipeCategories\\":\\"one | few | many\\"')
-    expect(JSON.stringify(model.doGenerateCalls[1]!.prompt)).toContain('expected 3 forms (one | few | many)')
+    expect(JSON.stringify(model.doGenerateCalls[1]!.prompt)).toContain('category many missing')
   })
 
   it('repairs tag names locally and fans out duplicates', async () => {

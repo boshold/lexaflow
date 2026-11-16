@@ -2,6 +2,8 @@ import { detectEcho } from '../../core/echo.js'
 import type { EchoOptions } from '../../core/echo.js'
 import { collapseEqualPipeForms, countPipePluralForms, detectLinkedMessages, detokenize, parseTokens } from '../../core/tokenizer.js'
 import type { InterpolationConfig } from '../../types/config.js'
+import type { PluralForm } from '../../types/entry.js'
+import type { ModelForms } from './response.js'
 
 export type VerifyFailureCode =
   | 'tag_missing'
@@ -26,6 +28,13 @@ export type VerifyResult =
 interface VerifyItemInput {
   source: string
   translation: string
+  /**
+   * With `formCategories`: the forms the model returned by category; they replace `translation` and are joined in
+   * the category order
+   */
+  forms?: ModelForms
+  /** Categories the model returns as a `forms` list (CLDR pipe plurals with two or more forms) */
+  formCategories?: PluralForm[]
   maxLength?: number
   pipePluralForms?: number
   /** Target plural category of each pipe form, for the failure message */
@@ -156,7 +165,40 @@ function plainText(value: string): string {
     .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
 }
 
+/** Joins `forms` in the order of `categories`; one form `other` stands for every count when `oneFormValid`. */
+export function joinForms(forms: ModelForms, categories: readonly PluralForm[], oneFormValid: boolean): { text: string } | { failure: VerifyFailure } {
+  const expected = categories.join(' | ')
+  const fail = (problem: string): { failure: VerifyFailure } => ({
+    failure: { code: 'plural_forms', reason: `plural forms: ${problem}; return one forms entry for each category (${expected})${oneFormValid ? ', or one entry other for every count' : ''}` },
+  })
+  if (forms.length === 0) return fail('no forms list')
+  const byCategory = new Map<string, string>()
+  for (const form of forms) {
+    if (byCategory.has(form.category)) return fail(`category ${form.category} twice`)
+    byCategory.set(form.category, form.text)
+  }
+  const unknown = forms.filter(form => !categories.includes(form.category)).map(form => form.category)
+  if (unknown.length > 0) return fail(`category ${unknown.join(', ')} is not a category of the target language`)
+  const one = oneFormValid && forms.length === 1 && forms[0]?.category === 'other'
+  const missing = categories.filter(category => !byCategory.has(category))
+  if (missing.length > 0 && !one) return fail(`category ${missing.join(', ')} missing`)
+  const texts = one ? [byCategory.get('other') ?? ''] : categories.map(category => byCategory.get(category) ?? '')
+  if (texts.some(text => text.trim().length === 0)) return fail('a form is empty')
+  if (texts.some(text => countPipePluralForms(text) > 1)) return fail('a form contains "|"; give each form its own entry')
+  return { text: texts.join(' | ') }
+}
+
 export function verifyItem(input: VerifyItemInput): VerifyResult {
+  const oneFormValid = input.countMessage === true && input.acceptOneForm === true
+  if (input.formCategories !== undefined) {
+    const joined = joinForms(input.forms ?? [], input.formCategories, oneFormValid)
+    if ('failure' in joined) return { ok: false, failures: [joined.failure] }
+    return verifyText({ ...input, translation: joined.text }, oneFormValid)
+  }
+  return verifyText(input, oneFormValid)
+}
+
+function verifyText(input: VerifyItemInput, oneFormValid: boolean): VerifyResult {
   const sourceTokens = parseTokens(input.source)
   const translationTokens = parseTokens(input.translation)
   const sourceIds = sourceTokens.map(token => token.id)
@@ -204,7 +246,6 @@ export function verifyItem(input: VerifyItemInput): VerifyResult {
     failures.push({ code: 'empty', reason: 'text is empty' })
   }
 
-  const oneFormValid = input.countMessage === true && input.acceptOneForm === true
   if (input.pipePluralForms !== undefined) {
     const forms = countPipePluralForms(text)
     if (input.pipePluralForms === 1 && forms > 1) {

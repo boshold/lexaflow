@@ -1,5 +1,4 @@
 import { existsSync, readFileSync } from 'node:fs'
-import { z } from 'zod'
 import type { OutputEmitter } from '../types/emitter.js'
 import type { TranslatedEntry, TranslationEntry } from '../types/entry.js'
 import { entryId } from '../utils/composite-key.js'
@@ -14,13 +13,15 @@ import { UsageError } from './errors.js'
 
 export type JsonPath = readonly string[]
 type Path = JsonPath
-const JsonObjectSchema = z.record(z.string(), z.unknown())
 type JsonObject = Record<string, unknown>
 
+/** Parsed JSON only: a non-null, non-array object (a zod parse per node costs O(size) on every level) */
+function isJsonObject(value: unknown): value is JsonObject {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
 function asObject(value: unknown): JsonObject | undefined {
-  if (Array.isArray(value)) return undefined
-  const parsed = JsonObjectSchema.safeParse(value)
-  return parsed.success ? parsed.data : undefined
+  return isJsonObject(value) ? value : undefined
 }
 
 /** Leaf values by path; an empty object, an array, a number or null is a leaf. */
@@ -30,24 +31,27 @@ function leaves(value: unknown, prefix: Path = []): Array<{ path: Path; value: u
   return Object.entries(object).flatMap(([key, child]) => leaves(child, [...prefix, key]))
 }
 
-const pathKey = (path: Path): string => path.join('\u0000')
-
 /** Paths and their prefixes, to find paths that overlap (one is a prefix of the other). */
 class PathSet {
   private readonly exact = new Set<string>()
   private readonly prefixes = new Set<string>()
 
   add(path: Path): void {
-    this.exact.add(pathKey(path))
-    for (let length = 1; length <= path.length; length++) this.prefixes.add(pathKey(path.slice(0, length)))
+    let key = ''
+    for (const segment of path) {
+      key += `${segment}\u0000`
+      this.prefixes.add(key)
+    }
+    this.exact.add(key)
   }
 
   overlaps(path: Path): boolean {
-    if (this.prefixes.has(pathKey(path))) return true
-    for (let length = 1; length < path.length; length++) {
-      if (this.exact.has(pathKey(path.slice(0, length)))) return true
+    let key = ''
+    for (const segment of path) {
+      if (key !== '' && this.exact.has(key)) return true
+      key += `${segment}\u0000`
     }
-    return false
+    return this.prefixes.has(key)
   }
 }
 
@@ -75,12 +79,38 @@ function setPath(root: JsonObject, path: Path, value: unknown): void {
   if (last !== undefined) current[last] = value
 }
 
-/** JSON paths `emitter` writes for each entry, by entry id. */
+const MARKER = /m(\d+)z/g
+
+/**
+ * JSON paths `emitter` writes for each entry, by entry id. Emits each namespace once with a unique marker as the
+ * value of every entry and maps the markers in the leaves back; an entry whose marker does not survive (another
+ * entry writes to the same place) is emitted on its own.
+ */
 function entryPaths(emitter: OutputEmitter, locale: string, entries: readonly TranslationEntry[]): Map<string, Path[]> {
   const paths = new Map<string, Path[]>()
+  const byNamespace = new Map<string, Array<{ entry: TranslationEntry; id: string }>>()
   for (const entry of entries) {
-    const content = emitter.emit([{ ...entry, translatedValue: 'x', targetLocale: locale }], locale, entry.namespace)
-    paths.set(entryId(entry), leaves(JSON.parse(content)).map(leaf => leaf.path))
+    const item = { entry, id: entryId(entry) }
+    const group = byNamespace.get(entry.namespace)
+    if (group) group.push(item)
+    else byNamespace.set(entry.namespace, [item])
+  }
+  for (const [namespace, group] of byNamespace) {
+    const content = emitter.emit(group.map(({ entry }, index) => ({ ...entry, translatedValue: `m${index}z`, targetLocale: locale })), locale, namespace)
+    for (const leaf of leaves(JSON.parse(content))) {
+      if (typeof leaf.value !== 'string') continue
+      for (const match of leaf.value.matchAll(MARKER)) {
+        const id = group[Number(match[1])]?.id
+        if (id === undefined) continue
+        const found = paths.get(id)
+        if (found) found.push(leaf.path)
+        else paths.set(id, [leaf.path])
+      }
+    }
+    for (const { entry, id } of group.filter(item => !paths.has(item.id))) {
+      const single = emitter.emit([{ ...entry, translatedValue: 'x', targetLocale: locale }], locale, namespace)
+      paths.set(id, leaves(JSON.parse(single)).map(leaf => leaf.path))
+    }
   }
   return paths
 }
