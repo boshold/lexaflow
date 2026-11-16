@@ -68,6 +68,8 @@ export interface TranslateResult {
   batchSizeChanges?: Record<string, BatchSizeChange[]>
   /** Pending values of count messages that still have one form where the locale has more plural forms */
   countPending?: number
+  /** Locales of the run handled as hand-written (`handWrittenLocales`) */
+  handWritten?: string[]
 }
 
 export interface StatusResult {
@@ -82,6 +84,8 @@ export interface LocaleStatus {
   outdated: number
   drifted: number
   coverage: number
+  /** Listed in `handWrittenLocales`: hand edits are not drift */
+  handWritten?: boolean
 }
 
 export interface AdoptOptions {
@@ -173,6 +177,8 @@ export interface ReviewLocaleResult {
   failed: number
   /** Selected values not sent */
   skipped: {
+    /** Values of a hand-written locale (`handWrittenLocales`); never reviewed */
+    handWritten?: number
     /** Hand edits accepted with `adopt` */
     adopted: number
     /** New or changed source, or no translation in the lock; `translate` handles them */

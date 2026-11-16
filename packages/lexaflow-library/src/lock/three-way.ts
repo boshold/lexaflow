@@ -16,7 +16,7 @@ function canonical(entry: LockEntry | undefined): string {
   const markers = (locales: readonly string[] | undefined): string[] =>
     [...new Set(locales ?? [])].filter(locale => locale in entry.targets).sort(compareCodeUnits)
   const reviewed = Object.entries(entry.reviewed ?? {}).filter(([locale]) => locale in entry.targets).sort(([a], [b]) => compareCodeUnits(a, b))
-  return JSON.stringify([entry.sourceHash, targets, markers(entry.adopted), markers(entry.count), reviewed])
+  return JSON.stringify([entry.sourceHash, targets, markers(entry.adopted), markers(entry.count), reviewed, markers(entry.outdated)])
 }
 
 /** Three-way pick: the side that changed; ours when both changed differently. */
@@ -28,8 +28,8 @@ function pick<T>(base: T | undefined, ours: T | undefined, theirs: T | undefined
 }
 
 /**
- * Both sides kept the source hash: merge the target hashes, adopted markers and review memory per locale,
- * count markers as a union. Review memory changed on both sides joins the checks of the same value, otherwise
+ * Both sides kept the source hash: merge the target hashes, adopted and outdated markers and review memory per locale,
+ * count markers as a union. An outdated marker changed differently on both sides is kept. Review memory changed on both sides joins the checks of the same value, otherwise
  * keeps ours, without a conflict.
  */
 function mergeTargets(base: LockEntry | undefined, ours: LockEntry, theirs: LockEntry): Pick3<LockEntry> {
@@ -37,17 +37,20 @@ function mergeTargets(base: LockEntry | undefined, ours: LockEntry, theirs: Lock
   const locales = [...new Set([...Object.keys(ours.targets), ...Object.keys(theirs.targets)])].sort(compareCodeUnits)
   const targets: Record<string, string> = {}
   const adopted: string[] = []
+  const outdated: string[] = []
   const reviewed: Record<string, string> = {}
   let conflict = false
-  const isAdopted = (entry: LockEntry | undefined, locale: string): boolean | undefined =>
-    entry === undefined || !(locale in entry.targets) ? undefined : (entry.adopted ?? []).includes(locale)
+  const flag = (entry: LockEntry | undefined, locale: string, field: 'adopted' | 'outdated'): boolean | undefined =>
+    entry === undefined || !(locale in entry.targets) ? undefined : (entry[field] ?? []).includes(locale)
   for (const locale of locales) {
     const target = pick(baseEntry?.targets[locale], ours.targets[locale], theirs.targets[locale], value => value ?? '')
-    const marker = pick(isAdopted(baseEntry, locale), isAdopted(ours, locale), isAdopted(theirs, locale), value => String(value))
+    const marker = pick(flag(baseEntry, locale, 'adopted'), flag(ours, locale, 'adopted'), flag(theirs, locale, 'adopted'), value => String(value))
+    const stale = pick(flag(baseEntry, locale, 'outdated'), flag(ours, locale, 'outdated'), flag(theirs, locale, 'outdated'), value => String(value))
     conflict ||= target.conflict || marker.conflict
     if (target.value === undefined) continue
     targets[locale] = target.value
     if (marker.value === true) adopted.push(locale)
+    if (stale.value === true || stale.conflict) outdated.push(locale)
     const memory = pick(baseEntry?.reviewed?.[locale], ours.reviewed?.[locale], theirs.reviewed?.[locale], value => value ?? '')
     const value = memory.conflict ? joinReviewMemory(ours.reviewed?.[locale], theirs.reviewed?.[locale]) ?? memory.value : memory.value
     if (value !== undefined) reviewed[locale] = value
@@ -60,6 +63,7 @@ function mergeTargets(base: LockEntry | undefined, ours: LockEntry, theirs: Lock
       ...(adopted.length > 0 ? { adopted } : {}),
       ...(count.length > 0 ? { count } : {}),
       ...(Object.keys(reviewed).length > 0 ? { reviewed } : {}),
+      ...(outdated.length > 0 ? { outdated } : {}),
     },
     conflict,
   }

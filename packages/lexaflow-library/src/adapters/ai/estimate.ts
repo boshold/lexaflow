@@ -43,13 +43,14 @@ export async function estimateAiRequest(
   const measure: TokenCounter = async text => Math.ceil(await count(text) * factor)
   const overhead = info.requestOverheadTokens ?? 0
   const translations = withOverhead(await estimateTranslations(batches, request, options.config, measure), overhead)
-  const reviewBatches = options.config.review === 'flagged'
+  const review = request.skipReview ? false : options.config.review
+  const reviewBatches = review === 'flagged'
     ? await buildBatches(flaggedSample(request.texts), {
         batchSize: options.config.batchSize,
         maxTokens: Number.MAX_SAFE_INTEGER,
         countTokens: count,
       })
-    : options.config.review ? batches : []
+    : review ? batches : []
   const reviews = withOverhead(await estimateReviews(reviewBatches, request, options.config, measure), overhead)
   const billing: UsageBilling = info.kind === 'subscription' ? 'subscription' : effectiveTier(options.config)
   const provider = {

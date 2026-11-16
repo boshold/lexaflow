@@ -1,5 +1,5 @@
 {
-  "version": 6,
+  "version": 7,
   "entries": {
     "common::nav.about::::": {"sourceHash":"b2c3d4e5","targets":{"de":"c1d2e3f4a5b6","fr":"d1e2f3a4b5c6"}},
     "common::nav.home::::": {"sourceHash":"a1b2c3d4","targets":{"de":"f1a2b3c4d5e6","fr":"a1b2c3d4e5f6"},"adopted":["fr"]}

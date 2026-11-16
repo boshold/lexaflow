@@ -57,7 +57,7 @@ export function diff(
     // Per-locale missing check (only for entries that exist in the lock)
     if (lockEntry) {
       for (const locale of targetLocales) {
-        if (!lockEntry.targets[locale]) {
+        if (!lockEntry.targets[locale] || lockEntry.outdated?.includes(locale)) {
           missingPerLocale.get(locale)!.push(entry)
         }
       }

@@ -66,11 +66,40 @@ pnpm exec lexaflow adopt --locales en --dry
 - target hash already matches: the entry stays as it is, so a key whose source text changed is still retranslated
 - keys without a value in the output are left alone and get translated by the next `translate`
 
-When `adopt` accepts a value for a key whose source text changed, the targets of the other locales of that key are removed from the lock, so they get retranslated too.
+When `adopt` accepts a value for a key whose source text changed, the targets of the other locales of that key are removed from the lock, so they get retranslated too. [Hand-written locales](#hand-written-locales) keep theirs, marked as `outdated`.
 
 The command prints one line per locale with the number of adopted, unchanged and missing keys. `--dry` prints the same counts and writes nothing. `adopt` never needs an AI provider or API key. Running it before each `translate` makes hand edits permanent.
 
 A value that replaces a translation already recorded in the lock is a hand edit. The lock marks it as adopted for that locale, and `translate --force` keeps it. Pass `--include-adopted` together with `--force` to retranslate hand edits too. Adopting onto an empty lock, or for a locale without a recorded translation, creates a baseline and marks nothing. When the source text of a key changes and `translate` translates it for one locale, the marks and the recorded translations of all other locales of that key are dropped, so every locale is retranslated, hand edits included.
+
+## Hand-written locales
+
+Some projects keep one target locale written by people, for example English next to a German source, and let the AI translate the others. List such locales in `handWrittenLocales`; every entry must also be in `targetLocales`:
+
+```ts
+export default defineConfig({
+  sourceLocale: 'de',
+  targetLocales: ['en', 'fr', 'cs'],
+  handWrittenLocales: ['en'],
+})
+```
+
+For a hand-written locale, `translate` decides from the output file what to do:
+
+- a key without a value in the output file is translated
+- a key whose source text changed is retranslated only while its value still equals the value recorded in the lock
+- a value without a lock record, and a value that differs from the lock (a hand edit), is kept as it is and recorded in the lock the way `adopt` records it; when that moves the source hash of a key, the other locales of the key are retranslated
+- when another locale is translated (or adopted) for a changed source text first, the recorded translation of the hand-written locale is kept and listed as `outdated` in the lock; the value is retranslated while it still equals that record, and kept as a hand edit once it was edited
+
+Nothing else touches these locales: no drift retranslation, no [count message](#count-messages) rule, no review (neither `lexaflow review`, also with `--locales`, nor the review pass of `translate`). `--force` and `--include-adopted` do not apply: a plain `--force` prints an info line and `--force --locales en` a warning, and in both cases only missing and source-changed values are translated. `translate --check` counts only missing and source-changed values, `status` marks the locale as hand-written, and `review` reports the values as `skipped.handWritten`. `qa` checks the locale as before, and its values still count as an existing translation for count message detection. `--dry` and `--check` write nothing, also no lock record.
+
+A value that is present in the file counts as present whatever its shape: a plural value with another number of forms than the source or the locale's full set, a plain string where the source has variants, a number or null. It is kept byte for byte, never sent, and `translate` reports it in one info line; `qa` reports plural values with an unexpected number of forms as `pipe-plurals`. A hand-written file that is not valid JSON stops `translate` with an error instead of being rewritten.
+
+Keys in the files of a hand-written locale that are not in the source are kept when the file is written, in the configured key order, and `translate` reports them in one line (`en: 2 key(s) not in the source, kept; remove them by hand or with --prune`). `--prune` removes them. In other locales such keys are dropped whenever the file is written, as before.
+
+To hand a locale to the AI, remove it from the list. Its values are then treated like AI values again: values with a plain baseline are retranslated by `--force`, can be queued by the count message rule and are sent by `review`; only hand edits keep the `adopted` marker. Values listed as `outdated` are retranslated.
+
+Difference to `adopt`: `adopt` is a one-off command that accepts the current files; a hand edit made after it is drift again until `adopt` runs once more, and a value accepted as a baseline is retranslated by `--force` and sent by `review`. `handWrittenLocales` applies those rules on every `translate`, so running `adopt` before `translate` is no longer needed for these locales (it stays harmless).
 
 ## Lock file
 
@@ -80,12 +109,13 @@ The lock file records a hash of each source text and of each translation. It is 
 - no timestamps, so a run that changes nothing leaves the file untouched
 - adopted hand edits are listed per entry in `adopted`
 - locales whose value was written as a count message (see [Count messages](#count-messages)) are listed in `count`
+- values of [hand-written locales](#hand-written-locales) whose recorded translation belongs to an older source text (another locale was translated for the new text first) are listed in `outdated`
 - values the reviewer accepted (see [Review memory](#review-memory)) are listed in `reviewed`: per locale a short hash of the value and the accepted check names (`"de":"a1b2c3d4e5f6:glossary,unchanged"`), so the lock grows by about 30 to 50 bytes per reviewed value and locale
 - a fixed last line `"~": null`, so every entry line ends with a comma and adding an entry never changes another line
 
 ```json
 {
-  "version": 6,
+  "version": 7,
   "entries": {
     "common::nav.home::::": {"sourceHash":"a1b2c3d4e5f6","targets":{"de":"f1a2b3c4d5e6","fr":"0a1b2c3d4e5f"},"adopted":["fr"]},
     "~": null
@@ -101,11 +131,11 @@ pnpm exec lexaflow lock setup-git
 
 It adds `<lock file> merge=lexaflow` to `.gitattributes` (commit it) and sets `merge.lexaflow.driver` to `npx --no-install lexaflow lock merge-driver %O %A %B` in the local git config (`--command 'pnpm exec lexaflow'` changes the command). `lexaflow init` does this for new projects. Git config is not shared, so every clone runs `lock setup-git` once, for example from a `prepare` script.
 
-The driver reads the three versions of the lock and merges each entry: additions, deletions and edits from either side are kept, and when both sides kept an entry's source hash, their target hashes and `reviewed` hashes are merged per locale and their `count` lists are joined. A `reviewed` memory changed on both sides joins the accepted checks when both are for the same value, and otherwise keeps ours, without a conflict: at worst one value is reviewed once more. When both sides changed the same entry differently, it keeps ours, prints the id and exits with 1, so git reports a conflict in a file that is still valid JSON. Check the listed ids, run `lexaflow status` (and `translate` if it reports changes), then `git add` the lock. Without the driver, git falls back to its text merge, which reports such cases as ordinary conflicts.
+The driver reads the three versions of the lock and merges each entry: additions, deletions and edits from either side are kept, and when both sides kept an entry's source hash, their target hashes, `adopted` and `outdated` markers and `reviewed` hashes are merged per locale and their `count` lists are joined. A `reviewed` memory changed on both sides joins the accepted checks when both are for the same value, and otherwise keeps ours, without a conflict: at worst one value is reviewed once more. When both sides changed the same entry differently, it keeps ours, prints the id and exits with 1, so git reports a conflict in a file that is still valid JSON. Check such an entry of a [hand-written locale](#hand-written-locales) by hand: the kept side can record an old value, and the value in the file then counts as a hand edit. Check the listed ids, run `lexaflow status` (and `translate` if it reports changes), then `git add` the lock. Without the driver, git falls back to its text merge, which reports such cases as ordinary conflicts.
 
 The end line `"~": null` keeps every entry line ending with a comma, so adding an entry changes one line in the diff.
 
-Lock files from earlier versions (v1 to v5) are read and rewritten as v6 on the next write. Lexaflow 0.5.0 and older cannot read a v6 lock: they report it as "not a valid lock at version" and suggest deleting it. Do not delete it; upgrade every developer and CI job to 0.6.0 or later together. A lock with a version newer than the installed Lexaflow knows fails with a message that names both versions. A lock file that exists but cannot be read, for example because of unresolved merge conflict markers, stops `translate` and `adopt` with exit code 2 and names the file. Resolve the conflict, or pass `--reset-lock` to start from an empty lock on purpose (with `adopt`, that accepts every current output value as the baseline).
+Lock files from earlier versions (v1 to v6) are read and rewritten as v7 on the next write. Lexaflow 0.6.0 stops on a v7 lock with a message that asks for an upgrade; 0.5.0 and older report it as "not a valid lock at version" and suggest deleting it. Do not delete it; upgrade every developer and CI job to the new version together. A lock with a version newer than the installed Lexaflow knows fails with a message that names both versions. A lock file that exists but cannot be read, for example because of unresolved merge conflict markers, stops `translate` and `adopt` with exit code 2 and names the file. Resolve the conflict, or pass `--reset-lock` to start from an empty lock on purpose (with `adopt`, that accepts every current output value as the baseline).
 
 ## DeepL
 
@@ -768,6 +798,7 @@ What is sent:
 - `info` findings of the other checks only when the check is named with `--checks`: `--checks inconsistent` sends the `inconsistent` findings at their default `info`, `--checks unchanged` also sends values that most other locales keep unchanged (international words), and `--checks length` sends `length` findings at their default `info`. A default run stays focused on likely errors; raise `qa.severity.inconsistent` to `warning` to include `inconsistent` in every run.
 - `--min-severity warning` sends only findings of severity `warning` or `error`, also for named checks and for `leftover`. `review --checks unchanged --min-severity warning` reviews the likely untranslated values without the international words.
 - Values with a `placeholders`, `literal` or `pipe-plurals` finding are never sent: review cannot repair them safely. Rerun them with `translate --force --keys`. They are counted as `structural`, as are values whose placeholders do not match the source.
+- Never values of a [hand-written locale](#hand-written-locales); they are counted as `handWritten`.
 - Only values that are up to date: the lock has the entry with the current source and the hash of the value in the file. Pending values (new or changed source) and drifted values (the file differs from the lock) are skipped and counted, because `translate` translates them again anyway. Hand edits accepted with `adopt` are skipped and counted too, as with `translate --force`.
 
 The review model gets the flagged review prompt whatever `ai.review` is set to: a flag can be a false positive, and only what a real flag points to may change. Values with the same source and context but different existing translations are reviewed as separate items. A correction must keep every placeholder, literal, linked message and plural form and must not repeat the source; otherwise it is dropped and the old value stays. Placeholders keep their place also when the existing value orders them differently from the source.

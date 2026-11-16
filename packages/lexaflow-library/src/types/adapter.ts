@@ -69,6 +69,8 @@ export interface TranslateBatchRequest {
   targetLocale: string
   targetPluralForms?: PluralForm[]
   budget?: { maxCostUsd: number; spentUsd: number }
+  /** No review pass for this request, whatever `review` is set to (hand-written locales) */
+  skipReview?: boolean
   /**
    * `review: 'flagged'`: review memory; the checks the reviewer already accepted for this translation
    * (tokenized). Their flags are not sent again. The engine builds it from the lock

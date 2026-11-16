@@ -609,3 +609,45 @@ export function leftoverWordCounts(findings: readonly QaFinding[], sourceLocale:
     .map(({ word, findings: total, locales }) => ({ word, findings: total, locales: [...locales].sort() }))
     .sort((a, b) => b.findings - a.findings || a.word.localeCompare(b.word))
 }
+
+/**
+ * Findings for values of a hand-written locale the output parser could not map to the entries (`unmapped`): a
+ * plural value with an unexpected number of forms is reported by `pipe-plurals`. Values of another shape or
+ * type are counted as checked without a finding.
+ */
+export function checkUnmapped(
+  unmapped: ReadonlyArray<{ entry: TranslationEntry; value: unknown }>,
+  ctx: Pick<QaValueContext, 'targetLocale' | 'qa'>,
+  reportIds?: ReadonlySet<string>,
+): { findings: QaFinding[]; checked: number } {
+  const findings: QaFinding[] = []
+  const reported = unmapped.filter(({ entry }) => !reportIds || reportIds.has(entryId(entry)))
+  const plurals = new Map<string, Array<{ entry: TranslationEntry; value: unknown }>>()
+  for (const item of reported) {
+    if (item.entry.pluralForm === undefined || typeof item.value !== 'string') continue
+    const group = `${item.entry.namespace}::${item.entry.baseKey}::${item.entry.contextVariant ?? ''}`
+    plurals.set(group, [...plurals.get(group) ?? [], item])
+  }
+  const configured = ctx.qa.severity?.['pipe-plurals'] ?? DEFAULT_SEVERITY['pipe-plurals']
+  for (const group of plurals.values()) {
+    const first = group[0]
+    if (first === undefined || configured === 'off' || typeof first.value !== 'string') continue
+    const all = group.length
+    const source = group.filter(item => !item.entry.generated).length
+    const expected = source > 0 && source < all ? `${source} or ${all}` : `${all}`
+    findings.push({
+      locale: ctx.targetLocale,
+      namespace: first.entry.namespace,
+      key: first.entry.key,
+      id: entryId(first.entry),
+      ...(first.entry.pluralForm !== undefined && { pluralForm: first.entry.pluralForm }),
+      ...(first.entry.contextVariant !== undefined && { contextVariant: first.entry.contextVariant }),
+      check: 'pipe-plurals',
+      severity: configured,
+      message: `expected ${expected} plural form(s), got ${first.value.split(' | ').length}`,
+      source: group.filter(item => !item.entry.generated).map(item => item.entry.value).join(' | '),
+      target: first.value,
+    })
+  }
+  return { findings, checked: reported.length }
+}

@@ -34,6 +34,9 @@ function isReviewCheck(check: string): check is QaCheck {
 
 function renderLocale(result: ReviewLocaleResult, dry: boolean): string {
   const { skipped } = result
+  if (skipped.handWritten !== undefined) {
+    return `${result.locale}: hand-written locale, not reviewed (${skipped.handWritten} with findings)`
+  }
   const counts = dry
     ? [`${result.toReview} to review`]
     : [

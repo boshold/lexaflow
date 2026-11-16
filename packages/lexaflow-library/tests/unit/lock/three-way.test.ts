@@ -3,11 +3,35 @@ import { mergeLockVersions } from '../../../src/lock/three-way.js'
 import type { LockEntry, TranslationLock } from '../../../src/lock/manager.js'
 
 function lock(entries: Record<string, LockEntry>): TranslationLock {
-  return { version: 6, entries }
+  return { version: 7, entries }
 }
 const kran: LockEntry = { sourceHash: 's1', targets: { de: 'd1', fr: 'f1' } }
 
 describe('mergeLockVersions', () => {
+  it('merges outdated markers per locale when both kept the source hash', () => {
+    const file: LockEntry = { sourceHash: 's2', targets: { de: 'd1', en: 'e1', fr: 'f1' }, outdated: ['en', 'fr'] }
+    const ours = lock({ file: { ...file, targets: { ...file.targets, en: 'e2' }, outdated: ['fr'] } })
+    const theirs = lock({ file: { ...file, targets: { ...file.targets, de: 'd2' } } })
+    expect(mergeLockVersions(lock({ file }), ours, theirs)).toEqual({
+      lock: lock({ file: { sourceHash: 's2', targets: { de: 'd2', en: 'e2', fr: 'f1' }, outdated: ['fr'] } }),
+      conflicts: [],
+    })
+  })
+
+  it('keeps an outdated marker that only one side added for a new target', () => {
+    const base = lock({ file: { sourceHash: 's2', targets: { de: 'd1' } } })
+    const ours = lock({ file: { sourceHash: 's2', targets: { de: 'd2', en: 'e1' }, outdated: ['en'] } })
+    const theirs = lock({ file: { sourceHash: 's2', targets: { de: 'd1', en: 'e1' } } })
+    expect(mergeLockVersions(base, ours, theirs).lock.entries.file).toEqual({ sourceHash: 's2', targets: { de: 'd2', en: 'e1' }, outdated: ['en'] })
+  })
+
+  it('takes the side that moved the source hash with its outdated markers', () => {
+    const base = lock({ file: { sourceHash: 's1', targets: { de: 'd1', en: 'e1' } } })
+    const ours = lock({ file: { sourceHash: 's2', targets: { de: 'd2', en: 'e1' }, outdated: ['en'] } })
+    expect(mergeLockVersions(base, ours, base)).toEqual({ lock: ours, conflicts: [] })
+    expect(mergeLockVersions(base, base, ours)).toEqual({ lock: ours, conflicts: [] })
+  })
+
   it('takes additions, deletions and edits from either side', () => {
     const base = lock({ kran, gabel: { sourceHash: 'g', targets: { de: 'g1' } }, old: { sourceHash: 'o', targets: {} } })
     const ours = lock({ ...base.entries, kran: { ...kran, targets: { ...kran.targets, de: 'd2' } }, added1: { sourceHash: 'a', targets: {} } })

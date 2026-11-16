@@ -32,6 +32,7 @@ export const DeepLConfigSchema = z.object({
 export const LexaflowConfigSchema = z.object({
   sourceLocale: z.string().default('en'),
   targetLocales: z.array(z.string()),
+  handWrittenLocales: z.array(z.string()).optional(),
   sourceFiles: z.array(z.string()),
   source: z.object({
     path: pathPattern(['namespace', 'locale']).optional(),
@@ -91,6 +92,15 @@ export const LexaflowConfigSchema = z.object({
   deepl: DeepLConfigSchema.optional(),
   ai: AiFileConfigSchema.optional(),
 }).superRefine((config, ctx) => {
+  for (const [index, locale] of (config.handWrittenLocales ?? []).entries()) {
+    if (!config.targetLocales.includes(locale)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['handWrittenLocales', index],
+        message: `"${locale}" is not in targetLocales`,
+      })
+    }
+  }
   if (config.adapter === 'deepl' && config.deepl === undefined) {
     ctx.addIssue({
       code: 'custom',
@@ -156,7 +166,7 @@ export const TranslationLockEntryV5Schema = z.strictObject({
   adopted: z.array(z.string()).optional(),
 })
 
-export const TranslationLockEntrySchema = z.strictObject({
+export const TranslationLockEntryV6Schema = z.strictObject({
   sourceHash: z.string(),
   targets: z.record(z.string(), z.string()),
   /** Locales whose value was edited by hand and accepted with `adopt` */
@@ -165,6 +175,11 @@ export const TranslationLockEntrySchema = z.strictObject({
   count: z.array(z.string()).optional(),
   /** Review memory: locale to the fingerprint of the value and the checks the reviewer accepted */
   reviewed: z.record(z.string(), z.string()).optional(),
+})
+
+export const TranslationLockEntrySchema = TranslationLockEntryV6Schema.extend({
+  /** Hand-written locales whose recorded target belongs to an older source text */
+  outdated: z.array(z.string()).optional(),
 })
 
 export const TranslationLockV4Schema = z.strictObject({
@@ -190,7 +205,12 @@ export const TranslationLockV5Schema = z.preprocess(withoutEndKey, z.strictObjec
   entries: z.record(z.string(), TranslationLockEntryV5Schema),
 }))
 
-export const LOCK_VERSION = 6
+export const TranslationLockV6Schema = z.preprocess(withoutEndKey, z.strictObject({
+  version: z.literal(6),
+  entries: z.record(z.string(), TranslationLockEntryV6Schema),
+}))
+
+export const LOCK_VERSION = 7
 
 export const TranslationLockSchema = z.preprocess(withoutEndKey, z.strictObject({
   version: z.literal(LOCK_VERSION),

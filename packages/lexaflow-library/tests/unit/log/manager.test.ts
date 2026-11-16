@@ -34,7 +34,7 @@ describe('LockManager.read', () => {
     const manager = new LockManager(lockPath)
     const lock = await manager.read()
 
-    expect(lock.version).toBe(6)
+    expect(lock.version).toBe(7)
     expect(lock.entries['common::nav.home::::']).toBeDefined()
     expect(lock.entries['common::nav.home::::']!.targets).toHaveProperty('de')
     expect(lock.entries['common::nav.home::::']!.adopted).toEqual(['fr'])
@@ -45,7 +45,7 @@ describe('LockManager.read', () => {
     const manager = new LockManager(join(tempDir, 'nonexistent.json'))
     const lock = await manager.read()
 
-    expect(lock.version).toBe(6)
+    expect(lock.version).toBe(7)
     expect(Object.keys(lock.entries)).toHaveLength(0)
   })
 
@@ -61,7 +61,7 @@ describe('LockManager.read', () => {
   })
 
   it('throws a LockFileError for a lock that fails schema validation', async () => {
-    await writeFile(lockPath, JSON.stringify({ version: 6, entries: { 'a::b::::': { targets: {} } } }), 'utf-8')
+    await writeFile(lockPath, JSON.stringify({ version: 7, entries: { 'a::b::::': { targets: {} } } }), 'utf-8')
 
     await expect(new LockManager(lockPath).read()).rejects.toThrow(LockFileError)
   })
@@ -69,7 +69,7 @@ describe('LockManager.read', () => {
   it('detects merge conflict markers explicitly', async () => {
     const content = [
       '{',
-      '  "version": 6,',
+      '  "version": 7,',
       '  "entries": {',
       '<<<<<<< HEAD',
       '    "a::x::::": {"sourceHash":"1","targets":{"en":"2"}}',
@@ -95,11 +95,11 @@ describe('LockManager.read', () => {
     const manager = new LockManager(lockPath, { reset: true })
     const lock = await manager.read()
 
-    expect(lock).toEqual({ version: 6, entries: {} })
+    expect(lock).toEqual({ version: 7, entries: {} })
     expect(manager.hasPendingMigration()).toBe(true)
   })
 
-  it('migrates a v3 lock (0.2.0 format) to v6 and rewrites it on the next write', async () => {
+  it('migrates a v3 lock (0.2.0 format) to v7 and rewrites it on the next write', async () => {
     await writeFile(lockPath, JSON.stringify(lockV3Sample, null, 2), 'utf-8')
 
     const manager = new LockManager(lockPath)
@@ -107,7 +107,7 @@ describe('LockManager.read', () => {
 
     expect(manager.hasPendingMigration()).toBe(true)
     expect(lock).toEqual({
-      version: 6,
+      version: 7,
       entries: {
         'common::nav.home::::': { sourceHash: 'a1b2c3d4', targets: { de: 'f1a2b3c4d5e6', fr: 'a1b2c3d4e5f6' } },
         'common::nav.about::::': { sourceHash: 'b2c3d4e5', targets: { de: 'c1d2e3f4a5b6', fr: 'd1e2f3a4b5c6' } },
@@ -118,35 +118,35 @@ describe('LockManager.read', () => {
     const raw = await readFile(lockPath, 'utf-8')
     expect(raw).not.toContain('generatedAt')
     expect(raw).not.toContain('translatedAt')
-    expect(parseWritten(raw).version).toBe(6)
+    expect(parseWritten(raw).version).toBe(7)
     expect(manager.hasPendingMigration()).toBe(false)
   })
 
-  it('reads a v4 lock and rewrites it as v6 with the end line', async () => {
+  it('reads a v4 lock and rewrites it as v7 with the end line', async () => {
     const v4 = '{\n  "version": 4,\n  "entries": {\n    "app::kran::::": {"sourceHash":"1","targets":{"de":"x"}}\n  }\n}\n'
     await writeFile(lockPath, v4, 'utf-8')
     const manager = new LockManager(lockPath)
     const lock = await manager.read()
     expect(manager.hasPendingMigration()).toBe(true)
-    expect(lock).toEqual({ version: 6, entries: { 'app::kran::::': { sourceHash: '1', targets: { de: 'x' } } } })
+    expect(lock).toEqual({ version: 7, entries: { 'app::kran::::': { sourceHash: '1', targets: { de: 'x' } } } })
     await manager.write(lock)
-    expect(await readFile(lockPath, 'utf-8')).toBe('{\n  "version": 6,\n  "entries": {\n    "app::kran::::": {"sourceHash":"1","targets":{"de":"x"}},\n    "~": null\n  }\n}\n')
+    expect(await readFile(lockPath, 'utf-8')).toBe('{\n  "version": 7,\n  "entries": {\n    "app::kran::::": {"sourceHash":"1","targets":{"de":"x"}},\n    "~": null\n  }\n}\n')
   })
 
-  it('reads a v5 lock and writes it as v6 with byte-identical entries', async () => {
+  it('reads a v5 lock and writes it as v7 with byte-identical entries', async () => {
     const entries = '  "entries": {\n    "app::file::::": {"sourceHash":"1","targets":{"de":"x","fr":"y"},"adopted":["fr"]},\n    "~": null\n  }\n}\n'
     await writeFile(lockPath, `{\n  "version": 5,\n${entries}`, 'utf-8')
     const manager = new LockManager(lockPath)
     const lock = await manager.read()
     expect(manager.hasPendingMigration()).toBe(true)
     await manager.write(lock)
-    expect(await readFile(lockPath, 'utf-8')).toBe(`{\n  "version": 6,\n${entries}`)
+    expect(await readFile(lockPath, 'utf-8')).toBe(`{\n  "version": 7,\n${entries}`)
   })
 
   it('rejects a lock with a newer version and asks for an upgrade', async () => {
-    await writeFile(lockPath, '{\n  "version": 7,\n  "entries": {}\n}\n', 'utf-8')
+    await writeFile(lockPath, '{\n  "version": 8,\n  "entries": {}\n}\n', 'utf-8')
     await expect(new LockManager(lockPath).read()).rejects.toThrow(
-      `Lock file ${lockPath} has version 7, but this Lexaflow reads lock versions up to 6. Upgrade Lexaflow to the version that wrote this lock; do not delete or reset it.`,
+      `Lock file ${lockPath} has version 8, but this Lexaflow reads lock versions up to 7. Upgrade Lexaflow to the version that wrote this lock; do not delete or reset it.`,
     )
   })
 
@@ -155,7 +155,7 @@ describe('LockManager.read', () => {
     await expect(new LockManager(lockPath).read()).rejects.toBeInstanceOf(LockFileError)
   })
 
-  it('migrates v1 lock through v2, v3 and v4 to v6', async () => {
+  it('migrates v1 lock through v2, v3 and v4 to v7', async () => {
     const v1Lock = {
       version: 1,
       generatedAt: '2025-03-07T12:00:00Z',
@@ -175,7 +175,7 @@ describe('LockManager.read', () => {
     const manager = new LockManager(lockPath)
     const lock = await manager.read()
 
-    expect(lock.version).toBe(6)
+    expect(lock.version).toBe(7)
     expect(lock.entries['common::nav.home::::']).toEqual({
       sourceHash: 'a1b2c3d4e5f6',
       targets: { de: 'x1y2z3', fr: 'a1b2c3' },
@@ -199,7 +199,7 @@ describe('LockManager.read', () => {
     const lock = await manager.read()
     await manager.write(lock)
 
-    expect(lock.version).toBe(6)
+    expect(lock.version).toBe(7)
     expect(lock.entries['common::nav.home::::']).toBeDefined()
     expect(lock.entries['common::nav.home']).toBeUndefined()
     const written = parseWritten(await readFile(lockPath, 'utf-8'))
@@ -211,7 +211,7 @@ describe('LockManager.write', () => {
   it('writes the deterministic layout: sorted ids, one line per entry, trailing newline', async () => {
     const manager = new LockManager(lockPath)
     await manager.write({
-      version: 6,
+      version: 7,
       entries: {
         'ns::b::::': { sourceHash: '2', targets: { fr: 'f', de: 'd' }, adopted: ['fr'] },
         'ns::B::::': { sourceHash: '3', targets: { de: 'x' } },
@@ -221,7 +221,7 @@ describe('LockManager.write', () => {
 
     expect(await readFile(lockPath, 'utf-8')).toBe([
       '{',
-      '  "version": 6,',
+      '  "version": 7,',
       '  "entries": {',
       '    "ns::B::::": {"sourceHash":"3","targets":{"de":"x"}},',
       '    "ns::a::::": {"sourceHash":"1","targets":{"de":"y"}},',
@@ -235,13 +235,13 @@ describe('LockManager.write', () => {
 
   it('writes an empty lock', async () => {
     const manager = new LockManager(lockPath)
-    await manager.write({ version: 6, entries: {} })
+    await manager.write({ version: 7, entries: {} })
 
-    expect(await readFile(lockPath, 'utf-8')).toBe('{\n  "version": 6,\n  "entries": {}\n}\n')
+    expect(await readFile(lockPath, 'utf-8')).toBe('{\n  "version": 7,\n  "entries": {}\n}\n')
   })
 
   it('drops adopted markers of locales without a target', () => {
-    const raw = serializeLock({ version: 6, entries: { 'a::b::::': { sourceHash: '1', targets: { de: 'x' }, adopted: ['fr', 'de', 'de'] } } })
+    const raw = serializeLock({ version: 7, entries: { 'a::b::::': { sourceHash: '1', targets: { de: 'x' }, adopted: ['fr', 'de', 'de'] } } })
     expect(parseWritten(raw).entries['a::b::::']!.adopted).toEqual(['de'])
   })
 
@@ -259,14 +259,14 @@ describe('LockManager.write', () => {
   })
 
   it('gives byte-identical output for the same lock built in different order', () => {
-    const forward = serializeLock({ version: 6, entries: { 'a::1::::': { sourceHash: 'x', targets: { de: '1', en: '2' } }, 'a::2::::': { sourceHash: 'y', targets: {} } } })
-    const backward = serializeLock({ version: 6, entries: { 'a::2::::': { sourceHash: 'y', targets: {} }, 'a::1::::': { sourceHash: 'x', targets: { en: '2', de: '1' } } } })
+    const forward = serializeLock({ version: 7, entries: { 'a::1::::': { sourceHash: 'x', targets: { de: '1', en: '2' } }, 'a::2::::': { sourceHash: 'y', targets: {} } } })
+    const backward = serializeLock({ version: 7, entries: { 'a::2::::': { sourceHash: 'y', targets: {} }, 'a::1::::': { sourceHash: 'x', targets: { en: '2', de: '1' } } } })
     expect(forward).toBe(backward)
   })
 
   it('uses atomic write with temp file', async () => {
     const manager = new LockManager(lockPath)
-    await manager.write({ version: 6, entries: {} })
+    await manager.write({ version: 7, entries: {} })
 
     const targetExists = await access(lockPath).then(() => true, () => false)
     expect(targetExists).toBe(true)
@@ -278,7 +278,7 @@ describe('LockManager.write', () => {
 describe('lock merges between branches', () => {
   function lockWithKeys(keys: string[]): TranslationLock {
     return {
-      version: 6,
+      version: 7,
       entries: Object.fromEntries(keys.map(key => [`app::${key}::::`, { sourceHash: hash(key), targets: { en: hash(`${key}-en`) } }])),
     }
   }
@@ -431,7 +431,7 @@ describe('Lock key format', () => {
 
 describe('count markers', () => {
   it('serializes count markers sorted, without duplicates and only for locales with a target', () => {
-    const raw = serializeLock({ version: 6, entries: { 'a::b::::': { sourceHash: '1', targets: { cs: 'x', sk: 'y' }, count: ['sk', 'cs', 'cs', 'pl'] } } })
+    const raw = serializeLock({ version: 7, entries: { 'a::b::::': { sourceHash: '1', targets: { cs: 'x', sk: 'y' }, count: ['sk', 'cs', 'cs', 'pl'] } } })
     expect(raw).toContain('{"sourceHash":"1","targets":{"cs":"x","sk":"y"},"count":["cs","sk"]}')
   })
 
@@ -445,7 +445,7 @@ describe('count markers', () => {
 
 describe('review memory', () => {
   it('serializes review memory sorted and only for locales with a target', () => {
-    const raw = serializeLock({ version: 6, entries: { 'a::b::::': { sourceHash: '1', targets: { cs: 'x', sk: 'y' }, reviewed: { sk: 'r2', pl: 'r3', cs: 'r1' } } } })
+    const raw = serializeLock({ version: 7, entries: { 'a::b::::': { sourceHash: '1', targets: { cs: 'x', sk: 'y' }, reviewed: { sk: 'r2', pl: 'r3', cs: 'r1' } } } })
     expect(raw).toContain('{"sourceHash":"1","targets":{"cs":"x","sk":"y"},"reviewed":{"cs":"r1","sk":"r2"}}')
   })
 
@@ -469,5 +469,38 @@ describe('review memory', () => {
     expect(withReviewed(first, 'cs', 'x', ['glossary', 'unchanged']).reviewed).toEqual({ cs: `${hash('x')}:glossary,unchanged` })
     expect(withReviewed(first, 'cs', 'y', ['leftover']).reviewed).toEqual({ cs: `${hash('y')}:leftover` })
     expect(withReviewed(entry, 'cs', 'x', [])).toBe(entry)
+  })
+})
+
+describe('outdated markers (lock v7)', () => {
+  it('reads a v6 lock and writes it as v7 with byte-identical entries', async () => {
+    const entries = '  "entries": {\n    "app::file::::": {"sourceHash":"1","targets":{"cs":"x","en":"y"},"adopted":["en"],"count":["cs"],"reviewed":{"cs":"r1"}},\n    "~": null\n  }\n}\n'
+    await writeFile(lockPath, `{\n  "version": 6,\n${entries}`, 'utf-8')
+    const manager = new LockManager(lockPath)
+    const lock = await manager.read()
+    expect(manager.hasPendingMigration()).toBe(true)
+    await manager.write(lock)
+    expect(await readFile(lockPath, 'utf-8')).toBe(`{\n  "version": 7,\n${entries}`)
+  })
+
+  it('rejects an outdated marker in a v6 lock', async () => {
+    await writeFile(lockPath, JSON.stringify({ version: 6, entries: { 'a::b::::': { sourceHash: '1', targets: { en: 'x' }, outdated: ['en'] } } }), 'utf-8')
+    await expect(new LockManager(lockPath).read()).rejects.toBeInstanceOf(LockFileError)
+  })
+
+  it('serializes outdated markers sorted, without duplicates and only for locales with a target', () => {
+    const raw = serializeLock({ version: 7, entries: { 'a::b::::': { sourceHash: '1', targets: { en: 'x', fr: 'y' }, outdated: ['fr', 'en', 'en', 'pl'] } } })
+    expect(raw).toContain('{"sourceHash":"1","targets":{"en":"x","fr":"y"},"outdated":["en","fr"]}')
+  })
+
+  it('withTranslations keeps the targets of hand-written locales as outdated when the source changes', () => {
+    const entry = { sourceHash: '1', targets: { cs: 'x', en: 'y', fr: 'z' }, adopted: ['en'] }
+    expect(withTranslations(entry, '2', { cs: 'w' }, [], ['en'])).toEqual({ sourceHash: '2', targets: { cs: 'w', en: 'y' }, outdated: ['en'] })
+    expect(withTranslations(entry, '2', { en: 'v' }, [], ['en'])).toEqual({ sourceHash: '2', targets: { en: 'v' } })
+    const outdated = { sourceHash: '2', targets: { cs: 'w', en: 'y' }, outdated: ['en'] }
+    expect(withTranslations(outdated, '2', { cs: 'u' }, [], ['en'])).toEqual({ sourceHash: '2', targets: { cs: 'u', en: 'y' }, outdated: ['en'] })
+    expect(withTranslations(outdated, '2', { en: 'v' }, [], ['en'])).toEqual({ sourceHash: '2', targets: { cs: 'w', en: 'v' } })
+    expect(withTranslations(outdated, '3', { cs: 'u' }, [], ['en'])).toEqual({ sourceHash: '3', targets: { cs: 'u', en: 'y' }, outdated: ['en'] })
+    expect(withTranslations(outdated, '3', { cs: 'u' })).toEqual({ sourceHash: '3', targets: { cs: 'u' } })
   })
 })

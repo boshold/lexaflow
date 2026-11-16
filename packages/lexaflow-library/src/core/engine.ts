@@ -19,6 +19,11 @@ import { normalizeSource } from './normalizer.js'
 import { resolveContexts } from './context-resolver.js'
 import { validate } from './validator.js'
 import { diff, detectDrift } from './differ.js'
+import type { DiffResult } from '../types/diff.js'
+import { acceptHandWritten, handWrittenWork, isHandWritten } from './hand-written.js'
+import type { HandWrittenWork } from './hand-written.js'
+import { keepHandWritten, readHandWrittenFiles } from './hand-written-file.js'
+import type { HandWrittenFiles } from './hand-written-file.js'
 import { tokenize, detokenize, countPipePluralForms } from './tokenizer.js'
 import { merge } from './merger.js'
 import { LockManager, withReviewed, withTranslations } from '../lock/manager.js'
@@ -232,10 +237,6 @@ export async function runPipeline(
     }
   }
 
-  const diffOptions = { force: options.force, includeAdopted: options.includeAdopted }
-  const diffResult = diff(allExpectedEntries, lock, targetLocales, diffOptions)
-  logger.info(`${diffResult.newKeys.length} new, ${diffResult.changedKeys.length} changed, ${diffResult.unchangedKeys.length} unchanged for ${targetLocales.length} locale(s)`)
-
   const emitterInterp = emitter.getInterpolationConfig()
   const namespaces = [...new Set(allEntries.map((entry) => entry.namespace))]
   const readOutputs = outputReader(
@@ -244,11 +245,49 @@ export async function runPipeline(
     namespaces,
     locale => expectedByLocale.get(locale) ?? entriesForLocale(allEntries, locale, expandPlurals),
   )
+  const withKeys = (entries: TranslationEntry[]): TranslationEntry[] => {
+    if (!options.keys) return entries
+    const keys = new Set(matchKeys(entries.map((entry) => entry.key), options.keys))
+    return entries.filter((entry) => keys.has(entry.key))
+  }
+
+  // Hand-written locales first: a baseline that moves a source hash clears the other locales' targets
+  const handWritten = new Map<string, HandWrittenWork>()
+  /** Hand-written locale files read at the JSON level: values by id, JSON paths by id, leaves no entry writes to */
+  const handWrittenFiles = new Map<string, HandWrittenFiles>()
+  let baselined = false
+  for (const locale of targetLocales.filter(locale => isHandWritten(config, locale))) {
+    if (options.force) {
+      const line = `${locale}: hand-written locale; --force does not apply, only missing and source-changed values are translated`
+      if (options.locales?.includes(locale)) logger.warn(line)
+      else logger.info(line)
+    }
+    const expected = expectedByLocale.get(locale) ?? allEntries
+    const files = readHandWrittenFiles(emitter, config.outputDir, locale, expected, readOutputs(locale))
+    const outputs = files.values
+    handWrittenFiles.set(locale, files)
+    if (files.unmapped.length > 0) logger.info(`${locale}: ${files.unmapped.length} value(s) do not match the source's plural forms or shape, kept as written`)
+    if (files.extras > 0 && !options.prune) logger.info(`${locale}: ${files.extras} key(s) not in the source, kept; remove them by hand or with --prune`)
+    const work = handWrittenWork(expected, lock, locale, outputs)
+    const baseline = withKeys(work.baseline)
+    if (acceptHandWritten(config, lock, locale, baseline, outputs)) baselined = true
+    handWritten.set(locale, { missing: withKeys(work.missing), outdated: withKeys(work.outdated), baseline })
+  }
+
+  const diffOptions = { force: options.force, includeAdopted: options.includeAdopted }
+  const diffResult = diff(allExpectedEntries, lock, targetLocales, diffOptions)
+  logger.info(`${diffResult.newKeys.length} new, ${diffResult.changedKeys.length} changed, ${diffResult.unchangedKeys.length} unchanged for ${targetLocales.length} locale(s)`)
+
   const countIds = oneFormCountMessages(allEntries, { config, output: emitterInterp, lock, outputs: readOutputs })
   const formsOf = (locale: string): number => pipePluralFormsFor(locale, { overrides: config.output.pluralForms, decimals: config.output.pluralDecimals }).length
-  const localeWork = targetLocales.map((locale) => {
-    const expectedEntries = expectedByLocale.get(locale) ?? allEntries
-    const localeDiff = diff(expectedEntries, lock, [locale], diffOptions)
+
+  /** Work list of a locale that is not hand-written: new, changed, missing, drifted and count-pending values */
+  function regularWork(
+    locale: string,
+    expectedEntries: TranslationEntry[],
+    localeDiff: DiffResult,
+    localeOutputs: Map<string, string>,
+  ): { entries: TranslationEntry[]; countPending: TranslationEntry[] } {
     let toTranslate = [...localeDiff.newKeys, ...localeDiff.changedKeys]
     let keptAdopted = localeDiff.keptAdopted
     if (options.keys) {
@@ -267,7 +306,6 @@ export async function runPipeline(
       const matchedKeys = new Set(matchKeys(filteredMissing.map((entry) => entry.key), options.keys))
       filteredMissing = filteredMissing.filter((entry) => matchedKeys.has(entry.key))
     }
-    const localeOutputs = readOutputs(locale)
     const driftOutputsByLocale = new Map([[locale, localeOutputs]])
     const driftResult = detectDrift(expectedEntries, lock, [locale], driftOutputsByLocale)
     const driftedForLocale = (driftResult.get(locale) ?? [])
@@ -279,7 +317,17 @@ export async function runPipeline(
       const matchedKeys = new Set(matchKeys(countPending.map((entry) => entry.key), options.keys))
       countPending = countPending.filter((entry) => matchedKeys.has(entry.key))
     }
-    const entries = [...toTranslate, ...filteredMissing, ...driftedForLocale, ...countPending]
+    return { entries: [...toTranslate, ...filteredMissing, ...driftedForLocale, ...countPending], countPending }
+  }
+
+  const localeWork = targetLocales.map((locale) => {
+    const expectedEntries = expectedByLocale.get(locale) ?? allEntries
+    const handWrittenLocale = handWritten.get(locale)
+    const localeDiff = diff(expectedEntries, lock, [locale], handWrittenLocale ? {} : diffOptions)
+    const localeOutputs = readOutputs(locale)
+    const { entries, countPending } = handWrittenLocale
+      ? { entries: [...handWrittenLocale.missing, ...handWrittenLocale.outdated], countPending: [] }
+      : regularWork(locale, expectedEntries, localeDiff, localeOutputs)
     const rawEntries = entries.filter(entry => entry.isRaw)
     const normalEntries = entries.filter(entry => !entry.isRaw)
     assertUniqueEntryIds(normalEntries)
@@ -311,7 +359,9 @@ export async function runPipeline(
       sourceLocale: config.sourceLocale,
       targetLocale: locale,
       ...(expandPlurals ? { targetPluralForms: requiredPluralForms(locale) } : {}),
-      ...(config.ai?.review === 'flagged' && { reviewedChecks: reviewMemory(lock, locale, new Map(tokenized.map(item => [item.id, item.entry])), config, emitterInterp) }),
+      ...(handWrittenLocale
+        ? { skipReview: true }
+        : config.ai?.review === 'flagged' && { reviewedChecks: reviewMemory(lock, locale, new Map(tokenized.map(item => [item.id, item.entry])), config, emitterInterp) }),
     }
     return {
       locale,
@@ -327,12 +377,13 @@ export async function runPipeline(
     }
   })
   const countPending = localeWork.reduce((total, work) => total + work.countPending, 0)
+  const handWrittenField = handWritten.size > 0 ? { handWritten: [...handWritten.keys()] } : {}
 
   if (flaggedLeftoverReview(config, adapterSource)) {
     const sourceLanguage = localeLanguage(config.sourceLocale)
     const leftoverWork = localeWork.filter(work => localeLanguage(work.locale) !== sourceLanguage)
     for (const work of leftoverWork) {
-      if (work.request.texts.length === 0) continue
+      if (work.request.texts.length === 0 || work.request.skipReview) continue
       const others = leftoverWork.filter(other => other !== work)
       work.request.leftover = {
         index: leftoverIndexForLocale(work.expectedEntries, work.localeOutputs, {
@@ -353,7 +404,7 @@ export async function runPipeline(
     const qa = config.qa ?? {}
     const otherLocales = config.targetLocales.filter(locale => localeLanguage(locale) !== sourceLanguage)
     for (const work of localeWork) {
-      if (work.request.texts.length === 0) continue
+      if (work.request.texts.length === 0 || work.request.skipReview) continue
       if (qa.severity?.inconsistent !== 'off' || qa.severity?.unchanged !== 'off') {
         work.request.consistency = consistencyIndexForLocale(work.expectedEntries, work.localeOutputs, {
           sourceInterpolation: config.interpolation,
@@ -432,6 +483,7 @@ export async function runPipeline(
         estimate,
         stopped,
         ...(countPending > 0 ? { countPending } : {}),
+        ...handWrittenField,
       }
       if (options.ci) throw new RunStoppedError(result)
       return result
@@ -449,6 +501,7 @@ export async function runPipeline(
       duration: Date.now() - start,
       ...(estimate ? { estimate } : {}),
       ...(countPending > 0 ? { countPending } : {}),
+      ...handWrittenField,
     }
   }
 
@@ -456,7 +509,8 @@ export async function runPipeline(
   for (const [workIndex, work] of localeWork.entries()) {
     const { locale, entries: localeToTranslate, rawEntries, normalEntries, request } = work
 
-    const needsPrune = options.prune && work.localeDiff.orphanedKeys.length > 0
+    const files = handWrittenFiles.get(locale)
+    const needsPrune = options.prune && (work.localeDiff.orphanedKeys.length > 0 || (files?.extras ?? 0) > 0)
     if (localeToTranslate.length === 0 && !needsPrune) {
       skipped += work.localeDiff.unchangedKeys.length
       continue
@@ -603,8 +657,17 @@ export async function runPipeline(
 
     for (const [outputPath, group] of namespacesByOutputPath(emitter, config.outputDir, locale, namespaces)) {
       const localeEntries = localeMerged.filter((entry) => group.includes(entry.namespace))
-      if (localeEntries.length === 0) continue
-      await atomicWrite(outputPath, emitter.emit(localeEntries, locale, group[0]!))
+      if (localeEntries.length === 0 && !files) continue
+      const emitted = emitter.emit(localeEntries, locale, group[0]!)
+      await atomicWrite(outputPath, files
+        ? keepHandWritten(outputPath, emitted, localeTranslated.filter(entry => group.includes(entry.namespace)), {
+            paths: files.paths,
+            expected: work.expectedEntries.filter(entry => group.includes(entry.namespace)),
+            prune: options.prune ?? false,
+            indent: config.output.indent ?? 2,
+            sortKeys: config.output.sortKeys ?? true,
+          })
+        : emitted)
     }
 
     // Update lock for this locale
@@ -613,7 +676,7 @@ export async function runPipeline(
         const id = entryId(entry)
         lock.entries[id] = withTranslations(lock.entries[id], hash(entry.value), {
           [entry.targetLocale]: hash(entry.translatedValue),
-        }, countIds.has(id) ? [locale] : [])
+        }, countIds.has(id) ? [locale] : [], config.handWrittenLocales)
         const accepted = reviewAccepted.get(id)
         if (accepted) lock.entries[id] = withReviewed(lock.entries[id]!, locale, entry.translatedValue, accepted)
       }
@@ -646,7 +709,7 @@ export async function runPipeline(
     await lockManager.write(lock)
   }
 
-  if (lockManager.hasPendingMigration()) {
+  if (lockManager.hasPendingMigration() || baselined) {
     await lockManager.write(lock)
   }
 
@@ -663,6 +726,7 @@ export async function runPipeline(
     ...(Object.keys(reviewFlagged).length > 0 ? { reviewFlagged } : {}),
     ...(Object.keys(batchSizeChanges).length > 0 ? { batchSizeChanges } : {}),
     ...(stopped ? { stopped } : {}),
+    ...handWrittenField,
   }
 
   logger.debug(`Pipeline completed in ${result.duration}ms`)
@@ -709,7 +773,7 @@ function markFullCountForms(
     const value = outputs.get(id)
     if (!scope.countIds.has(id) || lockEntry === undefined || value === undefined) continue
     if (lockEntry.sourceHash !== hash(entry.value) || lockEntry.targets[locale] !== hash(value)) continue
-    if (lockEntry.count?.includes(locale) || outputPipeForms(value, scope.output) !== scope.forms) continue
+    if (lockEntry.outdated?.includes(locale) || lockEntry.count?.includes(locale) || outputPipeForms(value, scope.output) !== scope.forms) continue
     lock.entries[id] = withTranslations(lockEntry, lockEntry.sourceHash, {}, [locale])
   }
 }

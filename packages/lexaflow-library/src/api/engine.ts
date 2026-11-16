@@ -7,7 +7,7 @@ import type { ValidationResult } from '../types/validation.js'
 import { runPipeline, resolveAndParse } from '../core/engine.js'
 import type { LazyAdapter } from '../core/engine.js'
 import { suggestGlossary } from '../core/glossary.js'
-import { checkLocale } from '../core/qa.js'
+import { checkLocale, checkUnmapped } from '../core/qa.js'
 import { runReview } from '../core/review.js'
 import type { TranslationEntry } from '../types/entry.js'
 import type { QaCheck, QaFinding, QaOptions, QaResult } from '../types/qa.js'
@@ -21,6 +21,9 @@ import type { SuggestGlossaryOptions, SuggestGlossaryResult } from '../core/glos
 import { validate } from '../core/validator.js'
 import { diff, detectDrift } from '../core/differ.js'
 import { adoptLock } from '../core/adopt.js'
+import { handWrittenWork, isHandWritten } from '../core/hand-written.js'
+import { readHandWrittenFiles } from '../core/hand-written-file.js'
+import type { HandWrittenFiles } from '../core/hand-written-file.js'
 import { entriesForLocale, oneFormCountMessages, shouldExpandPlurals } from '../core/plurals.js'
 import { UsageError } from '../core/errors.js'
 import { parseOutputContent, readExistingOutput } from '../core/engine.js'
@@ -126,6 +129,13 @@ export function createEngine(configOverrides?: Partial<LexaflowConfig>): Lexaflo
           }
         }
         outputsByLocale.set(locale, localeOutputs)
+        if (isHandWritten(config, locale)) {
+          const files = readHandWrittenFiles(emitter, config.outputDir, locale, entries, localeOutputs)
+          const work = handWrittenWork(entries, lock, locale, files.values)
+          const translated = totalKeys - work.missing.length - work.outdated.length
+          const coverage = totalKeys > 0 ? Math.round((translated / totalKeys) * 100) : 0
+          return { locale, translated, missing: work.missing.length, outdated: work.outdated.length, drifted: 0, coverage, handWritten: true }
+        }
         const driftResult = detectDrift(entries, lock, [locale], outputsByLocale)
         const driftedForLocale = driftResult.get(locale) ?? []
 
@@ -166,7 +176,7 @@ export function createEngine(configOverrides?: Partial<LexaflowConfig>): Lexaflo
       const expandPlurals = shouldExpandPlurals(config, adapterCapabilities(config.adapter))
       const namespaces = [...new Set(entries.map(entry => entry.namespace))]
       const result: QaResult = { findings: [], checked: {}, missing: {}, errors: 0, warnings: 0, infos: 0, reviewed: 0 }
-      const cache = new Map<string, { localeEntries: TranslationEntry[]; outputs: Map<string, string> }>()
+      const cache = new Map<string, { localeEntries: TranslationEntry[]; outputs: Map<string, string>; unmapped: HandWrittenFiles['unmapped'] }>()
       const read = (locale: string) => {
         const cached = cache.get(locale)
         if (cached) return cached
@@ -176,7 +186,8 @@ export function createEngine(configOverrides?: Partial<LexaflowConfig>): Lexaflo
           const sourceEntries = localeEntries.filter(entry => entry.namespace === ns)
           for (const [id, value] of readExistingOutput(emitter, config.outputDir, locale, ns, sourceEntries)) outputs.set(id, value)
         }
-        const value = { localeEntries, outputs }
+        const unmapped = isHandWritten(config, locale) ? readHandWrittenFiles(emitter, config.outputDir, locale, localeEntries, outputs).unmapped : []
+        const value = { localeEntries, outputs, unmapped }
         cache.set(locale, value)
         return value
       }
@@ -186,7 +197,7 @@ export function createEngine(configOverrides?: Partial<LexaflowConfig>): Lexaflo
       // Read lazily: by `leftover` and for unchanged values
       const otherLocales = config.targetLocales.filter(locale => localeLanguage(locale) !== localeLanguage(config.sourceLocale))
       for (const locale of options.locales ?? config.targetLocales) {
-        const { localeEntries, outputs } = read(locale)
+        const { localeEntries, outputs, unmapped } = read(locale)
         const matched = options.keys ? new Set(matchKeys(localeEntries.map(entry => entry.key), options.keys)) : undefined
         const reportIds = matched && new Set(localeEntries.filter(entry => matched.has(entry.key)).map(entry => entryId(entry)))
         const others = otherLocales.filter(other => other !== locale)
@@ -204,6 +215,10 @@ export function createEngine(configOverrides?: Partial<LexaflowConfig>): Lexaflo
           qa: config.qa ?? {},
           otherTargets,
         }, reportIds)
+        const kept = checkUnmapped(unmapped, { targetLocale: locale, qa: config.qa ?? {} }, reportIds)
+        checked.findings.push(...kept.findings)
+        checked.checked += kept.checked
+        checked.missing -= kept.checked
         const sources = new Map(localeEntries.map(entry => [entryId(entry), entry.value]))
         markReviewed(checked.findings, locale, lock, {
           sourceHash: (id) => {
@@ -265,10 +280,10 @@ export function createEngine(configOverrides?: Partial<LexaflowConfig>): Lexaflo
           }
         }
         entriesByLocale.set(locale, localeEntries)
-        outputsByLocale.set(locale, outputs)
+        outputsByLocale.set(locale, isHandWritten(config, locale) ? readHandWrittenFiles(emitter, config.outputDir, locale, localeEntries, outputs).values : outputs)
       }
 
-      const result = adoptLock(entriesByLocale, lock, outputsByLocale)
+      const result = adoptLock(entriesByLocale, lock, outputsByLocale, config.handWrittenLocales)
       const write = !options.dry && (result.changed || lockManager.hasPendingMigration())
       if (write) await lockManager.write(lock)
       return { locales: result.locales, cleared: result.cleared, written: write }

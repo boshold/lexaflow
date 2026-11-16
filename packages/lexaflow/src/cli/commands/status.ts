@@ -46,6 +46,7 @@ export async function statusHandler(opts: StatusCliOptions): Promise<number> {
         String(loc.outdated).padStart(9),
         String(loc.drifted).padStart(8),
         `${loc.coverage}%`.padStart(9),
+        ...(loc.handWritten ? ['  hand-written'] : []),
       ].join(' ')
       logger.info(line)
     }

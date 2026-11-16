@@ -71,4 +71,14 @@ describe('resolveConfig', () => {
     expect(resolvedAgain.deepl?.apiKey).toBe('$literal')
     delete process.env.literal
   })
+
+  it('rejects a hand-written locale that is not a target locale', () => {
+    const resolve = () => resolveConfig({ ...baseConfig, deepl: { apiKey: 'key' }, handWrittenLocales: ['de', 'fr'] })
+    expect(resolve).toThrowError(ConfigError)
+    expect(resolve).toThrowError('handWrittenLocales.1: "fr" is not in targetLocales')
+  })
+
+  it('accepts hand-written locales that are target locales', () => {
+    expect(resolveConfig({ ...baseConfig, deepl: { apiKey: 'key' }, handWrittenLocales: ['de'] }).handWrittenLocales).toEqual(['de'])
+  })
 })
