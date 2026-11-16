@@ -12,6 +12,7 @@ import { GroupHashSchema, type TargetState } from './v8-schema.js'
 
 const AbsolutePathSchema = z.string().min(1).refine(value => path.isAbsolute(value) && path.resolve(value) === value)
 const RevisionSchema = z.number().int().nonnegative()
+export const TransactionOwnerSchema = z.strictObject({ pid: z.number().int().positive(), startedAt: z.iso.datetime(), token: z.uuid() })
 export const TransactionResourceSchema = z.strictObject({
   path: AbsolutePathSchema,
   beforeHash: GroupHashSchema.nullable(),
@@ -30,7 +31,7 @@ export const TransactionJournalSchema = z.strictObject({
   state: z.enum(['prepared', 'committing', 'committed']),
   recovery: z.enum(['before', 'after']).optional(),
   resources: z.array(TransactionResourceSchema).min(1),
-  owner: z.strictObject({ pid: z.number().int().positive(), startedAt: z.iso.datetime(), token: z.uuid() }),
+  owner: TransactionOwnerSchema,
 }).superRefine((journal, ctx) => {
   if (journal.projectLockPath === null
     ? journal.beforeRevision !== null || journal.afterRevision !== null
@@ -93,11 +94,28 @@ export interface GroupTransactionResult {
   revision: number | null
   journalPath: string | null
 }
-export type TransactionErrorCode = 'SOURCE_CHANGED' | 'OUTPUT_CHANGED' | 'LOCK_CHANGED' | 'TRANSACTION_INVALID' | 'RECOVERY_REQUIRED'
+export type TransactionErrorCode = 'SOURCE_CHANGED' | 'OUTPUT_CHANGED' | 'LOCK_CHANGED' | 'TRANSACTION_INVALID' | 'RECOVERY_REQUIRED' | 'TRANSACTION_BUSY'
 export class TransactionError extends Error {
   constructor(readonly code: TransactionErrorCode, readonly file: string, detail: string) {
     super(`${code} ${file}: ${detail}`)
     this.name = 'TransactionError'
+  }
+}
+
+const activeJournals = new Set<string>()
+const activeWriteResources = new Set<string>()
+
+/** A resource lease can be shared by concurrent callbacks; its journal still has one mutator. */
+export async function withTransactionJournalMutation<T>(journalPath: string, resources: readonly string[], operation: () => Promise<T>): Promise<T> {
+  if (activeJournals.has(journalPath) || resources.some(resource => activeWriteResources.has(resource))) {
+    throw new TransactionError('TRANSACTION_BUSY', journalPath, 'Transaction journal or resource is already being mutated')
+  }
+  activeJournals.add(journalPath)
+  for (const resource of resources) activeWriteResources.add(resource)
+  try { return await operation() }
+  finally {
+    activeJournals.delete(journalPath)
+    for (const resource of resources) activeWriteResources.delete(resource)
   }
 }
 
@@ -193,7 +211,7 @@ export async function commitGroupTransaction(plan: GroupTransactionPlan): Promis
     || (await Promise.all(plan.sources.map(source => canonicalWriteResource(source.file)))).includes(journalPath)) {
     throw new TransactionError('TRANSACTION_INVALID', journalPath, 'Transaction journal cannot overlap an input or destination')
   }
-  const operation = async (lease: WriteLease): Promise<GroupTransactionResult> => {
+  const commit = async (lease: WriteLease): Promise<GroupTransactionResult> => {
     const validateLease = async () => {
       await assertWriteLease(lease, resources)
       const current = await Promise.all([
@@ -320,5 +338,6 @@ export async function commitGroupTransaction(plan: GroupTransactionPlan): Promis
       if (!published) for (const artifact of cleanupPaths) await fs.rm(artifact, { force: true })
     }
   }
+  const operation = (lease: WriteLease) => withTransactionJournalMutation(journalPath, resources, () => commit(lease))
   return plan.lease === undefined ? withWriteResources(resources, operation) : operation(plan.lease)
 }

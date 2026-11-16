@@ -77,6 +77,13 @@ async function standaloneFixture(absent = false) {
 async function readJournal(anchor: string): Promise<TransactionJournal> {
   return TransactionJournalSchema.parse(JSON.parse(await fs.readFile(transactionJournalPath(anchor), 'utf8')))
 }
+async function captureEvidence(anchor: string) {
+  const journal = await readJournal(anchor)
+  const files = [transactionJournalPath(anchor), ...journal.resources.flatMap(resource =>
+    [resource.path, resource.stagedPath, ...(resource.backupPath === null ? [] : [resource.backupPath])])]
+  return Promise.all(files.map(snapshot))
+}
+
 async function interrupt(plan: GroupTransactionPlan, point: TransactionBarrier, replaced = 0) {
   const sentinel = new Error('fixture interruption')
   await expect(commitGroupTransaction({ ...plan, barrier: (event, journal) => {
@@ -166,6 +173,109 @@ describe('local process-crash transaction recovery', () => {
       expect(await recoverPendingTransaction({ ...fixture.request, lease })).toMatchObject({ outcome: 'after', revision: 5 })
       expect(await fs.readdir(writeResourceGuardPath(fixture.lock))).toEqual([`${lease.owner.pid}-${lease.owner.token}.owner`])
     })
+    await expectNoJournal(fixture.lock)
+  })
+
+  it('rejects a concurrent commit sharing the active lease and journal', async () => {
+    const fixture = await projectFixture()
+    await withWriteResources(fixture.request.resources, async lease => {
+      const paused = Promise.withResolvers<void>()
+      const resume = Promise.withResolvers<void>()
+      const running = commitGroupTransaction({ ...fixture.plan, lease, barrier: async point => {
+        if (point === 'prepared') { paused.resolve(); await resume.promise }
+      } })
+      await paused.promise
+      try {
+        const evidence = await captureEvidence(fixture.lock)
+        await expect(commitGroupTransaction({ ...fixture.plan, lease })).rejects.toMatchObject({ code: 'TRANSACTION_BUSY' })
+        expect(await captureEvidence(fixture.lock)).toEqual(evidence)
+      } finally {
+        resume.resolve()
+        expect(await running).toMatchObject({ changed: true, revision: 5 })
+      }
+    })
+    await expectNoJournal(fixture.lock)
+  })
+
+  it('rejects an overlapping standalone commit with a different journal anchor', async () => {
+    const fixture = await projectFixture()
+    await withWriteResources(fixture.request.resources, async lease => {
+      const paused = Promise.withResolvers<void>()
+      const resume = Promise.withResolvers<void>()
+      const running = commitGroupTransaction({ ...fixture.plan, lease, barrier: async point => {
+        if (point === 'prepared') { paused.resolve(); await resume.promise }
+      } })
+      await paused.promise
+      try {
+        const evidence = await captureEvidence(fixture.lock)
+        await expect(commitGroupTransaction({ locale: null, sources: [], project: null, lease,
+          outputs: [{ kind: 'authoring', snapshot: await snapshot(fixture.first), bytes: '{"greeting":"Concurrent"}\n' }],
+        })).rejects.toMatchObject({ code: 'TRANSACTION_BUSY' })
+        expect(await captureEvidence(fixture.lock)).toEqual(evidence)
+        await expectNoJournal(fixture.first)
+      } finally {
+        resume.resolve()
+        expect(await running).toMatchObject({ changed: true, revision: 5 })
+      }
+    })
+    expect(await fs.readFile(fixture.first, 'utf8')).toBe(fixture.after[0])
+    await expectNoJournal(fixture.lock)
+    await expectNoJournal(fixture.first)
+  })
+
+  it('rejects recovery sharing the lease of a paused live commit', async () => {
+    const fixture = await projectFixture()
+    await withWriteResources(fixture.request.resources, async lease => {
+      const paused = Promise.withResolvers<void>()
+      const resume = Promise.withResolvers<void>()
+      const running = commitGroupTransaction({ ...fixture.plan, lease, barrier: async point => {
+        if (point === 'prepared') { paused.resolve(); await resume.promise }
+      } })
+      await paused.promise
+      try {
+        const evidence = await captureEvidence(fixture.lock)
+        await expect(recoverPendingTransaction({ ...fixture.request, lease })).rejects.toMatchObject({ code: 'TRANSACTION_BUSY' })
+        expect(await captureEvidence(fixture.lock)).toEqual(evidence)
+      } finally {
+        resume.resolve()
+        expect(await running).toMatchObject({ changed: true, revision: 5 })
+      }
+    })
+    expect(await fs.readFile(fixture.first, 'utf8')).toBe(fixture.after[0])
+    await expectNoJournal(fixture.lock)
+  })
+
+  it('rejects concurrent recovery and exposes the current recovery lease owner', async () => {
+    const fixture = await projectFixture()
+    await interrupt(fixture.plan, 'prepared')
+    const originalOwner = (await readJournal(fixture.lock)).owner
+    await withWriteResources(fixture.request.resources, async lease => {
+      const paused = Promise.withResolvers<void>()
+      const resume = Promise.withResolvers<void>()
+      let waiting = false
+      const running = recoverPendingTransaction({ ...fixture.request, lease, barrier: async point => {
+        if (point === 'after-replace' && !waiting) {
+          waiting = true
+          paused.resolve()
+          await resume.promise
+        }
+      } })
+      await paused.promise
+      try {
+        const inspection = await inspectPendingTransaction(fixture.request)
+        expect(lease.owner.token).not.toBe(originalOwner.token)
+        expect(inspection).toMatchObject({ journal: { owner: lease.owner }, ownerStatus: 'guarded' })
+        expect(inspection?.guards).toEqual(fixture.request.resources.map(resource => ({ resource, owner: lease.owner, state: 'guarded' })))
+        const evidence = await captureEvidence(fixture.lock)
+        await expect(recoverPendingTransaction({ ...fixture.request, lease })).rejects.toMatchObject({ code: 'TRANSACTION_BUSY' })
+        expect(await captureEvidence(fixture.lock)).toEqual(evidence)
+      } finally {
+        resume.resolve()
+        expect(await running).toMatchObject({ recovered: true, outcome: 'after', revision: 5 })
+      }
+    })
+    expect(await fs.readFile(fixture.first, 'utf8')).toBe(fixture.after[0])
+    expect(await fs.readFile(fixture.second, 'utf8')).toBe(fixture.after[1])
     await expectNoJournal(fixture.lock)
   })
 

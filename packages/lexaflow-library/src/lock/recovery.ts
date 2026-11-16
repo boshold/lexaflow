@@ -3,7 +3,7 @@ import { constants, promises as fs } from 'node:fs'
 import path from 'node:path'
 import { z } from 'zod'
 import { assertWriteLease, canonicalWriteResource, withWriteResources, writeResourceGuardPath, type WriteControl, type WriteLease } from './coordinator.js'
-import { persistTransactionJournal, transactionJournalPath, TransactionJournalSchema, type TransactionJournal, type TransactionResource } from './transaction.js'
+import { persistTransactionJournal, transactionJournalPath, TransactionJournalSchema, TransactionOwnerSchema, withTransactionJournalMutation, type TransactionJournal, type TransactionResource } from './transaction.js'
 import { parseGroupLock } from './v8-codec.js'
 
 export interface RecoveryScope {
@@ -43,8 +43,14 @@ export interface TransactionInspection {
   journal: TransactionJournal
   journalPath: string
   ownerStatus: 'guarded' | 'released' | 'unknown'
+  guards: RecoveryGuardInspection[]
   outcome: 'before' | 'after'
   resources: RecoveryResourceInspection[]
+}
+export interface RecoveryGuardInspection {
+  resource: string
+  owner: TransactionJournal['owner'] | null
+  state: 'guarded' | 'released' | 'unknown'
 }
 export interface RecoveryResult {
   recovered: boolean
@@ -122,25 +128,24 @@ async function journalSnapshot(scope: CanonicalScope): Promise<{ journal: Transa
   return { journal, hash: captured.hash }
 }
 
-async function ownerStatus(journal: TransactionJournal): Promise<TransactionInspection['ownerStatus']> {
-  let guarded = false
-  let unknown = false
+async function inspectGuards(journal: TransactionJournal): Promise<RecoveryGuardInspection[]> {
+  const guards: RecoveryGuardInspection[] = []
   for (const resource of journal.resources) {
     const guard = writeResourceGuardPath(resource.path)
     try {
-      if (!(await fs.lstat(guard)).isDirectory() || await canonicalWriteResource(guard) !== guard) { unknown = true; continue }
+      if (!(await fs.lstat(guard)).isDirectory() || await canonicalWriteResource(guard) !== guard) throw new Error('Unsafe guard')
       const names = await fs.readdir(guard)
-      if (names.length !== 1) { unknown = true; continue }
-      const expected = `${journal.owner.pid}-${journal.owner.token}.owner`
-      if (names[0] !== expected) continue
-      const owner = await snapshot(path.join(guard, expected))
-      if (owner.bytes !== null && Buffer.from(owner.bytes).toString('utf8') === JSON.stringify(journal.owner)) guarded = true
-      else unknown = true
+      if (names.length !== 1 || !names[0]) throw new Error('Ambiguous guard')
+      const captured = await snapshot(path.join(guard, names[0]))
+      if (captured.bytes === null) throw new Error('Missing guard owner')
+      const owner = TransactionOwnerSchema.parse(JSON.parse(Buffer.from(captured.bytes).toString('utf8')))
+      if (names[0] !== `${owner.pid}-${owner.token}.owner`) throw new Error('Mismatched guard owner')
+      guards.push({ resource: resource.path, owner, state: 'guarded' })
     } catch (cause) {
-      if (!hasCode(cause, 'ENOENT')) unknown = true
+      guards.push({ resource: resource.path, owner: null, state: hasCode(cause, 'ENOENT') ? 'released' : 'unknown' })
     }
   }
-  return unknown ? 'unknown' : guarded ? 'guarded' : 'released'
+  return guards
 }
 
 async function inspectResources(journal: TransactionJournal): Promise<RecoveryResourceInspection[]> {
@@ -193,13 +198,16 @@ export async function inspectPendingTransaction(scope: RecoveryScope): Promise<T
   if (captured === null) return null
   const resources = await inspectResources(captured.journal)
   const outcome = recoveryOutcome(captured.journal, resources)
-  return { journal: captured.journal, journalPath: canonical.journalPath, ownerStatus: await ownerStatus(captured.journal), outcome, resources }
+  const guards = await inspectGuards(captured.journal)
+  const ownerStatus = guards.some(guard => guard.state === 'unknown') ? 'unknown'
+    : guards.some(guard => guard.owner !== null && JSON.stringify(guard.owner) === JSON.stringify(captured.journal.owner)) ? 'guarded' : 'released'
+  return { journal: captured.journal, journalPath: canonical.journalPath, ownerStatus, guards, outcome, resources }
 }
 
 /** Local process-crash recovery; no cross-file atomicity, NFS or power-loss guarantee. Call before replanning. */
 export async function recoverPendingTransaction(request: RecoveryRequest): Promise<RecoveryResult> {
   const canonical = await canonicalScope(request)
-  const operation = async (lease: WriteLease): Promise<RecoveryResult> => {
+  const recover = async (lease: WriteLease): Promise<RecoveryResult> => {
     const validateLease = async () => {
       await assertWriteLease(lease, canonical.resources)
       const current = await canonicalScope(request)
@@ -226,8 +234,9 @@ export async function recoverPendingTransaction(request: RecoveryRequest): Promi
       journalHash = hash(Buffer.from(JSON.stringify(TransactionJournalSchema.parse(journal), null, 2) + '\n'))
     }
     await validateEvidence()
-    if (journal.state !== 'committed' && journal.recovery === undefined) {
-      journal.recovery = outcome
+    if (JSON.stringify(journal.owner) !== JSON.stringify(lease.owner) || journal.state !== 'committed' && journal.recovery === undefined) {
+      journal.owner = { ...lease.owner }
+      if (journal.state !== 'committed') journal.recovery = outcome
       await persist()
     }
     for (const [index, item] of observed.entries()) {
@@ -264,5 +273,6 @@ export async function recoverPendingTransaction(request: RecoveryRequest): Promi
     await fs.unlink(canonical.journalPath)
     return { recovered: true, outcome, revision: outcome === 'after' ? journal.afterRevision : journal.beforeRevision }
   }
+  const operation = (lease: WriteLease) => withTransactionJournalMutation(canonical.journalPath, canonical.resources, () => recover(lease))
   return request.lease === undefined ? withWriteResources(canonical.resources, operation, request.control) : operation(request.lease)
 }
