@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
-import { emitGroupedDocument, parseGroupedDocument, readGroupedValue, type RuntimeContainer, type RuntimeValue } from '../emitters/grouped.js'
+import { mergeGroupedValues, parseGroupedDocument, readGroupedValue, serializeGroupedDocument, type RuntimeContainer, type RuntimeValue } from '../emitters/grouped.js'
 import type { RuntimeGroup } from '../types/runtime-group.js'
 import { SourcePathSchema, type SourcePath } from '../types/source-tree.js'
 import { assertWriteLease, canonicalWriteResource, withWriteResources, type WriteLease } from './coordinator.js'
@@ -215,12 +216,21 @@ export async function commitGroupTransaction(plan: GroupTransactionPlan): Promis
         || plan.locale !== null && group.locale !== plan.locale))) {
         throw new TransactionError('TRANSACTION_INVALID', file, 'Runtime groups must match the output and selected locale')
       }
-      const after = output.kind === 'authoring' ? typeof output.bytes === 'string' ? output.bytes : Uint8Array.from(output.bytes)
-        : emitGroupedDocument(output.groups, output.values, {
-          ...(before === null ? (output.prunes?.length ? { existing: pruneRuntimeDocument({}, output) } : {})
-            : { existing: pruneRuntimeDocument(parseGroupedDocument(Buffer.from(before).toString('utf8')), output) }),
+      let after: Uint8Array | string
+      if (output.kind === 'authoring') {
+        after = typeof output.bytes === 'string' ? output.bytes : Uint8Array.from(output.bytes)
+      } else {
+        const original = before === null ? undefined : parseGroupedDocument(Buffer.from(before).toString('utf8'))
+        const existing = original === undefined
+          ? output.prunes?.length ? pruneRuntimeDocument({}, output) : undefined
+          : pruneRuntimeDocument(structuredClone(original), output)
+        const document = mergeGroupedValues(output.groups, output.values, {
+          ...(existing === undefined ? {} : { existing }),
           ...(output.containers === undefined ? {} : { containers: output.containers }),
         })
+        if (before !== null && isDeepStrictEqual(original, document)) continue
+        after = serializeGroupedDocument(document)
+      }
       if (before === null || fingerprint(before) !== fingerprint(after)) writes.push({ file, before, after })
     }
     let beforeRevision: number | null = null

@@ -126,6 +126,48 @@ describe('recoverable grouped transactions', () => {
     await expect(fs.readFile(transactionJournalPath(lock))).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
+  it.each([false, true])('preserves compact unsorted runtime bytes for semantic no-op with selected values=%s', async (selected) => {
+    const { plan, lock, output, groups } = await fixture({ greeting: 'Hallo', zebra: 'Zebra' })
+    const originalBytes = '{"zebra":"Existing","greeting":"Hello"}'
+    await fs.writeFile(output, originalBytes)
+    const lockBytes = JSON.stringify({ version: 8, revision: 9, groups: {} })
+    await fs.writeFile(lock, lockBytes)
+    const greeting = groups.find(group => group.runtimeKey[0] === 'greeting')
+    if (!greeting) throw new Error('Missing greeting group')
+    expect(await commitGroupTransaction({ ...plan, outputs: [{ kind: 'runtime', snapshot: await snapshot(output), groups,
+      values: new Map(selected ? [[greeting.id, 'Hello']] : []) }], project: { snapshot: await snapshot(lock), expectedRevision: 9 },
+    })).toMatchObject({ changed: false, revision: 9 })
+    expect(await fs.readFile(output, 'utf8')).toBe(originalBytes)
+    expect(await fs.readFile(lock, 'utf8')).toBe(lockBytes)
+    await expect(fs.readFile(transactionJournalPath(lock))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('preserves original bytes for missing-property and same-length array-tail no-op pruning', async () => {
+    const { plan, lock, output, groups } = await fixture({ list: ['Erstes', 'Zweites'], greeting: 'Hallo' })
+    const originalBytes = '{"list":["First","Second"],"greeting":"Hello"}\n'
+    await fs.writeFile(output, originalBytes)
+    const lockBytes = JSON.stringify({ version: 8, revision: 4, groups: {} })
+    await fs.writeFile(lock, lockBytes)
+    expect(await commitGroupTransaction({ ...plan, outputs: [{ kind: 'runtime', snapshot: await snapshot(output), groups,
+      values: new Map(), prunes: [{ kind: 'property', path: ['absent'] }, { kind: 'array-tail', path: ['list'], length: 2 }] }],
+      project: { snapshot: await snapshot(lock), expectedRevision: 4 },
+    })).toMatchObject({ changed: false, revision: 4 })
+    expect(await fs.readFile(output, 'utf8')).toBe(originalBytes)
+    expect(await fs.readFile(lock, 'utf8')).toBe(lockBytes)
+    await expect(fs.readFile(transactionJournalPath(lock))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('writes a real runtime value change and advances revision despite noncanonical original formatting', async () => {
+    const { plan, lock, output } = await fixture()
+    await fs.writeFile(output, '{"greeting":"Old"}')
+    await fs.writeFile(lock, JSON.stringify({ version: 8, revision: 3, groups: {} }))
+    expect(await commitGroupTransaction({ ...plan, outputs: [{ ...plan.outputs[0]!, snapshot: await snapshot(output) }],
+      project: { snapshot: await snapshot(lock), expectedRevision: 3 },
+    })).toMatchObject({ changed: true, revision: 4 })
+    expect(JSON.parse(await fs.readFile(output, 'utf8'))).toEqual({ greeting: 'Hello' })
+    expect(parseGroupLock(await fs.readFile(lock, 'utf8'), lock).revision).toBe(4)
+  })
+
   it('preserves noncanonical lock bytes for a semantically unchanged target patch', async () => {
     const { plan, lock, groups } = await fixture()
     const group = groups[0]
