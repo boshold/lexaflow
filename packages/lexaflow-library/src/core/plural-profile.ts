@@ -69,6 +69,26 @@ export interface PluralRuleOptions {
   decimals?: PluralDecimals
 }
 
+// CLDR 49 singleton magnitudes; Intl can round nearby fractions into these categories.
+function singletonCategoryMagnitude(locale: string, category: PluralForm): number | undefined {
+  const language = locale.split('-')[0]?.toLowerCase()
+  if (language === 'ar') {
+    if (category === 'zero') return 0
+    if (category === 'one') return 1
+    if (category === 'two') return 2
+  }
+  if (category === 'one' && (language === 'en' || language === 'de' || language === 'cs' || language === 'sk')) return 1
+  return undefined
+}
+
+function preciseCardinalCategory(locale: string, category: PluralForm, magnitude: number): PluralForm {
+  if (Number.isInteger(magnitude)) return category
+  const language = locale.split('-')[0]?.toLowerCase()
+  if (language === 'cs' || language === 'sk') return 'many'
+  if (language === 'en' || language === 'de' || language === 'ar') return 'other'
+  return category
+}
+
 class UnsupportedPluralLayoutError extends RangeError {
   override readonly name = 'UnsupportedPluralLayoutError'
 }
@@ -151,10 +171,41 @@ export function pluralRuleForProfile(profile: ResolvedPluralProfile): PluralRule
     }
     const extraZero = !profile.categories.includes('zero') && choicesLength === profile.categories.length + 1
     if ((extraZero || profile.leadingZero) && count === 0) return 0
-    const categoryIndex = profile.categories.indexOf(rules.select(count))
+    const categoryIndex = profile.categories.indexOf(preciseCardinalCategory(profile.locale, rules.select(count), count))
     if (categoryIndex === -1) return choicesLength - 1
     return Math.min(categoryIndex + (extraZero ? 1 : 0), choicesLength - 1)
   }
+}
+
+/** Proves a runtime slot from category routing, never sampled count values. */
+export function singletonMagnitudeForProfile(profile: ResolvedPluralProfile, index: number, choicesLength: number): number | undefined {
+  const categories = profile.categories
+  if (profile.mode !== 'cldr' || !categories || !Number.isInteger(choicesLength) || choicesLength < 2) return undefined
+  if (!Number.isInteger(index) || index < 0 || index >= choicesLength - 1) return undefined
+  if (profile.forms !== categories.length || new Set(categories).size !== categories.length || categories.length === 0) return undefined
+  if (categories.some(category => !CLDR_ORDER.includes(category)) || profile.leadingZero !== (categories[0] === 'zero')) return undefined
+  const extraZero = !categories.includes('zero') && choicesLength === categories.length + 1
+  if (choicesLength !== categories.length && !extraZero) return undefined
+  const offset = extraZero ? 1 : 0
+  let magnitude = index === 0 && (extraZero || profile.leadingZero) ? 0 : undefined
+  let rules: Intl.PluralRules
+  try {
+    rules = new Intl.PluralRules(profile.locale)
+  } catch (error) {
+    if (error instanceof RangeError) return undefined
+    throw error
+  }
+  const nativeCategories = rules.resolvedOptions().pluralCategories
+  for (const category of nativeCategories) {
+    const categoryIndex = categories.indexOf(category)
+    const destination = categoryIndex === -1 ? choicesLength - 1 : categoryIndex + offset
+    if (destination !== index) continue
+    const singleton = singletonCategoryMagnitude(profile.locale, category)
+    if (singleton === undefined || magnitude !== undefined && magnitude !== singleton) return undefined
+    magnitude = singleton
+  }
+  if (magnitude === undefined || pluralRuleForProfile(profile)(magnitude, choicesLength) !== index) return undefined
+  return magnitude
 }
 
 /** Defaults to CLDR decimal forms; pass the output decimal policy explicitly when it differs. */
