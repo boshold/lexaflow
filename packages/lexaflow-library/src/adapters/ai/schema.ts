@@ -58,6 +58,38 @@ const AiProvidersSchema = z.strictObject(
   },
 )
 
+export const TERM_NOTE_MAX_LENGTH = 200
+
+export const TERM_NOTE_MAX_FORMS = 20
+
+const TermNoteTextSchema = z.string().trim().min(1, 'note must not be empty').max(TERM_NOTE_MAX_LENGTH, `note must have at most ${TERM_NOTE_MAX_LENGTH} characters`)
+
+/** Further source form: plain (inflected like the term), `*head` (end of a longer word) or `start*` (start of a word) */
+const TermFormSchema = z.string().trim().min(1, 'form must not be empty').superRefine((form, ctx) => {
+  if (form.length === 0) return
+  const inner = form.replace(/^\*/, '').replace(/\*$/, '')
+  if (inner.length === 0 || inner.includes('*') || (form.startsWith('*') && form.endsWith('*'))) {
+    ctx.addIssue({ code: 'custom', message: 'form may have one * only, at its start or its end' })
+  }
+  else if (form.includes('*') && /\s/.test(form)) {
+    ctx.addIssue({ code: 'custom', message: 'form with * must be one word' })
+  }
+})
+
+/** Source term to a note on its meaning in this product, optionally with further forms that get the same note */
+const TermNotesSchema = z.record(
+  z.string(),
+  // A plain note is a note without forms; one object schema keeps the error messages precise
+  z.preprocess(value => typeof value === 'string' ? { note: value } : value, z.strictObject({
+    note: TermNoteTextSchema,
+    forms: z.array(TermFormSchema).max(TERM_NOTE_MAX_FORMS, `at most ${TERM_NOTE_MAX_FORMS} forms per term`).optional(),
+  })),
+).superRefine((notes, ctx) => {
+  for (const term of Object.keys(notes)) {
+    if (term.trim().length === 0) ctx.addIssue({ code: 'custom', path: [term], message: 'term (the key of an ai.termNotes entry) must not be empty' })
+  }
+})
+
 const CustomInstructionsSchema = z.union([z.array(z.string()), z.record(z.string(), z.array(z.string()))])
 
 export const AiFileConfigSchema = z.object({
@@ -74,6 +106,7 @@ export const AiFileConfigSchema = z.object({
   formality: FormalitySchema.optional(),
   formalityPerLocale: z.record(z.string(), z.string()).optional(),
   glossary: z.record(z.string(), z.record(z.string(), z.string())).optional(),
+  termNotes: TermNotesSchema.optional(),
   customInstructions: CustomInstructionsSchema.optional(),
   includeKeyContext: z.boolean().optional(),
   batchSize: BatchSizeSchema.optional(),
@@ -95,6 +128,7 @@ export const AiConfigSchema = z.object({
   formality: FormalitySchema.default('prefer_more'),
   formalityPerLocale: z.record(z.string(), z.string()).default({}),
   glossary: z.record(z.string(), z.record(z.string(), z.string())).default({}),
+  termNotes: TermNotesSchema.default({}),
   customInstructions: CustomInstructionsSchema.default([]),
   includeKeyContext: z.boolean().default(true),
   batchSize: BatchSizeSchema.default(40),

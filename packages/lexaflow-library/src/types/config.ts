@@ -33,6 +33,12 @@ export type ReasoningLevel = 'provider-default' | 'none' | 'minimal' | 'low' | '
 /** A list for every locale, or a map with `'*'` for every locale plus entries per target locale */
 export type CustomInstructions = string[] | Record<string, string[]>
 
+/** Term note with further source forms: plain, `*head` (end of a longer word) or `start*` (start of a word) */
+export interface TermNoteConfig {
+  note: string
+  forms?: string[]
+}
+
 export interface AiConfig {
   provider: AiProvider
   model?: string
@@ -47,6 +53,8 @@ export interface AiConfig {
   formality: 'default' | 'more' | 'less' | 'prefer_more' | 'prefer_less'
   formalityPerLocale: Record<string, string>
   glossary: Record<string, Record<string, string>>
+  /** Source term to a note on its meaning in this product, sent with batches whose source contains the term */
+  termNotes: Record<string, string | TermNoteConfig>
   customInstructions: CustomInstructions
   includeKeyContext: boolean
   batchSize: number
@@ -102,6 +110,7 @@ export interface AiFileConfig {
   formality?: AiConfig['formality']
   formalityPerLocale?: Record<string, string>
   glossary?: Record<string, Record<string, string>>
+  termNotes?: Record<string, string | TermNoteConfig>
   customInstructions?: CustomInstructions
   includeKeyContext?: boolean
   batchSize?: number

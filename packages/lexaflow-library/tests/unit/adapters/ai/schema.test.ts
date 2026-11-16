@@ -21,6 +21,7 @@ describe('AiConfigSchema', () => {
       formality: 'prefer_more',
       formalityPerLocale: {},
       glossary: {},
+      termNotes: {},
       customInstructions: [],
       includeKeyContext: true,
       batchSize: 40,
@@ -31,6 +32,31 @@ describe('AiConfigSchema', () => {
 
   it.each([0, 101, 1.5])('rejects invalid batch size %s', (batchSize) => {
     expect(() => AiConfigSchema.parse({ provider: 'google', apiKey: 'secret', batchSize })).toThrow()
+  })
+
+  it('accepts term notes up to 200 characters and rejects longer or empty notes', () => {
+    const parse = (termNotes: unknown) => AiConfigSchema.safeParse({ provider: 'google', apiKey: 'secret', termNotes })
+    expect(parse({ Mouse: 'the pointing device, never the animal' }).data?.termNotes).toEqual({ Mouse: { note: 'the pointing device, never the animal' } })
+    expect(parse({ Mouse: 'x'.repeat(200) }).success).toBe(true)
+    const long = parse({ Mouse: 'x'.repeat(201) })
+    expect(long.error?.issues[0]?.message).toBe('note must have at most 200 characters')
+    expect(long.error?.issues[0]?.path).toEqual(['termNotes', 'Mouse', 'note'])
+    expect(parse({ Mouse: ' ' }).success).toBe(false)
+    expect(parse({ ' ': 'a note' }).error?.issues.map(issue => issue.message)).toContain('term (the key of an ai.termNotes entry) must not be empty')
+    expect(AiFileConfigSchema.safeParse({ termNotes: { Mouse: 'x'.repeat(201) } }).success).toBe(false)
+  })
+
+  it('accepts term notes with forms and rejects misplaced * and too many forms', () => {
+    const parse = (forms: unknown) => AiConfigSchema.safeParse({ provider: 'google', apiKey: 'secret', termNotes: { Schloss: { note: 'a lock', forms } } })
+    const messages = (forms: unknown): string[] => parse(forms).error?.issues.map(issue => issue.message) ?? []
+    expect(parse(['Schlösser', '*schloss', 'Schloss*']).data?.termNotes).toEqual({ Schloss: { note: 'a lock', forms: ['Schlösser', '*schloss', 'Schloss*'] } })
+    expect(AiConfigSchema.parse({ provider: 'google', apiKey: 'secret', termNotes: { Schloss: { note: 'a lock' } } }).termNotes).toEqual({ Schloss: { note: 'a lock' } })
+    for (const form of ['*', '**', 'Sch*loss', '*schloss*']) expect(messages([form])).toEqual(['form may have one * only, at its start or its end'])
+    expect(messages(['*door lock'])).toEqual(['form with * must be one word'])
+    expect(messages([' '])).toEqual(['form must not be empty'])
+    expect(messages(Array.from({ length: 21 }, (_, index) => `Form${index}`))).toEqual(['at most 20 forms per term'])
+    expect(parse(Array.from({ length: 20 }, (_, index) => `Form${index}`)).success).toBe(true)
+    expect(AiConfigSchema.safeParse({ provider: 'google', apiKey: 'secret', termNotes: { Schloss: { note: 'a lock', other: 1 } } }).success).toBe(false)
   })
 
   it('accepts echoThreshold from 0 to 1', () => {

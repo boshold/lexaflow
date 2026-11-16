@@ -323,6 +323,7 @@ If you have Claude Max, Ultra, or Team, your plan's monthly API credits work wit
 | `formality` | `prefer_more` | `default`, `more`, `less`, `prefer_more`, or `prefer_less` |
 | `formalityPerLocale` | `{}` | Formality override by target locale |
 | `glossary` | `{}` | Source-to-target term map by target locale |
+| `termNotes` | `{}` | Source term to a note on its meaning in this product (at most 200 characters), optionally with further source forms. See [Term notes](#term-notes) |
 | `customInstructions` | `[]` | Product or style instructions added to the prompt; a list for every locale, or a map with `'*'` plus lists per target locale |
 | `includeKeyContext` | `true` | Sends the translation key path as context |
 | `batchSize` | `40` (`80` for `codex`) | Items per request, from 1 to 100 |
@@ -346,6 +347,7 @@ ai: {
   formality: 'prefer_more',
   formalityPerLocale: { de: 'more', en: 'default' },
   glossary: { de: { Dashboard: 'Ubersicht', Workspace: 'Arbeitsbereich' } },
+  termNotes: { Mouse: 'the pointing device, never the animal' },
   customInstructions: ['Do not translate the product name Lexaflow.'],
   includeKeyContext: true,
   batchSize: 40,
@@ -379,6 +381,38 @@ customInstructions: {
 ```
 
 The list form is unchanged. With per-locale entries, each locale gets its own instructions and prompt cache key, in the translation and review passes and in the `--dry` estimate.
+
+### Term notes
+
+A short label often has a meaning in the product that the model cannot guess from the label alone. `termNotes` explains a source term once, in English, for every target locale, also for locales added later:
+
+```ts
+ai: {
+  termNotes: {
+    Mouse: { note: 'the pointing device, never the animal', forms: ['Mice'] },
+    Schloss: { note: 'a lock on a door or a bike, never a castle', forms: ['Schlösser', '*schloss'] },
+    Fahrradschloss: 'a lock for a bike, with a chain or a bar',
+  },
+},
+```
+
+A note is a string of at most 200 characters, or `{ note, forms }` with up to 20 further source forms that get the same note.
+
+A note goes into a request only when the source of one of its items contains the term or one of its forms, case-insensitive:
+
+- The term and a plain form match as whole words with the endings the source language allows, as in the target side of the [`glossary` check](#checking-the-output) (`mouses` matches `Mouse`, `Schlosses` matches `Schloss`). A term or form of three letters or fewer matches as a whole word only, also in German (`Pin` does not match `Pine` or `pins`, `Ast` does not match `Astes`); list its inflected forms as plain forms (`Äste`).
+- German takes only case and plural endings (`-e`, `-en`, `-n`, `-s`, `-es`, `-er`, `-ern`, `-nen`, `-ns`, `-ens`), so a derivation such as `-ung` or a longer compound does not match.
+- Irregular and umlaut plurals do not match the term; list them as plain forms (`Mice`, `Schlösser`).
+- A form that starts with `*` matches the end of a longer word, with the same endings: `*schloss` matches `Türschloss` and `Türschlosses`, the term as the head of a compound. A form that ends with `*` matches the start of a word: `Schloss*` matches `Schlossfalle`. `*` alone or inside a form is a config error.
+- When the notes of two terms match the same word, only the longer match counts: `Fahrradschloss` gets its own note and not the one of `Schloss`. The note of `Schloss` is still sent when `Schloss` or another compound occurs elsewhere in the batch.
+
+The request carries each matching note once, under its term, and one rule: follow the notes when choosing the word, never copy them into the translation. Translate, review, the flagged review and `glossary suggest` requests get them. A request whose batch contains no term is the same as without notes. The `--dry` estimate counts the note tokens.
+
+A note and a glossary entry for the same term are both sent: the glossary fixes the word for a locale, the note explains the meaning for every locale.
+
+Each matching note adds about 20 to 25 tokens to a batch, and the rule about 27 more once per batch. `customInstructions` go into every request. Prefer a note over a long list of definitions in `customInstructions`.
+
+Adding or changing a note does not make values pending, so existing translations stay as they are. `lexaflow review` does not apply it either: it checks only values with a qa finding and skips values in the review memory unless `--recheck` is set. To apply a note to every value that contains the term, translate those keys again with `lexaflow translate --force --keys <pattern>`. Find the keys by searching the source files for the term and its forms (for example `grep -rin 'schloss' i18n/source`). `--keys` takes one glob pattern; list several keys with braces, for example `--keys '{door.lock,bike.lock_*}'`.
 
 ### Drafting a glossary
 
@@ -630,13 +664,13 @@ pnpm exec lexaflow qa --since origin/main
 | `plural-forms` | warning | vue-i18n and nuxt-i18n, a value with two or more `|` forms: a form has fewer sentences than another form, its text is shorter than `qa.pluralForms.minLengthRatio` (default 0.4) of the longest form, or its placeholders differ from the other forms. A form whose category matches exactly one integer (`one` in English or Czech, a leading `zero`, `two` in Arabic; not `one` in Russian, which also covers 21) may leave out the count and be short. Checked only when the number of forms is right. Differences the source's own forms show (a pipe between two alternative texts, a dash as the zero form) are not reported. With `'cldr'`, a locale whose app uses vue-i18n's default rule gets findings about the 0 case, see [vue-i18n pipe plurals](#vue-i18n-pipe-plurals) |
 | `max-length` | error | The output is longer than the source's `$maxLength` |
 | `empty` | error | The output is empty |
-| `glossary` | warning | A source value contains an `ai.glossary` term for the locale, but the output does not contain its translation. Case-insensitive, whole words; each word of the translation may end differently, with limits per language group of the target locale. By default, words of five or more letters may lose up to two final letters (the stem keeps at least four), and any word may then carry up to three more letters. Slavic languages (cs, sk, pl, ru, uk, bg, hr, sr, sl) may carry up to four more letters and drop a vowel before the final consonant (`zámek` matches `zámku`, `domek` matches `domku`; `vozík` does not match `vozidlo`). Agglutinative languages (tr, fi, hu, et) may carry up to eight more letters (`numarası` matches `numarasından`). Words of three letters or fewer only take up to three more letters in every language. So plurals and case endings count (`neumático` matches `Neumáticos`, `transpaleta manual` matches `transpaletas manuales`, `faktura` matches `fakturze`, `заказ` matches `заказа`). Changes inside the stem, such as `dům` to `domu`, are still reported |
+| `glossary` | warning | A source value contains an `ai.glossary` term for the locale, but the output does not contain its translation. Case-insensitive, whole words; each word of the translation may end differently, with limits per language group of the target locale. By default, words of five or more letters may lose up to two final letters (the stem keeps at least four), and any word may then carry up to three more letters. German (de) keeps the whole word and takes only case and plural endings (`-e`, `-en`, `-n`, `-s`, `-es`, `-er`, `-ern`, `-nen`, `-ns`, `-ens`), so `Kerbe` matches `Kerben` but not `Kerbung` or `Kerbholz`. Slavic languages (cs, sk, pl, ru, uk, bg, hr, sr, sl) may carry up to four more letters and drop a vowel before the final consonant (`hrnek` matches `hrnku`, `pytel` matches `pytle`; `kočka` does not match `kočár`). Agglutinative languages (tr, fi, hu, et) may carry up to eight more letters (`kitaplık` matches `kitaplıktan`). Words of three letters or fewer take up to three more letters in every language except German (`fox` matches `foxes`). So plurals and case endings count (`manzana` matches `Manzanas`, `mesa redonda` matches `mesas redondas`, `chata` matches `chatě`, `лодка` matches `лодки`). Changes inside the stem, such as `pes` to `psa`, are still reported |
 | `unchanged` | warning | The output equals the source, for values with at least four letters. Ranked by evidence, see [Unchanged values](#unchanged-values) |
 | `length` | info | Output to source length ratio outside 0.3 to 3, for sources of 10 or more characters |
 | `capitalization` | warning | The output starts with an upper case letter where the source starts lower case, or the other way round. Values that start with a placeholder, an abbreviation (`ABC`, `XL`) or a code with a digit (`X200`), and scripts without case are skipped |
 | `leftover` | info | The output still contains words of the source language, see [Source-language leftovers](#source-language-leftovers) |
 | `inconsistent` | info | The same source text has a majority translation in the locale and this value differs from it, see [Inconsistent translations](#inconsistent-translations) |
-| `encoding` | warning | Mis-decoded text: C1 control characters (U+0080 to U+009F), the replacement character U+FFFD, or 2 to 4 adjacent characters that, written back with a single-byte code page (Windows-1252, Windows-1250, ISO-8859-2, Windows-1251, Windows-1253, ISO-8859-7), are the UTF-8 bytes of one letter or typographic punctuation mark (`Ã¶` for `ö`, `ĂŠ` for `é`, `Γ©` for `é`, `â€™` for `’`, `Р¶СѓРє` for `жук`). The letter must be a Latin letter or a letter of the target language's alphabet. Cyrillic and Greek words contain such pairs by chance (Ukrainian `Рік`: `Рі` is `г` read as Windows-1251), so a pair of the locale's own code page counts only after a lower-case letter (`приРІет`), next to another pair (both led like a mis-decoded letter: `Р` or `С` in Cyrillic, `Ξ` or `Ο` in Greek), with three or more characters, or, in Cyrillic, when the value has two pairs led by `Р` or `С` whose second character is not a letter of the alphabet, a no-break space, a soft hyphen or `®` `™` `©`, one of them not a quote or dash; `«СССР»`, `Рівень` and `ПРІОРИТЕТ` are not flagged. Romanian `Ă` before closing punctuation (`…`, `’`, `”`, `»`) is a letter, and in `ro` a sequence led by `Ă` (before a no-break space, a soft hyphen or a cedilla `ş`) counts only after a lower-case letter. Not reported when the source has a mis-decoded sequence too. Not found: text that lost bytes on the way (a single stray `È` or `Ä` left inside a word), since there is nothing to write back, and in Cyrillic and Greek locales a single garbled letter at the start of a word (also in an all-caps word), which looks like a real word. Rare correct all-caps words are reported (for example a Ukrainian caps word with the `РІ` pair twice in a row, or one ending in `-РІС` glued to a dash); they are not rejected when written, and can be confirmed with `lexaflow review` |
+| `encoding` | warning | Mis-decoded text: C1 control characters (U+0080 to U+009F), the replacement character U+FFFD, or 2 to 4 adjacent characters that, written back with a single-byte code page (Windows-1252, Windows-1250, ISO-8859-2, Windows-1251, Windows-1253, ISO-8859-7), are the UTF-8 bytes of one letter or typographic punctuation mark (`Ã¶` for `ö`, `ĂŠ` for `é`, `Γ©` for `é`, `â€™` for `’`, `Р¶СѓРє` for `жук`). The letter must be a Latin letter or a letter of the target language's alphabet. Cyrillic and Greek words contain such pairs by chance (Ukrainian `Рік`: `Рі` is `г` read as Windows-1251), so a pair of the locale's own code page counts only after a lower-case letter (`приРІет`) or next to another pair, in both cases only when led like a mis-decoded letter (`Р` or `С` in Cyrillic, `Ξ` or `Ο` in Greek; a unit such as `кВ` before `»` is not flagged), with three or more characters, or, in Cyrillic, when the value has two pairs led by `Р` or `С` whose second character is not a letter of the alphabet, a no-break space, a soft hyphen or `®` `™` `©`, one of them not a quote or dash; `«СССР»`, `Рівень` and `ПРІОРИТЕТ` are not flagged. Romanian `Ă` before closing punctuation (`…`, `’`, `”`, `»`) is a letter, and in `ro` a sequence led by `Ă` (before a no-break space, a soft hyphen or a cedilla `ş`) counts only after a lower-case letter. Not reported when the source has a mis-decoded sequence too. Not found: text that lost bytes on the way (a single stray `È` or `Ä` left inside a word), since there is nothing to write back, and in Cyrillic and Greek locales a single garbled letter at the start of a word (also in an all-caps word), which looks like a real word. Rare correct all-caps words are reported (for example a Ukrainian caps word with the `РІ` pair twice in a row, or one ending in `-РІС` glued to a dash); they are not rejected when written, and can be confirmed with `lexaflow review` |
 | `script` | warning | Letters of a script the target locale does not use, by the locale's script (`Intl.Locale` maximized: `ja` is Han, Hiragana and Katakana, `ko` is Hangul and Han, `zh` is Han; Latin letters are allowed everywhere), such as `保存` in a Czech value or a Cyrillic `а` in `cаfé`; and words that mix Latin and Cyrillic letters (`Пpивет` with a Latin `p`). Placeholders and literals are skipped, and a word that the source contains or that is a `qa.script.allow` entry is not reported. A Latin `x` between Cyrillic dimension letters (`ЛxМxН`) is reported; add such words to `qa.script.allow`. The script comes from the locale code, so a locale whose app uses another script than the default (`uz`, which defaults to Latin; plain `sr` in an app written in Latin; `zh-TW` text with Bopomofo) or a Greek letter as a unit sign is reported, and rejected when written, until the locale code has the script subtag (`sr-Latn`, `uz-Cyrl`) or `qa.script.allow` has the letters |
 
 Severities are `error`, `warning` and `info`. `info` findings are listed but never fail a run.

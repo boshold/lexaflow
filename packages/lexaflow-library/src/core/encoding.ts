@@ -181,7 +181,7 @@ export interface MisDecoded {
 /**
  * First mis-decoded character sequence in `text` for the target locale: C1 controls, U+FFFD, or a sequence that
  * re-encoded with a single-byte code page decodes as UTF-8. In a Cyrillic or Greek locale a hit of that script's
- * code page counts only after a lower-case letter, next to another hit, with three or more characters, or (Cyrillic)
+ * code page counts only after a lower-case letter or next to another hit (both only when led by Р, С, Ξ or Ο), with three or more characters, or (Cyrillic)
  * when the value has two pairs led by Р or С whose second character is not a letter of the alphabet, a no-break
  * space, a soft hyphen or ® ™ ©, one of them not a quote or dash. In a language with Ă (ro), an Ă-led sequence needs the same evidence.
  */
@@ -233,7 +233,7 @@ export function misDecodedFinding(text: string, locale: string): MisDecoded | un
   const certain = (hit: Hit): boolean => !hit.ambiguous || hit.end - hit.start >= 3 || (chains.get(hit) ?? 1) >= 3
   const counted = hits.filter((hit, index) => !hit.ambiguous
     || hit.end - hit.start >= 3
-    || LOWER_CASE.test(text.charAt(hit.start - 1))
+    || (LOWER_CASE.test(text.charAt(hit.start - 1)) && (!hit.ownScript || chainable(hit)))
     || linked(hits[index - 1], hit)
     || linked(hit, hits[index + 1])
     || (pairsCount && foreignPairs.includes(hit)))

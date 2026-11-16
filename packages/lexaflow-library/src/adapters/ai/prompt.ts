@@ -1,7 +1,8 @@
 import type { PluralForm } from '../../types/entry.js'
 import type { AiConfig, CustomInstructions } from '../../types/config.js'
 import type { AiBatch, AiBatchItem } from './batcher.js'
-import { filterGlossary } from './glossary.js'
+import { filterGlossary, filterTermNotes } from './glossary.js'
+import type { TermNote } from './glossary.js'
 
 export type PromptFormality = 'formal' | 'informal' | null
 
@@ -120,6 +121,14 @@ function pipeFields(item: AiBatchItem): { pipeForms?: number; pipeCategories?: s
   }
 }
 
+export const TERM_NOTES_RULE = 'Notes explain the meaning of a source term in this product; follow them when choosing the word, never copy them into the translation.'
+
+/** `noteRule` and `notes` for the terms in `texts`; nothing when no term occurs, so such requests stay unchanged */
+function noteFields(config: AiConfig, sourceLocale: string, texts: readonly string[]): { noteRule?: string; notes?: TermNote[] } {
+  const notes = filterTermNotes(config.termNotes, sourceLocale, texts)
+  return notes.length > 0 ? { noteRule: TERM_NOTES_RULE, notes } : {}
+}
+
 export function buildUserPayload(batch: AiBatch, ctx: UserPayloadContext): string {
   const hasPlural = batch.items.some(item => item.pluralForm !== undefined)
   const payload = {
@@ -127,6 +136,7 @@ export function buildUserPayload(batch: AiBatch, ctx: UserPayloadContext): strin
     targetLanguage: language(ctx.targetLocale),
     formality: formalityFor(ctx.targetLocale, ctx.config),
     glossary: filterGlossary(ctx.config.glossary, ctx.targetLocale, batch.items.map(item => item.value)),
+    ...noteFields(ctx.config, ctx.sourceLocale, batch.items.map(item => item.value)),
     ...(hasPlural && { pluralForms: ctx.targetPluralForms ?? [] }),
     context: batch.context ?? null,
     items: batch.items.map(item => ({
@@ -157,6 +167,7 @@ export function buildReviewPayload(
     targetLanguage: language(ctx.targetLocale),
     formality: formalityFor(ctx.targetLocale, ctx.config),
     glossary: filterGlossary(ctx.config.glossary, ctx.targetLocale, batch.items.map(item => item.value)),
+    ...noteFields(ctx.config, ctx.sourceLocale, batch.items.map(item => item.value)),
     context: batch.context ?? null,
     items: batch.items.map(item => ({
       id: item.id,
