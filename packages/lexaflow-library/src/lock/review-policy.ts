@@ -11,7 +11,7 @@ import type { TargetState } from './v8-schema.js'
 import type { QaCheck } from '../types/qa.js'
 
 // Bump when check semantics change, even if their configuration is unchanged.
-export const REVIEW_CHECK_REVISION = '1'
+export const REVIEW_CHECK_REVISION = '2'
 
 const ReviewPolicySchema = z.object({
   glossary: z.preprocess((input) => {
@@ -41,6 +41,7 @@ export function reviewPolicyHash(input: unknown): string {
       unchanged: { internationalShare: qa.unchanged?.internationalShare ?? DEFAULT_INTERNATIONAL_SHARE },
       inconsistent: { minOccurrences: qa.inconsistent?.minOccurrences ?? DEFAULT_MIN_OCCURRENCES },
       pluralForms: { minLengthRatio: qa.pluralForms?.minLengthRatio ?? DEFAULT_PLURAL_FORMS_RATIO },
+      script: { allow: qa.script?.allow ?? [] },
       severity: { ...DEFAULT_SEVERITY, ...qa.severity },
     },
   })).digest('hex')

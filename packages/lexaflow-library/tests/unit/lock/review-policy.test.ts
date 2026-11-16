@@ -7,16 +7,18 @@ import { DEFAULT_SEVERITY } from '../../../src/core/qa.js'
 import { acceptedGroupChecks, reviewPolicyHash, withAcceptedGroupChecks } from '../../../src/lock/review-policy.js'
 import type { TargetState } from '../../../src/lock/v8-schema.js'
 import { TargetStateSchema } from '../../../src/lock/v8-schema.js'
+import { emptyGroupLock, parseGroupLock, serializeGroupLock, withGroupTarget } from '../../../src/lock/v8-codec.js'
+import { createGroupId } from '../../../src/utils/identity.js'
 
 const target: TargetState = { valueHash: 'a'.repeat(64), inputHash: 'b'.repeat(64), origin: 'machine' }
 const context = { valueHash: target.valueHash, inputHash: target.inputHash, policyHash: reviewPolicyHash({}), structurallyValid: true }
 
 describe('group review policy', () => {
-  it('hashes canonical resolved policy and all thirteen QA checks', () => {
-    expect(QA_CHECKS).toHaveLength(13)
+  it('hashes canonical resolved policy and all fourteen QA checks', () => {
+    expect(QA_CHECKS).toHaveLength(14)
     expect(reviewPolicyHash({ glossary: { b: 'B', a: 'A' } })).toBe(reviewPolicyHash({ glossary: { a: 'A', b: 'B' } }))
     expect(reviewPolicyHash({})).toBe(reviewPolicyHash({
-      qa: { severity: DEFAULT_SEVERITY, pluralForms: { minLengthRatio: 0.4 }, leftover: { minLength: 5, ignore: [] },
+      qa: { severity: DEFAULT_SEVERITY, script: { allow: [] }, pluralForms: { minLengthRatio: 0.4 }, leftover: { minLength: 5, ignore: [] },
         inconsistent: { minOccurrences: 3 }, unchanged: { internationalShare: 0.5 }, unchangedAllowlist: [], lengthRatio: { min: 0.3, max: 3 } },
     }))
     for (const check of QA_CHECKS) {
@@ -26,10 +28,12 @@ describe('group review policy', () => {
 
   it.each([
     { glossary: { Hallo: 'Hello' } }, { customInstructions: ['Use short sentences'] }, { formality: 'less' },
-    { checkRevision: '2' }, { qa: { pluralForms: { minLengthRatio: 0.7 } } },
+    { checkRevision: '1' }, { qa: { pluralForms: { minLengthRatio: 0.7 } } },
     { qa: { lengthRatio: { min: 0.4, max: 2 } } }, { qa: { unchangedAllowlist: ['Brand'] } },
     { qa: { leftover: { ignore: ['Brand'] } } }, { qa: { unchanged: { internationalShare: 0.7 } } },
     { qa: { inconsistent: { minOccurrences: 5 } } },
+    { qa: { script: { allow: ['Brand'] } } },
+    { qa: { script: { allow: { '*': ['Brand'], en: ['Name'] } } } },
   ])('invalidates policy for semantic changes %#', (policy) => {
     expect(reviewPolicyHash(policy)).not.toBe(context.policyHash)
     const reviewed = withAcceptedGroupChecks(target, context, ['glossary', 'plural-forms'])
@@ -48,12 +52,35 @@ describe('group review policy', () => {
   })
 
   it('keeps input hashes portable and independent of review policy', () => {
-    function input(file: string, outputDir: string, policyRatio: number) {
+    function input(file: string, outputDir: string, policyRatio: number, scriptAllow: string[]) {
       const catalog = buildSourceCatalog({ page: { $one: 'Eine Seite', $other: 'Viele Seiten', $context: 'Page count' } }, { file, namespace: 'app' })
-      const config = { ...buildDefaultConfig(), sourceLocale: 'de', targetLocales: ['en'], outputDir, qa: { pluralForms: { minLengthRatio: policyRatio } } }
+      const config = { ...buildDefaultConfig(), sourceLocale: 'de', targetLocales: ['en'], outputDir,
+        qa: { pluralForms: { minLengthRatio: policyRatio }, script: { allow: scriptAllow } } }
       return buildRuntimeGroups(catalog.entries, new Map([[file, catalog.tree]]), config).map(groupInputHash)
     }
-    expect(input('/first/source.json', '/first/output', 0.4)).toEqual(input('/other/source.json', '/other/output', 0.8))
+    expect(input('/first/source.json', '/first/output', 0.4, [])).toEqual(input('/other/source.json', '/other/output', 0.8, ['Brand']))
+  })
+
+  it('preserves script allowance case and canonicalizes locale map keys', () => {
+    expect(reviewPolicyHash({ qa: { script: { allow: ['A'] } } }))
+      .not.toBe(reviewPolicyHash({ qa: { script: { allow: ['a'] } } }))
+    expect(reviewPolicyHash({ qa: { script: { allow: { '*': ['A'], en: ['B'] } } } }))
+      .toBe(reviewPolicyHash({ qa: { script: { allow: { en: ['B'], '*': ['A'] } } } }))
+    for (const allow of [{ '*': ['a'], en: ['B'] }, { '*': ['A'], en: ['b'] }]) {
+      expect(reviewPolicyHash({ qa: { script: { allow } } }))
+        .not.toBe(reviewPolicyHash({ qa: { script: { allow: { '*': ['A'], en: ['B'] } } } }))
+    }
+  })
+
+  it('roundtrips script acceptance and invalidates it after allowance or encoding revision changes', () => {
+    const id = createGroupId('app', ['title'])
+    const reviewed = withAcceptedGroupChecks(target, context, ['script', 'encoding'])
+    const lock = withGroupTarget(emptyGroupLock(), id, 'en', reviewed)
+    const stored = parseGroupLock(serializeGroupLock(lock), 'lock.json').groups[id]?.targets.en
+    expect([...acceptedGroupChecks(stored, context)]).toEqual(['encoding', 'script'])
+    expect([...acceptedGroupChecks(stored, { ...context, policyHash: reviewPolicyHash({ qa: { script: { allow: ['A'] } } }) })]).toEqual([])
+    expect([...acceptedGroupChecks(stored, { ...context, policyHash: reviewPolicyHash({ checkRevision: '1' }) })]).toEqual([])
+    expect(stored?.inputHash).toBe(target.inputHash)
   })
 
   it('accepts selected checks only against matching current value, source and policy', () => {
