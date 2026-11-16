@@ -80,7 +80,18 @@ function commandError(code: string, message: string, exitCode = 2): GroupCommand
   return { name: 'GroupCommandError', code, message, exitCode }
 }
 
-const DomainErrorSchema = z.object({ name: z.string(), code: z.string().optional(), file: z.string().optional(), path: z.string().optional(), key: z.string().optional(), locale: z.string().optional() })
+const DomainErrorSchema = z.object({
+  name: z.string(), code: z.string().optional(), file: z.string().optional(), path: z.string().optional(),
+  key: z.string().optional(), locale: z.string().optional(),
+  paths: z.array(text).min(1).optional(), resources: z.array(text).min(1).optional(),
+}).superRefine((error, context) => {
+  if ((error.name === 'InspectionSnapshotError' || error.name === 'RecoveryConflictError') && error.paths === undefined) {
+    context.addIssue({ code: 'custom', path: ['paths'], message: 'Affected paths are required' })
+  }
+  if (error.name === 'WriteResourceError' && error.resources === undefined) {
+    context.addIssue({ code: 'custom', path: ['resources'], message: 'Affected resources are required' })
+  }
+})
 const domainNames = new Set(['GroupLockError', 'InspectionSnapshotError', 'TransactionError', 'RecoveryConflictError', 'WriteResourceError', 'OutputSnapshotError', 'SourceCatalogError'])
 const domainCodes: Record<string, { code: string; message: string; exitCode: number }> = {
   LOCK_UNSUPPORTED_VERSION: { code: 'LOCK_VERSION_UNSUPPORTED', message: 'Lock version is unsupported; snapshot output and explicitly rebuild/adopt the lock.', exitCode: 2 },
@@ -108,8 +119,8 @@ export function normalizeGroupedCommandError(error: unknown): unknown {
   if (name === 'UsageError') return commandError('INVALID_OPTIONS', 'Command options are invalid.')
   if (name === 'LockFileError') return commandError('LOCK_INVALID', 'Lock data is invalid.')
   if (domainNames.has(name) && code !== undefined && Object.hasOwn(domainCodes, code)) {
-    const { file, path, key, locale } = parsed.data
-    return { name: 'GroupCommandError', ...domainCodes[code], file: file ?? path, key, locale }
+    const { file, path, paths, resources, key, locale } = parsed.data
+    return { name: 'GroupCommandError', ...domainCodes[code], file: file ?? path ?? paths?.[0] ?? resources?.[0], key, locale }
   }
   return error
 }
@@ -200,7 +211,7 @@ export function createGroupedCommandHandlers(dependencies: GroupedCommandDepende
       const options = parse(AdoptSchema, input)
       const { engine } = await context(options, false)
       const result = await engine.adopt({ locales: options.locales, dry: options.dry, resetLock: options.resetLock })
-      return { result, code: result.invalid > 0 ? 2 : 0, terminal: `${result.locales.reduce((sum, locale) => sum + locale.adopted, 0)} adopted, ${result.invalid} invalid` }
+      return { result, code: result.invalid > 0 ? 3 : 0, terminal: `${result.locales.reduce((sum, locale) => sum + locale.adopted, 0)} adopted, ${result.invalid} invalid` }
     }),
     qa: (input: unknown) => run(async () => {
       const options = parse(QaSchema, input)

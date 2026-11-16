@@ -99,9 +99,11 @@ describe('injected grouped routes', () => {
     expect(await invalid.handlers.adopt({})).toBe(2)
     expect(invalid.engineFactory).not.toHaveBeenCalled()
     const test = harness({ adopt: vi.fn(async () => adoptResult({ invalid: 1 })) })
-    expect(await test.handlers.adopt({ locales: 'en', dry: true, resetLock: true })).toBe(2)
+    expect(await test.handlers.adopt({ locales: 'en', dry: true, resetLock: true })).toBe(3)
     expect(test.engine.adopt).toHaveBeenCalledWith({ locales: ['en'], dry: true, resetLock: true })
     expect(test.json()).toMatchObject({ invalid: 1 })
+    expect(test.stdout().trim().split('\n')).toHaveLength(1)
+    expect(test.stdout()).not.toContain('"error":')
   })
 
   it('merges lock paths containing equals and keeps explicit conflicts successful', async () => {
@@ -166,6 +168,37 @@ describe('partial results and safe failures', () => {
     const terminal = harness({}, { json: false })
     await terminal.handlers.translate({})
     expect(terminal.stdout()).toBe('0 translated, 0 pending, 0 failed\n')
+  })
+
+  it.each([
+    [{ name: 'InspectionSnapshotError', code: 'RECOVERY_REQUIRED', paths: ['/project/lock.json', '/project/en.json'] }, 'RECOVERY_REQUIRED', '/project/lock.json'],
+    [{ name: 'InspectionSnapshotError', code: 'CONCURRENT_MODIFICATION', paths: ['/project/source.json'] }, 'CONCURRENT_MODIFICATION', '/project/source.json'],
+    [{ name: 'RecoveryConflictError', code: 'RECOVERY_CONFLICT', paths: ['/project/en.json', '/project/lock.json'] }, 'RECOVERY_CONFLICT', '/project/en.json'],
+    [{ name: 'WriteResourceError', code: 'LOCK_CONTENDED', resources: ['/project/fr.json'] }, 'LOCK_CONTENDED', '/project/fr.json'],
+  ])('preserves validated affected paths without raw domain exception text', async (fields, code, file) => {
+    const error = Object.assign(new Error('private exception details'), fields)
+    const test = harness({ status: vi.fn(async () => { throw error }) })
+    expect(await test.handlers.status({})).toBe(3)
+    expect(test.json()).toMatchObject({ error: { code, file } })
+    expect(test.stdout()).not.toContain('private exception details')
+  })
+
+  it.each([
+    { name: 'InspectionSnapshotError', code: 'RECOVERY_REQUIRED', paths: 'private path' },
+    { name: 'InspectionSnapshotError', code: 'RECOVERY_REQUIRED', paths: ['/project/safe.json', 42] },
+    { name: 'InspectionSnapshotError', code: 'RECOVERY_REQUIRED', paths: [] },
+    { name: 'RecoveryConflictError', code: 'RECOVERY_CONFLICT' },
+    { name: 'RecoveryConflictError', code: 'RECOVERY_CONFLICT', paths: [' '] },
+    { name: 'WriteResourceError', code: 'LOCK_CONTENDED', resources: [null] },
+    { name: 'WriteResourceError', code: 'LOCK_CONTENDED', resources: 'private resource' },
+    { name: 'ProviderError', code: 'RECOVERY_REQUIRED', paths: ['/private/sdk-path'] },
+    { name: 'InspectionSnapshotError', code: 'UNKNOWN_FAILURE', paths: ['/private/unknown'] },
+  ])('redacts malformed or unknown domain errors', async fields => {
+    const error = Object.assign(new Error('private exception details'), fields)
+    const test = harness({ status: vi.fn(async () => { throw error }) })
+    expect(await test.handlers.status({})).toBe(3)
+    expect(test.json()).toEqual({ error: { code: 'INTERNAL_ERROR', message: 'Command failed.' } })
+    expect(test.stdout()).not.toMatch(/private|sdk-path|unknown/)
   })
 
   it('reports config loading errors from an injected factory once', async () => {
