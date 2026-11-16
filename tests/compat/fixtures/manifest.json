@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "corpusId": "moonbeam-workshop-v1",
+  "corpusId": "moonbeam-workshop-v2",
   "purpose": "Invented deterministic regression inputs and expected contracts. Planned expectations are not passing benchmark results.",
   "sourceLocale": "de",
   "targetLocales": [
@@ -24,6 +24,9 @@
     {
       "fixtureId": "C01-catalog",
       "category": "metadata",
+      "outputOverrides": {
+        "pipePlurals": "cldr"
+      },
       "features": [
         "root-namespace",
         "two-namespaces",
@@ -55,7 +58,7 @@
         }
       ],
       "expectedFiles": [
-        "catalog/expected.de.json"
+        "catalog/expected-source-v2.de.json"
       ],
       "ownerTasks": [
         "P01-T03",

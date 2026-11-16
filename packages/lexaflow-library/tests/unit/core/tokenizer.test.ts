@@ -103,6 +103,25 @@ describe('tokenize', () => {
   })
 })
 
+describe('detokenize authored marker text', () => {
+  it('preserves authored placeholder-like strings alongside reordered and repeated variable tokens', () => {
+    const translated = '__LEXAFLOW_1__ <x id="2">count</x> __LEXAFLOW_2__ <x id="1">name</x> <x id="2">count</x>'
+    expect(detokenize(translated, VUE_CONFIG)).toBe('__LEXAFLOW_1__ {count} __LEXAFLOW_2__ {name} {count}')
+    expect(detokenize(translated, DEFAULT_CONFIG)).toBe('__LEXAFLOW_1__ {{count}} __LEXAFLOW_2__ {{name}} {{count}}')
+  })
+
+  it('does not replace marker text inside a restored protected Vue literal', () => {
+    const source = "{'__LEXAFLOW_2__'} and {{name}}"
+    const tokenized = tokenize(source, DEFAULT_CONFIG, { protectVueI18nSyntax: true })
+    expect(detokenize(tokenized.tokenized, new VueI18nEmitter().getInterpolationConfig())).toBe("{'__LEXAFLOW_2__'} and {name}")
+  })
+
+  it('does not replace a restored variable name that resembles another token marker', () => {
+    const tokenized = tokenize('{{__LEXAFLOW_2__}} and {{name}}', DEFAULT_CONFIG)
+    expect(detokenize(tokenized.tokenized, VUE_CONFIG)).toBe('{__LEXAFLOW_2__} and {name}')
+  })
+})
+
 describe('detectLinkedMessages', () => {
   it('i18next linked message: $t(app.name) detected', () => {
     const messages = detectLinkedMessages('Welcome to $t(app.name)')
