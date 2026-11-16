@@ -45,6 +45,8 @@ export interface QaFinding {
   words?: string[]
   source: string
   target: string
+  /** A warning or info the reviewer accepted for this value and these checks (review memory); never an error */
+  reviewed?: true
 }
 
 /** A source-language word behind `leftover` findings; inflected forms count as one word */
@@ -73,9 +75,12 @@ export interface QaResult {
   checked: Record<string, number>
   /** Source entries without an output value per locale */
   missing: Record<string, number>
+  /** Findings not marked `reviewed`, by severity */
   errors: number
   warnings: number
   infos: number
+  /** Findings marked `reviewed` (accepted by review) */
+  reviewed: number
   /** With `since`: the ref */
   since?: string
   /** With `since`: findings whose output value did not exist at the ref or differs from it */

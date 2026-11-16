@@ -119,6 +119,7 @@ export type { TokenizedValue, TokenizeOptions, SourceIdOptions, LinkedMessage } 
 export { merge } from './core/merger.js'
 export { runPipeline } from './core/engine.js'
 export { runReview, REVIEW_CHECKS } from './core/review.js'
+export { acceptedChecks, withAcceptedChecks } from './lock/review-memory.js'
 export type { ReviewContext } from './core/review.js'
 export { LeftoverIndex } from './core/leftover.js'
 export type { LeftoverContext, LeftoverOptions } from './core/leftover.js'

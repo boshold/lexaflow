@@ -34,6 +34,18 @@ describe('AI prompt builder', () => {
     }))).toMatchSnapshot()
   })
 
+  it('tells the translator to inflect glossary terms and add nothing from key or context', () => {
+    const instructions = buildInstructions(config())
+    expect(instructions).toContain('never add a word, qualifier, or product type that the source text does not contain')
+    expect(instructions).toContain('A glossary translation takes the grammatical form the sentence needs')
+  })
+
+  it('treats additions as errors in review and inflects a glossary term in a flagged correction', () => {
+    expect(buildReviewInstructions(config(), undefined, false)).toContain('Words, qualifiers, or product types that are not in the source are a real error.')
+    expect(buildReviewInstructions(config(), undefined, false)).not.toContain('insert the term in the grammatical form')
+    expect(buildReviewInstructions(config(), undefined, true)).toContain('when a glossary flag is a real error, insert the term in the grammatical form the sentence needs')
+  })
+
   it('keeps instructions identical across locales and batches', () => {
     const resolved = config()
     const forGerman = buildInstructions(resolved)

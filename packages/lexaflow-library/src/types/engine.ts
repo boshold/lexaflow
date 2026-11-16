@@ -144,6 +144,8 @@ export interface ReviewOptions {
   /** Count values and estimate the cost; send nothing, write nothing */
   dry?: boolean
   maxCost?: number
+  /** Ignore the review memory: send values the reviewer already accepted */
+  recheck?: boolean
 }
 
 export interface ReviewLocaleResult {
@@ -172,6 +174,8 @@ export interface ReviewLocaleResult {
     pending: number
     /** Output differs from the lock; `translate` re-translates them */
     drifted: number
+    /** Accepted by an earlier review with the same value and checks (review memory); `recheck` sends them */
+    reviewed: number
     /** Placeholder, literal or plural form findings, or tokens that do not match the source */
     structural: number
   }

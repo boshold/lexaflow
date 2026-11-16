@@ -36,7 +36,7 @@ function result(overrides: Partial<ReviewRunResult> = {}): ReviewRunResult {
       unchanged: 1,
       dropped: 0,
       failed: 0,
-      skipped: { adopted: 1, pending: 0, drifted: 0, structural: 0 },
+      skipped: { adopted: 1, pending: 0, drifted: 0, structural: 0, reviewed: 0 },
     }],
     correctedIds: { fr: ['app::orders.title::::'] },
     duration: 5,
@@ -89,6 +89,14 @@ describe('reviewHandler', () => {
       maxCost: 0.5,
     })
     expect(loggerLog).toHaveBeenCalledWith('fr: 3 with findings, 2 reviewed, 1 corrected, 1 unchanged; skipped 1 adopted')
+  })
+
+  it('prints values skipped by the review memory and passes --recheck', async () => {
+    const base = result().locales[0]!
+    const review = engineReturning(result({ locales: [{ ...base, skipped: { ...base.skipped, reviewed: 4 } }] }))
+    await expect(reviewHandler({ recheck: true })).resolves.toBe(0)
+    expect(review).toHaveBeenCalledWith({ recheck: true })
+    expect(loggerLog).toHaveBeenCalledWith('fr: 3 with findings, 2 reviewed, 1 corrected, 1 unchanged; skipped 1 adopted, 4 accepted earlier (--recheck sends them)')
   })
 
   it('exits 4 on a cost stop and 3 when review requests failed', async () => {

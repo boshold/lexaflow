@@ -111,6 +111,8 @@ interface ReviewRun {
   failed: number
   /** Request items not sent because the run stopped */
   notSent: number
+  /** Request ids the reviewer left unchanged */
+  confirmed: string[]
 }
 
 function problemOf(failures: Array<{ reason: string }>): string {
@@ -344,11 +346,13 @@ export class AiAdapter implements TranslationAdapter {
     }
 
     let reviewFlagged: TranslateBatchResult['reviewFlagged']
+    let reviewAccepted: TranslateBatchResult['reviewAccepted']
     if (this.config.review === 'flagged' && !abortError) {
       const reviewed = await this.reviewFlagged(request, translations)
       translations.splice(0, translations.length, ...reviewed.translations)
       abortError = reviewed.aborted
       reviewFlagged = reviewed.flagged
+      reviewAccepted = reviewed.accepted
     }
 
     return {
@@ -356,6 +360,7 @@ export class AiAdapter implements TranslationAdapter {
       ...(errors.length > 0 && { errors }),
       ...(acceptedEchoIds.length > 0 && { acceptedEchoes: acceptedEchoIds.length, acceptedEchoIds }),
       ...(reviewFlagged && { reviewFlagged }),
+      ...(reviewAccepted && reviewAccepted.length > 0 && { reviewAccepted }),
       usage: this.usage.snapshot(),
       ...(adaptive && adaptive.changes.length > 0 && { batchSizeChanges: adaptive.changes }),
       ...(abortError && {
@@ -384,7 +389,7 @@ export class AiAdapter implements TranslationAdapter {
   async review(request: ReviewRequest): Promise<ReviewResult> {
     const paused = this.startCall()
     if (paused !== undefined) {
-      return { corrections: [], failed: 0, dropped: 0, notSent: request.texts.length, usage: this.usage.snapshot(), aborted: { reason: 'quota', message: paused } }
+      return { corrections: [], confirmedIds: [], failed: 0, dropped: 0, notSent: request.texts.length, usage: this.usage.snapshot(), aborted: { reason: 'quota', message: paused } }
     }
     await this.runPreflight()
     this.fatalError = undefined
@@ -396,6 +401,7 @@ export class AiAdapter implements TranslationAdapter {
     })
     return {
       corrections: [...run.corrected].map(([id, translatedValue]) => ({ id, translatedValue })),
+      confirmedIds: run.confirmed,
       failed: run.failed,
       dropped: run.dropped,
       notSent: run.notSent,
@@ -840,28 +846,40 @@ export class AiAdapter implements TranslationAdapter {
     translations: BatchResult['translations']
     aborted?: QuotaExhaustedError | BudgetExhaustedError
     flagged: { flagged: number; total: number }
+    /** Values the reviewer confirmed or corrected, with the checks it accepted */
+    accepted: Array<{ id: string; checks: string[] }>
   }> {
     const translatedById = new Map(translations.map(item => [item.id, item.translatedValue]))
+    const flagsOf = (text: TranslateBatchRequest['texts'][number], translated: string) => flagTranslation(text.value, translated, {
+      targetLocale: request.targetLocale,
+      interpolation: this.interpolation,
+      glossary: this.config.glossary,
+      qa: this.qa,
+    }, request.leftover && {
+      index: request.leftover.index,
+      ...(request.leftover.otherTargets && { otherTargets: request.leftover.otherTargets(text.id) }),
+    })
     const flagsById = new Map<string, string[]>()
+    const checksById = new Map<string, string[]>()
     const flaggedTexts = request.texts.filter((text) => {
       const translated = translatedById.get(text.id)
       if (translated === undefined) return false
-      const findings = flagTranslation(text.value, translated, {
-        targetLocale: request.targetLocale,
-        interpolation: this.interpolation,
-        glossary: this.config.glossary,
-        qa: this.qa,
-      }, request.leftover && {
-        index: request.leftover.index,
-        ...(request.leftover.otherTargets && { otherTargets: request.leftover.otherTargets(text.id) }),
-      })
-      if (findings.length > 0) flagsById.set(text.id, findings.map(finding => `${finding.check}: ${finding.message}`))
-      return findings.length > 0
+      const accepted = request.reviewedChecks?.(text.id, translated)
+      const findings = flagsOf(text, translated).filter(finding => !accepted?.has(finding.check))
+      if (findings.length === 0) return false
+      flagsById.set(text.id, findings.map(finding => `${finding.check}: ${finding.message}`))
+      checksById.set(text.id, findings.map(finding => finding.check))
+      return true
     })
     const flagged = { flagged: flaggedTexts.length, total: request.texts.length }
     const run = await this.runReviewBatches(request, flaggedTexts, translatedById, flagsById, {
       describe: requests => `review flagged ${flaggedTexts.length} of ${request.texts.length} item(s), ${requests} review request(s)`,
     })
+    const accepted = run.confirmed.map(id => ({ id, checks: checksById.get(id) ?? [] }))
+    for (const text of flaggedTexts) {
+      const correction = run.corrected.get(text.id)
+      if (correction !== undefined) accepted.push({ id: text.id, checks: flagsOf(text, correction).map(finding => finding.check) })
+    }
     return {
       translations: translations.map((translation) => {
         const correction = run.corrected.get(translation.id)
@@ -869,6 +887,7 @@ export class AiAdapter implements TranslationAdapter {
       }),
       ...(run.aborted && { aborted: run.aborted }),
       flagged,
+      accepted,
     }
   }
 
@@ -894,7 +913,7 @@ export class AiAdapter implements TranslationAdapter {
     })
     const line = options.describe?.(batches.length) ?? `review ${texts.length} item(s), ${batches.length} review request(s)`
     logger.info(`${request.targetLocale}: ${line}`)
-    const run: ReviewRun = { corrected: new Map(), dropped: 0, failed: 0, notSent: 0 }
+    const run: ReviewRun = { corrected: new Map(), dropped: 0, failed: 0, notSent: 0, confirmed: [] }
     if (batches.length === 0) return run
     const settled = await mapConcurrent(
       batches,
@@ -930,6 +949,7 @@ export class AiAdapter implements TranslationAdapter {
           for (const [id, text] of reviewed.corrections) {
             for (const requestId of batch.idMap.get(id) ?? []) run.corrected.set(requestId, text)
           }
+          for (const id of reviewed.confirmed) run.confirmed.push(...batch.idMap.get(id) ?? [])
         } catch (error) {
           if (error instanceof QuotaExhaustedError || error instanceof BudgetExhaustedError) {
             run.aborted ??= error

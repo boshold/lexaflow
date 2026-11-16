@@ -68,6 +68,11 @@ export interface TranslateBatchRequest {
   targetLocale: string
   targetPluralForms?: PluralForm[]
   budget?: { maxCostUsd: number; spentUsd: number }
+  /**
+   * `review: 'flagged'`: review memory; the checks the reviewer already accepted for this translation
+   * (tokenized). Their flags are not sent again. The engine builds it from the lock
+   */
+  reviewedChecks?: (id: string, translation: string) => ReadonlySet<string>
   /** `review: 'flagged'`: source-language words of the locale for the `leftover` flag; the engine builds it */
   leftover?: {
     index: LeftoverIndex
@@ -88,6 +93,8 @@ export interface ReviewRequest {
 export interface ReviewResult {
   /** Verified corrections by request `id`, tokenized */
   corrections: Array<{ id: string; translatedValue: string }>
+  /** Request ids the reviewer left unchanged (not in a failed request, no correction and no dropped correction) */
+  confirmedIds: string[]
   /** Request items whose review request failed; they keep their translation */
   failed: number
   /** Corrections dropped by verification (placeholders, plural forms, echo, length) */
@@ -124,6 +131,11 @@ export interface TranslateBatchResult {
   acceptedEchoIds?: string[]
   /** `review: 'flagged'`: items the qa checks flagged for review, of all items */
   reviewFlagged?: { flagged: number; total: number }
+  /**
+   * `review: 'flagged'`: values the reviewer confirmed (with the checks of their flags) or corrected (with the
+   * checks that still flag the correction); the engine writes them to the review memory
+   */
+  reviewAccepted?: Array<{ id: string; checks: string[] }>
   batchSizeChanges?: BatchSizeChange[]
 }
 

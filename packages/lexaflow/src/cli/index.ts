@@ -138,6 +138,7 @@ program
   .option('--baseline <file>', 'Report and fail only on findings not in this baseline file')
   .option('--write-baseline <file>', 'Write the current findings to a baseline file')
   .option('--since <ref>', 'Report and fail only on findings for values that are new or changed since this git ref')
+  .option('--include-reviewed', 'Also list findings accepted by review (review memory); they never fail qa')
   .option('--config <path>', 'Config file path override')
   .action(async (opts: QaCliOptions) => {
     const code = await qaHandler(opts)
@@ -153,6 +154,7 @@ program
   .option('--baseline <file>', 'Skip findings in this qa baseline file')
   .option('--dry', 'Count the values and estimate the cost; send nothing, write nothing')
   .option('--max-cost <usd>', 'Maximum run cost in USD')
+  .option('--recheck', 'Ignore the review memory and send values an earlier review accepted')
   .option('--json', 'Machine-readable JSON output')
   .option('--non-interactive', 'Never prompt (review never prompts; accepted for scripts that pass it to every command)')
   .option('--verbose', 'Verbose output')

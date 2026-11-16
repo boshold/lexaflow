@@ -34,6 +34,8 @@ export interface ReviewBatchResult {
   dropped: number
   /** The review request failed; the batch kept its translations */
   failed: boolean
+  /** Items the reviewer left unchanged: no correction and no dropped correction; empty when the request failed */
+  confirmed: string[]
 }
 
 function message(error: unknown): string {
@@ -51,7 +53,7 @@ export async function reviewBatch(
   const corrections = new Map<string, string>()
   const warnings: string[] = []
   let dropped = 0
-  if (items.length === 0) return { corrections, warnings, dropped, failed: false }
+  if (items.length === 0) return { corrections, warnings, dropped, failed: false, confirmed: [] }
 
   let response: Awaited<ReturnType<ReviewBatchContext['request']>>
   try {
@@ -61,10 +63,11 @@ export async function reviewBatch(
     const warning = `${ctx.locale}: review skipped for batch ${ctx.batchIndex}/${ctx.batchCount} (${message(error)})`
     logger.warn(warning)
     warnings.push(warning)
-    return { corrections, warnings, dropped, failed: true }
+    return { corrections, warnings, dropped, failed: true, confirmed: [] }
   }
 
   const known = new Map(items.map(item => [item.item.id, item]))
+  const droppedIds = new Set<string>()
   for (const correction of response.corrections) {
     const original = known.get(correction.id)
     if (!original || corrections.has(correction.id)) {
@@ -87,6 +90,7 @@ export async function reviewBatch(
       const problem = verified.failures.map(failure => failure.reason).join('; ')
       logger.debug(`${ctx.locale}: dropped review correction for ${correction.id} (${truncate(correction.reason)}; ${problem})`)
       dropped++
+      droppedIds.add(correction.id)
       continue
     }
     corrections.set(correction.id, verified.text)
@@ -97,5 +101,6 @@ export async function reviewBatch(
     logger.warn(warning)
     warnings.push(warning)
   }
-  return { corrections, warnings, dropped, failed: false }
+  const confirmed = items.map(item => item.item.id).filter(id => !corrections.has(id) && !droppedIds.has(id))
+  return { corrections, warnings, dropped, failed: false, confirmed }
 }

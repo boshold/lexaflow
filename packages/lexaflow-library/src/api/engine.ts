@@ -10,7 +10,10 @@ import { suggestGlossary } from '../core/glossary.js'
 import { checkLocale } from '../core/qa.js'
 import { runReview } from '../core/review.js'
 import type { TranslationEntry } from '../types/entry.js'
-import type { QaOptions, QaResult } from '../types/qa.js'
+import type { QaCheck, QaFinding, QaOptions, QaResult } from '../types/qa.js'
+import { REVIEW_CHECKS } from '../core/review-memory.js'
+import { acceptedChecks } from '../lock/review-memory.js'
+import type { TranslationLock } from '../lock/manager.js'
 import { localeLanguage } from '../core/echo.js'
 import { entryId } from '../utils/composite-key.js'
 import { matchKeys } from '../utils/glob.js'
@@ -22,6 +25,7 @@ import { entriesForLocale, oneFormCountMessages, shouldExpandPlurals } from '../
 import { UsageError } from '../core/errors.js'
 import { parseOutputContent, readExistingOutput } from '../core/engine.js'
 import { GitRefReader } from '../core/git.js'
+import { hash } from '../lock/hasher.js'
 import { LockManager, serializeLock } from '../lock/manager.js'
 import { mergeLockEntries } from '../lock/merge.js'
 import { adapterCapabilities, resolveAdapter } from '../adapters/registry.js'
@@ -32,6 +36,32 @@ import { buildDefaultConfig, defaultAdapter } from '../config/defaults.js'
 import { resolveConfig } from '../config/resolve.js'
 
 const logger = createLogger('api')
+
+/**
+ * Marks warning and info findings of review checks that the reviewer accepted for the current source and
+ * value. Errors are never marked.
+ */
+function markReviewed(
+  findings: QaFinding[],
+  locale: string,
+  lock: TranslationLock,
+  current: { sourceHash: (id: string) => string | undefined; output: ReadonlyMap<string, string> },
+): void {
+  const byId = new Map<string, QaFinding[]>()
+  for (const finding of findings) byId.set(finding.id, [...byId.get(finding.id) ?? [], finding])
+  for (const [id, valueFindings] of byId) {
+    const lockEntry = lock.entries[id]
+    const stored = lockEntry?.reviewed?.[locale]
+    const target = current.output.get(id)
+    if (stored === undefined || target === undefined || lockEntry?.sourceHash !== current.sourceHash(id)) continue
+    const accepted = acceptedChecks(stored, target)
+    for (const finding of valueFindings) {
+      if (finding.severity !== 'error' && REVIEW_CHECK_SET.has(finding.check) && accepted.has(finding.check)) finding.reviewed = true
+    }
+  }
+}
+
+const REVIEW_CHECK_SET: ReadonlySet<QaCheck> = new Set(REVIEW_CHECKS)
 
 function lazyAdapter(config: LexaflowConfig): LazyAdapter {
   return {
@@ -135,7 +165,7 @@ export function createEngine(configOverrides?: Partial<LexaflowConfig>): Lexaflo
       const emitter = resolveEmitter(config.outputFormat, config.output)
       const expandPlurals = shouldExpandPlurals(config, adapterCapabilities(config.adapter))
       const namespaces = [...new Set(entries.map(entry => entry.namespace))]
-      const result: QaResult = { findings: [], checked: {}, missing: {}, errors: 0, warnings: 0, infos: 0 }
+      const result: QaResult = { findings: [], checked: {}, missing: {}, errors: 0, warnings: 0, infos: 0, reviewed: 0 }
       const cache = new Map<string, { localeEntries: TranslationEntry[]; outputs: Map<string, string> }>()
       const read = (locale: string) => {
         const cached = cache.get(locale)
@@ -176,6 +206,14 @@ export function createEngine(configOverrides?: Partial<LexaflowConfig>): Lexaflo
           qa: config.qa ?? {},
           otherTargets,
         }, reportIds)
+        const sources = new Map(localeEntries.map(entry => [entryId(entry), entry.value]))
+        markReviewed(checked.findings, locale, lock, {
+          sourceHash: (id) => {
+            const value = sources.get(id)
+            return value === undefined ? undefined : hash(value)
+          },
+          output: outputs,
+        })
         result.findings.push(...checked.findings)
         if (gitRef && options.since !== undefined) {
           const previous = new Map<string, string>()
@@ -192,9 +230,11 @@ export function createEngine(configOverrides?: Partial<LexaflowConfig>): Lexaflo
         result.checked[locale] = checked.checked
         result.missing[locale] = checked.missing
       }
-      result.errors = result.findings.filter(finding => finding.severity === 'error').length
-      result.warnings = result.findings.filter(finding => finding.severity === 'warning').length
-      result.infos = result.findings.filter(finding => finding.severity === 'info').length
+      const open = result.findings.filter(finding => !finding.reviewed)
+      result.errors = open.filter(finding => finding.severity === 'error').length
+      result.warnings = open.filter(finding => finding.severity === 'warning').length
+      result.infos = open.filter(finding => finding.severity === 'info').length
+      result.reviewed = result.findings.length - open.length
       return result
     },
 

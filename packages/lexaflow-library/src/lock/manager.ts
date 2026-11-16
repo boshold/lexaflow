@@ -14,6 +14,7 @@ import { hash } from './hasher.js'
 import { LockFileError } from '../core/errors.js'
 import { createLogger } from '../utils/logger.js'
 import { compareCodeUnits } from '../utils/compare.js'
+import { reviewMemoryValueHash, withAcceptedChecks } from './review-memory.js'
 
 export type TranslationLock = z.infer<typeof TranslationLockSchema>
 export type LockEntry = TranslationLock['entries'][string]
@@ -30,7 +31,8 @@ const CONFLICT_MARKER = /^(?:<{7}|={7}|>{7}|\|{7})(?:\s|$)/m
 
 /**
  * New lock entry after translating some locales. A changed source hash invalidates
- * the targets, adopted markers and count markers of all other locales, so they get retranslated.
+ * the targets, adopted markers, count markers and review memory of all other locales, so they get
+ * retranslated. A retranslated locale keeps its review memory only when the new value equals the reviewed one.
  * `countLocales` are added to the count markers.
  */
 export function withTranslations(
@@ -43,7 +45,22 @@ export function withTranslations(
   const targets = { ...(sameSource ? existing.targets : {}), ...targetHashes }
   const adopted = (sameSource ? existing.adopted ?? [] : []).filter(locale => !(locale in targetHashes))
   const count = [...new Set([...(sameSource ? existing.count ?? [] : []), ...countLocales])]
-  return { sourceHash, targets, ...(adopted.length > 0 ? { adopted } : {}), ...(count.length > 0 ? { count } : {}) }
+  const reviewed = Object.fromEntries(Object.entries(sameSource ? existing.reviewed ?? {} : {})
+    .filter(([locale, memory]) => !(locale in targetHashes) || reviewMemoryValueHash(memory) === targetHashes[locale]))
+  return {
+    sourceHash,
+    targets,
+    ...(adopted.length > 0 ? { adopted } : {}),
+    ...(count.length > 0 ? { count } : {}),
+    ...(Object.keys(reviewed).length > 0 ? { reviewed } : {}),
+  }
+}
+
+/** Lock entry after the reviewer accepted `checks` for `value` in `locale` (see `withAcceptedChecks`). */
+export function withReviewed(entry: LockEntry, locale: string, value: string, checks: Iterable<string>): LockEntry {
+  const memory = withAcceptedChecks(entry.reviewed?.[locale], value, checks)
+  if (memory === undefined) return entry
+  return { ...entry, reviewed: { ...entry.reviewed, [locale]: memory } }
 }
 
 export function emptyLock(): TranslationLock {
@@ -111,11 +128,13 @@ export function serializeLock(lock: TranslationLock): string {
       [...new Set(locales ?? [])].filter(locale => locale in entry.targets).sort(compareCodeUnits)
     const adopted = markers(entry.adopted)
     const count = markers(entry.count)
+    const reviewed = sortedRecord(Object.fromEntries(Object.entries(entry.reviewed ?? {}).filter(([locale]) => locale in entry.targets)))
     const value: LockEntry = {
       sourceHash: entry.sourceHash,
       targets: sortedRecord(entry.targets),
       ...(adopted.length > 0 ? { adopted } : {}),
       ...(count.length > 0 ? { count } : {}),
+      ...(Object.keys(reviewed).length > 0 ? { reviewed } : {}),
     }
     return `    ${JSON.stringify(id)}: ${JSON.stringify(value)}`
   })

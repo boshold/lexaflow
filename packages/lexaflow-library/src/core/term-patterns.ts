@@ -2,7 +2,7 @@ const MAX_CACHED = 10_000
 const BOUNDARY_BEFORE = '(?<![\\p{L}\\p{N}_])'
 const BOUNDARY_AFTER = '(?![\\p{L}\\p{N}_])'
 
-// Keyed by term only: assumes one `wordPattern` and one `isIdentity` per process
+// Keyed by term (inflected: language group and term): assumes one `wordPattern` per group and one `isIdentity` per process
 const wholeTerms = new Map<string, RegExp>()
 const inflectedTerms = new Map<string, RegExp>()
 const identityTerms = new WeakMap<Readonly<Record<string, string>>, RegExp[]>()
@@ -25,11 +25,14 @@ export function wholeTermPattern(term: string): RegExp {
   return cached(wholeTerms, term, () => new RegExp(`${BOUNDARY_BEFORE}${escapeRegExp(term)}${BOUNDARY_AFTER}`, 'iu'))
 }
 
-/** Whole-term pattern whose words may carry suffix inflections; `wordPattern` turns one word into its pattern. */
-export function inflectedTermPattern(term: string, wordPattern: (word: string) => string): RegExp | undefined {
+/**
+ * Whole-term pattern whose words may carry suffix inflections; `wordPattern` turns one word into its pattern.
+ * `group` names the `wordPattern` (a language group) and is part of the cache key.
+ */
+export function inflectedTermPattern(term: string, wordPattern: (word: string) => string, group = ''): RegExp | undefined {
   const words = term.trim().split(/\s+/).filter(Boolean)
   if (words.length === 0) return undefined
-  return cached(inflectedTerms, term, () => new RegExp(`${BOUNDARY_BEFORE}${words.map(wordPattern).join('\\s+')}${BOUNDARY_AFTER}`, 'iu'))
+  return cached(inflectedTerms, `${group}\u0000${term}`, () => new RegExp(`${BOUNDARY_BEFORE}${words.map(wordPattern).join('\\s+')}${BOUNDARY_AFTER}`, 'iu'))
 }
 
 /** Global patterns of the glossary terms whose translation equals the term, built once per glossary object. */

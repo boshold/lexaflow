@@ -21,12 +21,18 @@ describe('term patterns', () => {
     expect(identityTermPatterns(glossary, same)).toBe(patterns)
   })
 
+  it('caches inflected patterns per language group', () => {
+    expect(containsInflected('Sipariş numarasından', 'sipariş numarası', 'tr')).toBe(true)
+    expect(containsInflected('Sipariş numarasından', 'sipariş numarası', 'es')).toBe(false)
+    expect(containsInflected('Sipariş numarasından', 'sipariş numarası', 'tr')).toBe(true)
+  })
+
   it('gives the same results on repeated calls, also for the global echo patterns', () => {
     const glossary = { de: { Kran: 'Kran' } }
     for (let round = 0; round < 3; round++) {
       expect(containsWholeTerm('Kran öffnen', 'kran')).toBe(true)
       expect(containsWholeTerm('Kranführer', 'Kran')).toBe(false)
-      expect(containsInflected('Grúas abiertas', 'grúa')).toBe(true)
+      expect(containsInflected('Grúas abiertas', 'grúa', 'es')).toBe(true)
       expect(filterGlossary({ es: { Kran: 'grúa', Gabel: 'horquilla' } }, 'es', ['Kran heben'])).toEqual({ Kran: 'grúa' })
       const options = { sourceLocale: 'en', targetLocale: 'de', threshold: 1, allowlist: [], glossary: glossary.de, rawSource: '' }
       expect(detectEcho('Kran Kran list', 'Kran Kran Liste', options)).toBeUndefined()

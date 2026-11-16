@@ -3,6 +3,7 @@ import type { AdoptLocaleResult } from '../types/engine.js'
 import type { TranslationLock } from '../lock/manager.js'
 import { hash } from '../lock/hasher.js'
 import { entryId } from '../utils/composite-key.js'
+import { reviewMemoryValueHash } from '../lock/review-memory.js'
 
 export interface AdoptLockResult {
   locales: AdoptLocaleResult[]
@@ -75,12 +76,16 @@ export function adoptLock(
       marked = []
     }
     const handEdited = [...marked, ...(handEditedById.get(id) ?? [])]
-    const count = existing?.sourceHash === sourceHash ? existing.count ?? [] : []
+    const sameSource = existing?.sourceHash === sourceHash
+    const count = sameSource ? existing.count ?? [] : []
+    const reviewed = Object.fromEntries(Object.entries(sameSource ? existing.reviewed ?? {} : {})
+      .filter(([locale, memory]) => !(locale in adopted) || reviewMemoryValueHash(memory) === adopted[locale]))
     lock.entries[id] = {
       sourceHash,
       targets: { ...targets, ...adopted },
       ...(handEdited.length > 0 ? { adopted: handEdited } : {}),
       ...(count.length > 0 ? { count } : {}),
+      ...(Object.keys(reviewed).length > 0 ? { reviewed } : {}),
     }
   }
 

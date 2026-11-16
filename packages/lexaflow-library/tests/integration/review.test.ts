@@ -7,6 +7,8 @@ import { AiAdapter } from '../../src/adapters/ai/adapter.js'
 import { AiConfigSchema } from '../../src/adapters/ai/schema.js'
 import { runPipeline } from '../../src/core/engine.js'
 import { runReview } from '../../src/core/review.js'
+import { createEngine } from '../../src/api/engine.js'
+import { hash } from '../../src/lock/hasher.js'
 import { qaFindingFingerprint } from '../../src/core/qa-baseline.js'
 import { checkLocale } from '../../src/core/qa.js'
 import { I18nextEmitter } from '../../src/emitters/i18next.js'
@@ -14,6 +16,7 @@ import { LockManager } from '../../src/lock/manager.js'
 import type { TranslationLock } from '../../src/lock/manager.js'
 import type { AiConfig, LexaflowConfig } from '../../src/types/config.js'
 import type { TranslationAdapter } from '../../src/types/adapter.js'
+import type { QaResult } from '../../src/types/qa.js'
 import { scriptedModel, translatorModel } from '../unit/adapters/ai/mock-model.js'
 import type { ScriptedResponse } from '../unit/adapters/ai/mock-model.js'
 import type { PriceLookup } from '../../src/adapters/ai/usage.js'
@@ -166,7 +169,7 @@ describe('runReview', () => {
     expect(again.reviewModel.doGenerateCalls).toHaveLength(0)
   })
 
-  it('a second run sends only what still has a finding', async () => {
+  it('a second run with recheck sends only what still has a finding', async () => {
     const p = await project(
       { crane: { open: 'Kran öffnen', close: 'Kran schließen' } },
       { 'Kran öffnen': 'Open hoist', 'Kran schließen': 'Close hoist' },
@@ -176,7 +179,7 @@ describe('runReview', () => {
     expect(p.values('crane')).toEqual({ open: 'Open crane', close: 'Close hoist' })
 
     const second = reviewer(p, [{ json: { corrections: [] } }])
-    const result = await runReview({ config: p.config, adapter: second.adapter, emitter, cwd: p.dir })
+    const result = await runReview({ config: p.config, adapter: second.adapter, emitter, cwd: p.dir }, { recheck: true })
     expect(result.locales[0]).toMatchObject({ selected: 1, reviewed: 1, corrected: 0, unchanged: 1 })
     expect(sent(second.reviewModel).map(item => item.translation)).toEqual(['Close hoist'])
   })
@@ -384,3 +387,184 @@ async function createAdopted(p: Project): Promise<void> {
     process.chdir(cwd)
   }
 }
+
+describe('review memory', () => {
+  const glossary = { en: { Datei: 'file' } }
+  const memory = (value: string, checks: string[]): string => `${hash(value)}:${[...checks].sort().join(',')}`
+  const id = 'doc::open::::'
+
+  async function qaOf(p: Project): Promise<QaResult> {
+    const cwd = process.cwd()
+    process.chdir(p.dir)
+    try {
+      return await createEngine(p.config).qa()
+    } finally {
+      process.chdir(cwd)
+    }
+  }
+
+  async function reviewedLock(p: Project, entry = id): Promise<Record<string, string> | undefined> {
+    return (await new LockManager(p.config.lockFile).read()).entries[entry]?.reviewed
+  }
+
+  it('remembers a confirmed value, skips it on the next run and sends it again with recheck', async () => {
+    const p = await project({ doc: { open: 'Datei öffnen' } }, { 'Datei öffnen': 'Open document' }, {}, glossary)
+
+    const dry = reviewer(p, [])
+    const lockBefore = readLock(p)
+    await runReview({ config: p.config, adapter: dry.adapter, emitter, cwd: p.dir }, { dry: true })
+    expect(readLock(p)).toBe(lockBefore)
+
+    const first = reviewer(p, [{ json: { corrections: [] } }])
+    const result = await runReview({ config: p.config, adapter: first.adapter, emitter, cwd: p.dir })
+    expect(result.locales[0]).toMatchObject({ reviewed: 1, unchanged: 1, skipped: { reviewed: 0 } })
+    expect(await reviewedLock(p)).toEqual({ en: memory('Open document', ['glossary']) })
+    expect(await pending(p)).toBe(0)
+
+    const second = reviewer(p, [])
+    const skipped = await runReview({ config: p.config, adapter: second.adapter, emitter, cwd: p.dir })
+    expect(skipped.locales[0]).toMatchObject({ selected: 1, toReview: 0, reviewed: 0, skipped: { reviewed: 1 } })
+    expect(second.reviewModel.doGenerateCalls).toHaveLength(0)
+
+    const recheck = reviewer(p, [{ json: { corrections: [] } }])
+    const rechecked = await runReview({ config: p.config, adapter: recheck.adapter, emitter, cwd: p.dir }, { recheck: true })
+    expect(rechecked.locales[0]).toMatchObject({ reviewed: 1, skipped: { reviewed: 0 } })
+    expect(recheck.reviewModel.doGenerateCalls).toHaveLength(1)
+  })
+
+  it('remembers a corrected value with the findings of the corrected text', async () => {
+    const p = await project({ doc: { open: 'Datei öffnen' } }, { 'Datei öffnen': 'Open document' }, {}, glossary)
+    const { adapter } = reviewer(p, [correction('open file')])
+    await runReview({ config: p.config, adapter, emitter, cwd: p.dir })
+    expect(p.values('doc')).toEqual({ open: 'open file' })
+    expect(await reviewedLock(p)).toEqual({ en: memory('open file', ['capitalization']) })
+
+    const clean = await project({ doc: { open: 'Datei öffnen' } }, { 'Datei öffnen': 'Open document' }, {}, glossary)
+    await runReview({ config: clean.config, adapter: reviewer(clean, [correction('Open file')]).adapter, emitter, cwd: clean.dir })
+    expect(await reviewedLock(clean)).toBeUndefined()
+  })
+
+  it('writes no memory for a dropped correction or a failed request', async () => {
+    const p = await project(
+      { doc: { count: '{{count}} Datei offen' } },
+      { '<x id="1">count</x> Datei offen': '<x id="1">count</x> document open' },
+      {},
+      glossary,
+    )
+    const dropped = reviewer(p, [correction('One file open'), correction('One file open')])
+    const droppedResult = await runReview({ config: p.config, adapter: dropped.adapter, emitter, cwd: p.dir })
+    expect(droppedResult.locales[0]).toMatchObject({ reviewed: 1, dropped: 1 })
+
+    const failing = new Error('provider down')
+    const failed = reviewer(p, [failing, failing, failing])
+    const failedResult = await runReview({ config: p.config, adapter: failed.adapter, emitter, cwd: p.dir })
+    expect(failedResult.locales[0]).toMatchObject({ reviewed: 1, failed: 1 })
+
+    expect(await reviewedLock(p, 'doc::count::::')).toBeUndefined()
+  })
+
+  it('sends a value again after a hand edit or a finding of another check', async () => {
+    const p = await project(
+      { doc: { open: 'Datei öffnen' } },
+      { 'Datei öffnen': 'Open document' },
+      { qa: { severity: { capitalization: 'off' } } },
+      glossary,
+    )
+    const first = reviewer(p, [{ json: { corrections: [] } }])
+    await runReview({ config: p.config, adapter: first.adapter, emitter, cwd: p.dir })
+    expect(await reviewedLock(p)).toBeDefined()
+
+    writeFileSync(join(p.dir, 'output', 'en', 'doc.json'), JSON.stringify({ open: 'open document' }))
+    await setLock(p, (entries) => {
+      entries[id]!.targets.en = hash('open document')
+    })
+    const edited = reviewer(p, [{ json: { corrections: [] } }])
+    const afterEdit = await runReview({ config: p.config, adapter: edited.adapter, emitter, cwd: p.dir })
+    expect(afterEdit.locales[0]).toMatchObject({ reviewed: 1, skipped: { reviewed: 0 } })
+    expect(await reviewedLock(p)).toEqual({ en: memory('open document', ['glossary']) })
+
+    const strict = { ...p, config: { ...p.config, qa: {} } }
+    const another = reviewer(strict, [{ json: { corrections: [] } }])
+    const afterCheck = await runReview({ config: strict.config, adapter: another.adapter, emitter, cwd: p.dir })
+    expect(afterCheck.locales[0]).toMatchObject({ reviewed: 1, skipped: { reviewed: 0 } })
+    expect(sent(another.reviewModel)[0]?.flags?.map(flag => flag.split(':')[0])).toEqual(['capitalization'])
+    expect(await reviewedLock(p)).toEqual({ en: memory('open document', ['capitalization', 'glossary']) })
+  })
+
+  it('qa hides warnings accepted by review, counts them and never hides an error', async () => {
+    const p = await project(
+      { doc: { open: 'Datei öffnen', count: '{{count}} Datei offen' } },
+      { 'Datei öffnen': 'Open document', '<x id="1">count</x> Datei offen': '<x id="1">count</x> document open' },
+      {},
+      glossary,
+    )
+    writeFileSync(join(p.dir, 'output', 'en', 'doc.json'), JSON.stringify({ open: 'Open document', count: 'document open' }))
+    await setLock(p, (entries) => {
+      entries['doc::count::::']!.targets.en = hash('document open')
+    })
+    const before = await qaOf(p)
+    const checks = (key: string): string[] => before.findings.filter(finding => finding.key === key).map(finding => finding.check)
+    expect(checks('count')).toEqual(expect.arrayContaining(['placeholders', 'glossary']))
+    await setLock(p, (entries) => {
+      entries['doc::open::::']!.reviewed = { en: memory('Open document', ['glossary']) }
+      entries['doc::count::::']!.reviewed = { en: memory('document open', ['glossary']) }
+    })
+
+    const after = await qaOf(p)
+    expect(after.findings.filter(finding => finding.reviewed).map(finding => `${finding.key}:${finding.check}`).sort())
+      .toEqual(['count:glossary', 'open:glossary'])
+    expect(after.findings.find(finding => finding.check === 'placeholders')?.reviewed).toBeUndefined()
+    expect(after.reviewed).toBe(2)
+    expect(after.errors).toBe(before.errors)
+    expect(after.warnings).toBe(before.warnings - 2)
+  })
+
+  it('joins the checks of scoped reviews of the same value, so qa hides both findings', async () => {
+    const p = await project({ doc: { open: 'Datei Manager' } }, { 'Datei Manager': 'File manager' }, {}, glossary)
+    writeFileSync(join(p.dir, 'output', 'en', 'doc.json'), JSON.stringify({ open: 'Datei Manager' }))
+    await setLock(p, (entries) => {
+      entries[id]!.targets.en = hash('Datei Manager')
+    })
+    const checksOf = async (): Promise<string[]> => (await qaOf(p)).findings.filter(finding => !finding.reviewed).map(finding => finding.check).sort()
+    expect(await checksOf()).toEqual(['glossary', 'unchanged'])
+
+    const unchanged = reviewer(p, [{ json: { corrections: [] } }])
+    await runReview({ config: p.config, adapter: unchanged.adapter, emitter, cwd: p.dir }, { checks: ['unchanged'] })
+    expect(sent(unchanged.reviewModel)[0]?.flags?.map(flag => flag.split(':')[0])).toEqual(['unchanged'])
+    expect(await checksOf()).toEqual(['glossary'])
+
+    const glossaryRun = reviewer(p, [{ json: { corrections: [] } }])
+    await runReview({ config: p.config, adapter: glossaryRun.adapter, emitter, cwd: p.dir }, { checks: ['glossary'] })
+    expect(sent(glossaryRun.reviewModel)[0]?.flags?.map(flag => flag.split(':')[0])).toEqual(['glossary'])
+    expect(await reviewedLock(p)).toEqual({ en: memory('Datei Manager', ['glossary', 'unchanged']) })
+    const result = await qaOf(p)
+    expect(result.findings.every(finding => finding.reviewed)).toBe(true)
+    expect(result.reviewed).toBe(2)
+
+    const all = reviewer(p, [])
+    const skipped = await runReview({ config: p.config, adapter: all.adapter, emitter, cwd: p.dir })
+    expect(skipped.locales[0]).toMatchObject({ toReview: 0, skipped: { reviewed: 1 } })
+  })
+
+  it('a review with a baseline accepts only the checks it sent', async () => {
+    const p = await project(
+      { doc: { open: 'Datei öffnen' } },
+      { 'Datei öffnen': 'Open document' },
+      {},
+      glossary,
+    )
+    writeFileSync(join(p.dir, 'output', 'en', 'doc.json'), JSON.stringify({ open: 'open document' }))
+    await setLock(p, (entries) => {
+      entries[id]!.targets.en = hash('open document')
+    })
+    const before = await qaOf(p)
+    const baseline = new Set(before.findings.filter(finding => finding.check === 'capitalization').map(qaFindingFingerprint))
+    const run = reviewer(p, [{ json: { corrections: [] } }])
+    await runReview({ config: p.config, adapter: run.adapter, emitter, cwd: p.dir }, { baseline })
+    expect(sent(run.reviewModel)[0]?.flags?.map(flag => flag.split(':')[0])).toEqual(['glossary'])
+
+    const after = await qaOf(p)
+    expect(after.findings.map(finding => `${finding.check}:${finding.reviewed === true}`).sort()).toEqual(['capitalization:false', 'glossary:true'])
+    expect(after.warnings).toBe(1)
+  })
+})

@@ -21,7 +21,7 @@ import { validate } from './validator.js'
 import { diff, detectDrift } from './differ.js'
 import { tokenize, detokenize, countPipePluralForms } from './tokenizer.js'
 import { merge } from './merger.js'
-import { LockManager, withTranslations } from '../lock/manager.js'
+import { LockManager, withReviewed, withTranslations } from '../lock/manager.js'
 import { hash } from '../lock/hasher.js'
 import { entryId } from '../utils/composite-key.js'
 import { resolveSourceFiles, matchKeys } from '../utils/glob.js'
@@ -33,6 +33,7 @@ import { countPendingEntries, entriesForLocale, oneFormCountMessages, outputPipe
 import type { PipePluralOptions } from './plurals.js'
 import { localeLanguage } from './echo.js'
 import { leftoverIndexForLocale } from './qa.js'
+import { acceptedChecks } from '../lock/review-memory.js'
 
 const logger = createLogger('engine')
 
@@ -310,6 +311,7 @@ export async function runPipeline(
       sourceLocale: config.sourceLocale,
       targetLocale: locale,
       ...(expandPlurals ? { targetPluralForms: requiredPluralForms(locale) } : {}),
+      ...(config.ai?.review === 'flagged' && { reviewedChecks: reviewMemory(lock, locale, new Map(tokenized.map(item => [item.id, item.entry])), config, emitterInterp) }),
     }
     return {
       locale,
@@ -436,6 +438,8 @@ export async function runPipeline(
     }
 
     const localeTranslated: TranslatedEntry[] = []
+    /** Review memory to write: checks the flagged review accepted, by entry id */
+    const reviewAccepted = new Map<string, string[]>()
     let aborted: TranslateResult['stopped'] | undefined
     if (localeToTranslate.length > 0) {
       for (const entry of rawEntries) {
@@ -484,6 +488,7 @@ export async function runPipeline(
           batchSizeChanges[locale] = [...batchSizeChanges[locale] ?? [], ...batchResult.batchSizeChanges]
         }
 
+        const acceptedById = new Map((batchResult.reviewAccepted ?? []).map(item => [item.id, item.checks]))
         for (const translation of batchResult.translations) {
           let sourceEntry = translation.id ? sourceById.get(translation.id) : undefined
           if (!translation.id && translation.key) {
@@ -504,6 +509,8 @@ export async function runPipeline(
             translatedValue: detokenized,
             targetLocale: locale,
           })
+          const accepted = translation.id ? acceptedById.get(translation.id) : undefined
+          if (accepted) reviewAccepted.set(entryId(sourceEntry), accepted)
           translated++
         }
 
@@ -582,6 +589,8 @@ export async function runPipeline(
         lock.entries[id] = withTranslations(lock.entries[id], hash(entry.value), {
           [entry.targetLocale]: hash(entry.translatedValue),
         }, countIds.has(id) ? [locale] : [])
+        const accepted = reviewAccepted.get(id)
+        if (accepted) lock.entries[id] = withReviewed(lock.entries[id]!, locale, entry.translatedValue, accepted)
       }
       markFullCountForms(lock, locale, notTranslating, work.localeOutputs, { countIds, output: emitterInterp, forms: formsOf(locale) })
       await lockManager.write(lock)
@@ -640,6 +649,24 @@ export async function runPipeline(
     throw new Error(`CI mode: ${translated} translations needed, ${failed} failed`)
   }
   return result
+}
+
+/** `review: 'flagged'`: the checks the reviewer accepted for a fresh translation (tokenized) of the current source. */
+function reviewMemory(
+  lock: TranslationLock,
+  locale: string,
+  sourceById: ReadonlyMap<string, TranslationEntry>,
+  config: LexaflowConfig,
+  output: OutputInterpolationConfig,
+): NonNullable<TranslateBatchRequest['reviewedChecks']> {
+  return (id, translation) => {
+    const entry = sourceById.get(id)
+    const lockEntry = lock.entries[id]
+    const stored = lockEntry?.reviewed?.[locale]
+    if (entry === undefined || stored === undefined || lockEntry?.sourceHash !== hash(entry.value)) return new Set()
+    const { variableSpacing } = tokenize(entry.value, config.interpolation, { protectVueI18nSyntax: output.protectVueI18nSyntax })
+    return acceptedChecks(stored, detokenize(translation, output, variableSpacing))
+  }
 }
 
 /** Marks count messages whose unchanged value in `locale` already has the locale's plural forms. */

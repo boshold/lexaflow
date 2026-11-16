@@ -17,7 +17,7 @@ vi.mock('@bosdev/lexaflow-library', async (importOriginal) => {
   }
 })
 
-import { loadLexaflowConfig, resolveConfig } from '@bosdev/lexaflow-library'
+import { hash, loadLexaflowConfig, resolveConfig, withAcceptedChecks } from '@bosdev/lexaflow-library'
 import { qaHandler } from '../../src/cli/commands/qa.js'
 
 const mockLoadConfig = vi.mocked(loadLexaflowConfig)
@@ -100,6 +100,27 @@ describe('qa --since', () => {
     expect(lines.some(line => line.includes('app::open'))).toBe(false)
     expect(lines.some(line => line.includes('app::count'))).toBe(false)
     expect(lines).toContain('Since HEAD: 1 finding(s) on new or changed values, 2 older finding(s) not shown')
+  })
+
+  it('exits 0 when the only findings on changed values are accepted by review', async () => {
+    const dir = project()
+    write(dir, 'i18n/source/app.json', { save: 'Datei speichern' })
+    write(dir, 'i18n/output/en.json', { save: 'Save file' })
+    git(dir, 'commit', '-q', '-am', 'file')
+    const config = await mockLoadConfig()
+    mockLoadConfig.mockResolvedValue({ ...config, targetLocales: ['en'], ai: { ...config.ai!, glossary: { en: { Datei: 'file' } } } })
+    write(dir, 'i18n/output/en.json', { save: 'Save document' })
+    expect(await qaHandler({ since: 'HEAD' })).toBe(1)
+
+    write(dir, 'i18n/lock.json', {
+      version: 6,
+      entries: { 'app::save::::': { sourceHash: hash('Datei speichern'), targets: { en: hash('Save document') }, reviewed: { en: withAcceptedChecks(undefined, 'Save document', ['glossary']) } } },
+    })
+    loggerLog.mockClear()
+    expect(await qaHandler({ since: 'HEAD' })).toBe(0)
+    const lines = logged()
+    expect(lines.some(line => line.includes('app::save'))).toBe(false)
+    expect(lines).toContain('1 finding(s) accepted by review (show with --include-reviewed)')
   })
 
   it('does not report an error on an unchanged value', async () => {

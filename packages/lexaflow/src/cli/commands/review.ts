@@ -16,6 +16,7 @@ export interface ReviewCliOptions extends GlobalOptions {
   json?: boolean
   nonInteractive?: boolean
   maxCost?: string
+  recheck?: boolean
 }
 
 function list(value: string | undefined): string[] | undefined {
@@ -44,6 +45,7 @@ function renderLocale(result: ReviewLocaleResult, dry: boolean): string {
     ...(skipped.pending > 0 ? [`${skipped.pending} pending`] : []),
     ...(skipped.drifted > 0 ? [`${skipped.drifted} drifted`] : []),
     ...(skipped.structural > 0 ? [`${skipped.structural} structural`] : []),
+    ...(skipped.reviewed > 0 ? [`${skipped.reviewed} accepted earlier (--recheck sends them)`] : []),
   ]
   return `${result.locale}: ${result.selected} with findings, ${counts.join(', ')}${skips.length > 0 ? `; skipped ${skips.join(', ')}` : ''}`
 }
@@ -89,6 +91,7 @@ export async function reviewHandler(opts: ReviewCliOptions): Promise<number> {
       ...(opts.baseline && { baseline: parseQaBaseline(readFileSync(resolve(opts.baseline), 'utf8')) }),
       ...(opts.dry && { dry: true }),
       ...(maxCost !== undefined && { maxCost }),
+      ...(opts.recheck && { recheck: true }),
     })
 
     if (opts.json) process.stdout.write(`${JSON.stringify(result, null, 2)}\n`)

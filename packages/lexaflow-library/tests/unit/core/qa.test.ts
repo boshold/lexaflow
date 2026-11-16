@@ -132,6 +132,44 @@ describe('checkValue', () => {
     expect(checks('Open invoice', 'Abrir prefactura', spanish)).toEqual(['glossary: "invoice" should be "factura"'])
   })
 
+  it('glossary: inflected forms per language group', () => {
+    const glossary = {
+      cs: { lock: 'zámek', 'pallet truck': 'nákladní vozík', father: 'otec', cart: 'vozík' },
+      tr: { 'order number': 'sipariş numarası' },
+      pl: { house: 'domek', building: 'budynek', invoice: 'faktura', 'delivery note': 'dokument dostawy' },
+      ru: { call: 'звонок', father: 'отец' },
+      fi: { invoice: 'lasku' },
+    }
+    const at = (targetLocale: string) => ctx({ targetLocale, glossary })
+    expect(checks('Open lock', 'Otevřít zámku', at('cs'))).toEqual([])
+    expect(checks('Load pallet truck', 'Náklad nákladního vozíku', at('cs'))).toEqual([])
+    expect(checks('From father', 'Od otce', at('cs'))).toEqual([])
+    expect(checks('From the order number', 'Sipariş numarasından', at('tr'))).toEqual([])
+    expect(checks('No house', 'Brak domku', at('pl'))).toEqual([])
+    expect(checks('In the building', 'W budynku', at('pl'))).toEqual([])
+    expect(checks('On the invoice', 'Na fakturze', at('pl'))).toEqual([])
+    expect(checks('Number of the delivery note', 'Numer dokumentu dostawy', at('pl'))).toEqual([])
+    expect(checks('No call', 'Нет звонка', at('ru'))).toEqual([])
+    expect(checks('From father', 'От отца', at('ru'))).toEqual([])
+    expect(checks('Invoices', 'Laskuistamme', at('fi'))).toEqual([])
+
+    // true negatives
+    expect(checks('Load pallet truck', 'Náklad nákupního vozíku', at('cs'))).toEqual(['glossary: "pallet truck" should be "nákladní vozík"'])
+    expect(checks('Load pallet truck', 'Nákladní auto', at('cs'))).toEqual(['glossary: "pallet truck" should be "nákladní vozík"'])
+    expect(checks('Load pallet truck', 'Naložit nákladní vozidlo', at('cs'))).toEqual(['glossary: "pallet truck" should be "nákladní vozík"'])
+    expect(checks('Cart', 'Vozidlo', at('cs'))).toEqual(['glossary: "cart" should be "vozík"'])
+    expect(checks('Father', 'Otevřít', at('cs'))).toEqual(['glossary: "father" should be "otec"'])
+    expect(checks('In the building', 'W budowie', at('pl'))).toEqual(['glossary: "building" should be "budynek"'])
+    expect(checks('From the order number', 'Sipariş tarihinden', at('tr'))).toEqual(['glossary: "order number" should be "sipariş numarası"'])
+  })
+
+  it('glossary: a term of three letters or fewer keeps its letters in every language group', () => {
+    const glossary = { cs: { house: 'dům' }, tr: { sea: 'deniz', ice: 'buz' } }
+    expect(checks('A house', 'Jeden dům', ctx({ targetLocale: 'cs', glossary }))).toEqual([])
+    expect(checks('From the house', 'Z domu', ctx({ targetLocale: 'cs', glossary }))).toEqual(['glossary: "house" should be "dům"'])
+    expect(checks('On ice', 'Bez üstünde', ctx({ targetLocale: 'tr', glossary }))).toEqual(['glossary: "ice" should be "buz"'])
+  })
+
   it('glossary: ending replacements of Slavic and Romance inflection count as present', () => {
     const glossary = {
       pl: { invoice: 'faktura', 'delivery note': 'dokument dostawy' },

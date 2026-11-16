@@ -6,7 +6,7 @@ import type { OutputInterpolationConfig } from '../types/emitter.js'
 import type { PluralForm, TranslationEntry } from '../types/entry.js'
 import type { LeftoverWordCount, QaCheck, QaConfig, QaFinding, QaSeverity } from '../types/qa.js'
 import { entryId } from '../utils/composite-key.js'
-import { isExactEcho } from './echo.js'
+import { isExactEcho, localeLanguage } from './echo.js'
 import { LeftoverIndex, normalizeWord, stemWord } from './leftover.js'
 import { pipePluralTarget } from './plurals.js'
 import type { PluralDecimals } from './plurals.js'
@@ -118,25 +118,50 @@ function difference(left: readonly string[], right: readonly string[]): string[]
   })
 }
 
-const INFLECTION_LETTERS = 3
-const DROPPED_LETTERS = 2
-const MIN_STEM = 4
+type InflectionGroup = 'slavic' | 'agglutinative' | 'default'
 
-/** Word pattern: the word minus up to two final letters (stem of at least four), then up to three letters. */
-function inflectedWord(word: string): string {
-  const letters = [...word]
-  const stemLength = letters.length >= MIN_STEM + 1 ? Math.max(MIN_STEM, letters.length - DROPPED_LETTERS) : letters.length
+/** Stem and suffix limits per language group; words of three letters or fewer stay whole in every group */
+const INFLECTION: Record<InflectionGroup, { minStem: number; dropped: number; added: number; fleetingVowel: boolean }> = {
+  slavic: { minStem: 4, dropped: 2, added: 4, fleetingVowel: true },
+  agglutinative: { minStem: 4, dropped: 2, added: 8, fleetingVowel: false },
+  default: { minStem: 4, dropped: 2, added: 3, fleetingVowel: false },
+}
+const INFLECTION_GROUPS: Record<string, InflectionGroup> = {
+  cs: 'slavic', sk: 'slavic', pl: 'slavic', ru: 'slavic', uk: 'slavic', bg: 'slavic', hr: 'slavic', sr: 'slavic', sl: 'slavic',
+  tr: 'agglutinative', fi: 'agglutinative', hu: 'agglutinative', et: 'agglutinative',
+}
+const SHORT_WORD = 3
+const DEFAULT_ADDED = INFLECTION.default.added
+const VOWELS = /[aeiouyáéíóúýěůąęôäöüаеёиоуыэюяіїє]/iu
+
+function inflectionGroup(locale: string): InflectionGroup {
+  return INFLECTION_GROUPS[localeLanguage(locale)] ?? 'default'
+}
+
+function stemPattern(letters: readonly string[], rule: (typeof INFLECTION)[InflectionGroup]): string {
+  if (letters.length <= SHORT_WORD) return `${escapeRegExp(letters.join(''))}\\p{L}{0,${DEFAULT_ADDED}}`
+  const stemLength = letters.length > rule.minStem ? Math.max(rule.minStem, letters.length - rule.dropped) : letters.length
   const dropped = letters.length - stemLength
-  return `${escapeRegExp(letters.slice(0, stemLength).join(''))}\\p{L}{0,${dropped + INFLECTION_LETTERS}}`
+  return `${escapeRegExp(letters.slice(0, stemLength).join(''))}\\p{L}{0,${dropped + rule.added}}`
 }
 
 /**
- * Whole-word match, case-insensitive, that accepts suffix inflections: each word of `term` may end
- * differently (words of five or more letters may lose up to two final letters) and carry up to three
- * more ("neumático" matches "Neumáticos", "faktura" matches "fakturze", "заказ" matches "заказа").
+ * Word pattern: the word minus a few final letters, then a few letters, with limits per language group.
+ * Slavic words that end in a vowel and a consonant may also drop that vowel (cs `zámek`, `zámku`).
  */
-export function containsInflected(text: string, term: string): boolean {
-  return inflectedTermPattern(term, inflectedWord)?.test(text) ?? false
+function inflectedWord(word: string, group: InflectionGroup): string {
+  const rule = INFLECTION[group]
+  const letters = [...word]
+  const pattern = stemPattern(letters, rule)
+  const last = letters.length - 1
+  if (!rule.fleetingVowel || letters.length <= SHORT_WORD || VOWELS.test(letters[last]!) || !VOWELS.test(letters[last - 1]!)) return pattern
+  return `(?:${pattern}|${stemPattern([...letters.slice(0, last - 1), letters[last]!], rule)})`
+}
+
+/** Whether `text` contains `term`, each word possibly inflected as the language of `locale` allows. */
+export function containsInflected(text: string, term: string, locale: string): boolean {
+  const group = inflectionGroup(locale)
+  return inflectedTermPattern(term, word => inflectedWord(word, group), group)?.test(text) ?? false
 }
 
 function letterCase(letter: string): 'upper' | 'lower' | undefined {
@@ -164,7 +189,7 @@ function textWarnings(
 ): Array<{ check: QaCheck; message: string }> {
   const findings: Array<{ check: QaCheck; message: string }> = []
   const terms = filterGlossary(ctx.glossary, ctx.targetLocale, [source.plain])
-  const absent = Object.entries(terms).filter(([, translation]) => !containsInflected(output.plain, translation))
+  const absent = Object.entries(terms).filter(([, translation]) => !containsInflected(output.plain, translation, ctx.targetLocale))
   if (absent.length > 0) {
     findings.push({ check: 'glossary', message: absent.map(([term, translation]) => `"${term}" should be "${translation}"`).join('; ') })
   }

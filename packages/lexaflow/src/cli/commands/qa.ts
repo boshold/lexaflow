@@ -19,6 +19,7 @@ export interface QaCliOptions extends GlobalOptions {
   baseline?: string
   writeBaseline?: string
   since?: string
+  includeReviewed?: boolean
 }
 
 function location(finding: QaFinding): string {
@@ -116,16 +117,19 @@ export async function qaHandler(opts: QaCliOptions): Promise<number> {
     const baseline = opts.baseline ? parseQaBaseline(readFileSync(resolve(opts.baseline), 'utf8')) : undefined
     const findings = baseline ? newQaFindings(result.findings, baseline) : result.newFindings ?? result.findings
     const filtered = baseline !== undefined || result.newFindings !== undefined
-    const code = opts.writeBaseline || !failed(result, findings, filtered) ? 0 : 1
+    const open = findings.filter(finding => !finding.reviewed)
+    const code = opts.writeBaseline || !failed(result, open, filtered) ? 0 : 1
+    const shown = opts.includeReviewed ? findings : open
+    const hidden = findings.length - open.length
 
-    const leftoverWords = leftoverWordCounts(findings, config.sourceLocale)
+    const leftoverWords = leftoverWordCounts(shown, config.sourceLocale)
 
     if (opts.json) {
       process.stdout.write(`${JSON.stringify({ ...result, ...(filtered && { newFindings: findings }), leftoverWords }, null, 2)}\n`)
       return code
     }
 
-    const summary = renderQaSummary(findings, Object.keys(result.checked))
+    const summary = renderQaSummary(shown, Object.keys(result.checked))
     if (summary.length > 0) {
       for (const line of summary) logger.log(line)
       logger.log('')
@@ -135,8 +139,13 @@ export async function qaHandler(opts: QaCliOptions): Promise<number> {
       for (const line of words) logger.log(line)
       logger.log('')
     }
-    printFindings(findings, limit)
+    printFindings(shown, limit)
     logger.log(`QA: ${sum(result.checked)} value(s) checked, ${sum(result.missing)} without output, ${result.errors} error(s), ${result.warnings} warning(s), ${result.infos} info`)
+    if (hidden > 0) {
+      logger.log(opts.includeReviewed
+        ? `${hidden} finding(s) accepted by review (listed above, they do not fail qa)`
+        : `${hidden} finding(s) accepted by review (show with --include-reviewed)`)
+    }
     if (baseline) {
       logger.log(`Baseline: ${findings.length} new finding(s), ${result.findings.length - findings.length} known`)
     }

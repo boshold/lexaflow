@@ -60,7 +60,7 @@ function engineReturning(result: QaResult): LexaflowEngine & { qa: ReturnType<ty
   return engine
 }
 
-const warningsOnly: QaResult = { findings: [finding({})], checked: { es: 3 }, missing: { es: 1 }, errors: 0, warnings: 1, infos: 0 }
+const warningsOnly: QaResult = { findings: [finding({})], checked: { es: 3 }, missing: { es: 1 }, errors: 0, warnings: 1, infos: 0, reviewed: 0 }
 const withError: QaResult = {
   findings: [finding({ check: 'placeholders', severity: 'error', message: 'placeholder {name} missing', key: 'greeting' }), finding({})],
   checked: { es: 3 },
@@ -68,6 +68,7 @@ const withError: QaResult = {
   errors: 1,
   warnings: 1,
   infos: 0,
+  reviewed: 0,
 }
 
 function manyWarnings(count: number): QaResult {
@@ -77,7 +78,7 @@ function manyWarnings(count: number): QaResult {
     id: `admin::orders.item${index}::::`,
     target: `Lista ${index}`,
   }))
-  return { findings, checked: { es: count, fr: count }, missing: { es: 0, fr: 0 }, errors: 0, warnings: count, infos: 0 }
+  return { findings, checked: { es: count, fr: count }, missing: { es: 0, fr: 0 }, errors: 0, warnings: count, infos: 0, reviewed: 0 }
 }
 
 const testDirs: string[] = []
@@ -264,6 +265,40 @@ describe('qaHandler', () => {
     const lines = loggerLog.mock.calls.map(([line]) => String(line))
     expect(lines).toContain('  Gabel         1  es')
     expect(lines.some(line => line.includes('Kran '))).toBe(false)
+  })
+
+  it('hides findings accepted by review, counts them and lists them with --include-reviewed; --json keeps them', async () => {
+    const accepted = finding({ key: 'orders.list', id: 'admin::orders.list::::', target: 'Listado de cuentas', reviewed: true })
+    const result: QaResult = { ...withError, findings: [...withError.findings, accepted], reviewed: 1 }
+    engineReturning(result)
+    expect(await qaHandler({})).toBe(1)
+    let lines = loggerLog.mock.calls.map(([line]) => String(line))
+    expect(lines).toContain('glossary (warning, 1)')
+    expect(lines).toContain('placeholders (error, 1)')
+    expect(lines.some(line => line.includes('orders.list'))).toBe(false)
+    expect(lines.at(-1)).toBe('1 finding(s) accepted by review (show with --include-reviewed)')
+
+    loggerLog.mockClear()
+    expect(await qaHandler({ includeReviewed: true })).toBe(1)
+    lines = loggerLog.mock.calls.map(([line]) => String(line))
+    expect(lines).toContain('glossary (warning, 2)')
+    expect(lines).toContain('  [es] admin::orders.list: "invoice" should be "factura"')
+
+    const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true)
+    await qaHandler({ json: true })
+    const parsed = z.object({ reviewed: z.number(), findings: z.array(z.object({ reviewed: z.boolean().optional() })) })
+      .parse(JSON.parse(String(stdout.mock.calls[0]![0])))
+    stdout.mockRestore()
+    expect(parsed.reviewed).toBe(1)
+    expect(parsed.findings.filter(item => item.reviewed)).toHaveLength(1)
+  })
+
+  it('exits 0 with a baseline when the only new findings are accepted by review', async () => {
+    const file = tempFile('baseline.json')
+    engineReturning({ ...warningsOnly, findings: [], warnings: 0 })
+    await qaHandler({ writeBaseline: file })
+    engineReturning({ ...warningsOnly, findings: [finding({ reviewed: true })], warnings: 0, reviewed: 1 })
+    expect(await qaHandler({ baseline: file })).toBe(0)
   })
 
   it('exits 2 for a usage error', async () => {

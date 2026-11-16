@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -6,6 +7,9 @@ import { AiAdapter } from '../../src/adapters/ai/adapter.js'
 import { AiConfigSchema } from '../../src/adapters/ai/schema.js'
 import { runPipeline } from '../../src/core/engine.js'
 import { I18nextEmitter } from '../../src/emitters/i18next.js'
+import { LockManager, withReviewed } from '../../src/lock/manager.js'
+import { withAcceptedChecks } from '../../src/lock/review-memory.js'
+import { createEngine } from '../../src/api/engine.js'
 import type { TranslateBatchRequest, TranslationAdapter } from '../../src/types/adapter.js'
 import type { AiConfig, LexaflowConfig } from '../../src/types/config.js'
 import { scriptedModel } from '../unit/adapters/ai/mock-model.js'
@@ -124,5 +128,83 @@ describe('flagged review with the leftover check', () => {
     expect(requests[0]!.leftover?.index).toBeDefined()
     expect(requests[0]!.leftover?.otherTargets?.('common::edit::::')).toEqual(['Modifier la livraison'])
     expect(requests[1]!.leftover?.otherTargets?.('common::edit::::')).toEqual([])
+  })
+})
+
+describe('flagged review with review memory', () => {
+  it('does not send a retranslated value that equals a value the reviewer accepted with the same checks', async () => {
+    const { dir, config, ai } = setup('flagged')
+    writeFileSync(join(dir, 'common.json'), JSON.stringify({ edit: 'Lieferung bearbeiten' }))
+    const emitter = new I18nextEmitter({ namespaceMode: 'merge' })
+    const answer = { json: { items: [{ id: '1', text: 'Edit Lieferung' }] } }
+    const first = new AiAdapter(ai, translation, {
+      model: scriptedModel([answer]),
+      reviewModel: scriptedModel([{ json: { corrections: [] } }]),
+      interpolation: config.interpolation,
+    })
+    const initial = await runPipeline({ config, adapter: first, emitter, cwd: dir })
+    expect(initial.reviewFlagged).toEqual({ en: { flagged: 1, total: 1 } })
+    const manager = new LockManager(config.lockFile)
+    const lock = await manager.read()
+    const id = Object.keys(lock.entries)[0]!
+    lock.entries[id] = withReviewed(lock.entries[id]!, 'en', 'Edit Lieferung', ['leftover'])
+    await manager.write(lock)
+
+    const reviewModel = scriptedModel([])
+    const again = new AiAdapter(ai, translation, { model: scriptedModel([answer]), reviewModel, interpolation: config.interpolation })
+    const result = await runPipeline({ config, adapter: again, emitter, cwd: dir }, { force: true })
+
+    expect(result).toMatchObject({ translated: 1, failed: 0, reviewFlagged: { en: { flagged: 0, total: 1 } } })
+    expect(reviewModel.doGenerateCalls).toHaveLength(0)
+  })
+})
+
+describe('flagged review writes the review memory', () => {
+  it('a confirmed flagged value no longer fails qa --since and counts as reviewed', async () => {
+    const { dir, config: base, ai: baseAi } = setup('flagged')
+    const ai = { ...baseAi, glossary: { en: { Lieferung: 'delivery' } } }
+    const config = { ...base, ai }
+    writeFileSync(join(dir, 'common.json'), JSON.stringify({ edit: 'Lieferung bearbeiten' }))
+    const git = (...args: string[]): void => {
+      execFileSync('git', ['-c', 'user.email=test@example.com', '-c', 'user.name=Test', '-c', 'commit.gpgsign=false', ...args], { cwd: dir, stdio: 'ignore' })
+    }
+    git('init', '-q', '-b', 'main')
+    git('add', '.')
+    git('commit', '-q', '-m', 'source')
+
+    const reviewModel = scriptedModel([{ json: { corrections: [] } }])
+    const adapter = new AiAdapter(ai, translation, {
+      model: scriptedModel([{ json: { items: [{ id: '1', text: 'Edit shipment' }] } }]),
+      reviewModel,
+      interpolation: config.interpolation,
+    })
+    const translated = await runPipeline({ config, adapter, emitter: new I18nextEmitter({ namespaceMode: 'merge' }), cwd: dir })
+    expect(translated.reviewFlagged).toEqual({ en: { flagged: 1, total: 1 } })
+    expect(reviewModel.doGenerateCalls).toHaveLength(1)
+
+    const cwd = process.cwd()
+    process.chdir(dir)
+    try {
+      const result = await createEngine(config).qa({ since: 'HEAD' })
+      expect(result.newFindings?.map(finding => `${finding.check}:${finding.reviewed === true}`)).toEqual(['glossary:true'])
+      expect(result).toMatchObject({ errors: 0, warnings: 0, reviewed: 1 })
+    } finally {
+      process.chdir(cwd)
+    }
+  })
+
+  it('a corrected flagged value remembers the checks that still flag the correction', async () => {
+    const { dir, config: base, ai: baseAi } = setup('flagged')
+    const ai = { ...baseAi, glossary: { en: { Lieferung: 'delivery' } } }
+    const config = { ...base, ai }
+    writeFileSync(join(dir, 'common.json'), JSON.stringify({ edit: 'Lieferung bearbeiten' }))
+    const adapter = new AiAdapter(ai, translation, {
+      model: scriptedModel([{ json: { items: [{ id: '1', text: 'Edit shipment' }] } }]),
+      reviewModel: scriptedModel([{ json: { corrections: [{ id: '1', text: 'edit delivery', reason: 'Glossary term' }] } }]),
+      interpolation: config.interpolation,
+    })
+    await runPipeline({ config, adapter, emitter: new I18nextEmitter({ namespaceMode: 'merge' }), cwd: dir })
+    const lock = await new LockManager(config.lockFile).read()
+    expect(Object.values(lock.entries)[0]?.reviewed).toEqual({ en: withAcceptedChecks(undefined, 'edit delivery', ['capitalization']) })
   })
 })

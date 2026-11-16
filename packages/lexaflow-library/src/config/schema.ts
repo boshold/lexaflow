@@ -161,6 +161,8 @@ export const TranslationLockEntrySchema = z.strictObject({
   adopted: z.array(z.string()).optional(),
   /** Locales whose value was written as a count message with the target's plural forms */
   count: z.array(z.string()).optional(),
+  /** Review memory: locale to the fingerprint of the value and the checks the reviewer accepted */
+  reviewed: z.record(z.string(), z.string()).optional(),
 })
 
 export const TranslationLockV4Schema = z.strictObject({

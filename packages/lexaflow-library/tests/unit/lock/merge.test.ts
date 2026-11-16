@@ -22,4 +22,12 @@ describe('mergeLockEntries', () => {
       'shop::b::::': { sourceHash: 't', targets: { cs: 'c' }, count: ['cs'] },
     })
   })
+  it('merges review memory of an equal entry per locale: checks of the same value join, the existing memory wins otherwise', () => {
+    const target = lock({ 'shop::a::::': { sourceHash: 's', targets: { cs: 'c', sk: 'k', pl: 'p' }, reviewed: { cs: 'v1:glossary', pl: 'v3:glossary' } } })
+    mergeLockEntries(target, [{
+      lock: lock({ 'old::a::::': { sourceHash: 's', targets: { cs: 'c', sk: 'k', pl: 'p' }, reviewed: { cs: 'v9:glossary', sk: 'v2:unchanged', pl: 'v3:leftover' } } }),
+      namespace: 'shop',
+    }])
+    expect(target.entries['shop::a::::']?.reviewed).toEqual({ cs: 'v1:glossary', sk: 'v2:unchanged', pl: 'v3:glossary,leftover' })
+  })
 })

@@ -57,7 +57,7 @@ describe('reviewBatch', () => {
 
   it('accepts empty corrections', async () => {
     await expect(reviewBatch(context(), [item('1', 'Hello', 'Hallo')])).resolves.toEqual({
-      corrections: new Map(), warnings: [], dropped: 0, failed: false,
+      corrections: new Map(), warnings: [], dropped: 0, failed: false, confirmed: ['1'],
     })
   })
 

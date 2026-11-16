@@ -80,6 +80,7 @@ The lock file records a hash of each source text and of each translation. It is 
 - no timestamps, so a run that changes nothing leaves the file untouched
 - adopted hand edits are listed per entry in `adopted`
 - locales whose value was written as a count message (see [Count messages](#count-messages)) are listed in `count`
+- values the reviewer accepted (see [Review memory](#review-memory)) are listed in `reviewed`: per locale a short hash of the value and the accepted check names (`"de":"a1b2c3d4e5f6:glossary,unchanged"`), so the lock grows by about 30 to 50 bytes per reviewed value and locale
 - a fixed last line `"~": null`, so every entry line ends with a comma and adding an entry never changes another line
 
 ```json
@@ -100,7 +101,7 @@ pnpm exec lexaflow lock setup-git
 
 It adds `<lock file> merge=lexaflow` to `.gitattributes` (commit it) and sets `merge.lexaflow.driver` to `npx --no-install lexaflow lock merge-driver %O %A %B` in the local git config (`--command 'pnpm exec lexaflow'` changes the command). `lexaflow init` does this for new projects. Git config is not shared, so every clone runs `lock setup-git` once, for example from a `prepare` script.
 
-The driver reads the three versions of the lock and merges each entry: additions, deletions and edits from either side are kept, and when both sides kept an entry's source hash, their target hashes are merged per locale and their `count` lists are joined. When both sides changed the same entry differently, it keeps ours, prints the id and exits with 1, so git reports a conflict in a file that is still valid JSON. Check the listed ids, run `lexaflow status` (and `translate` if it reports changes), then `git add` the lock. Without the driver, git falls back to its text merge, which reports such cases as ordinary conflicts.
+The driver reads the three versions of the lock and merges each entry: additions, deletions and edits from either side are kept, and when both sides kept an entry's source hash, their target hashes and `reviewed` hashes are merged per locale and their `count` lists are joined. A `reviewed` memory changed on both sides joins the accepted checks when both are for the same value, and otherwise keeps ours, without a conflict: at worst one value is reviewed once more. When both sides changed the same entry differently, it keeps ours, prints the id and exits with 1, so git reports a conflict in a file that is still valid JSON. Check the listed ids, run `lexaflow status` (and `translate` if it reports changes), then `git add` the lock. Without the driver, git falls back to its text merge, which reports such cases as ordinary conflicts.
 
 The end line `"~": null` keeps every entry line ending with a comma, so adding an entry changes one line in the diff.
 
@@ -592,7 +593,7 @@ pnpm exec lexaflow qa --since origin/main
 | `pipe-plurals` | error | vue-i18n and nuxt-i18n: the number of `|` forms differs from the expected count for `output.pipePlurals` (`'source'`: the source count; `'cldr'`: the target locale's categories; a [count message](#count-messages) with a one-form source: the categories or one form) |
 | `max-length` | error | The output is longer than the source's `$maxLength` |
 | `empty` | error | The output is empty |
-| `glossary` | warning | A source value contains an `ai.glossary` term for the locale, but the output does not contain its translation. Case-insensitive, whole words; each word of the translation may end differently: words of five or more letters may lose up to two final letters (the stem keeps at least four), and any word may then carry up to three more letters. So plurals and case endings count (`neumático` matches `Neumáticos`, `transpaleta manual` matches `transpaletas manuales`, `faktura` matches `fakturze`, `заказ` matches `заказа`). Changes inside the stem, such as `dowód` to `dowodu`, are still reported |
+| `glossary` | warning | A source value contains an `ai.glossary` term for the locale, but the output does not contain its translation. Case-insensitive, whole words; each word of the translation may end differently, with limits per language group of the target locale. By default, words of five or more letters may lose up to two final letters (the stem keeps at least four), and any word may then carry up to three more letters. Slavic languages (cs, sk, pl, ru, uk, bg, hr, sr, sl) may carry up to four more letters and drop a vowel before the final consonant (`zámek` matches `zámku`, `domek` matches `domku`; `vozík` does not match `vozidlo`). Agglutinative languages (tr, fi, hu, et) may carry up to eight more letters (`numarası` matches `numarasından`). Words of three letters or fewer only take up to three more letters in every language. So plurals and case endings count (`neumático` matches `Neumáticos`, `transpaleta manual` matches `transpaletas manuales`, `faktura` matches `fakturze`, `заказ` matches `заказа`). Changes inside the stem, such as `dům` to `domu`, are still reported |
 | `unchanged` | warning | The output equals the source, for values with at least four letters |
 | `length` | info | Output to source length ratio outside 0.3 to 3, for sources of 10 or more characters |
 | `capitalization` | warning | The output starts with an upper case letter where the source starts lower case, or the other way round. Values that start with a placeholder, an abbreviation (`ABC`, `XL`) or a code with a digit (`X200`), and scripts without case are skipped |
@@ -630,13 +631,15 @@ Most frequent leftover words (add a glossary term or a qa.leftover.ignore entry)
 
 One word behind many findings is usually a missing glossary term: add it to `ai.glossary` so the next translation uses it (and `lexaflow review` can repair the existing values), or to `qa.leftover.ignore` when the word is correct in those languages. With `--baseline`, the list counts only new findings.
 
-`--json` prints `{ findings, checked, missing, errors, warnings, infos, leftoverWords }` with every finding; each finding has `locale`, `namespace`, `key`, `id` (with plural form and variant), `check`, `severity`, `message`, `source` and `target`, and `leftover` findings also have `words`. `leftoverWords` lists every word as `{ word, findings, locales }`, sorted like the text list. For example, rerun the keys with glossary warnings:
+`--json` prints `{ findings, checked, missing, errors, warnings, infos, reviewed, leftoverWords }` with every finding; each finding has `locale`, `namespace`, `key`, `id` (with plural form and variant), `check`, `severity`, `message`, `source` and `target`, `leftover` findings also have `words`, and findings accepted by review have `reviewed: true`. `leftoverWords` lists every word as `{ word, findings, locales }`, sorted like the text list. For example, rerun the keys with glossary warnings:
 
 ```sh
 pnpm exec lexaflow qa --locales es --json | jq -r '[.findings[] | select(.check == "glossary") | .key] | unique | join(",")'
 ```
 
 The command exits with 1 when there are errors and 0 when there are only warnings.
+
+Findings that `lexaflow review` already accepted (see [Review memory](#review-memory)) are hidden: they are not listed, not counted in `errors`, `warnings` and `infos`, and never fail `--baseline` or `--since`. The text output ends with `N finding(s) accepted by review (show with --include-reviewed)`; `--include-reviewed` lists them again. This applies only to warnings and infos of the reviewed checks (`glossary`, `unchanged`, `length`, `capitalization`, `encoding`, `leftover`) whose check the reviewer accepted for the current value, with an unchanged source. Errors are never hidden. `--json` always contains them, with `reviewed: true`, and counts them in `reviewed`.
 
 A baseline lets CI fail only on new findings. `--write-baseline <file>` writes one line per finding (locale, check, a hash of the output value and the entry id, tab separated, sorted), so the file diffs well in git. `--baseline <file>` then hides the known findings and exits with 1 when a new error or warning appears. A changed output value counts as new. Write the baseline again after you fixed or accepted findings. `--write-baseline` writes the file before any comparison and always exits with 0; together with `--baseline` on the same file, every finding is therefore known. With `--json` and `--baseline`, the output has an extra `newFindings` array next to the full `findings`.
 
@@ -716,6 +719,7 @@ pnpm exec lexaflow review --baseline qa-baseline.txt --json
 | `--baseline <file>` | Skip findings in a `qa --write-baseline` file |
 | `--dry` | Count the values per locale and estimate the cost; send nothing, write nothing |
 | `--max-cost <usd>` | Cost cap; `translation.maxCost` applies without it |
+| `--recheck` | Ignore the [review memory](#review-memory) and send values an earlier review accepted |
 | `--json` | Print the result as JSON: the counts below per locale, usage or estimate, and `correctedIds` per locale |
 | `--non-interactive` | Accepted for scripts; `review` never prompts |
 
@@ -727,9 +731,19 @@ What is sent:
 
 The review model gets the flagged review prompt whatever `ai.review` is set to: a flag can be a false positive, and only what a real flag points to may change. Values with the same source and context but different existing translations are reviewed as separate items. A correction must keep every placeholder, literal, linked message and plural form and must not repeat the source; otherwise it is dropped and the old value stays. Placeholders keep their place also when the existing value orders them differently from the source.
 
-A correction is written to the output file, and the lock gets the hash of the new value, so `translate --check` stays at 0 pending and the next `translate` does not translate the value again. Files without a correction are not written. A second `review` run sends only values that still have a finding; without a baseline that includes findings the model already judged as false positives, so pass `--baseline` or narrow with `--checks` and `--keys` to keep repeated runs cheap.
+A correction is written to the output file, and the lock gets the hash of the new value, so `translate --check` stays at 0 pending and the next `translate` does not translate the value again. Files without a correction are not written.
 
-The report lists per locale the values with findings, reviewed, corrected, unchanged, dropped corrections and failed values, and the skipped counts (`adopted`, `pending`, `drifted`, `structural`), followed by the usage table. `engine.review()` and `--json` return the same fields, plus `toReview` (values left after the skips) and `notSent` (values of `toReview` not sent because the run stopped). `reviewed` counts only values that were sent: it is 0 with `--dry`, after a stop before sending, and for locales a stop never reached.
+The report lists per locale the values with findings, reviewed, corrected, unchanged, dropped corrections and failed values, and the skipped counts (`adopted`, `pending`, `drifted`, `structural`, and `reviewed` for values the [review memory](#review-memory) skips), followed by the usage table. `engine.review()` and `--json` return the same fields, plus `toReview` (values left after the skips) and `notSent` (values of `toReview` not sent because the run stopped). `reviewed` counts only values that were sent: it is 0 with `--dry`, after a stop before sending, and for locales a stop never reached.
+
+### Review memory
+
+The lock remembers what the reviewer accepted, so a second `review` run does not send the same values again. Per locale, the lock entry stores a hash of the value and the checks the reviewer accepted for it (`reviewed`). A value the reviewer left unchanged gets the checks of the flags it was sent with. A corrected value gets the checks that still find something in the corrected text. Values whose correction was dropped, values in a failed request and values not sent get no entry. A later review of the same value adds its checks, so `review --checks unchanged` followed by `review --checks glossary` accepts both; a review of a changed value replaces the entry. With `--baseline`, only the checks that were sent are accepted.
+
+The next `review` skips a value when the reviewer already accepted every selected check for the current value, and counts it as `skipped.reviewed`. Otherwise it sends only the flags of the checks that are not accepted yet. A hand edit, a new finding of another check (for example after a glossary change or a stricter `qa.severity`), a changed source or a different new translation makes the value eligible again. `--recheck` ignores the memory and sends every flag, and a dry run reads it but writes nothing.
+
+The flagged review in `translate` (`review: 'flagged'`) uses the same memory: it does not send flags the reviewer already accepted for the new translation, and it writes what the reviewer confirms or corrects. So a value it flagged and confirmed does not fail `qa --since` afterwards. `qa` hides warnings the reviewer accepted, see [Checking the output](#checking-the-output).
+
+Delete the `reviewed` field of an entry, or run `review --recheck`, to have values judged again.
 
 When to use which:
 

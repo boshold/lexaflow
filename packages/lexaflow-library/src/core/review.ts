@@ -4,7 +4,8 @@ import type { ReviewLocaleResult, ReviewOptions, ReviewRunResult } from '../type
 import type { OutputEmitter } from '../types/emitter.js'
 import type { TranslatedEntry, TranslationEntry } from '../types/entry.js'
 import type { QaCheck, QaFinding } from '../types/qa.js'
-import { LockManager, withTranslations } from '../lock/manager.js'
+import { LockManager, withReviewed, withTranslations } from '../lock/manager.js'
+import type { TranslationLock } from '../lock/manager.js'
 import { hash } from '../lock/hasher.js'
 import { entryId } from '../utils/composite-key.js'
 import { matchKeys } from '../utils/glob.js'
@@ -16,14 +17,16 @@ import { UsageError } from './errors.js'
 import { merge } from './merger.js'
 import { entriesForLocale, oneFormCountMessages, requiredPluralForms, shouldExpandPlurals } from './plurals.js'
 import { checkLocale } from './qa.js'
+import { REVIEW_CHECKS, reviewSelectedChecks, selects } from './review-memory.js'
+import { acceptedChecks } from '../lock/review-memory.js'
+import type { QaValueContext } from './qa.js'
 import { newQaFindings } from './qa-baseline.js'
 import { detokenize, tokenize, tokenizeWithSourceIds } from './tokenizer.js'
 import { sumEstimate, sumUsage } from './usage.js'
 
 const logger = createLogger('engine')
 
-/** Checks whose findings `review` sends: the text checks and `leftover` */
-export const REVIEW_CHECKS = ['glossary', 'unchanged', 'length', 'capitalization', 'encoding', 'leftover'] as const satisfies readonly QaCheck[]
+export { REVIEW_CHECKS, reviewSelectedChecks } from './review-memory.js'
 
 /** Findings review cannot repair safely; such values stay for `translate --force --keys` */
 const STRUCTURAL_CHECKS: ReadonlySet<QaCheck> = new Set(['placeholders', 'literal', 'pipe-plurals'])
@@ -42,13 +45,11 @@ interface LocaleWork {
   entriesById: Map<string, TranslationEntry>
   expectedEntries: TranslationEntry[]
   outputs: Map<string, string>
+  qaContext: QaValueContext
+  /** Checks of the flags sent per id (not accepted before), for the review memory */
+  checksById: Map<string, QaCheck[]>
 }
 
-/** `leftover` triggers a review at any severity; the other checks at warning or error */
-function selects(finding: QaFinding, checks: ReadonlySet<QaCheck>): boolean {
-  if (!checks.has(finding.check)) return false
-  return finding.check === 'leftover' || finding.severity !== 'info'
-}
 
 export async function runReview(ctx: ReviewContext, options: ReviewOptions = {}): Promise<ReviewRunResult> {
   const start = Date.now()
@@ -106,7 +107,7 @@ export async function runReview(ctx: ReviewContext, options: ReviewOptions = {})
     const matched = options.keys ? new Set(matchKeys(localeEntries.map(entry => entry.key), options.keys)) : undefined
     const reportIds = matched && new Set(localeEntries.filter(entry => matched.has(entry.key)).map(entry => entryId(entry)))
     const others = leftoverLocales.filter(other => other !== locale)
-    const { findings: allFindings } = checkLocale(localeEntries, outputs, {
+    const qaContext: QaValueContext = {
       sourceLocale: config.sourceLocale,
       targetLocale: locale,
       sourceInterpolation: config.interpolation,
@@ -118,14 +119,16 @@ export async function runReview(ctx: ReviewContext, options: ReviewOptions = {})
       glossary: config.ai?.glossary ?? {},
       qa: config.qa ?? {},
       otherTargets: id => others.flatMap(other => read(other).outputs.get(id) ?? []),
-    }, reportIds)
+    }
+    const { findings: allFindings } = checkLocale(localeEntries, outputs, qaContext, reportIds)
     const findings = options.baseline ? newQaFindings(allFindings, options.baseline) : allFindings
     const structuralIds = new Set(allFindings.filter(finding => STRUCTURAL_CHECKS.has(finding.check)).map(finding => finding.id))
-    const flagsById = new Map<string, string[]>()
+    const flagsById = new Map<string, Array<{ check: QaCheck; flag: string }>>()
     for (const finding of findings) {
       if (!selects(finding, checks)) continue
-      flagsById.set(finding.id, [...flagsById.get(finding.id) ?? [], `${finding.check}: ${finding.message}`])
+      flagsById.set(finding.id, [...flagsById.get(finding.id) ?? [], { check: finding.check, flag: `${finding.check}: ${finding.message}` }])
     }
+    const checksById = new Map<string, QaCheck[]>()
 
     const result: ReviewLocaleResult = {
       locale,
@@ -137,11 +140,11 @@ export async function runReview(ctx: ReviewContext, options: ReviewOptions = {})
       unchanged: 0,
       dropped: 0,
       failed: 0,
-      skipped: { adopted: 0, pending: 0, drifted: 0, structural: 0 },
+      skipped: { adopted: 0, pending: 0, drifted: 0, structural: 0, reviewed: 0 },
     }
     const entriesById = new Map(localeEntries.map(entry => [entryId(entry), entry]))
     const texts: ReviewRequest['texts'] = []
-    for (const [id, flags] of flagsById) {
+    for (const [id, selectedFlags] of flagsById) {
       const entry = entriesById.get(id)
       const output = outputs.get(id)
       if (entry === undefined || output === undefined) continue
@@ -159,6 +162,13 @@ export async function runReview(ctx: ReviewContext, options: ReviewOptions = {})
         result.skipped.adopted++
         continue
       }
+      const accepted = options.recheck ? new Set<string>() : acceptedChecks(lockEntry.reviewed?.[locale], output)
+      const open = selectedFlags.filter(flag => !accepted.has(flag.check))
+      if (open.length === 0) {
+        result.skipped.reviewed++
+        continue
+      }
+      const flags = open.map(flag => flag.flag)
       const source = tokenize(entry.value, config.interpolation, { protectVueI18nSyntax: protect }).tokenized
       const translation = structuralIds.has(id)
         ? undefined
@@ -172,6 +182,7 @@ export async function runReview(ctx: ReviewContext, options: ReviewOptions = {})
         result.skipped.structural++
         continue
       }
+      checksById.set(id, open.map(flag => flag.check))
       texts.push({
         id,
         key: entry.key,
@@ -206,6 +217,8 @@ export async function runReview(ctx: ReviewContext, options: ReviewOptions = {})
       entriesById,
       expectedEntries: localeEntries,
       outputs,
+      qaContext,
+      checksById,
     })
   }
 
@@ -279,12 +292,16 @@ export async function runReview(ctx: ReviewContext, options: ReviewOptions = {})
     result.reviewed = result.toReview - result.notSent
 
     const corrected: TranslatedEntry[] = []
+    const confirmed = new Set(reviewed.confirmedIds)
     for (const correction of reviewed.corrections) {
       const entry = item.entriesById.get(correction.id)
       if (entry === undefined) continue
       const { variableSpacing } = tokenize(entry.value, config.interpolation, { protectVueI18nSyntax: protect })
       const value = detokenize(correction.translatedValue, emitterInterp, variableSpacing)
-      if (value === item.outputs.get(correction.id)) continue
+      if (value === item.outputs.get(correction.id)) {
+        confirmed.add(correction.id)
+        continue
+      }
       corrected.push({ ...entry, translatedValue: value, targetLocale: locale })
     }
     result.corrected = corrected.length
@@ -306,9 +323,10 @@ export async function runReview(ctx: ReviewContext, options: ReviewOptions = {})
         const id = entryId(entry)
         lock.entries[id] = withTranslations(lock.entries[id], hash(entry.value), { [locale]: hash(entry.translatedValue) }, countIds.has(id) ? [locale] : [])
       }
-      await lockManager.write(lock)
       correctedIds[locale] = corrected.map(entry => entryId(entry)).sort()
     }
+    rememberReviewed(lock, locale, item, confirmed, corrected, checks)
+    if (corrected.length > 0 || confirmed.size > 0) await lockManager.write(lock)
     if (reviewed.aborted) {
       stopped = reviewed.aborted
       notReached(work.slice(index + 1))
@@ -321,4 +339,37 @@ export async function runReview(ctx: ReviewContext, options: ReviewOptions = {})
     ...(totalUsage && { usage: { perLocale: usagePerLocale, total: totalUsage } }),
     ...(stopped && { stopped }),
   })
+}
+
+/**
+ * Review memory for the values the reviewer confirmed (with the checks it saw) and the corrected values
+ * (with the findings of the corrected text). Values not in `confirmed` or `corrected` (dropped, failed,
+ * not sent) get none.
+ */
+function rememberReviewed(
+  lock: TranslationLock,
+  locale: string,
+  item: LocaleWork,
+  confirmed: ReadonlySet<string>,
+  corrected: readonly TranslatedEntry[],
+  checks: ReadonlySet<QaCheck>,
+): void {
+  const sent = new Set(item.request.texts.map(text => text.id))
+  for (const id of confirmed) {
+    const lockEntry = lock.entries[id]
+    const output = item.outputs.get(id)
+    if (!sent.has(id) || lockEntry === undefined || output === undefined) continue
+    lock.entries[id] = withReviewed(lockEntry, locale, output, item.checksById.get(id) ?? [])
+  }
+  if (corrected.length === 0) return
+  const outputs = new Map(item.outputs)
+  for (const entry of corrected) outputs.set(entryId(entry), entry.translatedValue)
+  const { findings } = checkLocale(item.expectedEntries, outputs, item.qaContext, new Set(corrected.map(entry => entryId(entry))))
+  for (const entry of corrected) {
+    const id = entryId(entry)
+    const lockEntry = lock.entries[id]
+    if (lockEntry === undefined) continue
+    const selected = reviewSelectedChecks(findings.filter(finding => finding.id === id), checks)
+    lock.entries[id] = withReviewed(lockEntry, locale, entry.translatedValue, selected)
+  }
 }

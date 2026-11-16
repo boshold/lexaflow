@@ -3,7 +3,7 @@ import { access, readFile, mkdtemp, rm, stat, writeFile } from 'node:fs/promises
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { LockManager, serializeLock, withTranslations } from '../../../src/lock/manager.js'
+import { LockManager, serializeLock, withReviewed, withTranslations } from '../../../src/lock/manager.js'
 import type { TranslationLock } from '../../../src/lock/manager.js'
 import { TranslationLockSchema } from '../../../src/lock/schema.js'
 import { hash } from '../../../src/lock/hasher.js'
@@ -440,5 +440,34 @@ describe('count markers', () => {
     expect(withTranslations(entry, '1', { sk: 'z' }, ['sk'])).toEqual({ sourceHash: '1', targets: { cs: 'x', sk: 'z' }, count: ['cs', 'sk'] })
     expect(withTranslations(entry, '1', { sk: 'z' })).toEqual({ sourceHash: '1', targets: { cs: 'x', sk: 'z' }, count: ['cs'] })
     expect(withTranslations(entry, '2', { sk: 'z' })).toEqual({ sourceHash: '2', targets: { sk: 'z' } })
+  })
+})
+
+describe('review memory', () => {
+  it('serializes review memory sorted and only for locales with a target', () => {
+    const raw = serializeLock({ version: 6, entries: { 'a::b::::': { sourceHash: '1', targets: { cs: 'x', sk: 'y' }, reviewed: { sk: 'r2', pl: 'r3', cs: 'r1' } } } })
+    expect(raw).toContain('{"sourceHash":"1","targets":{"cs":"x","sk":"y"},"reviewed":{"cs":"r1","sk":"r2"}}')
+  })
+
+  it('reads a v6 lock with review memory', async () => {
+    await writeFile(lockPath, JSON.stringify({ version: 6, entries: { 'a::b::::': { sourceHash: '1', targets: { cs: 'x' }, reviewed: { cs: 'r1' } } } }), 'utf-8')
+    const lock = await new LockManager(lockPath).read()
+    expect(lock.entries['a::b::::']?.reviewed).toEqual({ cs: 'r1' })
+  })
+
+  it('withTranslations keeps review memory of untouched locales and of a retranslation to the reviewed value', () => {
+    const entry = { sourceHash: '1', targets: { cs: hash('x'), sk: hash('y') }, reviewed: { cs: `${hash('x')}:glossary`, sk: `${hash('y')}:unchanged` } }
+    expect(withTranslations(entry, '1', { sk: hash('z') })).toEqual({ sourceHash: '1', targets: { cs: hash('x'), sk: hash('z') }, reviewed: { cs: `${hash('x')}:glossary` } })
+    expect(withTranslations(entry, '1', { sk: hash('y') })).toEqual(entry)
+    expect(withTranslations(entry, '2', { sk: hash('y') })).toEqual({ sourceHash: '2', targets: { sk: hash('y') } })
+  })
+
+  it('withReviewed joins the checks of the same value and replaces the memory of another value', () => {
+    const entry = { sourceHash: '1', targets: { cs: hash('x') } }
+    const first = withReviewed(entry, 'cs', 'x', ['unchanged'])
+    expect(first.reviewed).toEqual({ cs: `${hash('x')}:unchanged` })
+    expect(withReviewed(first, 'cs', 'x', ['glossary', 'unchanged']).reviewed).toEqual({ cs: `${hash('x')}:glossary,unchanged` })
+    expect(withReviewed(first, 'cs', 'y', ['leftover']).reviewed).toEqual({ cs: `${hash('y')}:leftover` })
+    expect(withReviewed(entry, 'cs', 'x', [])).toBe(entry)
   })
 })

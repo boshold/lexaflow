@@ -46,6 +46,24 @@ describe('mergeLockVersions', () => {
     expect(mergeLockVersions(base, lock({ file: { ...file, count: ['de'] } }), base)).toEqual({ lock: lock({ file: { ...file, count: ['de'] } }), conflicts: [] })
   })
 
+  it('merges review memory per locale, joins the checks of the same value and keeps ours for different values', () => {
+    const file: LockEntry = { sourceHash: 's1', targets: { de: 'd1', fr: 'f1' } }
+    const base = lock({ file: { ...file, reviewed: { fr: 'v0:glossary' } } })
+    const ours = lock({ file: { ...file, reviewed: { de: 'v1:unchanged', fr: 'v0:glossary' } } })
+    const theirs = lock({ file: { ...file, reviewed: { fr: 'v2:leftover' } } })
+    const merged = { lock: lock({ file: { ...file, reviewed: { de: 'v1:unchanged', fr: 'v2:leftover' } } }), conflicts: [] }
+    expect(mergeLockVersions(base, ours, theirs)).toEqual(merged)
+    expect(mergeLockVersions(base, theirs, ours)).toEqual(merged)
+
+    const same = mergeLockVersions(lock({ file }), lock({ file: { ...file, reviewed: { de: 'v:unchanged' } } }), lock({ file: { ...file, reviewed: { de: 'v:glossary' } } }))
+    expect(same).toEqual({ lock: lock({ file: { ...file, reviewed: { de: 'v:glossary,unchanged' } } }), conflicts: [] })
+    const swapped = mergeLockVersions(lock({ file }), lock({ file: { ...file, reviewed: { de: 'v:glossary' } } }), lock({ file: { ...file, reviewed: { de: 'v:unchanged' } } }))
+    expect(swapped).toEqual(same)
+
+    const different = mergeLockVersions(lock({ file }), lock({ file: { ...file, reviewed: { de: 'a:glossary' } } }), lock({ file: { ...file, reviewed: { de: 'b:glossary' } } }))
+    expect(different).toEqual({ lock: lock({ file: { ...file, reviewed: { de: 'a:glossary' } } }), conflicts: [] })
+  })
+
   it('merges adopted markers per locale', () => {
     const base = lock({ kran: { ...kran, adopted: ['de'] } })
     const ours = lock({ kran: { ...kran, adopted: ['de', 'fr'] } })
