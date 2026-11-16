@@ -28,6 +28,7 @@ export const TransactionJournalSchema = z.strictObject({
   beforeRevision: RevisionSchema.nullable(),
   afterRevision: RevisionSchema.nullable(),
   state: z.enum(['prepared', 'committing', 'committed']),
+  recovery: z.enum(['before', 'after']).optional(),
   resources: z.array(TransactionResourceSchema).min(1),
   owner: z.strictObject({ pid: z.number().int().positive(), startedAt: z.iso.datetime(), token: z.uuid() }),
 }).superRefine((journal, ctx) => {
@@ -131,8 +132,8 @@ async function writeFlushed(file: string, bytes: Uint8Array | string, created?: 
   try { await handle.writeFile(bytes); await handle.sync() }
   finally { await handle.close() }
 }
-async function persistJournal(file: string, journal: TransactionJournal): Promise<void> {
-  const stage = `${file}.${journal.id}.stage`
+export async function persistTransactionJournal(file: string, journal: TransactionJournal): Promise<void> {
+  const stage = `${file}.${randomUUID()}.stage`
   let created = false
   try {
     await writeFlushed(stage, JSON.stringify(TransactionJournalSchema.parse(journal), null, 2) + '\n', () => { created = true })
@@ -286,11 +287,11 @@ export async function commitGroupTransaction(plan: GroupTransactionPlan): Promis
       for (const source of plan.sources) await compareSnapshot(source, 'SOURCE_CHANGED')
       for (const output of plan.outputs) await compareSnapshot(output.snapshot, 'OUTPUT_CHANGED')
       if (plan.project !== null) await compareSnapshot(plan.project.snapshot, 'LOCK_CHANGED')
-      await persistJournal(journalPath, journal)
+      await persistTransactionJournal(journalPath, journal)
       published = true
       await barrier('prepared')
       journal.state = 'committing'
-      await persistJournal(journalPath, journal)
+      await persistTransactionJournal(journalPath, journal)
       for (const resource of journal.resources) {
         await barrier('before-replace')
         await validateLease()
@@ -305,11 +306,11 @@ export async function commitGroupTransaction(plan: GroupTransactionPlan): Promis
         }
         await fs.rename(resource.stagedPath, resource.path)
         resource.replaced = true
-        await persistJournal(journalPath, journal)
+        await persistTransactionJournal(journalPath, journal)
         await barrier('after-replace')
       }
       journal.state = 'committed'
-      await persistJournal(journalPath, journal)
+      await persistTransactionJournal(journalPath, journal)
       await barrier('committed')
       for (const artifact of cleanupPaths) await fs.rm(artifact, { force: true })
       await fs.rm(journalPath)
