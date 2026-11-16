@@ -28,10 +28,12 @@ export function parseGroupLock(raw: string, path: string): GroupLock {
       `Unsupported lock version ${JSON.stringify(version.data.version)}; expected grouped v8. Back up and explicitly rebuild/adopt legacy locks.`, [['version']])
   }
   const disk = z.looseObject({ groups: z.unknown() }).safeParse(parsed)
-  if (disk.success && typeof disk.data.groups === 'object' && disk.data.groups !== null && !Array.isArray(disk.data.groups)) {
+  if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+    && disk.success && typeof disk.data.groups === 'object' && disk.data.groups !== null && !Array.isArray(disk.data.groups)) {
     const entries = Object.entries(disk.data.groups)
     if (entries.some(([key, value]) => key === '~' && value === null)) {
-      parsed = { ...disk.data, groups: Object.fromEntries(entries.filter(([key]) => key !== '~')) }
+      const groups = Object.fromEntries(entries.filter(([key]) => key !== '~'))
+      parsed = Object.fromEntries(Object.entries(parsed).map(([key, value]) => [key, key === 'groups' ? groups : value]))
     }
   }
   return validate(parsed, path)

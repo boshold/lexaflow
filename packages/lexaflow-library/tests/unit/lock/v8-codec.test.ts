@@ -59,6 +59,13 @@ describe('internal v8 group lock', () => {
     }))
   })
 
+  it.each(['__proto__', 'constructor', 'prototype', 'unknown'])('rejects unknown root field %s while removing the marker', (key) => {
+    for (const groups of ['{}', '{"~":null}']) {
+      const raw = `{"version":8,"revision":0,"groups":${groups},${JSON.stringify(key)}:7}`
+      expect(() => parseGroupLock(raw, 'lock.json')).toThrow(expect.objectContaining({ code: 'LOCK_INVALID_SCHEMA' }))
+    }
+  })
+
   it('reports precise property locations and rejects invalid prototype-like locale state', () => {
     const raw = JSON.stringify({ version: 8, revision: 0, groups: { [id]: { targets: JSON.parse('{"__proto__":{"invalid":true}}') } } })
     expect(() => parseGroupLock(raw, 'lock.json')).toThrow(expect.objectContaining({ code: 'LOCK_INVALID_SCHEMA' }))
