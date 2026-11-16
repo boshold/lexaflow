@@ -1,4 +1,6 @@
 import { detectEcho } from '../../core/echo.js'
+import { misDecoded, misDecodedFinding } from '../../core/encoding.js'
+import { foreignScriptLetters } from '../../core/script.js'
 import type { EchoOptions } from '../../core/echo.js'
 import { collapseEqualPipeForms, countPipePluralForms, detectLinkedMessages, detokenize, parseTokens } from '../../core/tokenizer.js'
 import type { InterpolationConfig } from '../../types/config.js'
@@ -15,6 +17,8 @@ export type VerifyFailureCode =
   | 'plural_forms'
   | 'literal'
   | 'echo'
+  | 'encoding'
+  | 'script'
 
 export interface VerifyFailure {
   code: VerifyFailureCode
@@ -48,6 +52,16 @@ interface VerifyItemInput {
   interpolation: InterpolationConfig
   /** Reject a translation that repeats the source */
   echo?: EchoOptions
+  /** Reject mis-decoded characters and letters of a script the target locale does not use */
+  textChecks?: TextChecks
+}
+
+export interface TextChecks {
+  targetLocale: string
+  encoding: boolean
+  script: boolean
+  /** `qa.script.allow` of the target locale */
+  allow: readonly string[]
 }
 
 interface Token {
@@ -284,6 +298,23 @@ function verifyText(input: VerifyItemInput, oneFormValid: boolean): VerifyResult
     }
   }
 
+  if (input.textChecks) failures.push(...textFailures(plainText(input.source), plainText(text), input.textChecks))
+
   if (failures.length > 0) return { ok: false, failures }
   return { ok: true, text: input.countMessage ? collapseEqualPipeForms(text) : text }
+}
+
+function textFailures(source: string, translation: string, checks: TextChecks): VerifyFailure[] {
+  const failures: VerifyFailure[] = []
+  const locale = checks.targetLocale
+  // Only certain findings: real words can look like a short own-script finding, which qa reports instead
+  const garbled = checks.encoding ? misDecodedFinding(translation, locale) : undefined
+  if (garbled?.certain === true && misDecoded(source, locale) === undefined) {
+    failures.push({ code: 'encoding', reason: `encoding: mis-decoded characters "${garbled.text}"; write every character as proper Unicode text` })
+  }
+  const foreign = checks.script ? foreignScriptLetters(source, translation, locale, checks.allow) : []
+  if (foreign.length > 0) {
+    failures.push({ code: 'script', reason: `script: letters of a script ${locale} does not use (${foreign.join(' ')}); write the text in the script of ${locale}` })
+  }
+  return failures
 }

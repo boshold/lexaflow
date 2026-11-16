@@ -10,6 +10,7 @@ export const QA_CHECKS = [
   'length',
   'capitalization',
   'encoding',
+  'script',
   'leftover',
   'inconsistent',
 ] as const
@@ -37,6 +38,8 @@ export interface QaConfig {
   inconsistent?: { minOccurrences?: number }
   /** `plural-forms` check: a form shorter than this share of the longest form of the value is reported (default 0.4) */
   pluralForms?: { minLengthRatio?: number }
+  /** `script` check: words and letters that are not reported; a foreign letter inside any entry is allowed, also when a value is written */
+  script?: { allow?: LocaleList }
   /** Severity per check; `off` disables it */
   severity?: Partial<Record<QaCheck, QaSeverity | 'off'>>
 }

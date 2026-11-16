@@ -180,6 +180,28 @@ describe('hand-written locales: translate', () => {
     expect(await p.check()).toMatchObject({ pending: 0 })
   })
 
+  it('keeps a hand-written value with foreign-script letters, which qa reports, and rejects a missing value with them', async () => {
+    const p = await translated({ pear: 'Birne' })
+    p.write('en', { pear: 'Pear 梨' })
+    p.source({ pear: 'Birne', plum: 'Pflaume' })
+    const { result, sent } = await p.translate({}, (item, locale) => locale === 'en' ? 'Plum 李' : `${locale} ${item.text}`)
+
+    // No retries in this suite: the rejected value fails
+    expect(result).toMatchObject({ failed: 1 })
+    expect(result.errors).toEqual([expect.objectContaining({ locale: 'en', error: expect.stringContaining('script: letters of a script en does not use (李)') })])
+    expect(texts(sent, 'en')).toEqual(['Pflaume'])
+    expect(p.values('en')).toEqual({ pear: 'Pear 梨' })
+    const cwd = process.cwd()
+    process.chdir(p.dir)
+    try {
+      const qa = await createEngine(p.config).qa({ locales: ['en'] })
+      expect(qa.findings.map(finding => `${finding.key} ${finding.check}`)).toEqual(['pear script'])
+    }
+    finally {
+      process.chdir(cwd)
+    }
+  })
+
   it('retranslates a value that still equals its lock record when the source changes and keeps a value edited in the same change', async () => {
     const p = await translated({ save: 'Speichern', open: 'Öffnen' })
     p.source({ save: 'Jetzt speichern', open: 'Datei öffnen' })

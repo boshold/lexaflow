@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { verifyItem } from '../../../../src/adapters/ai/verify.js'
+import type { TextChecks } from '../../../../src/adapters/ai/verify.js'
 import type { EchoOptions } from '../../../../src/core/echo.js'
 import type { InterpolationConfig } from '../../../../src/types/config.js'
 
@@ -286,5 +287,48 @@ describe('AI translation verifier echo check', () => {
 
   it('skips the check without echo options', () => {
     expect(verify('Lieferung bearbeiten', 'Lieferung bearbeiten').ok).toBe(true)
+  })
+})
+
+describe('AI translation verifier encoding and script checks', () => {
+  const checks = (targetLocale: string, overrides: Partial<TextChecks> = {}): TextChecks => ({ targetLocale, encoding: true, script: true, allow: [], ...overrides })
+  const failures = (source: string, translation: string, textChecks: TextChecks): string[] => {
+    const result = verifyItem({ source, translation, interpolation, textChecks })
+    return result.ok ? [] : result.failures.map(failure => `${failure.code}: ${failure.reason}`)
+  }
+
+  it('rejects mis-decoded characters unless the source has them too', () => {
+    expect(failures('The café', 'Das CafĂŠ', checks('de'))).toEqual([
+      'encoding: encoding: mis-decoded characters "ĂŠ"; write every character as proper Unicode text',
+    ])
+    expect(failures('Тихий доРјик', 'Тихий доРјик', checks('ru'))).toEqual([])
+    expect(failures('The café', 'Das CafĂŠ', checks('de', { encoding: false }))).toEqual([])
+    expect(failures('Once more', 'ÎNCĂ\u00A0O DATĂ', checks('ro'))).toEqual([])
+    expect(failures('In the house and in the garden', 'В\u00A0доме и В\u00A0саду.', checks('ru'))).toEqual([])
+  })
+
+  it('rejects only certain findings in the locale\'s own code page', () => {
+    expect(failures('Give', 'Р”Р°Р№', checks('ru'))).toEqual([
+      'encoding: encoding: mis-decoded characters "Р°"; write every character as proper Unicode text',
+    ])
+    expect(failures('A dash', 'Тире вЂ” здесь', checks('ru'))).toHaveLength(1)
+    expect(failures('Letters', 'Ξ±Ξ²Ξ³', checks('el'))).toHaveLength(1)
+    for (const text of ['ЗАМІРІРІ', 'РЃР¶ в тумане', 'приРІет', 'Тихое Рѕзеро и широкое Рїоле.']) {
+      expect(failures('Some text', text, checks(text.includes('І') ? 'uk' : 'ru'))).toEqual([])
+    }
+  })
+
+  it('rejects letters of a foreign script that are neither in the source nor allowed', () => {
+    expect(failures('A ripe pear', 'Zralá hruška 梨', checks('cs'))).toEqual([
+      'script: script: letters of a script cs does not use (梨); write the text in the script of cs',
+    ])
+    expect(failures('Kyoto (京都)', 'Kioto (京都)', checks('de'))).toEqual([])
+    expect(failures('The angle of the roof', 'Dachwinkel α', checks('de', { allow: ['α'] }))).toEqual([])
+    expect(failures('A <x id="1">名前</x> pear', 'Hruška <x id="1">名前</x>', checks('cs'))).toEqual([])
+    expect(failures('A ripe pear', 'Zralá hruška 梨', checks('cs', { script: false }))).toEqual([])
+  })
+
+  it('accepts a word that mixes Latin and Cyrillic letters', () => {
+    expect(failures('Chest AxBxC', 'Сундук ЛxМxН', checks('ru'))).toEqual([])
   })
 })
