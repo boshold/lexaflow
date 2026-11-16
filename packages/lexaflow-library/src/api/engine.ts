@@ -183,15 +183,13 @@ export function createEngine(configOverrides?: Partial<LexaflowConfig>): Lexaflo
       const lock = await new LockManager(config.lockFile).read()
       const output = emitter.getInterpolationConfig()
       const countMessages = oneFormCountMessages(entries, { config, output, lock, outputs: locale => read(locale).outputs })
-      const leftoverOn = config.qa?.severity?.leftover !== 'off'
-      const leftoverLocales = leftoverOn
-        ? config.targetLocales.filter(locale => localeLanguage(locale) !== localeLanguage(config.sourceLocale))
-        : []
+      // Read lazily: by `leftover` and for unchanged values
+      const otherLocales = config.targetLocales.filter(locale => localeLanguage(locale) !== localeLanguage(config.sourceLocale))
       for (const locale of options.locales ?? config.targetLocales) {
         const { localeEntries, outputs } = read(locale)
         const matched = options.keys ? new Set(matchKeys(localeEntries.map(entry => entry.key), options.keys)) : undefined
         const reportIds = matched && new Set(localeEntries.filter(entry => matched.has(entry.key)).map(entry => entryId(entry)))
-        const others = leftoverLocales.filter(other => other !== locale)
+        const others = otherLocales.filter(other => other !== locale)
         const otherTargets = (id: string): string[] => others.flatMap(other => read(other).outputs.get(id) ?? [])
         const checked = checkLocale(localeEntries, outputs, {
           sourceLocale: config.sourceLocale,

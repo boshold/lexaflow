@@ -412,3 +412,131 @@ describe('leftoverWordCounts', () => {
     expect(qaFindingFingerprint(finding!)).toBe(qaFindingFingerprint({ ...finding!, message: 'other message' }))
   })
 })
+
+describe('checkLocale inconsistent', () => {
+  function locale(values: Array<[source: string, target: string, overrides?: Partial<TranslationEntry>]>, context: QaValueContext = ctx()): string[] {
+    const entries = values.map(([source, , overrides], index) => entry(source, { key: `k${index}`, ...overrides }))
+    const outputs = new Map(values.map(([, target], index) => [`admin::k${index}::::`, target]))
+    return checkLocale(entries, outputs, context).findings
+      .filter(finding => finding.check === 'inconsistent')
+      .map(finding => `${finding.key} ${finding.severity}: ${finding.message}`)
+  }
+
+  it('reports the minority variant with the majority translation and its count', () => {
+    expect(locale([
+      ['Save changes', 'Änderungen speichern'],
+      ['Save changes', 'Änderungen speichern'],
+      ['Save changes', 'Änderungen speichern'],
+      ['Save changes', 'Änderungen speichern'],
+      ['Save changes', 'Speichere Änderungen'],
+    ])).toEqual(['k4 info: same source is translated as "Änderungen speichern" in 4 other values'])
+  })
+
+  it('needs a majority of at least three values and twice the variant', () => {
+    expect(locale([
+      ['Save changes', 'Änderungen speichern'],
+      ['Save changes', 'Änderungen speichern'],
+      ['Save changes', 'Speichere Änderungen'],
+      ['Save changes', 'Speichere Änderungen'],
+    ])).toEqual([])
+    expect(locale([
+      ['Save changes', 'Änderungen speichern'],
+      ['Save changes', 'Änderungen speichern'],
+      ['Save changes', 'Speichere Änderungen'],
+    ])).toEqual([])
+    expect(locale([
+      ['Save changes', 'Änderungen speichern'],
+      ['Save changes', 'Änderungen speichern'],
+      ['Save changes', 'Änderungen speichern'],
+      ['Save changes', 'Speichere Änderungen'],
+      ['Save changes', 'Speichere Änderungen'],
+    ])).toEqual([])
+  })
+
+  it('keeps values with another context, plural form or variant in separate groups', () => {
+    const values: Array<[string, string, Partial<TranslationEntry>?]> = [
+      ['Open', 'Öffnen', { context: 'button' }],
+      ['Open', 'Öffnen', { context: 'button' }],
+      ['Open', 'Öffnen', { context: 'button' }],
+      ['Open', 'Offen', { context: 'status' }],
+      ['Open', 'Öffnen', { pluralForm: 'other' }],
+    ]
+    expect(locale(values)).toEqual([])
+  })
+
+  it('counts values that differ only in case or trailing punctuation as equal', () => {
+    expect(locale([
+      ['Save changes', 'Änderungen speichern'],
+      ['Save changes', 'änderungen speichern.'],
+      ['Save changes', 'Änderungen speichern!'],
+      ['Save changes', ' Änderungen speichern '],
+    ])).toEqual([])
+  })
+
+  it('follows minOccurrences and the severity setting', () => {
+    const values: Array<[string, string]> = [
+      ['Save changes', 'Änderungen speichern'],
+      ['Save changes', 'Änderungen speichern'],
+      ['Save changes', 'Speichere Änderungen'],
+    ]
+    expect(locale(values, ctx({ qa: { inconsistent: { minOccurrences: 2 } } }))).toEqual(['k2 info: same source is translated as "Änderungen speichern" in 2 other values'])
+    expect(locale(values, ctx({ qa: { inconsistent: { minOccurrences: 2 }, severity: { inconsistent: 'warning' } } }))).toEqual(['k2 warning: same source is translated as "Änderungen speichern" in 2 other values'])
+    expect(locale(values, ctx({ qa: { inconsistent: { minOccurrences: 2 }, severity: { inconsistent: 'off' } } }))).toEqual([])
+  })
+})
+
+describe('checkLocale unchanged evidence', () => {
+  const others = (unchanged: number, total: number): string[] => [
+    ...Array.from({ length: unchanged }, () => 'Dashboard'),
+    ...Array.from({ length: total - unchanged }, (_, index) => `Übersicht ${index}`),
+  ]
+
+  function unchanged(
+    values: Array<[source: string, target: string]>,
+    otherTargets: (id: string) => string[],
+    qa: QaValueContext['qa'] = {},
+  ): string[] {
+    const entries = values.map(([source], index) => entry(source, { key: `k${index}` }))
+    const outputs = new Map(values.map(([, target], index) => [`admin::k${index}::::`, target]))
+    return checkLocale(entries, outputs, ctx({ qa, otherTargets })).findings
+      .filter(finding => finding.check === 'unchanged')
+      .map(finding => `${finding.key} ${finding.severity}: ${finding.message}`)
+  }
+
+  it('reports an international word kept by most other locales as info', () => {
+    expect(unchanged([['Dashboard', 'Dashboard']], () => others(8, 9))).toEqual(['k0 info: same as the source (also in 8 of 9 other locales)'])
+    expect(unchanged([['Dashboard', 'Dashboard']], () => others(1, 9))).toEqual(['k0 warning: same as the source'])
+  })
+
+  it('names the translation of the same source elsewhere in the locale, also when most other locales keep the value', () => {
+    const values: Array<[string, string]> = [
+      ...Array.from({ length: 5 }, (): [string, string] => ['Dashboard', 'Übersicht']),
+      ['Dashboard', 'Dashboard'],
+    ]
+    expect(unchanged(values, () => others(8, 9))).toEqual(['k5 warning: same as the source; the same source is translated as "Übersicht" in 5 other values'])
+  })
+
+  it('keeps the old behaviour with fewer than three other locales, a share of 1 or an allowlisted value', () => {
+    expect(unchanged([['Dashboard', 'Dashboard']], () => ['Dashboard'])).toEqual(['k0 warning: same as the source'])
+    expect(unchanged([['Dashboard', 'Dashboard']], () => others(9, 9), { unchanged: { internationalShare: 1 } })).toEqual(['k0 warning: same as the source'])
+    expect(unchanged([['Dashboard', 'Dashboard']], () => others(5, 9), { unchanged: { internationalShare: 0.6 } })).toEqual(['k0 warning: same as the source'])
+    const values: Array<[string, string]> = [
+      ...Array.from({ length: 5 }, (): [string, string] => ['Dashboard', 'Übersicht']),
+      ['Dashboard', 'Dashboard'],
+    ]
+    expect(unchanged(values, () => others(8, 9), { unchangedAllowlist: ['Dashboard'] })).toEqual([])
+  })
+
+  it('uses the other locales with leftover off and drops the check with unchanged off', () => {
+    expect(unchanged([['Dashboard', 'Dashboard']], () => others(8, 9), { severity: { leftover: 'off' } })).toEqual(['k0 info: same as the source (also in 8 of 9 other locales)'])
+    expect(unchanged([['Dashboard', 'Dashboard']], () => others(8, 9), { severity: { unchanged: 'off' } })).toEqual([])
+  })
+})
+
+describe('flagTranslation unchanged evidence', () => {
+  it('does not flag an international word, flags an unchanged value translated elsewhere', () => {
+    const tc = { targetLocale: 'de', glossary: {}, qa: {} }
+    expect(flagTranslation('Dashboard', 'Dashboard', tc, undefined, { id: 'a', unchangedElsewhere: () => ({ unchanged: 4, total: 5 }) })).toEqual([])
+    expect(flagTranslation('Dashboard', 'Dashboard', tc, undefined, { id: 'a', unchangedElsewhere: () => ({ unchanged: 1, total: 5 }) })).toEqual([{ check: 'unchanged', message: 'same as the source' }])
+  })
+})

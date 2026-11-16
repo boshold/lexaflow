@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs'
+import { z } from 'zod'
 import { resolve } from 'node:path'
 import { createEngine, createLogger, loadLexaflowConfig, parseQaBaseline, REVIEW_CHECKS } from '@bosdev/lexaflow-library'
 import type { LexaflowConfig, QaCheck, ReviewLocaleResult, ReviewRunResult } from '@bosdev/lexaflow-library'
@@ -17,7 +18,10 @@ export interface ReviewCliOptions extends GlobalOptions {
   nonInteractive?: boolean
   maxCost?: string
   recheck?: boolean
+  minSeverity?: string
 }
+
+const MinSeveritySchema = z.enum(['info', 'warning'])
 
 function list(value: string | undefined): string[] | undefined {
   const items = value?.split(',').map(item => item.trim()).filter(Boolean)
@@ -71,6 +75,11 @@ export async function reviewHandler(opts: ReviewCliOptions): Promise<number> {
       logger.error('Invalid --max-cost: expected a positive number')
       return 2
     }
+    const minSeverity = opts.minSeverity === undefined ? undefined : MinSeveritySchema.safeParse(opts.minSeverity)
+    if (minSeverity && !minSeverity.success) {
+      logger.error('Invalid --min-severity: expected info or warning')
+      return 2
+    }
     const checks = list(opts.checks)
     const unknown = checks?.filter(check => !isReviewCheck(check)) ?? []
     if (unknown.length > 0) {
@@ -92,6 +101,7 @@ export async function reviewHandler(opts: ReviewCliOptions): Promise<number> {
       ...(opts.dry && { dry: true }),
       ...(maxCost !== undefined && { maxCost }),
       ...(opts.recheck && { recheck: true }),
+      ...(minSeverity?.success && { minSeverity: minSeverity.data }),
     })
 
     if (opts.json) process.stdout.write(`${JSON.stringify(result, null, 2)}\n`)

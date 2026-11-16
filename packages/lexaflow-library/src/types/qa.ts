@@ -10,6 +10,7 @@ export const QA_CHECKS = [
   'capitalization',
   'encoding',
   'leftover',
+  'inconsistent',
 ] as const
 
 export type QaCheck = typeof QA_CHECKS[number]
@@ -26,6 +27,13 @@ export interface QaConfig {
   unchangedAllowlist?: LocaleList
   /** `leftover` check: shortest source word (default 5 letters) and words never reported */
   leftover?: { minLength?: number; ignore?: LocaleList }
+  /**
+   * `unchanged` check: share of the other target locales (at least 3 with a value) that keep the value too,
+   * from which an unchanged value counts as an international word and is reported as `info` (default 0.5; 1 turns it off)
+   */
+  unchanged?: { internationalShare?: number }
+  /** `inconsistent` check: how often the majority translation of a source must occur (default 3) */
+  inconsistent?: { minOccurrences?: number }
   /** Severity per check; `off` disables it */
   severity?: Partial<Record<QaCheck, QaSeverity | 'off'>>
 }

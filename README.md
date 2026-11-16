@@ -388,7 +388,9 @@ The translation pass requests no reasoning by default. A model can raise this to
 
 `review: 'flagged'` reviews only the items that need it. After every batch of a locale is translated, the warning checks of [`qa`](#checking-the-output) run on each translation: glossary term missing, value unchanged, length ratio outlier, capitalization mismatch and mis-decoded characters. Checks with severity `off` or `info` are skipped, so length outliers are flagged only when `qa.severity.length` is `warning` or `error`.
 
-The [`leftover` check](#checking-the-output) also flags items: a translation that keeps words of the source language (`Edit Lieferung` for `Lieferung bearbeiten`). It is the one exception to the severity rule: it flags at any severity except `off`, also at its default `info`. As a CI gate `leftover` is noisy, so it defaults to `info`; as a review trigger a false positive costs only one review item. Its word list is built before the run from all source values and the existing outputs of the locale, and words that most other target locales of the run keep in the same entry count as names. Set `qa.severity.leftover: 'off'` to keep it out of the review.
+The [`leftover` check](#checking-the-output) also flags items: a translation that keeps words of the source language (`Edit Lieferung` for `Lieferung bearbeiten`). It is one exception to the severity rule: it flags at any severity except `off`, also at its default `info`. As a CI gate `leftover` is noisy, so it defaults to `info`; as a review trigger a false positive costs only one review item. Its word list is built before the run from all source values and the existing outputs of the locale, and words that most other target locales of the run keep in the same entry count as names. Set `qa.severity.leftover: 'off'` to keep it out of the review.
+
+The [`inconsistent` check](#inconsistent-translations) is the other exception: a new translation that differs from the majority translation of its source in the existing output is flagged at any severity except `off` (`lexaflow review` sends `inconsistent` at `info` only with `--checks inconsistent`). An unchanged translation that most other target locales keep unchanged too is `info` (see [Unchanged values](#unchanged-values)) and is not flagged; one whose source is translated elsewhere in the locale is flagged with that translation.
 
 Only flagged items go to the review model, regrouped into batches of `batchSize` across the translation batches, each with the reasons it was flagged. The model is told that a flag can be a false positive (an inflected glossary term, a loanword, a name) and to change only what a real flag points to. Corrections pass the same placeholder, literal, plural and length checks as with `review: true`; a correction that fails them is dropped and the first translation stays.
 
@@ -594,10 +596,11 @@ pnpm exec lexaflow qa --since origin/main
 | `max-length` | error | The output is longer than the source's `$maxLength` |
 | `empty` | error | The output is empty |
 | `glossary` | warning | A source value contains an `ai.glossary` term for the locale, but the output does not contain its translation. Case-insensitive, whole words; each word of the translation may end differently, with limits per language group of the target locale. By default, words of five or more letters may lose up to two final letters (the stem keeps at least four), and any word may then carry up to three more letters. Slavic languages (cs, sk, pl, ru, uk, bg, hr, sr, sl) may carry up to four more letters and drop a vowel before the final consonant (`zámek` matches `zámku`, `domek` matches `domku`; `vozík` does not match `vozidlo`). Agglutinative languages (tr, fi, hu, et) may carry up to eight more letters (`numarası` matches `numarasından`). Words of three letters or fewer only take up to three more letters in every language. So plurals and case endings count (`neumático` matches `Neumáticos`, `transpaleta manual` matches `transpaletas manuales`, `faktura` matches `fakturze`, `заказ` matches `заказа`). Changes inside the stem, such as `dům` to `domu`, are still reported |
-| `unchanged` | warning | The output equals the source, for values with at least four letters |
+| `unchanged` | warning | The output equals the source, for values with at least four letters. Ranked by evidence, see [Unchanged values](#unchanged-values) |
 | `length` | info | Output to source length ratio outside 0.3 to 3, for sources of 10 or more characters |
 | `capitalization` | warning | The output starts with an upper case letter where the source starts lower case, or the other way round. Values that start with a placeholder, an abbreviation (`ABC`, `XL`) or a code with a digit (`X200`), and scripts without case are skipped |
 | `leftover` | info | The output still contains words of the source language, see [Source-language leftovers](#source-language-leftovers) |
+| `inconsistent` | info | The same source text has a majority translation in the locale and this value differs from it, see [Inconsistent translations](#inconsistent-translations) |
 | `encoding` | warning | UTF-8 read as Windows-1252 or Latin-1: `Â`, `Ã`, `Ä` or `Å` followed by a continuation byte (`Ã¶`, `Å‚`, `Ä›`, `Å¾`), `â€`, C1 control characters (U+0080 to U+009F), or the replacement character U+FFFD. Real text such as `Âge`, `Åsa` or Czech, Polish, Slovak, Romanian and Turkish letters is not flagged |
 
 Severities are `error`, `warning` and `info`. `info` findings are listed but never fail a run.
@@ -639,7 +642,7 @@ pnpm exec lexaflow qa --locales es --json | jq -r '[.findings[] | select(.check 
 
 The command exits with 1 when there are errors and 0 when there are only warnings.
 
-Findings that `lexaflow review` already accepted (see [Review memory](#review-memory)) are hidden: they are not listed, not counted in `errors`, `warnings` and `infos`, and never fail `--baseline` or `--since`. The text output ends with `N finding(s) accepted by review (show with --include-reviewed)`; `--include-reviewed` lists them again. This applies only to warnings and infos of the reviewed checks (`glossary`, `unchanged`, `length`, `capitalization`, `encoding`, `leftover`) whose check the reviewer accepted for the current value, with an unchanged source. Errors are never hidden. `--json` always contains them, with `reviewed: true`, and counts them in `reviewed`.
+Findings that `lexaflow review` already accepted (see [Review memory](#review-memory)) are hidden: they are not listed, not counted in `errors`, `warnings` and `infos`, and never fail `--baseline` or `--since`. The text output ends with `N finding(s) accepted by review (show with --include-reviewed)`; `--include-reviewed` lists them again. This applies only to warnings and infos of the reviewed checks (`glossary`, `unchanged`, `length`, `capitalization`, `encoding`, `leftover`, `inconsistent`) whose check the reviewer accepted for the current value, with an unchanged source. Errors are never hidden. `--json` always contains them, with `reviewed: true`, and counts them in `reviewed`.
 
 A baseline lets CI fail only on new findings. `--write-baseline <file>` writes one line per finding (locale, check, a hash of the output value and the entry id, tab separated, sorted), so the file diffs well in git. `--baseline <file>` then hides the known findings and exits with 1 when a new error or warning appears. A changed output value counts as new. Write the baseline again after you fixed or accepted findings. `--write-baseline` writes the file before any comparison and always exits with 0; together with `--baseline` on the same file, every finding is therefore known. With `--json` and `--baseline`, the output has an extra `newFindings` array next to the full `findings`.
 
@@ -665,6 +668,8 @@ qa: {
   unchangedAllowlist: ['OK', 'Lexaflow'],
   severity: { capitalization: 'off', glossary: 'error', length: 'warning' },
   leftover: { minLength: 6, ignore: ['Palettenwagen'] },
+  unchanged: { internationalShare: 0.5 },
+  inconsistent: { minOccurrences: 3 },
 },
 ```
 
@@ -700,6 +705,39 @@ The word set always comes from every entry of the locale, also with `--keys`, so
 
 On 100,000 values the whole `qa` run, including this check, takes about 3 seconds.
 
+### Unchanged values
+
+Most unchanged values are words that are the same in both languages (`Status`, `Dashboard`, `Login`). The few that were really left untranslated hide among them, so `unchanged` looks for evidence:
+
+- Same locale: when other values with the same source text are translated in this locale (one translation that is not the source, used by at least two values), the finding stays a warning and names that translation: `same as the source; the same source is translated as "Übersicht" in 5 other values`. This one wins over the next.
+- Other locales: when at least half of the other target locales with a value for the entry keep it unchanged too, and there are at least three of them, the value is probably an international word. The finding becomes `info`: `same as the source (also in 8 of 9 other locales)`. `qa.unchanged.internationalShare` sets the share (default 0.5); `1` turns this off. Target locales in the source language do not count.
+- Otherwise the finding is as before, with the severity of `qa.severity.unchanged`.
+
+`qa.unchangedAllowlist` still wins over both, and `qa.severity.unchanged: 'off'` turns the check off. The other-locale evidence reads the output files of all target locales, also when `leftover` is off. The text summary counts the `info` findings in the info total; `--json` has the same fields, only severity and message change.
+
+### Inconsistent translations
+
+`inconsistent` finds values whose translation differs from the one most other values of the same source text use in the locale. Values are grouped by source text (without placeholders); entries with a different `$context`, plural form or context variant are separate groups, because a different context can need a different translation. Translations count as equal when they differ only in case, spacing or trailing punctuation.
+
+The most frequent translation of a group is the reference when it occurs at least `qa.inconsistent.minOccurrences` times (default 3) and at least twice as often as the variant. Each variant then gets `same source is translated as "Änderungen speichern" in 4 other values`; the reference values and groups without a clear majority get nothing. A variant can be right (gender agreement, a word with two meanings), so the check defaults to `info`. Send the findings to the review model to align the variants or keep the justified ones:
+
+```sh
+pnpm exec lexaflow review --checks inconsistent --dry
+pnpm exec lexaflow review --checks inconsistent --locales es
+```
+
+The flagged review pass in `translate` also flags a new translation that differs from the majority translation of its source in the existing output.
+
+### Working through qa findings
+
+1. Errors (`placeholders`, `literal`, `pipe-plurals`, `max-length`, `empty`): fix them with `translate --force --keys <pattern>`.
+2. `unchanged` warnings: likely untranslated values. Add real names and codes to `qa.unchangedAllowlist`, then check the cost with `lexaflow review --checks unchanged --min-severity warning --dry` and run it without `--dry`. `--min-severity warning` leaves out the international words (`info`).
+3. `leftover`: add missing glossary terms or `qa.leftover.ignore` entries (see the word list after the summary), then `lexaflow review --checks leftover`.
+4. `glossary`: `lexaflow review --checks glossary` inserts the terms.
+5. `inconsistent`: `lexaflow review --checks inconsistent`; add a glossary term when two domain words compete.
+
+The [review memory](#review-memory) keeps findings the reviewer accepted out of later runs and out of `qa`.
+
 ## Repairing flagged values
 
 `review` repairs values that are already in the output files. It runs the `qa` checks, sends the values with a finding to the review model together with the findings, and writes back only corrections that pass verification. Values without a finding are never sent, and nothing is translated again.
@@ -720,12 +758,15 @@ pnpm exec lexaflow review --baseline qa-baseline.txt --json
 | `--dry` | Count the values per locale and estimate the cost; send nothing, write nothing |
 | `--max-cost <usd>` | Cost cap; `translation.maxCost` applies without it |
 | `--recheck` | Ignore the [review memory](#review-memory) and send values an earlier review accepted |
+| `--min-severity <info\|warning>` | Lowest severity to send (default `info`: named checks and `leftover` from `info`, the others from `warning`); `warning` sends only warnings and errors |
 | `--json` | Print the result as JSON: the counts below per locale, usage or estimate, and `correctedIds` per locale |
 | `--non-interactive` | Accepted for scripts; `review` never prompts |
 
 What is sent:
 
-- Findings of `glossary`, `unchanged`, `length`, `capitalization` and `encoding` with severity `warning` or `error`, and `leftover` findings at any severity except `off` (as in the [flagged review pass](#reviewing-only-flagged-items)).
+- Findings of `glossary`, `unchanged`, `length`, `capitalization`, `encoding` and `inconsistent` with severity `warning` or `error`, and `leftover` findings at any severity except `off` (as in the [flagged review pass](#reviewing-only-flagged-items)).
+- `info` findings of the other checks only when the check is named with `--checks`: `--checks inconsistent` sends the `inconsistent` findings at their default `info`, `--checks unchanged` also sends values that most other locales keep unchanged (international words), and `--checks length` sends `length` findings at their default `info`. A default run stays focused on likely errors; raise `qa.severity.inconsistent` to `warning` to include `inconsistent` in every run.
+- `--min-severity warning` sends only findings of severity `warning` or `error`, also for named checks and for `leftover`. `review --checks unchanged --min-severity warning` reviews the likely untranslated values without the international words.
 - Values with a `placeholders`, `literal` or `pipe-plurals` finding are never sent: review cannot repair them safely. Rerun them with `translate --force --keys`. They are counted as `structural`, as are values whose placeholders do not match the source.
 - Only values that are up to date: the lock has the entry with the current source and the hash of the value in the file. Pending values (new or changed source) and drifted values (the file differs from the lock) are skipped and counted, because `translate` translates them again anyway. Hand edits accepted with `adopt` are skipped and counted too, as with `translate --force`.
 

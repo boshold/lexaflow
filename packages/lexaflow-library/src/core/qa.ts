@@ -8,6 +8,8 @@ import type { LeftoverWordCount, QaCheck, QaConfig, QaFinding, QaSeverity } from
 import { entryId } from '../utils/composite-key.js'
 import { isExactEcho, localeLanguage } from './echo.js'
 import { LeftoverIndex, normalizeWord, stemWord } from './leftover.js'
+import { ConsistencyIndex } from './consistency.js'
+import type { OtherTranslation } from './consistency.js'
 import { pipePluralTarget } from './plurals.js'
 import type { PluralDecimals } from './plurals.js'
 import type { PipePluralMode } from './plurals.js'
@@ -25,9 +27,12 @@ export const DEFAULT_SEVERITY: Record<QaCheck, QaSeverity> = {
   'capitalization': 'warning',
   'encoding': 'warning',
   'leftover': 'info',
+  'inconsistent': 'info',
 }
 
 export const DEFAULT_LENGTH_RATIO = { min: 0.3, max: 3 }
+export const DEFAULT_INTERNATIONAL_SHARE = 0.5
+const MIN_OTHER_LOCALES = 3
 const MIN_LENGTH_FOR_RATIO = 10
 
 const VUE_LITERAL = /^\{'(?:[^'\\]|\\.)*'\}$/
@@ -55,8 +60,10 @@ export interface QaValueContext {
   qa: QaConfig
   /** Source-language words for the `leftover` check; `checkLocale` builds it */
   leftover?: LeftoverIndex
-  /** Outputs of the same entry in other target locales, for the `leftover` check */
+  /** Outputs of the same entry in other target locales, for the `leftover` check and the `unchanged` evidence */
   otherTargets?: (id: string) => string[]
+  /** Translations of the locale by source, for the `inconsistent` check; `checkLocale` builds it */
+  consistency?: ConsistencyIndex
 }
 
 interface ValueParts {
@@ -177,6 +184,33 @@ export interface TextWarningContext {
   qa: QaConfig
 }
 
+/** Evidence for an unchanged value, computed only for unchanged values */
+export interface UnchangedEvidence {
+  /** Another translation of the same source in this locale (`ConsistencyIndex.translatedElsewhere`) */
+  sameSource?: () => OtherTranslation | undefined
+  /** Other target locales with a value for the entry, and how many of them keep it unchanged */
+  otherLocales?: () => { unchanged: number; total: number }
+}
+
+type TextFinding = { check: QaCheck; message: string; severity?: QaSeverity }
+
+/**
+ * `unchanged` finding: a warning that names the translation of the same source elsewhere in the locale,
+ * an `info` when most other locales keep the value too (an international word), otherwise as configured.
+ */
+function unchangedFinding(qa: QaConfig, evidence: UnchangedEvidence | undefined): TextFinding {
+  const elsewhere = evidence?.sameSource?.()
+  if (elsewhere) {
+    return { check: 'unchanged', message: `same as the source; the same source is translated as "${elsewhere.translation}" in ${elsewhere.count} other values` }
+  }
+  const share = qa.unchanged?.internationalShare ?? DEFAULT_INTERNATIONAL_SHARE
+  const others = share < 1 ? evidence?.otherLocales?.() : undefined
+  if (others && others.total >= MIN_OTHER_LOCALES && others.unchanged / others.total >= share) {
+    return { check: 'unchanged', message: `same as the source (also in ${others.unchanged} of ${others.total} other locales)`, severity: 'info' }
+  }
+  return { check: 'unchanged', message: 'same as the source' }
+}
+
 /** The warning checks that only look at text: glossary, unchanged, length, capitalization, encoding. */
 function textWarnings(
   sourceValue: string,
@@ -186,8 +220,9 @@ function textWarnings(
   source: ValueParts,
   output: ValueParts,
   ctx: TextWarningContext,
-): Array<{ check: QaCheck; message: string }> {
-  const findings: Array<{ check: QaCheck; message: string }> = []
+  evidence?: UnchangedEvidence,
+): TextFinding[] {
+  const findings: TextFinding[] = []
   const terms = filterGlossary(ctx.glossary, ctx.targetLocale, [source.plain])
   const absent = Object.entries(terms).filter(([, translation]) => !containsInflected(output.plain, translation, ctx.targetLocale))
   if (absent.length > 0) {
@@ -195,8 +230,8 @@ function textWarnings(
   }
 
   const allowlist = localeListFor(ctx.qa.unchangedAllowlist, ctx.targetLocale)
-  if (isExactEcho(source.plain, output.plain) && !allowlist.includes(rawSource)) {
-    findings.push({ check: 'unchanged', message: 'same as the source' })
+  if (isExactEcho(source.plain, output.plain) && !allowlist.includes(rawSource) && ctx.qa.severity?.unchanged !== 'off') {
+    findings.push(unchangedFinding(ctx.qa, evidence))
   }
 
   const sourceLength = source.plain.trim().length
@@ -226,6 +261,15 @@ function textWarnings(
   return findings
 }
 
+/** Locale-wide evidence for the flagged review pass, by request id */
+export interface FlagSignals {
+  id: string
+  /** `inconsistent` flag and `unchanged` evidence: the translations of the locale by source (`consistencyIndexForLocale`) */
+  consistency?: ConsistencyIndex
+  /** `unchanged` evidence: other target locales with a value for the entry and how many keep it unchanged */
+  unchangedElsewhere?: () => { unchanged: number; total: number }
+}
+
 /** Source-language words of a locale for the `leftover` flag of the review pass */
 export interface LeftoverFlagContext {
   index: LeftoverIndex
@@ -235,31 +279,47 @@ export interface LeftoverFlagContext {
 
 /**
  * Warning checks on one tokenized translation of the AI adapter (`<x id="n">…</x>` placeholders),
- * for the flagged review pass. Checks with severity `off` or `info` are skipped, except `leftover`:
- * it defaults to `info` because it is noisy as a CI gate, but as a review trigger a false positive
- * only costs one review item, so it flags at any severity except `off`.
+ * for the flagged review pass. Checks with severity `off` or `info` are skipped, except `leftover` and
+ * `inconsistent`: they default to `info` because they are noisy as a CI gate, but as a review trigger a
+ * false positive only costs one review item, so they flag at any severity except `off`.
  */
 export function flagTranslation(
   sourceTokenized: string,
   translationTokenized: string,
   ctx: TextWarningContext,
   leftover?: LeftoverFlagContext,
+  signals?: FlagSignals,
 ): Array<{ check: QaCheck; message: string }> {
   const unescape = (value: string): string => value.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
   const variables = (value: string): Map<number, string> => new Map(parseTokens(value).map(token => [Number(token.id), token.name]))
   const source = tokenizedParts(sourceTokenized, variables(sourceTokenized), unescape(sourceTokenized))
   const output = tokenizedParts(translationTokenized, variables(translationTokenized), unescape(translationTokenized))
   const rawSource = ctx.interpolation ? detokenize(sourceTokenized, ctx.interpolation) : unescape(sourceTokenized)
-  const findings = textWarnings(sourceTokenized, rawSource, translationTokenized, source, output, ctx)
+  const consistency = signals?.consistency
+  const evidence: UnchangedEvidence = {
+    ...(consistency && signals && { sameSource: () => consistency.translatedElsewhere(signals.id, source.plain) }),
+    ...(signals?.unchangedElsewhere && { otherLocales: signals.unchangedElsewhere }),
+  }
+  const findings: Array<{ check: QaCheck; message: string }> = textWarnings(sourceTokenized, rawSource, translationTokenized, source, output, ctx, evidence)
     .filter((finding) => {
-      const severity = ctx.qa.severity?.[finding.check] ?? DEFAULT_SEVERITY[finding.check]
+      const configured = ctx.qa.severity?.[finding.check] ?? DEFAULT_SEVERITY[finding.check]
+      const severity = configured === 'off' ? 'off' : finding.severity ?? configured
       return severity !== 'off' && severity !== 'info'
     })
+    .map(({ check, message }) => ({ check, message }))
   if (leftover && ctx.qa.severity?.leftover !== 'off' && !isExactEcho(source.plain, output.plain)) {
     const words = leftover.index.find(source.plain, output.plain, leftover.otherTargets)
     if (words.length > 0) findings.push({ check: 'leftover', message: `source-language words: ${words.join(', ')}` })
   }
+  if (signals?.consistency && ctx.qa.severity?.inconsistent !== 'off') {
+    const reference = signals.consistency.inconsistent(signals.id, output.plain)
+    if (reference) findings.push({ check: 'inconsistent', message: inconsistentMessage(reference) })
+  }
   return findings
+}
+
+function inconsistentMessage(reference: OtherTranslation): string {
+  return `same source is translated as "${reference.translation}" in ${reference.count} other values`
 }
 
 /** Findings for one output value, without location fields. */
@@ -268,8 +328,8 @@ export function checkValue(
   target: string,
   ctx: QaValueContext,
   parsed?: { source: ValueParts; output: ValueParts },
-): Array<{ check: QaCheck; message: string; words?: string[] }> {
-  const findings: Array<{ check: QaCheck; message: string; words?: string[] }> = []
+): Array<{ check: QaCheck; message: string; words?: string[]; severity?: QaSeverity }> {
+  const findings: Array<{ check: QaCheck; message: string; words?: string[]; severity?: QaSeverity }> = []
   const protect = ctx.output.protectVueI18nSyntax === true
   const source = parsed?.source ?? parts(entry.value, ctx.sourceInterpolation, protect)
   const output = parsed?.output ?? parts(target, ctx.output, protect)
@@ -326,11 +386,22 @@ export function checkValue(
     findings.push({ check: 'max-length', message: `${target.length} characters, limit is ${entry.maxLength}` })
   }
 
-  findings.push(...textWarnings(entry.value, entry.value, target, source, output, ctx))
+  const id = entryId(entry)
+  const consistency = ctx.consistency
+  const otherTargets = ctx.otherTargets
+  findings.push(...textWarnings(entry.value, entry.value, target, source, output, ctx, {
+    ...(consistency && { sameSource: () => consistency.translatedElsewhere(id, source.plain) }),
+    ...(otherTargets && { otherLocales: () => countUnchanged(source.plain, otherTargets(id), ctx.output, protect) }),
+  }))
 
   if (ctx.leftover && !isExactEcho(source.plain, output.plain)) {
     const words = ctx.leftover.find(source.plain, output.plain, ctx.otherTargets?.(entryId(entry)))
     if (words.length > 0) findings.push({ check: 'leftover', message: `source-language words: ${words.join(', ')}`, words })
+  }
+
+  if (ctx.consistency && ctx.qa.severity?.inconsistent !== 'off') {
+    const reference = ctx.consistency.inconsistent(id, output.plain)
+    if (reference) findings.push({ check: 'inconsistent', message: inconsistentMessage(reference) })
   }
 
   return findings
@@ -354,6 +425,50 @@ export function leftoverIndexForLocale(
     }
   })
   return buildLeftoverIndex(values, ctx)
+}
+
+function countUnchanged(sourcePlain: string, others: readonly string[], output: OutputInterpolationConfig, protect: boolean): { unchanged: number; total: number } {
+  return { unchanged: others.filter(other => isExactEcho(sourcePlain, parts(other, output, protect).plain)).length, total: others.length }
+}
+
+/** Other target locales with a value for the entry and how many of them keep it unchanged, for the flagged review pass. */
+export function unchangedInOtherLocales(
+  entry: TranslationEntry,
+  others: readonly string[],
+  ctx: Pick<QaValueContext, 'sourceInterpolation' | 'output'>,
+): { unchanged: number; total: number } {
+  const protect = ctx.output.protectVueI18nSyntax === true
+  return countUnchanged(parts(entry.value, ctx.sourceInterpolation, protect).plain, others, ctx.output, protect)
+}
+
+/**
+ * `inconsistent` index of one locale from every source entry and its existing output, as `checkLocale`
+ * builds it; the engine passes it to the flagged review pass.
+ */
+export function consistencyIndexForLocale(
+  entries: readonly TranslationEntry[],
+  outputs: ReadonlyMap<string, string>,
+  ctx: Pick<QaValueContext, 'sourceInterpolation' | 'output' | 'qa'>,
+): ConsistencyIndex {
+  const protect = ctx.output.protectVueI18nSyntax === true
+  return buildConsistencyIndex(entries.filter(entry => !entry.isRaw).map((entry) => {
+    const target = outputs.get(entryId(entry))
+    return { entry, id: entryId(entry), source: parts(entry.value, ctx.sourceInterpolation, protect), output: target === undefined ? undefined : parts(target, ctx.output, protect), target }
+  }), ctx)
+}
+
+function buildConsistencyIndex(
+  values: ReadonlyArray<{ entry: TranslationEntry; id: string; source: ValueParts; output?: ValueParts; target?: string }>,
+  ctx: Pick<QaValueContext, 'qa'>,
+): ConsistencyIndex {
+  return ConsistencyIndex.build(values.map(({ entry, id, source, output, target }) => ({
+    id,
+    source: source.plain,
+    ...(entry.context !== undefined && { context: entry.context }),
+    ...(entry.pluralForm !== undefined && { pluralForm: entry.pluralForm }),
+    ...(entry.contextVariant !== undefined && { contextVariant: entry.contextVariant }),
+    ...(output && target !== undefined && { target: { raw: target, plain: output.plain } }),
+  })), ctx.qa.inconsistent?.minOccurrences)
 }
 
 function buildLeftoverIndex(
@@ -394,9 +509,12 @@ export function checkLocale(
       output: target === undefined ? undefined : parts(target, ctx.output, protect),
     }
   })
-  const valueCtx = ctx.leftover || ctx.qa.severity?.leftover === 'off'
-    ? ctx
-    : { ...ctx, leftover: buildLeftoverIndex(values.map(value => ({ source: value.source.plain, ...(value.output && { target: value.output.plain }) })), ctx) }
+  const valueCtx: QaValueContext = { ...ctx }
+  if (!ctx.leftover && ctx.qa.severity?.leftover !== 'off') {
+    valueCtx.leftover = buildLeftoverIndex(values.map(value => ({ source: value.source.plain, ...(value.output && { target: value.output.plain }) })), ctx)
+  }
+  const consistencyNeeded = ctx.qa.severity?.inconsistent !== 'off' || ctx.qa.severity?.unchanged !== 'off'
+  if (!ctx.consistency && consistencyNeeded) valueCtx.consistency = buildConsistencyIndex(values, ctx)
   for (const { entry, id, target, source, output } of values) {
     if (reportIds && !reportIds.has(id)) continue
     if (target === undefined || output === undefined) {
@@ -405,8 +523,9 @@ export function checkLocale(
     }
     checked++
     for (const finding of checkValue(entry, target, valueCtx, { source, output })) {
-      const severity = ctx.qa.severity?.[finding.check] ?? DEFAULT_SEVERITY[finding.check]
-      if (severity === 'off') continue
+      const configured = ctx.qa.severity?.[finding.check] ?? DEFAULT_SEVERITY[finding.check]
+      if (configured === 'off') continue
+      const severity = finding.severity ?? configured
       findings.push({
         locale: ctx.targetLocale,
         namespace: entry.namespace,

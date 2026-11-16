@@ -1,3 +1,4 @@
+import type { ConsistencyIndex } from '../core/consistency.js'
 import type { LeftoverIndex } from '../core/leftover.js'
 import type { ContextVariant, PluralForm } from './entry.js'
 
@@ -73,6 +74,13 @@ export interface TranslateBatchRequest {
    * (tokenized). Their flags are not sent again. The engine builds it from the lock
    */
   reviewedChecks?: (id: string, translation: string) => ReadonlySet<string>
+  /** `review: 'flagged'`: translations of the locale by source for the `inconsistent` flag; the engine builds it */
+  consistency?: ConsistencyIndex
+  /**
+   * `review: 'flagged'`: other target locales with a value for the entry (request `id`) and how many keep it
+   * unchanged, for the `unchanged` evidence; the engine builds it
+   */
+  unchangedElsewhere?: (id: string) => { unchanged: number; total: number }
   /** `review: 'flagged'`: source-language words of the locale for the `leftover` flag; the engine builds it */
   leftover?: {
     index: LeftoverIndex

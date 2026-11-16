@@ -32,7 +32,7 @@ import { sumEstimate, sumUsage } from './usage.js'
 import { countPendingEntries, entriesForLocale, oneFormCountMessages, outputPipeForms, pipePluralFormsFor, pipePluralTarget, requiredPluralForms, shouldExpandPlurals } from './plurals.js'
 import type { PipePluralOptions } from './plurals.js'
 import { localeLanguage } from './echo.js'
-import { leftoverIndexForLocale } from './qa.js'
+import { consistencyIndexForLocale, leftoverIndexForLocale, unchangedInOtherLocales } from './qa.js'
 import { acceptedChecks } from '../lock/review-memory.js'
 
 const logger = createLogger('engine')
@@ -344,6 +344,31 @@ export async function runPipeline(
           qa: config.qa ?? {},
         }),
         otherTargets: id => others.flatMap(other => other.localeOutputs.get(id) ?? []),
+      }
+    }
+  }
+
+  if (flaggedReview(config, adapterSource)) {
+    const sourceLanguage = localeLanguage(config.sourceLocale)
+    const qa = config.qa ?? {}
+    const otherLocales = config.targetLocales.filter(locale => localeLanguage(locale) !== sourceLanguage)
+    for (const work of localeWork) {
+      if (work.request.texts.length === 0) continue
+      if (qa.severity?.inconsistent !== 'off' || qa.severity?.unchanged !== 'off') {
+        work.request.consistency = consistencyIndexForLocale(work.expectedEntries, work.localeOutputs, {
+          sourceInterpolation: config.interpolation,
+          output: emitterInterp,
+          qa,
+        })
+      }
+      if (qa.severity?.unchanged !== 'off') {
+        const others = otherLocales.filter(other => other !== work.locale)
+        work.request.unchangedElsewhere = (id) => {
+          const entry = work.sourceById.get(id)
+          if (entry === undefined) return { unchanged: 0, total: 0 }
+          const values = others.flatMap(other => readOutputs(other).get(id) ?? [])
+          return unchangedInOtherLocales(entry, values, { sourceInterpolation: config.interpolation, output: emitterInterp })
+        }
       }
     }
   }
@@ -689,10 +714,15 @@ function markFullCountForms(
   }
 }
 
-/** `review: 'flagged'` on the AI adapter with the `leftover` check on: the review pass needs a `leftover` index */
-function flaggedLeftoverReview(config: LexaflowConfig, adapter: TranslationAdapter | LazyAdapter): boolean {
+/** `review: 'flagged'` on the AI adapter */
+function flaggedReview(config: LexaflowConfig, adapter: TranslationAdapter | LazyAdapter): boolean {
   const isAi = config.adapter === 'ai' || ('name' in adapter && adapter.name === 'ai')
-  return isAi && config.ai?.review === 'flagged' && config.qa?.severity?.leftover !== 'off'
+  return isAi && config.ai?.review === 'flagged'
+}
+
+/** `review: 'flagged'` with the `leftover` check on: the review pass needs a `leftover` index */
+function flaggedLeftoverReview(config: LexaflowConfig, adapter: TranslationAdapter | LazyAdapter): boolean {
+  return flaggedReview(config, adapter) && config.qa?.severity?.leftover !== 'off'
 }
 
 export function pipePluralField(

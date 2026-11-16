@@ -850,6 +850,7 @@ export class AiAdapter implements TranslationAdapter {
     accepted: Array<{ id: string; checks: string[] }>
   }> {
     const translatedById = new Map(translations.map(item => [item.id, item.translatedValue]))
+    const unchangedElsewhere = request.unchangedElsewhere
     const flagsOf = (text: TranslateBatchRequest['texts'][number], translated: string) => flagTranslation(text.value, translated, {
       targetLocale: request.targetLocale,
       interpolation: this.interpolation,
@@ -858,6 +859,10 @@ export class AiAdapter implements TranslationAdapter {
     }, request.leftover && {
       index: request.leftover.index,
       ...(request.leftover.otherTargets && { otherTargets: request.leftover.otherTargets(text.id) }),
+    }, {
+      id: text.id,
+      ...(request.consistency && { consistency: request.consistency }),
+      ...(unchangedElsewhere && { unchangedElsewhere: () => unchangedElsewhere(text.id) }),
     })
     const flagsById = new Map<string, string[]>()
     const checksById = new Map<string, string[]>()

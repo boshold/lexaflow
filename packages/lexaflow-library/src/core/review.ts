@@ -18,6 +18,7 @@ import { merge } from './merger.js'
 import { entriesForLocale, oneFormCountMessages, requiredPluralForms, shouldExpandPlurals } from './plurals.js'
 import { checkLocale } from './qa.js'
 import { REVIEW_CHECKS, reviewSelectedChecks, selects } from './review-memory.js'
+import type { ReviewSelection } from './review-memory.js'
 import { acceptedChecks } from '../lock/review-memory.js'
 import type { QaValueContext } from './qa.js'
 import { newQaFindings } from './qa-baseline.js'
@@ -66,6 +67,7 @@ export async function runReview(ctx: ReviewContext, options: ReviewOptions = {})
     throw new UsageError(`review: cannot review ${unknownChecks.join(', ')} findings; checks: ${REVIEW_CHECKS.join(', ')}`)
   }
   const checks: ReadonlySet<QaCheck> = new Set(options.checks ?? REVIEW_CHECKS)
+  const selection: ReviewSelection = { named: new Set(options.checks ?? []), ...(options.minSeverity && { minSeverity: options.minSeverity }) }
 
   let resolved: TranslationAdapter | undefined
   const getAdapter = (): TranslationAdapter => {
@@ -97,16 +99,14 @@ export async function runReview(ctx: ReviewContext, options: ReviewOptions = {})
     return value
   }
   const countIds = oneFormCountMessages(entries, { config, output: emitterInterp, lock, outputs: locale => read(locale).outputs })
-  const leftoverLocales = config.qa?.severity?.leftover !== 'off'
-    ? config.targetLocales.filter(locale => localeLanguage(locale) !== localeLanguage(config.sourceLocale))
-    : []
+  const otherLocales = config.targetLocales.filter(locale => localeLanguage(locale) !== localeLanguage(config.sourceLocale))
 
   const work: LocaleWork[] = []
   for (const locale of options.locales ?? config.targetLocales) {
     const { localeEntries, outputs } = read(locale)
     const matched = options.keys ? new Set(matchKeys(localeEntries.map(entry => entry.key), options.keys)) : undefined
     const reportIds = matched && new Set(localeEntries.filter(entry => matched.has(entry.key)).map(entry => entryId(entry)))
-    const others = leftoverLocales.filter(other => other !== locale)
+    const others = otherLocales.filter(other => other !== locale)
     const qaContext: QaValueContext = {
       sourceLocale: config.sourceLocale,
       targetLocale: locale,
@@ -125,7 +125,7 @@ export async function runReview(ctx: ReviewContext, options: ReviewOptions = {})
     const structuralIds = new Set(allFindings.filter(finding => STRUCTURAL_CHECKS.has(finding.check)).map(finding => finding.id))
     const flagsById = new Map<string, Array<{ check: QaCheck; flag: string }>>()
     for (const finding of findings) {
-      if (!selects(finding, checks)) continue
+      if (!selects(finding, checks, selection)) continue
       flagsById.set(finding.id, [...flagsById.get(finding.id) ?? [], { check: finding.check, flag: `${finding.check}: ${finding.message}` }])
     }
     const checksById = new Map<string, QaCheck[]>()
@@ -325,7 +325,7 @@ export async function runReview(ctx: ReviewContext, options: ReviewOptions = {})
       }
       correctedIds[locale] = corrected.map(entry => entryId(entry)).sort()
     }
-    rememberReviewed(lock, locale, item, confirmed, corrected, checks)
+    rememberReviewed(lock, locale, item, confirmed, corrected, checks, selection)
     if (corrected.length > 0 || confirmed.size > 0) await lockManager.write(lock)
     if (reviewed.aborted) {
       stopped = reviewed.aborted
@@ -353,6 +353,7 @@ function rememberReviewed(
   confirmed: ReadonlySet<string>,
   corrected: readonly TranslatedEntry[],
   checks: ReadonlySet<QaCheck>,
+  selection: ReviewSelection,
 ): void {
   const sent = new Set(item.request.texts.map(text => text.id))
   for (const id of confirmed) {
@@ -369,7 +370,7 @@ function rememberReviewed(
     const id = entryId(entry)
     const lockEntry = lock.entries[id]
     if (lockEntry === undefined) continue
-    const selected = reviewSelectedChecks(findings.filter(finding => finding.id === id), checks)
+    const selected = reviewSelectedChecks(findings.filter(finding => finding.id === id), checks, selection)
     lock.entries[id] = withReviewed(lockEntry, locale, entry.translatedValue, selected)
   }
 }

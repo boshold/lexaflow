@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { z } from 'zod'
 import { AiAdapter } from '../../src/adapters/ai/adapter.js'
 import { AiConfigSchema } from '../../src/adapters/ai/schema.js'
 import { runPipeline } from '../../src/core/engine.js'
@@ -206,5 +207,74 @@ describe('flagged review writes the review memory', () => {
     await runPipeline({ config, adapter, emitter: new I18nextEmitter({ namespaceMode: 'merge' }), cwd: dir })
     const lock = await new LockManager(config.lockFile).read()
     expect(Object.values(lock.entries)[0]?.reviewed).toEqual({ en: withAcceptedChecks(undefined, 'edit delivery', ['capitalization']) })
+  })
+})
+
+describe('flagged review with the inconsistent check', () => {
+  it('flags a fresh translation that differs from the majority translation of its source', async () => {
+    const { dir, config, ai } = setup('flagged')
+    const emitter = new I18nextEmitter({ namespaceMode: 'merge' })
+    const source = (keys: string[]): string => JSON.stringify(Object.fromEntries(keys.map(key => [key, 'Änderungen speichern'])))
+    writeFileSync(join(dir, 'common.json'), source(['a', 'b', 'c']))
+    const first = new AiAdapter(ai, translation, {
+      model: scriptedModel([{ json: { items: [{ id: '1', text: 'Save changes' }] } }]),
+      reviewModel: scriptedModel([]),
+      interpolation: config.interpolation,
+    })
+    expect(await runPipeline({ config, adapter: first, emitter, cwd: dir })).toMatchObject({ translated: 3, failed: 0 })
+
+    writeFileSync(join(dir, 'common.json'), source(['a', 'b', 'c', 'd']))
+    const reviewModel = scriptedModel([{ json: { corrections: [{ id: '1', text: 'Save changes', reason: 'Align with the other values' }] } }])
+    const second = new AiAdapter(ai, translation, {
+      model: scriptedModel([{ json: { items: [{ id: '1', text: 'Store edits' }] } }]),
+      reviewModel,
+      interpolation: config.interpolation,
+    })
+    const result = await runPipeline({ config, adapter: second, emitter, cwd: dir })
+
+    expect(result).toMatchObject({ translated: 1, reviewFlagged: { en: { flagged: 1, total: 1 } } })
+    const userText = reviewModel.doGenerateCalls[0]!.prompt
+      .filter(message => message.role === 'user')
+      .flatMap(message => message.content)
+      .flatMap(part => part.type === 'text' ? [part.text] : [])
+      .join('')
+    const items = z.object({ items: z.array(z.object({ flags: z.array(z.string()) })) }).parse(JSON.parse(userText)).items
+    expect(items.map(item => item.flags)).toEqual([['inconsistent: same source is translated as "Save changes" in 3 other values']])
+    expect(JSON.parse(readFileSync(join(dir, 'output', 'en.json'), 'utf8'))).toMatchObject({ d: 'Save changes' })
+  })
+})
+
+describe('flagged review with accepted checks in the review memory', () => {
+  it('sends only the flag of a new check in one request and then remembers both checks', async () => {
+    const { dir, config: base, ai: baseAi } = setup('flagged')
+    const ai = { ...baseAi, glossary: { en: { Lieferung: 'delivery' } } }
+    const config = { ...base, ai }
+    const emitter = new I18nextEmitter({ namespaceMode: 'merge' })
+    writeFileSync(join(dir, 'common.json'), JSON.stringify({ edit: 'Lieferung bearbeiten' }))
+    const answer = { json: { items: [{ id: '1', text: 'edit shipment' }] } }
+    const first = new AiAdapter(ai, translation, {
+      model: scriptedModel([answer]),
+      reviewModel: scriptedModel([{ json: { corrections: [] } }]),
+      interpolation: config.interpolation,
+      qa: { severity: { capitalization: 'off' } },
+    })
+    await runPipeline({ config, adapter: first, emitter, cwd: dir })
+    const manager = new LockManager(config.lockFile)
+    const id = Object.keys((await manager.read()).entries)[0]!
+    expect((await manager.read()).entries[id]?.reviewed).toEqual({ en: withAcceptedChecks(undefined, 'edit shipment', ['glossary']) })
+
+    const reviewModel = scriptedModel([{ json: { corrections: [] } }])
+    const again = new AiAdapter(ai, translation, { model: scriptedModel([answer]), reviewModel, interpolation: config.interpolation })
+    await runPipeline({ config, adapter: again, emitter, cwd: dir }, { force: true })
+
+    expect(reviewModel.doGenerateCalls).toHaveLength(1)
+    const userText = reviewModel.doGenerateCalls[0]!.prompt
+      .filter(message => message.role === 'user')
+      .flatMap(message => message.content)
+      .flatMap(part => part.type === 'text' ? [part.text] : [])
+      .join('')
+    const items = z.object({ items: z.array(z.object({ flags: z.array(z.string()) })) }).parse(JSON.parse(userText)).items
+    expect(items.map(item => item.flags.map(flag => flag.split(':')[0]))).toEqual([['capitalization']])
+    expect((await manager.read()).entries[id]?.reviewed).toEqual({ en: withAcceptedChecks(undefined, 'edit shipment', ['capitalization', 'glossary']) })
   })
 })

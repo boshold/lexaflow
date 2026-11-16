@@ -146,6 +146,11 @@ export interface ReviewOptions {
   maxCost?: number
   /** Ignore the review memory: send values the reviewer already accepted */
   recheck?: boolean
+  /**
+   * `warning`: send only findings of severity warning or error, also for checks named in `checks` and for
+   * `leftover`. Default `info`: named checks and `leftover` are sent from info on
+   */
+  minSeverity?: 'info' | 'warning'
 }
 
 export interface ReviewLocaleResult {

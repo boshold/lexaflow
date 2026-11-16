@@ -99,6 +99,14 @@ describe('reviewHandler', () => {
     expect(loggerLog).toHaveBeenCalledWith('fr: 3 with findings, 2 reviewed, 1 corrected, 1 unchanged; skipped 1 adopted, 4 accepted earlier (--recheck sends them)')
   })
 
+  it('passes --min-severity and exits 2 for an invalid value', async () => {
+    const review = engineReturning(result())
+    await expect(reviewHandler({ checks: 'unchanged', minSeverity: 'warning' })).resolves.toBe(0)
+    expect(review).toHaveBeenCalledWith({ checks: ['unchanged'], minSeverity: 'warning' })
+    await expect(reviewHandler({ minSeverity: 'error' })).resolves.toBe(2)
+    expect(loggerError).toHaveBeenCalledWith('Invalid --min-severity: expected info or warning')
+  })
+
   it('exits 4 on a cost stop and 3 when review requests failed', async () => {
     engineReturning(result({ stopped: { reason: 'budget', message: 'Estimate $2.00 exceeds budget $1.00; nothing sent' } }))
     await expect(reviewHandler({})).resolves.toBe(4)

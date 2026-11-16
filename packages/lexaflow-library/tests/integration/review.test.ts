@@ -568,3 +568,55 @@ describe('review memory', () => {
     expect(after.warnings).toBe(1)
   })
 })
+
+describe('review inconsistent', () => {
+  it('a default run does not send an info inconsistent finding, a run with checks inconsistent or a raised severity does', async () => {
+    const keys = ['a', 'b', 'c', 'd', 'e']
+    const p = await project(
+      { doc: Object.fromEntries(keys.map(key => [key, 'Änderungen speichern'])) },
+      { 'Änderungen speichern': 'Save changes' },
+      {},
+      {},
+    )
+    writeFileSync(join(p.dir, 'output', 'en', 'doc.json'), JSON.stringify({ a: 'Save changes', b: 'Save changes', c: 'Save changes', d: 'Save changes', e: 'Store edits' }))
+    await setLock(p, (entries) => {
+      entries['doc::e::::']!.targets.en = hash('Store edits')
+    })
+    const byDefault = reviewer(p, [])
+    expect((await runReview({ config: p.config, adapter: byDefault.adapter, emitter, cwd: p.dir })).locales[0]).toMatchObject({ selected: 0 })
+    expect(byDefault.reviewModel.doGenerateCalls).toHaveLength(0)
+
+    const named = reviewer(p, [{ json: { corrections: [] } }])
+    expect((await runReview({ config: p.config, adapter: named.adapter, emitter, cwd: p.dir }, { checks: ['inconsistent'], recheck: true })).locales[0]).toMatchObject({ selected: 1, reviewed: 1 })
+
+    const raised = { ...p.config, qa: { severity: { inconsistent: 'warning' as const } } }
+    const warning = reviewer(p, [{ json: { corrections: [] } }])
+    expect((await runReview({ config: raised, adapter: warning.adapter, emitter, cwd: p.dir }, { recheck: true })).locales[0]).toMatchObject({ selected: 1, reviewed: 1 })
+  })
+
+  it('sends the minority value with the flag text naming the majority translation', async () => {
+    const keys = ['a', 'b', 'c', 'd', 'e']
+    const p = await project(
+      { doc: Object.fromEntries(keys.map(key => [key, 'Änderungen speichern'])) },
+      { 'Änderungen speichern': 'Save changes' },
+      {},
+      {},
+    )
+    writeFileSync(join(p.dir, 'output', 'en', 'doc.json'), JSON.stringify({ a: 'Save changes', b: 'Save changes', c: 'Save changes', d: 'Save changes', e: 'Store edits' }))
+    await setLock(p, (entries) => {
+      entries['doc::e::::']!.targets.en = hash('Store edits')
+    })
+    const { adapter, reviewModel } = reviewer(p, [correction('Save changes')])
+
+    const result = await runReview({ config: p.config, adapter, emitter, cwd: p.dir }, { checks: ['inconsistent'] })
+
+    expect(sent(reviewModel)).toEqual([{
+      id: '1',
+      source: 'Änderungen speichern',
+      translation: 'Store edits',
+      flags: ['inconsistent: same source is translated as "Save changes" in 4 other values'],
+    }])
+    expect(result.locales[0]).toMatchObject({ selected: 1, corrected: 1 })
+    expect(p.values('doc').e).toBe('Save changes')
+  })
+})
