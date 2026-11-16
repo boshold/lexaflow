@@ -161,7 +161,11 @@ describe('source catalog', () => {
     expectFailure({ [`label.${directive}`]: invalid }, [`label.${directive}`])
   })
 
-  it.each(['$typo', '$male.$typo', '$other.$male', '$male.$one.$other', '$value.extra'])('rejects unknown directive %s', directive => {
+  it.each([
+    '$typo', '$male.$typo', '$other.$male', '$male.$one.$other', '$value.extra',
+    '$male.xone', '$female.aother', '$neutral.other', '$male.one', '$female._other',
+    '$male.$$one', '$female.＄other', '$neutral.', '$male.$one.extra',
+  ])('rejects unknown directive %s', directive => {
     expectFailure({ label: { [directive]: 'Text' } }, ['label', directive])
     expectFailure({ [`label.${directive}`]: 'Text' }, [`label.${directive}`])
     expectFailure({ [directive]: 'Text' }, [directive])

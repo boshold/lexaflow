@@ -30,6 +30,8 @@ const RecordSchema = z.custom<Record<string, unknown>>((value) => {
 
 const PluralSchema = z.enum(['zero', 'one', 'two', 'few', 'many', 'other'])
 const GenderSchema = z.enum(['male', 'female', 'neutral'])
+const PluralDirectiveSchema = z.string().startsWith('$').transform(value => value.slice(1)).pipe(PluralSchema)
+const GenderDirectiveSchema = z.string().startsWith('$').transform(value => value.slice(1)).pipe(GenderSchema)
 const MetadataKeySchema = SourceMetadataSchema.keyof()
 
 interface Member {
@@ -75,12 +77,12 @@ export function buildSourceCatalog(input: unknown, options: SourceCatalogOptions
     if (directive !== '$value') {
       const parts = directive.split('.')
       const first = parts[0] ?? ''
-      const plural = PluralSchema.safeParse(first.slice(1))
-      const gender = GenderSchema.safeParse(first.slice(1))
+      const plural = PluralDirectiveSchema.safeParse(first)
+      const gender = GenderDirectiveSchema.safeParse(first)
       if (parts.length === 1 && plural.success) member.pluralForm = plural.data
       else if (parts.length === 1 && gender.success) member.contextVariant = gender.data
       else if (parts.length === 2 && gender.success) {
-        const comboPlural = PluralSchema.safeParse(parts[1]?.slice(1))
+        const comboPlural = PluralDirectiveSchema.safeParse(parts[1])
         if (!comboPlural.success) fail(path, `Unknown directive "${directive}"`)
         member.contextVariant = gender.data
         member.pluralForm = comboPlural.data
