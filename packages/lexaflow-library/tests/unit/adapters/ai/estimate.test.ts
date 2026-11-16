@@ -184,4 +184,13 @@ describe('estimateAiRequest', () => {
     const french = await estimateAiRequest({ ...request(), targetLocale: 'fr' }, options)
     expect(polish.inputTokens).toBeGreaterThan(french.inputTokens)
   })
+
+  it('counts the notes of the terms in a batch', async () => {
+    const options = (termNotes: Record<string, string>) => ({ config: config({ termNotes }), model: 'translation-model', priceLookup: price, countTokens: measure })
+    const without = await estimateAiRequest(request(), options({}))
+    const unrelated = await estimateAiRequest(request(), options({ Mouse: 'the pointing device, never the animal' }))
+    const matching = await estimateAiRequest(request(), options({ Dashboard: 'the screen with all panels at once' }))
+    expect(unrelated.inputTokens).toBe(without.inputTokens)
+    expect(matching.inputTokens).toBeGreaterThan(without.inputTokens)
+  })
 })

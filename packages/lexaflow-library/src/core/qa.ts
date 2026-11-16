@@ -1,6 +1,6 @@
 import { filterGlossary } from '../adapters/ai/glossary.js'
 import { localeListFor } from './locale-list.js'
-import { escapeRegExp, inflectedTermPattern } from './term-patterns.js'
+import { containsInflected } from './term-patterns.js'
 import type { InterpolationConfig } from '../types/config.js'
 import type { OutputInterpolationConfig } from '../types/emitter.js'
 import type { PluralForm, TranslationEntry } from '../types/entry.js'
@@ -122,52 +122,6 @@ function difference(left: readonly string[], right: readonly string[]): string[]
     counts.set(item, count - 1)
     return false
   })
-}
-
-type InflectionGroup = 'slavic' | 'agglutinative' | 'default'
-
-/** Stem and suffix limits per language group; words of three letters or fewer stay whole in every group */
-const INFLECTION: Record<InflectionGroup, { minStem: number; dropped: number; added: number; fleetingVowel: boolean }> = {
-  slavic: { minStem: 4, dropped: 2, added: 4, fleetingVowel: true },
-  agglutinative: { minStem: 4, dropped: 2, added: 8, fleetingVowel: false },
-  default: { minStem: 4, dropped: 2, added: 3, fleetingVowel: false },
-}
-const INFLECTION_GROUPS: Record<string, InflectionGroup> = {
-  cs: 'slavic', sk: 'slavic', pl: 'slavic', ru: 'slavic', uk: 'slavic', bg: 'slavic', hr: 'slavic', sr: 'slavic', sl: 'slavic',
-  tr: 'agglutinative', fi: 'agglutinative', hu: 'agglutinative', et: 'agglutinative',
-}
-const SHORT_WORD = 3
-const DEFAULT_ADDED = INFLECTION.default.added
-const VOWELS = /[aeiouyáéíóúýěůąęôäöüаеёиоуыэюяіїє]/iu
-
-function inflectionGroup(locale: string): InflectionGroup {
-  return INFLECTION_GROUPS[localeLanguage(locale)] ?? 'default'
-}
-
-function stemPattern(letters: readonly string[], rule: (typeof INFLECTION)[InflectionGroup]): string {
-  if (letters.length <= SHORT_WORD) return `${escapeRegExp(letters.join(''))}\\p{L}{0,${DEFAULT_ADDED}}`
-  const stemLength = letters.length > rule.minStem ? Math.max(rule.minStem, letters.length - rule.dropped) : letters.length
-  const dropped = letters.length - stemLength
-  return `${escapeRegExp(letters.slice(0, stemLength).join(''))}\\p{L}{0,${dropped + rule.added}}`
-}
-
-/**
- * Word pattern: the word minus a few final letters, then a few letters, with limits per language group.
- * Slavic words that end in a vowel and a consonant may also drop that vowel (cs `zámek`, `zámku`).
- */
-function inflectedWord(word: string, group: InflectionGroup): string {
-  const rule = INFLECTION[group]
-  const letters = [...word]
-  const pattern = stemPattern(letters, rule)
-  const last = letters.length - 1
-  if (!rule.fleetingVowel || letters.length <= SHORT_WORD || VOWELS.test(letters[last]!) || !VOWELS.test(letters[last - 1]!)) return pattern
-  return `(?:${pattern}|${stemPattern([...letters.slice(0, last - 1), letters[last]!], rule)})`
-}
-
-/** Whether `text` contains `term`, each word possibly inflected as the language of `locale` allows. */
-export function containsInflected(text: string, term: string, locale: string): boolean {
-  const group = inflectionGroup(locale)
-  return inflectedTermPattern(term, word => inflectedWord(word, group), group)?.test(text) ?? false
 }
 
 function letterCase(letter: string): 'upper' | 'lower' | undefined {

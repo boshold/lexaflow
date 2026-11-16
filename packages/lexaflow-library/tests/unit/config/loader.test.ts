@@ -370,6 +370,7 @@ describe('loadLexaflowConfig with ai providers', () => {
       formality: 'prefer_more',
       formalityPerLocale: {},
       glossary: {},
+      termNotes: {},
       customInstructions: [],
       includeKeyContext: true,
       batchSize: 40,

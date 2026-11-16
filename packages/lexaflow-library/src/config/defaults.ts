@@ -45,6 +45,7 @@ export const DEFAULT_AI: Omit<AiConfig, 'provider' | 'model' | 'apiKey' | 'tier'
   formality: 'prefer_more',
   formalityPerLocale: {},
   glossary: {},
+  termNotes: {},
   customInstructions: [],
   includeKeyContext: true,
   batchSize: 40,

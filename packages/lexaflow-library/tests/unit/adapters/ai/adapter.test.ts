@@ -229,6 +229,23 @@ describe('AiAdapter', () => {
     expect(misDecoded('ЗАМІРІРІ', 'uk')).toBe('РІ')
   })
 
+  it('sends a term note only with the translate and review requests of batches that contain the term', async () => {
+    const termNotes = { Mouse: 'the pointing device, never the animal' }
+    const model = scriptedModel([output('Bewege die Maus'), output('Baum pflanzen')])
+    const reviewModel = scriptedModel([corrections(), corrections()])
+    const adapter = new AiAdapter(config('google', { termNotes, batchSize: 1, review: true, reviewModel: 'gemini-2.5-pro' }), translation, { model, reviewModel })
+
+    await expect(adapter.translateBatch(request(['Move the mouse', 'Plant a tree']))).resolves.toMatchObject({
+      translations: [{ translatedValue: 'Bewege die Maus' }, { translatedValue: 'Baum pflanzen' }],
+    })
+    const prompts = (calls: ReadonlyArray<{ prompt: unknown }>): string[] => calls.map(call => JSON.stringify(call.prompt))
+    for (const calls of [prompts(model.doGenerateCalls), prompts(reviewModel.doGenerateCalls)]) {
+      expect(calls).toHaveLength(2)
+      expect(calls.filter(prompt => prompt.includes('the pointing device, never the animal'))).toHaveLength(1)
+      expect(calls.find(prompt => prompt.includes('Plant a tree'))).not.toContain('noteRule')
+    }
+  })
+
   it('drops a review correction with letters of a foreign script', async () => {
     const model = scriptedModel([output('Birne')])
     const reviewModel = scriptedModel([corrections('Birne 梨')])

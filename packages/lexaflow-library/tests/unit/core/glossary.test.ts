@@ -3,6 +3,9 @@ import { extractGlossaryTerms, suggestGlossary } from '../../../src/core/glossar
 import type { SuggestGlossaryContext } from '../../../src/core/glossary.js'
 import type { AdapterEstimate, TranslateBatchRequest, TranslateBatchResult, TranslationAdapter } from '../../../src/types/adapter.js'
 import type { TranslationEntry } from '../../../src/types/entry.js'
+import { AiAdapter } from '../../../src/adapters/ai/adapter.js'
+import { AiConfigSchema } from '../../../src/adapters/ai/schema.js'
+import { scriptedModel } from '../adapters/ai/mock-model.js'
 
 const SOURCE = [
   'Invoice',
@@ -193,4 +196,13 @@ describe('suggestGlossary', () => {
     expect(result.errors).toEqual([{ locale: 'es', term: 'Packing slip', error: 'invalid output' }])
     expect(result.stopped).toEqual({ reason: 'budget', message: 'Budget reached', pending: 5 })
   })
+
+  it('sends the note of a suggested term with its request', async () => {
+    const model = scriptedModel([{ json: { items: [{ id: '1', text: 'Rechnungsblatt' }] } }])
+    const ai = AiConfigSchema.parse({ provider: 'google', apiKey: 'not-a-real-key', review: false, termNotes: { Invoice: 'a bill for payment, never a list of goods' } })
+    const adapter = new AiAdapter(ai, { concurrency: 1, retries: 0, failureMode: 'continue' }, { model })
+    await suggestGlossary(context(adapter, { entries: entries(['Invoice', 'Create invoice']) }), { locales: ['de'], maxTerms: 1 })
+    expect(JSON.stringify(model.doGenerateCalls[0]?.prompt)).toContain('a bill for payment, never a list of goods')
+  })
 })
+

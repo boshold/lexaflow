@@ -1,4 +1,7 @@
+import { localeLanguage } from './locale-language.js'
 import { identityTermPatterns } from './term-patterns.js'
+
+export { localeLanguage }
 
 /** Sources with fewer letters may stay unchanged (codes, units, short labels) */
 export const MIN_LETTERS_FOR_UNCHANGED = 4
@@ -31,9 +34,6 @@ function letterCount(plain: string): number {
   return plain.match(/\p{L}/gu)?.length ?? 0
 }
 
-export function localeLanguage(locale: string): string {
-  return (locale.split(/[-_]/)[0] ?? locale).toLowerCase()
-}
 
 /** Same text after normalising case and whitespace, for sources with at least four letters. */
 export function isExactEcho(sourcePlain: string, targetPlain: string): boolean {

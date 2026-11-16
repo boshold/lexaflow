@@ -8,7 +8,9 @@ import {
   customInstructionsFor,
   formalityFor,
   hasLocaleInstructions,
+  TERM_NOTES_RULE,
 } from '../../../../src/adapters/ai/prompt.js'
+import { z } from 'zod'
 import type { AiConfig } from '../../../../src/types/config.js'
 import type { AiBatch } from '../../../../src/adapters/ai/batcher.js'
 
@@ -203,4 +205,40 @@ describe('AI prompt builder', () => {
       config: config({ glossary: { de: { Save: 'Speichern' } } }),
     }, new Map([['1', 'Sichern']]))).toMatchSnapshot()
   })
+
+  describe('term notes', () => {
+    const notes = { Mouse: 'the pointing device, never the animal', Keyboard: 'the input device with keys' }
+    const ctx = (termNotes: Record<string, string> = notes) => ({ sourceLocale: 'en', targetLocale: 'de', config: config({ termNotes }) })
+    const batch = (...values: string[]): AiBatch => ({
+      items: values.map((value, index) => ({ id: String(index + 1), key: `key${index}`, value })),
+      idMap: new Map(values.map((_, index) => [String(index + 1), [`app::key${index}::::`]])),
+    })
+    const NotesSchema = z.object({ noteRule: z.string().optional(), notes: z.array(z.object({ term: z.string(), note: z.string() })).optional() })
+
+    it('sends the notes of the terms in the batch, with one rule, after the glossary', () => {
+      const payload = buildUserPayload(batch('Move the mouses', 'Save'), ctx())
+      expect(NotesSchema.parse(JSON.parse(payload))).toEqual({
+        noteRule: TERM_NOTES_RULE,
+        notes: [{ term: 'Mouse', note: 'the pointing device, never the animal' }],
+      })
+      expect(Object.keys(z.record(z.string(), z.unknown()).parse(JSON.parse(payload)))).toEqual([
+        'sourceLanguage', 'targetLanguage', 'formality', 'glossary', 'noteRule', 'notes', 'context', 'items',
+      ])
+    })
+
+    it('sends the same request as without notes when no term is in the batch', () => {
+      expect(buildUserPayload(batch('Save', 'Open the file'), ctx())).toBe(buildUserPayload(batch('Save', 'Open the file'), ctx({})))
+      const translations = new Map([['1', 'Wasser']])
+      expect(buildReviewPayload(batch('Water'), ctx(), translations)).toBe(buildReviewPayload(batch('Water'), ctx({}), translations))
+    })
+
+    it('sends the notes in review and flagged review requests', () => {
+      const translations = new Map([['1', 'Bewege die Maus'], ['2', 'Tastatur']])
+      const review = NotesSchema.parse(JSON.parse(buildReviewPayload(batch('Move the mouse', 'Keyboard'), ctx(), translations)))
+      expect(review.notes?.map(note => note.term)).toEqual(['Keyboard', 'Mouse'])
+      const flagged = NotesSchema.parse(JSON.parse(buildReviewPayload(batch('Move the mouse'), ctx(), translations, new Map([['1', ['glossary: missing']]]))))
+      expect(flagged).toEqual({ noteRule: TERM_NOTES_RULE, notes: [{ term: 'Mouse', note: 'the pointing device, never the animal' }] })
+    })
+  })
 })
+

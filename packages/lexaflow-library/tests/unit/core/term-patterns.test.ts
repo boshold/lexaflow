@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { identityTermPatterns, inflectedTermPattern, wholeTermPattern } from '../../../src/core/term-patterns.js'
+import { containsInflected, identityTermPatterns, inflectedTermPattern, wholeTermPattern } from '../../../src/core/term-patterns.js'
 import { containsWholeTerm, filterGlossary } from '../../../src/adapters/ai/glossary.js'
-import { containsInflected } from '../../../src/core/qa.js'
 import { detectEcho } from '../../../src/core/echo.js'
 
 describe('term patterns', () => {
@@ -39,4 +38,34 @@ describe('term patterns', () => {
       expect(detectEcho('Kran service order', 'Kran service order', options)).toEqual({ kind: 'exact' })
     }
   })
+
+  it.each([
+    { text: 'Zwei Kerben', term: 'Kerbe', found: true },
+    { text: 'Die Kerbes Rand', term: 'Kerbe', found: true },
+    { text: 'Mit Lehrern', term: 'Lehrer', found: true },
+    { text: 'Zwei Rednerinnen', term: 'Rednerin', found: true },
+    { text: 'Des Herzens', term: 'Herz', found: true },
+    { text: 'Die Kerbung', term: 'Kerbe', found: false },
+    { text: 'Ein Kerbholz', term: 'Kerbe', found: false },
+    { text: 'Zwei Schlösser', term: 'Schloss', found: false },
+    { text: 'Viele Äste', term: 'Ast', found: false },
+    { text: 'Des Astes', term: 'Ast', found: true },
+    { text: 'Die Asterix', term: 'Ast', found: false },
+    { text: 'Ein Ast', term: 'Ast', found: true },
+  ])('German keeps the word and takes only its endings: $term in "$text"', ({ text, term, found }) => {
+    expect(containsInflected(text, term, 'de')).toBe(found)
+  })
+
+  it.each([
+    { text: 'Bez sýru', term: 'sýr', locale: 'cs' },
+    { text: 'So sýrom', term: 'sýr', locale: 'sk' },
+    { text: 'Для сада', term: 'сад', locale: 'ru' },
+    { text: 'Bez kota', term: 'kot', locale: 'pl' },
+    { text: 'Gölü', term: 'göl', locale: 'tr' },
+    { text: 'Two foxes', term: 'fox', locale: 'en' },
+    { text: 'Les nids', term: 'nid', locale: 'fr' },
+  ])('a target term of three letters may take an ending: $term in "$text" ($locale)', ({ text, term, locale }) => {
+    expect(containsInflected(text, term, locale)).toBe(true)
+  })
 })
+
