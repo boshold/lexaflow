@@ -1,0 +1,87 @@
+import { describe, expect, it } from 'vitest'
+import { buildDefaultConfig } from '../../../src/config/defaults.js'
+import { buildSourceCatalog } from '../../../src/core/source-catalog.js'
+import { buildRuntimeGroups, groupInputHash } from '../../../src/core/runtime-groups.js'
+import { QA_CHECKS } from '../../../src/types/qa.js'
+import { DEFAULT_SEVERITY } from '../../../src/core/qa.js'
+import { acceptedGroupChecks, reviewPolicyHash, withAcceptedGroupChecks } from '../../../src/lock/review-policy.js'
+import type { TargetState } from '../../../src/lock/v8-schema.js'
+import { TargetStateSchema } from '../../../src/lock/v8-schema.js'
+
+const target: TargetState = { valueHash: 'a'.repeat(64), inputHash: 'b'.repeat(64), origin: 'machine' }
+const context = { valueHash: target.valueHash, inputHash: target.inputHash, policyHash: reviewPolicyHash({}), structurallyValid: true }
+
+describe('group review policy', () => {
+  it('hashes canonical resolved policy and all thirteen QA checks', () => {
+    expect(QA_CHECKS).toHaveLength(13)
+    expect(reviewPolicyHash({ glossary: { b: 'B', a: 'A' } })).toBe(reviewPolicyHash({ glossary: { a: 'A', b: 'B' } }))
+    expect(reviewPolicyHash({})).toBe(reviewPolicyHash({
+      qa: { severity: DEFAULT_SEVERITY, pluralForms: { minLengthRatio: 0.4 }, leftover: { minLength: 5, ignore: [] },
+        inconsistent: { minOccurrences: 3 }, unchanged: { internationalShare: 0.5 }, unchangedAllowlist: [], lengthRatio: { min: 0.3, max: 3 } },
+    }))
+    for (const check of QA_CHECKS) {
+      expect(reviewPolicyHash({ qa: { severity: { [check]: 'off' } } })).not.toBe(context.policyHash)
+    }
+  })
+
+  it.each([
+    { glossary: { Hallo: 'Hello' } }, { customInstructions: ['Use short sentences'] }, { formality: 'less' },
+    { checkRevision: '2' }, { qa: { pluralForms: { minLengthRatio: 0.7 } } },
+    { qa: { lengthRatio: { min: 0.4, max: 2 } } }, { qa: { unchangedAllowlist: ['Brand'] } },
+    { qa: { leftover: { ignore: ['Brand'] } } }, { qa: { unchanged: { internationalShare: 0.7 } } },
+    { qa: { inconsistent: { minOccurrences: 5 } } },
+  ])('invalidates policy for semantic changes %#', (policy) => {
+    expect(reviewPolicyHash(policy)).not.toBe(context.policyHash)
+    const reviewed = withAcceptedGroupChecks(target, context, ['glossary', 'plural-forms'])
+    expect([...acceptedGroupChecks(reviewed, { ...context, policyHash: reviewPolicyHash(policy) })]).toEqual([])
+    expect(reviewed.inputHash).toBe(target.inputHash)
+  })
+
+  it('excludes provider, model, host paths and validation-only hints', () => {
+    expect(reviewPolicyHash({ cwd: '/elsewhere', outputDir: '/out', provider: 'anthropic', model: 'new',
+      validation: { htmlMessages: 'reject', linkFallbackLocales: { en: ['de'] } } })).toBe(context.policyHash)
+  })
+
+  it('retains prototype-like glossary terms in the policy hash', () => {
+    expect(reviewPolicyHash({ glossary: JSON.parse('{"__proto__":"translation"}') })).not.toBe(context.policyHash)
+    expect(() => reviewPolicyHash({ glossary: JSON.parse('{"__proto__":2}') })).toThrow()
+  })
+
+  it('keeps input hashes portable and independent of review policy', () => {
+    function input(file: string, outputDir: string, policyRatio: number) {
+      const catalog = buildSourceCatalog({ page: { $one: 'Eine Seite', $other: 'Viele Seiten', $context: 'Page count' } }, { file, namespace: 'app' })
+      const config = { ...buildDefaultConfig(), sourceLocale: 'de', targetLocales: ['en'], outputDir, qa: { pluralForms: { minLengthRatio: policyRatio } } }
+      return buildRuntimeGroups(catalog.entries, new Map([[file, catalog.tree]]), config).map(groupInputHash)
+    }
+    expect(input('/first/source.json', '/first/output', 0.4)).toEqual(input('/other/source.json', '/other/output', 0.8))
+  })
+
+  it('accepts selected checks only against matching current value, source and policy', () => {
+    const reviewed = withAcceptedGroupChecks(target, context, ['plural-forms', 'glossary'])
+    expect([...acceptedGroupChecks(reviewed, context)]).toEqual(['glossary', 'plural-forms'])
+    expect([...acceptedGroupChecks(undefined, context)]).toEqual([])
+    for (const changed of [
+      { ...context, inputHash: 'c'.repeat(64) }, { ...context, valueHash: 'c'.repeat(64) },
+      { ...context, policyHash: 'c'.repeat(64) }, { ...context, structurallyValid: false },
+    ]) expect([...acceptedGroupChecks(reviewed, changed)]).toEqual([])
+    expect(target).not.toHaveProperty('reviewed')
+    expect(() => withAcceptedGroupChecks(target, { ...context, structurallyValid: false }, ['empty'])).toThrow('structurally valid')
+    expect(() => withAcceptedGroupChecks(target, { ...context, inputHash: 'c'.repeat(64) }, ['empty'])).toThrow('current input')
+  })
+
+  it('unions checks only for the exact acceptance context', () => {
+    const first = withAcceptedGroupChecks(target, context, ['glossary'])
+    expect(withAcceptedGroupChecks(first, context, ['plural-forms']).reviewed?.checks).toEqual(['glossary', 'plural-forms'])
+    const changed = { ...context, policyHash: 'c'.repeat(64) }
+    expect(withAcceptedGroupChecks(first, changed, ['plural-forms']).reviewed?.checks).toEqual(['plural-forms'])
+    expect(withAcceptedGroupChecks(first, changed, [])).not.toHaveProperty('reviewed')
+    expect(withAcceptedGroupChecks(first, context, []).reviewed?.checks).toEqual(['glossary'])
+    const wrongMemory = { ...first, reviewed: { valueHash: 'c'.repeat(64), policyHash: context.policyHash, checks: ['glossary'] } }
+    expect([...acceptedGroupChecks(TargetStateSchema.parse(wrongMemory), context)]).toEqual([])
+  })
+
+  it('validates policy settings instead of hashing malformed values', () => {
+    for (const ratio of [0, -1, 2]) expect(() => reviewPolicyHash({ qa: { pluralForms: { minLengthRatio: ratio } } })).toThrow()
+    expect(() => reviewPolicyHash({ glossary: { term: 1 } })).toThrow()
+  })
+})

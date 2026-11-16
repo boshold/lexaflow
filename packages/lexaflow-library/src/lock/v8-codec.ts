@@ -1,0 +1,73 @@
+import { z } from 'zod'
+import { compareCodeUnits } from '../utils/compare.js'
+import { GroupLockError } from './v8-errors.js'
+import { GroupIdSchema, GroupLockSchema, TargetStateSchema } from './v8-schema.js'
+import type { GroupLock, TargetState } from './v8-schema.js'
+
+export function emptyGroupLock(): GroupLock {
+  return { version: 8, revision: 0, groups: {} }
+}
+
+function validate(raw: unknown, path: string): GroupLock {
+  const result = GroupLockSchema.safeParse(raw)
+  if (!result.success) {
+    throw new GroupLockError('LOCK_INVALID_SCHEMA', path, result.error.message,
+      result.error.issues.map(issue => issue.path), { cause: result.error })
+  }
+  return result.data
+}
+
+export function parseGroupLock(raw: string, path: string): GroupLock {
+  let parsed: unknown
+  try { parsed = JSON.parse(raw) } catch (cause) {
+    throw new GroupLockError('LOCK_INVALID_JSON', path, 'Invalid lock JSON', [], { cause })
+  }
+  const version = z.looseObject({ version: z.unknown() }).safeParse(parsed)
+  if (version.success && Object.hasOwn(version.data, 'version') && version.data.version !== 8) {
+    throw new GroupLockError('LOCK_UNSUPPORTED_VERSION', path,
+      `Unsupported lock version ${JSON.stringify(version.data.version)}; expected grouped v8. Back up and explicitly rebuild/adopt legacy locks.`, [['version']])
+  }
+  const disk = z.looseObject({ groups: z.unknown() }).safeParse(parsed)
+  if (disk.success && typeof disk.data.groups === 'object' && disk.data.groups !== null && !Array.isArray(disk.data.groups)) {
+    const entries = Object.entries(disk.data.groups)
+    if (entries.some(([key, value]) => key === '~' && value === null)) {
+      parsed = { ...disk.data, groups: Object.fromEntries(entries.filter(([key]) => key !== '~')) }
+    }
+  }
+  return validate(parsed, path)
+}
+
+export function serializeGroupLock(lock: GroupLock): string {
+  const valid = validate(lock, '<lock>')
+  const lines = Object.keys(valid.groups).sort(compareCodeUnits).map((id) => {
+    const group = valid.groups[id]!
+    const targets = Object.keys(group.targets).sort(compareCodeUnits).map((locale) => {
+      const target = group.targets[locale]!
+      const ordered = {
+        valueHash: target.valueHash, inputHash: target.inputHash, origin: target.origin,
+        ...(target.count ? { count: true } : {}),
+        ...(target.reviewed ? { reviewed: {
+          valueHash: target.reviewed.valueHash, policyHash: target.reviewed.policyHash, checks: target.reviewed.checks,
+        } } : {}),
+      }
+      return `${JSON.stringify(locale)}:${JSON.stringify(ordered)}`
+    }).join(',')
+    return `    ${JSON.stringify(id)}: {"targets":{${targets}}},`
+  })
+  return ['{', '  "version": 8,', `  "revision": ${valid.revision},`, '  "groups": {', ...lines,
+    '    "~": null', '  }', '}', ''].join('\n')
+}
+
+/** Revision changes belong to the committing transaction, not payload assembly. */
+export function withGroupTarget(lock: GroupLock, id: string, locale: string, target: TargetState | undefined): GroupLock {
+  const valid = validate(lock, '<lock>')
+  GroupIdSchema.parse(id)
+  z.string().min(1).parse(locale)
+  const targets = { ...valid.groups[id]?.targets }
+  if (target === undefined) delete targets[locale]
+  else Object.defineProperty(targets, locale, { value: TargetStateSchema.parse(target), enumerable: true, configurable: true, writable: true })
+  const groups = { ...valid.groups }
+  if (Object.keys(targets).length === 0) delete groups[id]
+  else groups[id] = { targets }
+  return { ...valid, groups }
+}
