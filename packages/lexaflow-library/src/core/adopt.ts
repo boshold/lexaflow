@@ -1,6 +1,7 @@
 import type { TranslationEntry } from '../types/entry.js'
 import type { AdoptLocaleResult } from '../types/engine.js'
 import type { TranslationLock } from '../lock/manager.js'
+import { keptTargets } from '../lock/manager.js'
 import { hash } from '../lock/hasher.js'
 import { entryId } from '../utils/composite-key.js'
 import { reviewMemoryValueHash } from '../lock/review-memory.js'
@@ -18,7 +19,8 @@ export interface AdoptLockResult {
  * Per locale and entry with a value in the output: adopt it when the lock has no
  * entry or a different target hash. Matching hashes stay untouched so a changed
  * source still triggers retranslation. When adopting moves `sourceHash`, targets
- * of all non-adopted locales are removed, so they count as missing.
+ * of all non-adopted locales are removed, so they count as missing; those of hand-written locales
+ * are kept and listed as outdated.
  *
  * A value that replaces a recorded target hash is a hand edit and is marked as
  * adopted, so `translate --force` keeps it. A value for a locale without a recorded
@@ -28,6 +30,8 @@ export function adoptLock(
   entriesByLocale: Map<string, TranslationEntry[]>,
   lock: TranslationLock,
   outputsByLocale: Map<string, Map<string, string>>,
+  /** `handWrittenLocales`: kept and listed as outdated when the source hash moves */
+  handWritten: readonly string[] = [],
 ): AdoptLockResult {
   const locales = [...entriesByLocale.keys()]
   const results = new Map<string, AdoptLocaleResult>(
@@ -68,11 +72,11 @@ export function adoptLock(
   for (const [id, adopted] of adoptById) {
     const sourceHash = hash(entriesById.get(id)!.value)
     const existing = lock.entries[id]
-    let targets: Record<string, string> = { ...existing?.targets }
+    const kept = keptTargets(existing, sourceHash, new Set(Object.keys(adopted)), handWritten)
+    const targets = kept.targets
     let marked = (existing?.adopted ?? []).filter(locale => !(locale in adopted))
     if (existing && existing.sourceHash !== sourceHash) {
-      cleared += Object.keys(targets).filter(locale => !(locale in adopted)).length
-      targets = {}
+      cleared += Object.keys(existing.targets).filter(locale => !(locale in adopted) && !(locale in targets)).length
       marked = []
     }
     const handEdited = [...marked, ...(handEditedById.get(id) ?? [])]
@@ -86,6 +90,7 @@ export function adoptLock(
       ...(handEdited.length > 0 ? { adopted: handEdited } : {}),
       ...(count.length > 0 ? { count } : {}),
       ...(Object.keys(reviewed).length > 0 ? { reviewed } : {}),
+      ...(kept.outdated.length > 0 ? { outdated: kept.outdated } : {}),
     }
   }
 

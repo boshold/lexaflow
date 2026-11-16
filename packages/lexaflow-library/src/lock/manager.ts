@@ -7,6 +7,7 @@ import {
   TranslationLockV3Schema,
   TranslationLockV4Schema,
   TranslationLockV5Schema,
+  TranslationLockV6Schema,
   LOCK_END_KEY,
   LOCK_VERSION,
 } from './schema.js'
@@ -30,9 +31,29 @@ const logger = createLogger('lock-manager')
 const CONFLICT_MARKER = /^(?:<{7}|={7}|>{7}|\|{7})(?:\s|$)/m
 
 /**
+ * Targets kept when the source hash of `existing` moves to `sourceHash`: those of `handWritten` locales not in
+ * `replaced`, with the list of locales that are now outdated. Same source: the targets and outdated list as they are.
+ */
+export function keptTargets(
+  existing: LockEntry | undefined,
+  sourceHash: string,
+  replaced: ReadonlySet<string>,
+  handWritten: readonly string[],
+): { targets: Record<string, string>; outdated: string[] } {
+  if (existing === undefined) return { targets: {}, outdated: [] }
+  if (existing.sourceHash === sourceHash) {
+    return { targets: existing.targets, outdated: (existing.outdated ?? []).filter(locale => !replaced.has(locale)) }
+  }
+  const targets = Object.fromEntries(Object.entries(existing.targets)
+    .filter(([locale]) => handWritten.includes(locale) && !replaced.has(locale)))
+  return { targets, outdated: Object.keys(targets) }
+}
+
+/**
  * New lock entry after translating some locales. A changed source hash invalidates
  * the targets, adopted markers, count markers and review memory of all other locales, so they get
- * retranslated. A retranslated locale keeps its review memory only when the new value equals the reviewed one.
+ * retranslated; the targets of `handWritten` locales are kept and listed as `outdated` instead.
+ * A retranslated locale keeps its review memory only when the new value equals the reviewed one.
  * `countLocales` are added to the count markers.
  */
 export function withTranslations(
@@ -40,9 +61,11 @@ export function withTranslations(
   sourceHash: string,
   targetHashes: Record<string, string>,
   countLocales: readonly string[] = [],
+  handWritten: readonly string[] = [],
 ): LockEntry {
   const sameSource = existing?.sourceHash === sourceHash
-  const targets = { ...(sameSource ? existing.targets : {}), ...targetHashes }
+  const kept = keptTargets(existing, sourceHash, new Set(Object.keys(targetHashes)), handWritten)
+  const targets = { ...kept.targets, ...targetHashes }
   const adopted = (sameSource ? existing.adopted ?? [] : []).filter(locale => !(locale in targetHashes))
   const count = [...new Set([...(sameSource ? existing.count ?? [] : []), ...countLocales])]
   const reviewed = Object.fromEntries(Object.entries(sameSource ? existing.reviewed ?? {} : {})
@@ -53,6 +76,7 @@ export function withTranslations(
     ...(adopted.length > 0 ? { adopted } : {}),
     ...(count.length > 0 ? { count } : {}),
     ...(Object.keys(reviewed).length > 0 ? { reviewed } : {}),
+    ...(kept.outdated.length > 0 ? { outdated: kept.outdated } : {}),
   }
 }
 
@@ -128,6 +152,7 @@ export function serializeLock(lock: TranslationLock): string {
       [...new Set(locales ?? [])].filter(locale => locale in entry.targets).sort(compareCodeUnits)
     const adopted = markers(entry.adopted)
     const count = markers(entry.count)
+    const outdated = markers(entry.outdated)
     const reviewed = sortedRecord(Object.fromEntries(Object.entries(entry.reviewed ?? {}).filter(([locale]) => locale in entry.targets)))
     const value: LockEntry = {
       sourceHash: entry.sourceHash,
@@ -135,6 +160,7 @@ export function serializeLock(lock: TranslationLock): string {
       ...(adopted.length > 0 ? { adopted } : {}),
       ...(count.length > 0 ? { count } : {}),
       ...(Object.keys(reviewed).length > 0 ? { reviewed } : {}),
+      ...(outdated.length > 0 ? { outdated } : {}),
     }
     return `    ${JSON.stringify(id)}: ${JSON.stringify(value)}`
   })
@@ -171,6 +197,9 @@ export function parseLock(raw: string, lockFilePath: string): { lock: Translatio
 
   const current = TranslationLockSchema.safeParse(parsed)
   if (current.success) return { lock: current.data }
+
+  const v6 = TranslationLockV6Schema.safeParse(parsed)
+  if (v6.success) return { lock: { version: LOCK_VERSION, entries: v6.data.entries }, migratedFrom: 6 }
 
   const v5 = TranslationLockV5Schema.safeParse(parsed)
   if (v5.success) return { lock: migrateV5(v5.data), migratedFrom: 5 }

@@ -95,7 +95,7 @@ describe('AI adapter engine integration', () => {
     })
     const lock: unknown = JSON.parse(readFileSync(join(dir, '.lexaflow-lock.json'), 'utf8'))
     expect(lock).toMatchObject({
-      version: 6,
+      version: 7,
       entries: {
         'common::greeting::::': { targets: { de: expect.any(String) } },
         'common::items::one::': { targets: { de: expect.any(String) } },

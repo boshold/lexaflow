@@ -3,10 +3,24 @@ import { mergeLockEntries } from '../../../src/lock/merge.js'
 import type { LockEntry, TranslationLock } from '../../../src/lock/manager.js'
 
 function lock(entries: Record<string, LockEntry>): TranslationLock {
-  return { version: 6, entries }
+  return { version: 7, entries }
 }
 
 describe('mergeLockEntries', () => {
+  it('copies outdated markers and merges them per locale into an equal entry', () => {
+    const target = lock({ 'shop::a::::': { sourceHash: 's', targets: { cs: 'c', en: 'e', fr: 'f' }, outdated: ['en'] } })
+    mergeLockEntries(target, [{
+      lock: lock({
+        'old::a::::': { sourceHash: 's', targets: { cs: 'c', en: 'e', fr: 'f' }, outdated: ['fr'] },
+        'old::b::::': { sourceHash: 't', targets: { en: 'e' }, outdated: ['en'] },
+      }),
+      namespace: 'shop',
+    }])
+    expect(target.entries).toEqual({
+      'shop::a::::': { sourceHash: 's', targets: { cs: 'c', en: 'e', fr: 'f' }, outdated: ['en', 'fr'] },
+      'shop::b::::': { sourceHash: 't', targets: { en: 'e' }, outdated: ['en'] },
+    })
+  })
   it('copies count markers and merges them per locale into an equal entry', () => {
     const target = lock({ 'shop::a::::': { sourceHash: 's', targets: { cs: 'c', sk: 'k' }, count: ['cs'] } })
     const counts = mergeLockEntries(target, [{

@@ -17,6 +17,7 @@ import { UsageError } from './errors.js'
 import { merge } from './merger.js'
 import { entriesForLocale, oneFormCountMessages, requiredPluralForms, shouldExpandPlurals } from './plurals.js'
 import { checkLocale } from './qa.js'
+import { allowsReview } from './hand-written.js'
 import { REVIEW_CHECKS, reviewSelectedChecks, selects } from './review-memory.js'
 import type { ReviewSelection } from './review-memory.js'
 import { acceptedChecks } from '../lock/review-memory.js'
@@ -144,13 +145,17 @@ export async function runReview(ctx: ReviewContext, options: ReviewOptions = {})
     }
     const entriesById = new Map(localeEntries.map(entry => [entryId(entry), entry]))
     const texts: ReviewRequest['texts'] = []
+    if (!allowsReview(config, locale)) {
+      result.skipped.handWritten = flagsById.size
+      flagsById.clear()
+    }
     for (const [id, selectedFlags] of flagsById) {
       const entry = entriesById.get(id)
       const output = outputs.get(id)
       if (entry === undefined || output === undefined) continue
       const lockEntry = lock.entries[id]
       const target = lockEntry?.targets[locale]
-      if (lockEntry === undefined || lockEntry.sourceHash !== hash(entry.value) || target === undefined) {
+      if (lockEntry === undefined || lockEntry.sourceHash !== hash(entry.value) || target === undefined || lockEntry.outdated?.includes(locale)) {
         result.skipped.pending++
         continue
       }
@@ -321,7 +326,7 @@ export async function runReview(ctx: ReviewContext, options: ReviewOptions = {})
       }
       for (const entry of corrected) {
         const id = entryId(entry)
-        lock.entries[id] = withTranslations(lock.entries[id], hash(entry.value), { [locale]: hash(entry.translatedValue) }, countIds.has(id) ? [locale] : [])
+        lock.entries[id] = withTranslations(lock.entries[id], hash(entry.value), { [locale]: hash(entry.translatedValue) }, countIds.has(id) ? [locale] : [], config.handWrittenLocales)
       }
       correctedIds[locale] = corrected.map(entry => entryId(entry)).sort()
     }

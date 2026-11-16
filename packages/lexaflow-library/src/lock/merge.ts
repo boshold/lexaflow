@@ -24,7 +24,7 @@ export function withNamespace(id: string, namespace: string): string {
 
 type Entry = TranslationLock['entries'][string]
 
-/** Same source, targets and adopted markers; count markers and review memory are merged per locale. */
+/** Same source, targets and adopted markers; count and outdated markers and review memory are merged per locale. */
 function sameEntry(a: Entry, b: Entry): boolean {
   return JSON.stringify([a.sourceHash, Object.entries(a.targets).sort(), [...a.adopted ?? []].sort()])
     === JSON.stringify([b.sourceHash, Object.entries(b.targets).sort(), [...b.adopted ?? []].sort()])
@@ -32,16 +32,22 @@ function sameEntry(a: Entry, b: Entry): boolean {
 
 function withMarkers(entry: Entry, other: Entry): Entry {
   const count = [...new Set([...entry.count ?? [], ...other.count ?? []])].sort()
+  const outdated = [...new Set([...entry.outdated ?? [], ...other.outdated ?? []])].sort()
   const reviewed: Record<string, string> = { ...other.reviewed, ...entry.reviewed }
   for (const [locale, memory] of Object.entries(other.reviewed ?? {})) {
     reviewed[locale] = joinReviewMemory(entry.reviewed?.[locale], memory) ?? reviewed[locale]!
   }
-  return { ...entry, ...(count.length > 0 && { count }), ...(Object.keys(reviewed).length > 0 && { reviewed }) }
+  return {
+    ...entry,
+    ...(count.length > 0 && { count }),
+    ...(Object.keys(reviewed).length > 0 && { reviewed }),
+    ...(outdated.length > 0 && { outdated }),
+  }
 }
 
 /**
  * Copies entries of older locks into `target` under a new namespace, keeping source and
- * target hashes, adopted and count markers, so nothing is retranslated and no hand edit is lost.
+ * target hashes, adopted, outdated and count markers, so nothing is retranslated and no hand edit is lost.
  * Mutates `target`. Existing target entries win; count markers and review memory of equal entries are merged
  * (checks of the same value are joined; for different values the existing memory wins).
  */

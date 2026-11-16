@@ -16,7 +16,7 @@ afterEach(() => {
 
 function lockWith(keys: string[], edits: Record<string, string> = {}): TranslationLock {
   return {
-    version: 6,
+    version: 7,
     entries: Object.fromEntries(keys.map(key => [`app::${key}::::`, { sourceHash: hash(key), targets: { de: edits[key] ?? hash(`${key}-de`) } }])),
   }
 }
@@ -59,6 +59,16 @@ function merge(base: TranslationLock | undefined, ours: TranslationLock, theirs:
 const base = Array.from({ length: 10 }, (_, index) => `key${10 + index}`)
 
 describe('lock merge driver in git', () => {
+  it('merges outdated markers of hand-written locales per locale', () => {
+    const entry = (targets: Record<string, string>, outdated?: string[]): TranslationLock => ({
+      version: 7,
+      entries: { 'app::save::::': { sourceHash: 's2', targets, ...(outdated && { outdated }) } },
+    })
+    const result = merge(entry({ de: 'd1', en: 'e1' }, ['en']), entry({ de: 'd2', en: 'e1' }, ['en']), entry({ de: 'd1', en: 'e2' }))
+    expect(result.clean).toBe(true)
+    expect(result.lock()).toEqual(entry({ de: 'd2', en: 'e2' }))
+  })
+
   it('is registered in .gitattributes and the local git config', () => {
     const repo = mkdtempSync(join(import.meta.dirname, '.git-merge-'))
     repos.push(repo)

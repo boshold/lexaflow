@@ -99,6 +99,13 @@ describe('reviewHandler', () => {
     expect(loggerLog).toHaveBeenCalledWith('fr: 3 with findings, 2 reviewed, 1 corrected, 1 unchanged; skipped 1 adopted, 4 accepted earlier (--recheck sends them)')
   })
 
+  it('prints one line for a hand-written locale', async () => {
+    const base = result().locales[0]!
+    engineReturning(result({ locales: [{ ...base, locale: 'en', toReview: 0, reviewed: 0, corrected: 0, unchanged: 0, skipped: { ...base.skipped, adopted: 0, handWritten: 3 } }] }))
+    await expect(reviewHandler({})).resolves.toBe(0)
+    expect(loggerLog).toHaveBeenCalledWith('en: hand-written locale, not reviewed (3 with findings)')
+  })
+
   it('passes --min-severity and exits 2 for an invalid value', async () => {
     const review = engineReturning(result())
     await expect(reviewHandler({ checks: 'unchanged', minSeverity: 'warning' })).resolves.toBe(0)

@@ -347,7 +347,7 @@ export class AiAdapter implements TranslationAdapter {
 
     let reviewFlagged: TranslateBatchResult['reviewFlagged']
     let reviewAccepted: TranslateBatchResult['reviewAccepted']
-    if (this.config.review === 'flagged' && !abortError) {
+    if (this.config.review === 'flagged' && !request.skipReview && !abortError) {
       const reviewed = await this.reviewFlagged(request, translations)
       translations.splice(0, translations.length, ...reviewed.translations)
       abortError = reviewed.aborted
@@ -463,7 +463,7 @@ export class AiAdapter implements TranslationAdapter {
       }
       throw this.providerError(error)
     }
-    if (this.config.review !== true || collected.aborted) return collected
+    if (this.config.review !== true || request.skipReview || collected.aborted) return collected
     return this.applyReview(batch, request, collected, batchIndex, batchCount)
   }
 

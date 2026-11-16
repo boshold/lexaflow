@@ -113,7 +113,7 @@ describe('qa --since', () => {
     expect(await qaHandler({ since: 'HEAD' })).toBe(1)
 
     write(dir, 'i18n/lock.json', {
-      version: 6,
+      version: 7,
       entries: { 'app::save::::': { sourceHash: hash('Datei speichern'), targets: { en: hash('Save document') }, reviewed: { en: withAcceptedChecks(undefined, 'Save document', ['glossary']) } } },
     })
     loggerLog.mockClear()

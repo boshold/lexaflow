@@ -5,6 +5,8 @@ import type { QaConfig } from './qa.js'
 export interface LexaflowConfig {
   sourceLocale: string
   targetLocales: string[]
+  /** Target locales written by people: only missing and source-changed values are translated, nothing is reviewed */
+  handWrittenLocales?: string[]
   sourceFiles: string[]
   source?: SourceConfig
   outputFormat: 'vue-i18n' | 'i18next' | 'nuxt-i18n'

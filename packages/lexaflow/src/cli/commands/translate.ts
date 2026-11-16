@@ -77,6 +77,9 @@ export async function translateHandler(opts: TranslateCliOptions): Promise<numbe
     const parts = [`${result.translated} translated`, `${result.skipped} skipped`, `${result.failed} failed`]
     if (result.pending > 0) parts.splice(1, 0, `${result.pending} pending`)
     logger.log(`Done: ${parts.join(', ')} (${result.duration}ms)`)
+    if (result.handWritten !== undefined) {
+      logger.log(`Hand-written: ${result.handWritten.join(', ')} (only missing and source-changed values are translated)`)
+    }
     if (result.countPending !== undefined && result.countPending > 0) {
       logger.log(`${result.countPending} count message(s) need plural forms`)
     }

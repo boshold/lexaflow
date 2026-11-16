@@ -178,6 +178,15 @@ describe('translateHandler', () => {
     ))
   })
 
+  it('names the hand-written locales of the run', async () => {
+    mockCreateEngine.mockReturnValue(mockEngine({
+      translate: vi.fn(async () => successResult({ handWritten: ['en'] })),
+    }))
+
+    expect(await translateHandler({ check: true })).toBe(0)
+    expect(loggerLog).toHaveBeenCalledWith('Hand-written: en (only missing and source-changed values are translated)')
+  })
+
   it('prints the flagged review count after the usage report', async () => {
     const measured = { requests: 3, inputTokens: 30, outputTokens: 15, costUsd: 0, paidEquivalentUsd: 0.0001, model: 'google/gemini-dated' }
     mockCreateEngine.mockReturnValue(mockEngine({
