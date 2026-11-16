@@ -1,0 +1,181 @@
+{
+  "schemaVersion": 1,
+  "purpose": "Invented hand-written locale workflow contracts. State labels describe adapter inputs, not a production lock schema.",
+  "config": {
+    "sourceLocale": "de",
+    "targetLocales": [
+      "en",
+      "pl"
+    ],
+    "handWrittenLocales": [
+      "en"
+    ]
+  },
+  "source": {
+    "workshop.heading": "Papier falten",
+    "workshop.count": "{{count}} Papiermodelle"
+  },
+  "scenarios": [
+    {
+      "id": "missing-handwritten",
+      "mode": "incremental",
+      "locale": "en",
+      "observed": "absent",
+      "expected": {
+        "action": "translate",
+        "skipReview": true
+      }
+    },
+    {
+      "id": "untracked-handwritten",
+      "mode": "incremental",
+      "locale": "en",
+      "observed": "valid-untracked",
+      "value": "Fold paper by hand",
+      "expected": {
+        "action": "preserve-and-accept",
+        "origin": "baseline",
+        "acceptCurrentInput": true,
+        "skipReview": true
+      }
+    },
+    {
+      "id": "changed-handwritten",
+      "mode": "incremental",
+      "locale": "en",
+      "observed": "valid-changed-from-recorded",
+      "sourceChanged": true,
+      "value": "Fold a paper model",
+      "expected": {
+        "action": "preserve-and-accept",
+        "origin": "human",
+        "acceptCurrentInput": true,
+        "otherLocaleInputUnchanged": true
+      }
+    },
+    {
+      "id": "stale-recorded-handwritten",
+      "mode": "incremental",
+      "locale": "en",
+      "observed": "matches-recorded",
+      "sourceChanged": true,
+      "priorOrigin": "human",
+      "expected": {
+        "action": "translate",
+        "skipReview": true
+      }
+    },
+    {
+      "id": "force-does-not-override",
+      "mode": "incremental",
+      "locale": "en",
+      "observed": "valid-untracked",
+      "options": {
+        "force": true,
+        "includeAdopted": true,
+        "humanEdits": "replace"
+      },
+      "expected": {
+        "action": "preserve-and-accept",
+        "review": "skipped.handWritten"
+      }
+    },
+    {
+      "id": "count-upgrade-does-not-override",
+      "mode": "incremental",
+      "locale": "en",
+      "observed": "valid-matching-recorded-one-form-count",
+      "expected": {
+        "action": "preserve",
+        "countUpgrade": false
+      }
+    },
+    {
+      "id": "strict-missing-present",
+      "mode": "missing",
+      "locale": "en",
+      "observed": "valid-untracked",
+      "expected": {
+        "action": "preserve",
+        "outputUnchanged": true,
+        "lockStateUnchanged": true
+      }
+    },
+    {
+      "id": "strict-missing-invalid",
+      "mode": "missing",
+      "locale": "en",
+      "observed": "invalid-present",
+      "expected": {
+        "action": "preserve-and-diagnose",
+        "acceptedStateCreated": false
+      }
+    },
+    {
+      "id": "invalid-incremental",
+      "mode": "incremental",
+      "locale": "en",
+      "observed": "invalid-present",
+      "expected": {
+        "action": "preserve-and-diagnose",
+        "acceptedStateCreated": false
+      }
+    },
+    {
+      "id": "check-and-dry",
+      "mode": "incremental",
+      "locale": "en",
+      "observed": "valid-untracked",
+      "options": {
+        "checkOrDry": true
+      },
+      "expected": {
+        "action": "report",
+        "outputUnchanged": true,
+        "lockStateUnchanged": true,
+        "providerPending": false
+      }
+    },
+    {
+      "id": "policy-removed",
+      "mode": "incremental",
+      "locale": "en",
+      "observed": "valid-untracked",
+      "handWrittenLocales": [],
+      "expected": {
+        "action": "protected-unverified",
+        "pending": true,
+        "acceptedStateCreated": false
+      }
+    },
+    {
+      "id": "review-always-skips",
+      "locale": "en",
+      "command": "review",
+      "observed": "newly-generated",
+      "review": "all",
+      "expected": {
+        "action": "skipped.handWritten",
+        "qaStillRuns": true
+      }
+    }
+  ],
+  "owners": [
+    "P02-T08",
+    "P03-T01",
+    "P03-T02",
+    "P03-T04",
+    "P03-T05",
+    "P03-T07",
+    "P03-T08"
+  ],
+  "evidence": {
+    "legacy": "Main a7c9bdf hand-written-locales.test.ts runs in the merged 232c427 baseline.",
+    "grouped": "Planned only; later named owners must execute these contracts.",
+    "intentionalSafetyChanges": [
+      "Missing mode never auto-accepts present values.",
+      "Invalid present values cannot create accepted state."
+    ]
+  },
+  "liveCallsAllowed": false
+}

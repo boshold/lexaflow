@@ -465,6 +465,44 @@
         }
       },
       "liveCallsAllowed": false
+    },
+    {
+      "fixtureId": "C13-hand-written-locales",
+      "category": "workflow",
+      "features": [
+        "hand-written-locales",
+        "automatic-incremental-acceptance",
+        "force-protection",
+        "no-review",
+        "strict-missing",
+        "invalid-preservation",
+        "subset-freshness"
+      ],
+      "inputs": [
+        {
+          "path": "scenarios/hand-written-locales.json"
+        }
+      ],
+      "expectedFiles": [
+        "scenarios/hand-written-locales.json"
+      ],
+      "ownerTasks": [
+        "P02-T08",
+        "P03-T01",
+        "P03-T02",
+        "P03-T04",
+        "P03-T05",
+        "P03-T07",
+        "P03-T08"
+      ],
+      "evidenceStatus": "baseline-covered-subset",
+      "compatibility": {
+        "fixture": {
+          "mapping": "unsupported",
+          "reason": "No equivalent locale-level automatic acceptance policy has been established. Preserve the observable values and report unsupported policy rather than inventing a mapping."
+        }
+      },
+      "liveCallsAllowed": false
     }
   ]
 }
