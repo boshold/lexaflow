@@ -1,0 +1,9 @@
+{
+  "panel.title": "Papierfach",
+  "panel.title.$context": "Heading for a fictional paper tray",
+  "panel.open": {
+    "$value": "Fach öffnen",
+    "$maxLength": 20,
+    "$note": "Action label"
+  }
+}

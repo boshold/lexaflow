@@ -1,0 +1,12 @@
+{
+  "product": "Papierfach",
+  "named": "Hallo {name}, {name}!",
+  "list": "{0} und {1}",
+  "literal": "{'{'}Code{'}'} {'@'} {'|'}",
+  "linked": "Öffne @:product",
+  "modified": "Öffne @.upper:product",
+  "quoted": "Öffne @:{'product'}",
+  "files": "kein Blatt|ein Blatt|{count} Blätter",
+  "linkedNewline": "@:product\nweiter",
+  "linkedTab": "@:product\tweiter"
+}

@@ -1,0 +1,52 @@
+{
+  "acceptedValue": "Paper tray",
+  "changes": [
+    "glossary",
+    "qa-severity",
+    "instructions",
+    "formality",
+    "check-version"
+  ],
+  "assertions": [
+    "Each policy change invalidates matching review acceptance.",
+    "Policy-only edits create no automatic translation work.",
+    "Source metadata/render requirement changes do invalidate group input."
+  ],
+  "qaChecks": [
+    "placeholders",
+    "literal",
+    "pipe-plurals",
+    "max-length",
+    "empty",
+    "glossary",
+    "unchanged",
+    "length",
+    "capitalization",
+    "encoding",
+    "leftover",
+    "inconsistent"
+  ],
+  "reviewChecks": [
+    "glossary",
+    "unchanged",
+    "length",
+    "capitalization",
+    "encoding",
+    "leftover",
+    "inconsistent"
+  ],
+  "operations": [
+    "baseline",
+    "since",
+    "review-all",
+    "review-flagged",
+    "review-off",
+    "standalone-review",
+    "recheck",
+    "severity-override",
+    "locale-exception",
+    "glossary-hint",
+    "glossary-pivot",
+    "glossary-none"
+  ]
+}

@@ -1,0 +1,123 @@
+{
+  "cases": [
+    {
+      "id": "null-leaf",
+      "source": {
+        "label": null
+      },
+      "errorPath": [
+        "label"
+      ]
+    },
+    {
+      "id": "number-leaf",
+      "source": {
+        "label": 7
+      },
+      "errorPath": [
+        "label"
+      ]
+    },
+    {
+      "id": "boolean-leaf",
+      "source": {
+        "label": false
+      },
+      "errorPath": [
+        "label"
+      ]
+    },
+    {
+      "id": "null-array",
+      "source": {
+        "steps": [
+          "A",
+          null
+        ]
+      },
+      "errorPath": [
+        "steps",
+        1
+      ]
+    },
+    {
+      "id": "unknown-directive",
+      "source": {
+        "label": {
+          "$value": "A",
+          "$typo": "B"
+        }
+      },
+      "errorPath": [
+        "label",
+        "$typo"
+      ]
+    },
+    {
+      "id": "bad-max-length",
+      "source": {
+        "label": {
+          "$value": "A",
+          "$maxLength": 0
+        }
+      },
+      "errorPath": [
+        "label",
+        "$maxLength"
+      ]
+    },
+    {
+      "id": "nested-gender",
+      "source": {
+        "label": {
+          "$male": {
+            "$one": "A",
+            "$other": "B"
+          }
+        }
+      },
+      "errorPath": [
+        "label",
+        "$male"
+      ]
+    },
+    {
+      "id": "flat-nested-collision",
+      "source": {
+        "panel.title": "A",
+        "panel": {
+          "title": "B"
+        }
+      },
+      "errorPath": [
+        "panel",
+        "title"
+      ]
+    },
+    {
+      "id": "sparse-array",
+      "source": {
+        "steps": [
+          "A",
+          "B"
+        ]
+      },
+      "mutation": {
+        "operation": "delete-index",
+        "path": [
+          "steps",
+          0
+        ]
+      },
+      "errorPath": [
+        "steps",
+        0
+      ]
+    }
+  ],
+  "expected": {
+    "providerCalls": 0,
+    "writes": 0,
+    "reject": true
+  }
+}

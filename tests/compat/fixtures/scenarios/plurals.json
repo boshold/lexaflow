@@ -1,0 +1,75 @@
+{
+  "counts": [
+    0,
+    1,
+    2,
+    5,
+    22,
+    0.5,
+    1.5
+  ],
+  "locales": [
+    "cs",
+    "sk",
+    "pl",
+    "ru",
+    "ar"
+  ],
+  "cases": [
+    {
+      "id": "leading-zero",
+      "source": "none|one|{count} many",
+      "mode": "source",
+      "assertion": "Explicit zero slot is selected only for zero."
+    },
+    {
+      "id": "compact-pipe",
+      "source": "one|{count} many",
+      "mode": "source",
+      "expectedForms": 2
+    },
+    {
+      "id": "literal-pipe",
+      "source": "Left {'|'} Right",
+      "mode": "source",
+      "expectedForms": 1
+    },
+    {
+      "id": "equal-forms",
+      "source": "same | same",
+      "mode": "cldr",
+      "expectedCollapsed": "same"
+    },
+    {
+      "id": "override-fallback",
+      "locale": "ar",
+      "override": [
+        "one",
+        "other"
+      ],
+      "assertion": "An omitted category uses the final available form; never a leading-zero slot."
+    },
+    {
+      "id": "decimals-last",
+      "mode": "last",
+      "assertion": "Decimal counts use final configured form."
+    },
+    {
+      "id": "decimals-cldr",
+      "mode": "cldr",
+      "assertion": "Decimal counts use Intl.PluralRules categories mapped to configured form order."
+    },
+    {
+      "id": "locale-variant",
+      "locale": "pt-PT",
+      "assertion": "Resolve exact locale before base-locale fallback."
+    }
+  ],
+  "callSiteOnlyCount": {
+    "source": "Blatt",
+    "tArgument": 5,
+    "i18nTPluralProp": 5,
+    "expectedInferredCount": false,
+    "reason": "Source extraction and application call-site inference are out of scope."
+  }
+}

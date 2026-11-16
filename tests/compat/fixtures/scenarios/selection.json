@@ -1,0 +1,154 @@
+{
+  "sourceLocale": "de",
+  "targetLocales": [
+    "en",
+    "pl",
+    "ja"
+  ],
+  "selectedLocales": [
+    "en"
+  ],
+  "selectedKeys": [
+    "panel.*"
+  ],
+  "initialOutputs": {
+    "en": {
+      "panel": {
+        "current": "Current",
+        "human": "My paper tray",
+        "staleMachine": "Old tray",
+        "empty": "",
+        "invalid": "Bad {",
+        "partialPlural": "one",
+        "untracked": "Imported tray",
+        "unknown": "Keep me"
+      }
+    },
+    "pl": {
+      "panel": {
+        "human": "Pozostaw"
+      }
+    }
+  },
+  "states": [
+    {
+      "key": [
+        "panel",
+        "current"
+      ],
+      "origin": "machine",
+      "input": "current",
+      "value": "current"
+    },
+    {
+      "key": [
+        "panel",
+        "human"
+      ],
+      "origin": "human",
+      "input": "stale",
+      "value": "current"
+    },
+    {
+      "key": [
+        "panel",
+        "staleMachine"
+      ],
+      "origin": "machine",
+      "input": "stale",
+      "value": "current"
+    },
+    {
+      "key": [
+        "panel",
+        "empty"
+      ],
+      "origin": "machine",
+      "input": "stale",
+      "value": "drifted"
+    },
+    {
+      "key": [
+        "panel",
+        "invalid"
+      ],
+      "origin": "machine",
+      "input": "stale",
+      "value": "drifted"
+    },
+    {
+      "key": [
+        "panel",
+        "partialPlural"
+      ],
+      "origin": "machine",
+      "input": "stale",
+      "value": "current"
+    },
+    {
+      "key": [
+        "panel",
+        "untracked"
+      ],
+      "origin": null
+    },
+    {
+      "key": [
+        "panel",
+        "missing"
+      ],
+      "origin": null,
+      "absent": true
+    }
+  ],
+  "missing": {
+    "selected": [
+      [
+        "panel",
+        "missing"
+      ]
+    ],
+    "preserveAllPresent": true,
+    "preserveUnknown": true,
+    "untouchedLocales": [
+      "pl",
+      "ja"
+    ],
+    "rejectFlags": [
+      "force",
+      "prune",
+      "reset-lock"
+    ]
+  },
+  "incrementalPreserve": {
+    "protected": [
+      [
+        "panel",
+        "human"
+      ],
+      [
+        "panel",
+        "empty"
+      ],
+      [
+        "panel",
+        "invalid"
+      ],
+      [
+        "panel",
+        "untracked"
+      ]
+    ],
+    "stillPending": true
+  },
+  "baselineVariants": [
+    "no-lock",
+    "legacy-lock",
+    "corrupt-lock",
+    "stale-input",
+    "manual-drift",
+    "explicit-adopt-same-text",
+    "removed-source-key"
+  ],
+  "note": "State labels describe inputs to future lock helpers; this is not an encoded v7 lock."
+}
