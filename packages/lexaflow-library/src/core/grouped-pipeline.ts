@@ -20,7 +20,7 @@ import { acceptedGroupChecks, reviewPolicyHash, withAcceptedGroupChecks } from '
 import { resolveGroupReviewPolicy } from '../api/group-engine.js'
 import { OUTPUT_PATH_PRESETS, renderPathPattern } from '../utils/path-pattern.js'
 import { createLogger } from '../utils/logger.js'
-import { RunStoppedError } from './errors.js'
+import { providerSetupDiagnostic, RunStoppedError } from './errors.js'
 import { createExecutionControl, isExecutionStopped, type ExecutionControl, type ExecutionControlOptions } from './execution-control.js'
 import { captureGroupedCleanup, finishGroupedCleanup, type GroupedCleanupState } from './grouped-cleanup.js'
 import { readInspectionSnapshot } from './inspection-snapshot.js'
@@ -421,8 +421,10 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: G
           break
         }
         if (!dispatched) throw error
+        const setup = providerSetupDiagnostic(error, locale)
+        if (setup) result.diagnostics.push(setup)
         fatalToolUse = error instanceof Error && error.message.startsWith('AI_AGENT_TOOL_USE')
-        for (const group of generated) fail(group, fatalToolUse ? 'AI_AGENT_TOOL_USE' : 'Adapter request failed or returned an invalid response')
+        for (const group of generated) fail(group, setup?.message ?? (fatalToolUse ? 'AI_AGENT_TOOL_USE' : 'Adapter request failed or returned an invalid response'))
         if (fatalToolUse) {
           fatalLocale = locale
           for (const action of work) values.delete(pair(action.group))

@@ -1,0 +1,4 @@
+packages: []
+autoInstallPeers: false
+overrides:
+  "@bosdev/lexaflow-library": "file:../artifacts/library.tgz"

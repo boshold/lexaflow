@@ -1427,9 +1427,9 @@ describe('AiAdapter with a subscription provider', () => {
     })
 
     it.each([
-      ['sdk-missing', 'AI_SDK_MISSING: provider "claude-code" needs x. Install it: pnpm add -D x', /^AI_SDK_MISSING: provider "claude-code" needs x\. Install it/],
-      ['cli-missing', 'Codex CLI binary not found', /^AI_CLI_MISSING: Codex CLI binary not found/],
-      ['auth', 'AI_NOT_LOGGED_IN: Claude Code is not logged in. Run "claude"', /^AI_NOT_LOGGED_IN: Claude Code is not logged in\. Run "claude"/],
+      ['sdk-missing', 'AI_SDK_MISSING: untrusted-sdk-message', /^AI_SDK_MISSING: Install the optional SDK/],
+      ['cli-missing', 'untrusted-cli-message', /^AI_CLI_MISSING: Install the native CLI/],
+      ['auth', 'AI_NOT_LOGGED_IN: untrusted-auth-message', /^AI_NOT_LOGGED_IN: Sign in/],
     ] as const)('turns %s into a ConfigError', async (kind, message, expected) => {
       const { adapter, runner } = subscription('claude-code', [], {
         preflight: async () => {
@@ -1439,6 +1439,7 @@ describe('AiAdapter with a subscription provider', () => {
       const error = await adapter.translateBatch(request()).catch((caught: unknown) => caught)
       expect(error).toBeInstanceOf(ConfigError)
       expect(error instanceof Error && error.message).toMatch(expected)
+      expect(error instanceof Error && error.message).not.toContain('untrusted-')
       expect(runner.run).not.toHaveBeenCalled()
     })
 

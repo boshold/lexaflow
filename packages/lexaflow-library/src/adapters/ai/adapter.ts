@@ -16,7 +16,7 @@ import type { AiConfig, AiTier, InterpolationConfig, ReasoningLevel, Translation
 import type { QaConfig } from '../../types/qa.js'
 import { flagTranslation } from '../../core/qa.js'
 import { detokenize } from '../../core/tokenizer.js'
-import { ConfigError } from '../../core/errors.js'
+import { ConfigError, ProviderSetupError } from '../../core/errors.js'
 import { createExecutionControl, drainExecutionCleanup, ExecutionCleanupError, isExecutionStopped, throwIfExecutionStopped, trackExecutionCleanup, waitForExecution, type ExecutionControlOptions } from '../../core/execution-control.js'
 import { hash } from '../../lock/hasher.js'
 import { createSemaphore, mapConcurrent, type Semaphore } from '../../utils/concurrency.js'
@@ -186,10 +186,10 @@ const PREFLIGHT_CODES = {
   'auth': 'AI_NOT_LOGGED_IN',
 } as const
 
-function setupError(error: AgentError): ConfigError | undefined {
+function setupError(error: AgentError): ProviderSetupError | undefined {
   if (error.kind !== 'sdk-missing' && error.kind !== 'cli-missing' && error.kind !== 'auth') return undefined
   const code = PREFLIGHT_CODES[error.kind]
-  return new ConfigError(`${code}: ${error.message.replace(/^AI_[A-Z_]+: /, '')}`)
+  return new ProviderSetupError(code)
 }
 
 function listPriceOf(metadata: ProviderMetadata | undefined): number | undefined {

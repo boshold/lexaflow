@@ -16,7 +16,7 @@ import type { ReviewLocaleResult } from '../types/engine.js'
 import { GroupConfigSchema, type GroupConfig, type GroupDiagnostic, type GroupEngineServices, type GroupReviewOptions, type GroupReviewResult } from '../types/group-engine.js'
 import type { QaCheck } from '../types/qa.js'
 import { RuntimeGroupSchema, type ObservedRuntimeGroup } from '../types/runtime-group.js'
-import { UsageError } from './errors.js'
+import { providerSetupDiagnostic, UsageError } from './errors.js'
 import { createExecutionControl, isExecutionStopped, type ExecutionControl, type ExecutionControlOptions } from './execution-control.js'
 import { captureGroupedCleanup, finishGroupedCleanup, type GroupedCleanupState } from './grouped-cleanup.js'
 import { groupedWriteResources } from './grouped-pipeline.js'
@@ -258,6 +258,8 @@ async function reviewControlledMessages(context: GroupedReviewContext, options: 
           break
         }
         if (!dispatched) throw error
+        const setup = providerSetupDiagnostic(error, locale)
+        if (setup) result.diagnostics.push(setup)
         item.result.reviewed = item.result.toReview
         item.result.failed = item.result.toReview
         continue
