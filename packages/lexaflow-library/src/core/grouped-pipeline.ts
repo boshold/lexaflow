@@ -21,7 +21,7 @@ import { resolveGroupReviewPolicy } from '../api/group-engine.js'
 import { OUTPUT_PATH_PRESETS, renderPathPattern } from '../utils/path-pattern.js'
 import { createLogger } from '../utils/logger.js'
 import { RunStoppedError } from './errors.js'
-import { createExecutionControl, isExecutionStopped, type ExecutionControl, type ExecutionControlOptions } from './execution-control.js'
+import { createExecutionControl, drainExecutionCleanup, isExecutionStopped, type ExecutionControl, type ExecutionControlOptions } from './execution-control.js'
 import { readInspectionSnapshot } from './inspection-snapshot.js'
 import { pluralProfileForGroup, validateCandidateGroup } from './message-gate.js'
 import { buildRuntimeGroups, buildSourceRuntimeGroups, groupInputHash } from './runtime-groups.js'
@@ -174,7 +174,10 @@ export function createGroupedTranslationService(context: GroupedPipelineContext)
 export async function runGroupedPipeline(context: GroupedPipelineContext, options: GroupTranslateOptions = {}): Promise<GroupTranslateResult> {
   const control = createExecutionControl(options)
   try { return await runControlledPipeline(context, options, control) }
-  finally { control.dispose() }
+  finally {
+    try { await drainExecutionCleanup(control) }
+    finally { control.dispose() }
+  }
 }
 
 async function runControlledPipeline(context: GroupedPipelineContext, options: GroupTranslateOptions, control: ExecutionControl): Promise<GroupTranslateResult> {
@@ -398,6 +401,7 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: G
         }
         if (response.aborted) { result.stopped = { reason: response.aborted.reason, message: `Translation stopped by ${response.aborted.reason}`, pending: result.pending }; break }
       } catch (error) {
+        await drainExecutionCleanup(control)
         const usage = usageConsumed ? undefined : getErrorUsage(error) ?? getOperationUsage(operation)
         if (usage) result.usage = { perLocale: { ...result.usage?.perLocale, [locale]: usage }, total: result.usage ? sumUsage(result.usage.total, usage) : usage }
         if (isExecutionStopped(error) || stop()) {

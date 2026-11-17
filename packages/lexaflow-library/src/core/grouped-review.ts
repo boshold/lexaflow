@@ -17,7 +17,7 @@ import { GroupConfigSchema, type GroupConfig, type GroupDiagnostic, type GroupEn
 import type { QaCheck } from '../types/qa.js'
 import { RuntimeGroupSchema, type ObservedRuntimeGroup } from '../types/runtime-group.js'
 import { UsageError } from './errors.js'
-import { createExecutionControl, isExecutionStopped, type ExecutionControl, type ExecutionControlOptions } from './execution-control.js'
+import { createExecutionControl, drainExecutionCleanup, isExecutionStopped, type ExecutionControl, type ExecutionControlOptions } from './execution-control.js'
 import { groupedWriteResources } from './grouped-pipeline.js'
 import { qaGroupedSnapshot } from './grouped-qa.js'
 import { inspectGrouped } from './grouped-status.js'
@@ -83,7 +83,10 @@ export function createGroupedReviewService(context: GroupedReviewContext): Group
 export async function reviewGroupedMessages(context: GroupedReviewContext, options: GroupReviewOptions = {}): Promise<GroupedReviewResult> {
   const control = createExecutionControl(options)
   try { return await reviewControlledMessages(context, options, control) }
-  finally { control.dispose() }
+  finally {
+    try { await drainExecutionCleanup(control) }
+    finally { control.dispose() }
+  }
 }
 
 async function reviewControlledMessages(context: GroupedReviewContext, options: GroupReviewOptions, control: ExecutionControl): Promise<GroupedReviewResult> {
@@ -233,6 +236,7 @@ async function reviewControlledMessages(context: GroupedReviewContext, options: 
         operation = provider.review({ ...item.request, ...(maxCost === undefined ? {} : { budget: { maxCostUsd: maxCost, spentUsd: previousSpend ?? 0 } }) })
         response = await control.wait(operation)
       } catch (error) {
+        await drainExecutionCleanup(control)
         const usage = getErrorUsage(error) ?? getOperationUsage(operation)
         if (usage) result.usage = { perLocale: { ...result.usage?.perLocale, [locale]: usage }, total: result.usage ? sumUsage(result.usage.total, usage) : usage }
         if (isExecutionStopped(error) || stop()) {

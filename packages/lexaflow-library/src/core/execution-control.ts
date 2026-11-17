@@ -23,7 +23,48 @@ export class ExecutionStoppedError extends Error {
   }
 }
 
+export class ExecutionCleanupError extends Error {
+  override readonly name = 'ExecutionCleanupError'
+
+  constructor() { super('Execution cleanup timed out') }
+}
+
 const shutdownDeadlines = new WeakMap<ExecutionControlOptions, number>()
+
+interface CleanupScope {
+  pending: Set<Promise<void>>
+  parent?: CleanupScope
+}
+
+const cleanupScopes = new WeakMap<AbortSignal, CleanupScope>()
+
+export function trackExecutionCleanup<T>(promise: Promise<T>, options: ExecutionControlOptions): Promise<T> {
+  const scopes: CleanupScope[] = []
+  let scope = options.signal === undefined ? undefined : cleanupScopes.get(options.signal)
+  const settled = promise.then(() => {}, () => {})
+  while (scope !== undefined) {
+    scopes.push(scope)
+    scope.pending.add(settled)
+    scope = scope.parent
+  }
+  void settled.then(() => { for (const entry of scopes) entry.pending.delete(settled) })
+  return promise
+}
+
+export async function drainExecutionCleanup(options: ExecutionControlOptions): Promise<void> {
+  const scope = options.signal === undefined ? undefined : cleanupScopes.get(options.signal)
+  if (scope === undefined || scope.pending.size === 0) return
+  const deadlineAt = executionShutdownDeadline(options)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    await Promise.race([
+      Promise.all([...scope.pending]),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new ExecutionCleanupError()), Math.max(0, deadlineAt - Date.now()))
+      }),
+    ])
+  } finally { if (timer !== undefined) clearTimeout(timer) }
+}
 
 export function executionShutdownDeadline(options: ExecutionControlOptions = {}): number {
   const reason: unknown = options.signal?.reason
@@ -58,6 +99,8 @@ export function createExecutionControl(options: ExecutionControlOptions = {}): E
   const shutdownTimeoutMs = requestedShutdownTimeoutMs ?? 10_000
   if (!Number.isSafeInteger(shutdownTimeoutMs) || shutdownTimeoutMs <= 0) throw new UsageError('shutdownTimeoutMs must be a positive integer')
   const controller = new AbortController()
+  const parent = signal === undefined ? undefined : cleanupScopes.get(signal)
+  cleanupScopes.set(controller.signal, { pending: new Set(), ...(parent === undefined ? {} : { parent }) })
   const onAbort = () => {
     const reason: unknown = signal?.reason
     controller.abort(isExecutionStopped(reason) ? reason : new ExecutionStoppedError('CANCELLED'))

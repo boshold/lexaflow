@@ -1,6 +1,6 @@
 import { getEventListeners } from 'node:events'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { abortableDelay, createExecutionControl, executionShutdownDeadline, ExecutionStoppedError, resumeExecutionAfterCleanup, waitForExecution } from '../../../src/core/execution-control.js'
+import { abortableDelay, createExecutionControl, drainExecutionCleanup, ExecutionCleanupError, executionShutdownDeadline, ExecutionStoppedError, resumeExecutionAfterCleanup, trackExecutionCleanup, waitForExecution } from '../../../src/core/execution-control.js'
 import { UsageError } from '../../../src/core/errors.js'
 import { withRetry } from '../../../src/utils/retry.js'
 import { createSemaphore, mapConcurrent } from '../../../src/utils/concurrency.js'
@@ -10,6 +10,87 @@ beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(0) })
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
 
 describe('execution control lifecycle', () => {
+  it('retains child resource cleanup after logical cancellation without blocking internal waits', async () => {
+    const caller = new AbortController()
+    const parent = createExecutionControl({ signal: caller.signal, shutdownTimeoutMs: 100 })
+    const child = createExecutionControl(parent)
+    const native = Promise.withResolvers<void>()
+    trackExecutionCleanup(native.promise, child)
+    const waiting = expect(child.wait(native.promise)).rejects.toMatchObject({ code: 'CANCELLED' })
+    let drained = false
+    try {
+      caller.abort()
+      await waiting
+      const drain = drainExecutionCleanup(parent).then(() => { drained = true })
+      await vi.advanceTimersByTimeAsync(75)
+      expect(drained).toBe(false)
+      native.resolve()
+      await drain
+      expect(drained).toBe(true)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally { native.resolve(); child.dispose(); parent.dispose() }
+  })
+
+  it('isolates sibling operations while their parent retains all owned cleanup', async () => {
+    const caller = createExecutionControl({ shutdownTimeoutMs: 100 })
+    const first = createExecutionControl(caller)
+    const second = createExecutionControl(caller)
+    const native = Promise.withResolvers<void>()
+    trackExecutionCleanup(native.promise, first)
+    let parentDrained = false
+    try {
+      await drainExecutionCleanup(second)
+      const drain = drainExecutionCleanup(caller).then(() => { parentDrained = true })
+      await vi.advanceTimersByTimeAsync(50)
+      expect(parentDrained).toBe(false)
+      native.resolve()
+      await drain
+    } finally { native.resolve(); first.dispose(); second.dispose(); caller.dispose() }
+  })
+
+  it('isolates operations sharing an external caller signal', async () => {
+    const caller = new AbortController()
+    const first = createExecutionControl({ signal: caller.signal })
+    const second = createExecutionControl({ signal: caller.signal })
+    const native = Promise.withResolvers<void>()
+    trackExecutionCleanup(native.promise, first)
+    try {
+      caller.abort()
+      await drainExecutionCleanup(second)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally { native.resolve(); first.dispose(); second.dispose() }
+  })
+
+  it('removes settled resources and does not retain them into another cycle', async () => {
+    const control = createExecutionControl({ shutdownTimeoutMs: 100 })
+    const failed = Promise.reject(new ExecutionStoppedError('CANCELLED'))
+    try {
+      await expect(trackExecutionCleanup(failed, control)).rejects.toMatchObject({ code: 'CANCELLED' })
+      await drainExecutionCleanup(control)
+      await vi.advanceTimersByTimeAsync(200)
+      await drainExecutionCleanup(control)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally { control.dispose() }
+  })
+
+  it('rejects a noncooperative cleanup at the original shared shutdown deadline', async () => {
+    const caller = new AbortController()
+    const parent = createExecutionControl({ signal: caller.signal, shutdownTimeoutMs: 100 })
+    const child = createExecutionControl(parent)
+    const native = Promise.withResolvers<void>()
+    trackExecutionCleanup(native.promise, child)
+    try {
+      caller.abort()
+      await vi.advanceTimersByTimeAsync(75)
+      const drains = [parent, child].map(control => expect(drainExecutionCleanup(control)).rejects.toBeInstanceOf(ExecutionCleanupError))
+      await vi.advanceTimersByTimeAsync(24)
+      expect(executionShutdownDeadline(parent)).toBe(100)
+      await vi.advanceTimersByTimeAsync(1)
+      await Promise.all(drains)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally { native.resolve(); child.dispose(); parent.dispose() }
+  })
+
   it('shares one shutdown interval across normal failure cleanup stages', async () => {
     const control = createExecutionControl({ shutdownTimeoutMs: 100 })
     try {

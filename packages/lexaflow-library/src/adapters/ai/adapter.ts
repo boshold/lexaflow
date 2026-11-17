@@ -1,4 +1,4 @@
-import { APICallError, NoObjectGeneratedError, NoOutputGeneratedError, Output, RetryError, generateText } from 'ai'
+import { APICallError, NoObjectGeneratedError, NoOutputGeneratedError, Output, RetryError, generateText, wrapLanguageModel } from 'ai'
 import { localeListFor } from '../../core/locale-list.js'
 import type { LanguageModel, LanguageModelUsage, ProviderMetadata } from 'ai'
 import type {
@@ -17,7 +17,7 @@ import type { QaConfig } from '../../types/qa.js'
 import { flagTranslation } from '../../core/qa.js'
 import { detokenize } from '../../core/tokenizer.js'
 import { ConfigError } from '../../core/errors.js'
-import { createExecutionControl, isExecutionStopped, throwIfExecutionStopped, waitForExecution, type ExecutionControlOptions } from '../../core/execution-control.js'
+import { createExecutionControl, drainExecutionCleanup, ExecutionCleanupError, isExecutionStopped, throwIfExecutionStopped, trackExecutionCleanup, waitForExecution, type ExecutionControlOptions } from '../../core/execution-control.js'
 import { hash } from '../../lock/hasher.js'
 import { createSemaphore, mapConcurrent, type Semaphore } from '../../utils/concurrency.js'
 import { createLogger } from '../../utils/logger.js'
@@ -306,10 +306,13 @@ export class AiAdapter implements TranslationAdapter {
     const operation = (async () => {
       try {
         control.throwIfStopped()
-        return await this.translateControlled({ ...request, signal: control.signal })
+        try { return await this.translateControlled({ ...request, signal: control.signal }) }
+        finally { await drainExecutionCleanup(control) }
       } catch (error) {
         let failure = error
-        try { control.throwIfStopped() } catch (stopped) { failure = stopped }
+        if (!(error instanceof ExecutionCleanupError)) {
+          try { control.throwIfStopped() } catch (stopped) { failure = stopped }
+        }
         const state = this.calls.get(control.signal)
         throw state === undefined || state.usage.snapshot().requests === 0 ? failure : withUsage(failure, state.usage.snapshot())
       } finally {
@@ -424,7 +427,8 @@ export class AiAdapter implements TranslationAdapter {
     throwIfExecutionStopped(control)
     if (this.preflightReady) return
     try {
-      await waitForExecution(this.meta.preflight?.(control) ?? Promise.resolve(), control)
+      const preflight = this.meta.preflight?.(control) ?? Promise.resolve()
+      await waitForExecution(this.info.kind === 'subscription' ? trackExecutionCleanup(preflight, control) : preflight, control)
       throwIfExecutionStopped(control)
       this.preflightReady = true
     } catch (error) {
@@ -444,10 +448,13 @@ export class AiAdapter implements TranslationAdapter {
     const operation = (async () => {
       try {
         control.throwIfStopped()
-        return await this.reviewControlled({ ...request, signal: control.signal })
+        try { return await this.reviewControlled({ ...request, signal: control.signal }) }
+        finally { await drainExecutionCleanup(control) }
       } catch (error) {
         let failure = error
-        try { control.throwIfStopped() } catch (stopped) { failure = stopped }
+        if (!(error instanceof ExecutionCleanupError)) {
+          try { control.throwIfStopped() } catch (stopped) { failure = stopped }
+        }
         const state = this.calls.get(control.signal)
         throw state === undefined || state.usage.snapshot().requests === 0 ? failure : withUsage(failure, state.usage.snapshot())
       } finally {
@@ -576,8 +583,8 @@ export class AiAdapter implements TranslationAdapter {
           request.budget,
           request,
           observe => generateText({
-            onStepEnd: observe,
-            model: this.model,
+            onStepEnd: this.info.kind === 'subscription' ? undefined : observe,
+            model: this.executionModel(this.model, request, observe),
             abortSignal: request.signal,
             instructions,
             prompt,
@@ -1123,8 +1130,8 @@ export class AiAdapter implements TranslationAdapter {
           request.budget,
           request,
           observe => generateText({
-            onStepEnd: observe,
-            model: this.reviewModel,
+            onStepEnd: this.info.kind === 'subscription' ? undefined : observe,
+            model: this.executionModel(this.reviewModel, request, observe),
             abortSignal: request.signal,
             instructions: reviewInstructions,
             prompt,
@@ -1182,6 +1189,20 @@ export class AiAdapter implements TranslationAdapter {
       this.localeInstructions.set(cacheKey, built)
     }
     return built
+  }
+
+  private executionModel(model: LanguageModel, control: ExecutionControlOptions, observe: (source: unknown) => void): LanguageModel {
+    if (this.info.kind !== 'subscription' || typeof model === 'string') return model
+    return wrapLanguageModel({ model, middleware: {
+      specificationVersion: 'v4',
+      wrapGenerate: ({ doGenerate }) => trackExecutionCleanup(Promise.resolve(doGenerate()).then(result => {
+        observe(result)
+        return result
+      }, (error: unknown) => {
+        observe(error)
+        throw error
+      }), control),
+    } })
   }
 
   private agentControl(control: ExecutionControlOptions): Record<string, Record<string, number>> {
