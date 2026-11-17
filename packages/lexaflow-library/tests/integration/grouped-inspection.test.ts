@@ -38,6 +38,33 @@ async function fixture(source: unknown = { hello: 'Hello' }, target: unknown = {
 }
 
 describe('grouped inspection', () => {
+  it('rejects unknown status/QA locales and preserves empty selection semantics', async () => {
+    const f = await fixture()
+    for (const locales of [['unknown'], ['de', 'unknown'], ['']]) {
+      await expect(f.services.status({ locales })).rejects.toThrow('status: not a target locale:')
+      await expect(f.qa({ locales })).rejects.toThrow('qa: not a target locale:')
+    }
+    expect(await f.services.status({ locales: [] })).toMatchObject({ totalKeys: 1, locales: [] })
+    expect(await f.qa({ locales: [] })).toMatchObject({ checked: {}, missing: {}, findings: [] })
+    expect(await f.services.status()).toMatchObject({ locales: [{ locale: 'de' }] })
+    expect(await f.qa()).toMatchObject({ checked: { de: 1 } })
+  })
+  it('checks structured plural maximum lengths per actual target form', async () => {
+    const f = await fixture({ files: { $one: 'One', $other: 'Files', $maxLength: 6 } }, { files: 'Eine | Andere' })
+    const fitting = await f.qa()
+    expect(fitting.findings.filter(finding => finding.check === 'max-length')).toEqual([])
+    expect(fitting.diagnostics.filter(diagnostic => diagnostic.code === 'MESSAGE_MAX_LENGTH')).toEqual([])
+    await writeFile(f.outputFile, JSON.stringify({ files: 'Eine | Anderen' }))
+    const overlong = await f.qa()
+    expect(overlong.findings.filter(finding => finding.check === 'max-length')).toEqual([expect.objectContaining({ id: '["",["files"]]', message: '7 characters, limit is 6' })])
+    expect(overlong.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'MESSAGE_MAX_LENGTH', form: 1 })]))
+  })
+  it('reports generated i18next plural categories rather than the source anchor category', async () => {
+    const f = await fixture({ files: { $one: 'One file', $other: 'Files' } },
+      { files_one: 'One file', files_few: 'Files', files_many: 'Files', files_other: 'Files' }, { outputFormat: 'i18next', targetLocales: ['ru'] })
+    const findings = (await f.qa()).findings.filter(finding => finding.check === 'unchanged')
+    for (const pluralForm of ['few', 'many', 'other']) expect(findings).toEqual(expect.arrayContaining([expect.objectContaining({ id: JSON.stringify(['', [`files_${pluralForm}`]]), pluralForm })]))
+  })
   it('counts presence including stale/drift/invalid values and preserves bytes without inventing state', async () => {
     const f = await fixture({ a: 'A', b: 'B', c: 'C', d: 'D' }, { a: 'Ein', b: 'Bee', c: 'Cee' })
     await adoptGroupedOutputs(f.context, { locales: ['de'] })

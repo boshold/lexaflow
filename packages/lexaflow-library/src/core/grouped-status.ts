@@ -1,5 +1,6 @@
 import { resolve } from 'node:path'
 import { ZodError } from 'zod'
+import { UsageError } from './errors.js'
 import { SourceCatalogError } from './source-catalog.js'
 import { OutputSnapshotError } from './output-snapshot.js'
 import { validateCandidateGroup } from './message-gate.js'
@@ -59,6 +60,8 @@ export function createGroupedInspectionServices(context: GroupedInspectionContex
   return {
     status: async (options = {}) => {
       const { config, snapshot } = await inspectGrouped(context, 'require-current-lock')
+      const unknown = options.locales?.filter(locale => !config.targetLocales.includes(locale)) ?? []
+      if (unknown.length > 0) throw new UsageError(`status: not a target locale: ${unknown.join(', ')}`)
       const plan = inspectionPlan(snapshot, config.handWrittenLocales, options, config.translation.humanEdits)
       return {
         totalKeys: buildSourceRuntimeGroups(snapshot.sources.flatMap(source => source.catalog.entries),

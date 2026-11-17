@@ -44,6 +44,7 @@ const MARKUP = /<\/?[A-Za-z][^<>]*>/g
 export interface QaValueContext {
   entryIdentity?: (entry: TranslationEntry) => string
   authoredBlankIds?: ReadonlySet<string>
+  maxLengthValues?: (id: string, target: string) => readonly { value: string; maxLength: number }[]
   sourceCategories?: (id: string) => readonly PluralForm[] | undefined
   targetCategories?: (id: string) => readonly PluralForm[] | undefined
   sourceLocale: string
@@ -348,8 +349,10 @@ export function checkValue(
     if (issues.length > 0) findings.push({ check: 'plural-forms', message: issues.join('; ') })
   }
 
-  if (entry.maxLength !== undefined && target.length > entry.maxLength) {
-    findings.push({ check: 'max-length', message: `${target.length} characters, limit is ${entry.maxLength}` })
+  const lengthValues = ctx.maxLengthValues?.((ctx.entryIdentity ?? entryId)(entry), target)
+    ?? (entry.maxLength === undefined ? [] : [{ value: target, maxLength: entry.maxLength }])
+  for (const { value, maxLength } of lengthValues) {
+    if (value.length > maxLength) findings.push({ check: 'max-length', message: `${value.length} characters, limit is ${maxLength}` })
   }
 
   const id = (ctx.entryIdentity ?? entryId)(entry)

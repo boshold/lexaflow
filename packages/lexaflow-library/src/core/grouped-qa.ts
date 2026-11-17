@@ -11,12 +11,14 @@ import { inspectGrouped, inspectionPlan, type GroupedInspectionContext } from '.
 import { checkLocale, type QaValueContext } from './qa.js'
 import { localeLanguage } from './echo.js'
 import { UsageError } from './errors.js'
+import { splitPipePluralForms } from './tokenizer.js'
 import { groupInputHash } from './runtime-groups.js'
 
 function qaEntry(group: ObservedRuntimeGroup): TranslationEntry {
   const first = group.sourceMembers[0]?.entry
   if (!first) throw new Error('Runtime group has no source')
-  const { pluralForm, isRaw: _raw, ...entry } = first
+  const { pluralForm: _sourcePluralForm, isRaw: _raw, ...entry } = first
+  const pluralForm = group.members[0]?.entry.pluralForm
   return { ...entry, ...(group.members.every(member => member.entry.isRaw === true) ? { isRaw: true } : {}), ...(group.render.format === 'i18next' && pluralForm !== undefined ? { pluralForm } : {}),
     value: group.sourceMembers.map(member => member.entry.value).join(' | ') }
 }
@@ -69,6 +71,18 @@ export function createGroupedQaService(context: GroupedInspectionContext): Group
           && group.render.sourceForms === 1 && group.render.targetForms === 1 && group.sourceMembers.length === 1
           && group.sourceMembers[0]?.entry.pluralForm === undefined).map(group => group.id)),
         sourceCategories: id => categories(id, true), targetCategories: id => categories(id, false),
+        maxLengthValues: (id, target) => {
+          const group = definitions.get(id)
+          if (!group) return []
+          const parts = group.render.format === 'i18next' ? [target] : splitPipePluralForms(target)
+          const values = parts.length > 1 ? parts.map(part => part.trim()) : parts
+          const collapsed = group.countMessage && values.length === 1 && group.render.targetForms > 1
+          return Array.from({ length: collapsed ? group.render.targetForms : values.length }).flatMap((_, index) => {
+            const maxLength = (group.members[index] ?? group.members[0])?.entry.maxLength
+            const value = values[collapsed ? 0 : index]
+            return maxLength === undefined || value === undefined ? [] : [{ value, maxLength }]
+          })
+        },
         otherTargets: id => [...(valuesById.get(id) ?? [])].flatMap(([otherLocale, value]) => otherLocale === locale || localeLanguage(otherLocale) === localeLanguage(config.sourceLocale) ? [] : [value]),
       }
       const checked = checkLocale(entries, outputs, ctx, ids)
