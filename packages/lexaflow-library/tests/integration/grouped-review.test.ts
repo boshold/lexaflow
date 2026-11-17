@@ -40,11 +40,14 @@ async function fixture(source: unknown = { hello: 'Open settings' }, overrides: 
   const qa = () => createGroupedQaService(context)()
   return { cwd, config, context, adapter, calls, createAdapter, respond, lock, output, bytes, qa }
 }
-async function machineOutput(f: Awaited<ReturnType<typeof fixture>>, output: unknown) {
-  await writeFile(join(f.cwd, 'out/de.json'), JSON.stringify(output))
-  await createGroupedAdoptionService(f.context)({ locales: ['de'] })
+async function machineOutput(f: Awaited<ReturnType<typeof fixture>>, output: unknown, locale = 'de') {
+  await writeFile(join(f.cwd, `out/${locale}.json`), JSON.stringify(output))
+  await createGroupedAdoptionService(f.context)({ locales: [locale] })
   const lock = await f.lock()
-  for (const state of Object.values(lock.groups)) if (state.targets.de) state.targets.de.origin = 'machine'
+  for (const state of Object.values(lock.groups)) {
+    const target = state.targets[locale]
+    if (target) target.origin = 'machine'
+  }
   await writeFile(join(f.cwd, '.lexaflow-lock.json'), serializeGroupLock(lock))
 }
 const options = { checks: ['unchanged'] as const }
@@ -456,6 +459,56 @@ describe('grouped standalone flagged review', () => {
     expect(f.calls[0]?.texts[0]?.flags.every(flag => flag.startsWith('unchanged:'))).toBe(true)
     expect((await f.lock()).groups['["",["hello"]]']?.targets.de?.reviewed?.checks).toEqual(['unchanged'])
     expect((await reviewGroupedMessages(f.context, { checks: ['glossary'] })).locales[0]?.toReview).toBe(1)
+  })
+
+  it('projects opaque pipe branches before built-in review token verification', async () => {
+    const f = await fixture({ count: 'One {{name}} invoice | {{count}} invoices' }, { targetLocales: ['ja'], output: { pipePlurals: 'cldr' } })
+    await machineOutput(f, { count: '{count} invoices' }, 'ja')
+    const model = scriptedModel([{ json: { corrections: [{ id: '1', text: '<x id="1">count</x> 件の請求書', reason: 'Translate the count label' }] } }])
+    const context: GroupedReviewContext = { ...f.context, createAdapter: () => new AiAdapter(AiConfigSchema.parse({ provider: 'google', apiKey: 'not-a-real-key' }),
+      { concurrency: 1, retries: 0, failureMode: 'continue' }, { model, reviewModel: model, pipePlurals: true, protectVueI18nSyntax: true }) }
+    const result = await reviewGroupedMessages(context, { checks: ['leftover'] })
+    expect(result.locales[0]).toMatchObject({ toReview: 1, corrected: 1, dropped: 0 })
+    expect(await f.output('ja')).toEqual({ count: '{count} 件の請求書' })
+    const user = model.doGenerateCalls[0]?.prompt.flatMap(message => message.role === 'user' ? message.content : [])
+      .flatMap(part => part.type === 'text' ? [part.text] : []).join('')
+    const payload = z.object({ items: z.array(z.object({ source: z.string() })) }).parse(JSON.parse(user ?? '{}'))
+    expect(payload.items[0]?.source).toBe('<x id="1">count</x> invoices')
+  })
+
+  it.each(['Eine | Andere', 'Eine | Zu lange'] as const)('applies plural max length per form through built-in review: %s', async value => {
+    const f = await fixture({ count: { $one: 'First', $other: 'Others', $maxLength: 6 } })
+    const before = await f.bytes()
+    const model = scriptedModel([{ json: { corrections: [{ id: '1', text: '', forms: value.split(' | ').map((text, index) => ({ category: index === 0 ? 'one' : 'other', text })), reason: 'Translate the label' }] } }])
+    const context: GroupedReviewContext = { ...f.context, createAdapter: () => new AiAdapter(AiConfigSchema.parse({ provider: 'google', apiKey: 'not-a-real-key' }),
+      { concurrency: 1, retries: 0, failureMode: 'continue' }, { model, reviewModel: model, pipePlurals: true, protectVueI18nSyntax: true }) }
+    const result = await reviewGroupedMessages(context, { checks: ['unchanged'] })
+    if (value === 'Eine | Andere') {
+      expect(result.locales[0]).toMatchObject({ corrected: 1, dropped: 0 })
+      expect(await f.output()).toEqual({ count: value })
+    } else {
+      expect(result.locales[0]).toMatchObject({ corrected: 0, dropped: 1 })
+      expect(result.diagnostics.some(diagnostic => diagnostic.code === 'MESSAGE_MAX_LENGTH')).toBe(true)
+      expect(await f.bytes()).toBe(before)
+    }
+  })
+
+  it('returns safe partial results when a later locale fails before journaling', async () => {
+    const f = await fixture(undefined, { targetLocales: ['de', 'fr', 'es'] })
+    f.respond(request => ({ ...confirmed(request), usage: estimate, confirmedIds: [], corrections: request.texts.map(text => ({ id: text.id, translatedValue: 'Einstellungen öffnen' })) }))
+    const secondBefore = await f.bytes('out/fr.json')
+    f.context.transactionBarrier = (point, journal) => { if (point === 'staged' && journal.locale === 'fr') throw new Error('Sensitive internal failure') }
+    const result = await reviewGroupedMessages(f.context, unchangedOptions())
+    expect(result.locales[0]).toMatchObject({ corrected: 1, reviewed: 1 })
+    expect(result.locales[1]).toMatchObject({ corrected: 0, dropped: 1, reviewed: 1 })
+    expect(result.locales[2]).toMatchObject({ corrected: 0, reviewed: 0, notSent: 1 })
+    expect(result.correctedIds.de).toEqual(['["",["hello"]]'])
+    expect(result.usage?.total.requests).toBe(2)
+    expect(result.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'TRANSACTION_FAILED', locale: 'fr', severity: 'error' })]))
+    expect(JSON.stringify(result)).not.toContain('Sensitive internal failure')
+    expect(await f.bytes('out/fr.json')).toBe(secondBefore)
+    expect(await f.output()).toEqual({ hello: 'Einstellungen öffnen' })
+    expect(f.calls).toHaveLength(2)
   })
 
 })

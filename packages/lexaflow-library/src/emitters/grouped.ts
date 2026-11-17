@@ -286,11 +286,19 @@ export function renderGroupedMessage(group: RuntimeGroup, values: ReadonlyMap<st
 }
 
 export function renderSourceGroupedMessage(input: RuntimeGroup): string {
+  return renderSourceMessage(input, false)
+}
+
+export function projectSourceGroupedMessage(input: RuntimeGroup): string {
+  return renderSourceMessage(input, true)
+}
+
+function renderSourceMessage(input: RuntimeGroup, sourceSyntax: boolean): string {
   const group = RuntimeGroupSchema.parse(input)
   const vue = group.render.format !== 'i18next'
   const outputInterpolation = {
-    ...group.render.interpolation,
-    ...(vue ? { escapeLiteral: escapeVueI18nLiteral } : {}),
+    ...(sourceSyntax ? group.render.sourceInterpolation : group.render.interpolation),
+    ...(vue && !sourceSyntax ? { escapeLiteral: escapeVueI18nLiteral } : {}),
   }
   const restore = (value: string) => {
     const tokenized = tokenize(value, group.render.sourceInterpolation, { protectVueI18nSyntax: vue })

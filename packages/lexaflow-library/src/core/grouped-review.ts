@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { z } from 'zod'
 import { resolveGroupReviewPolicy } from '../api/group-engine.js'
+import { projectSourceGroupedMessage } from '../emitters/grouped.js'
 import { escapeVueI18nLiteral } from '../emitters/utils.js'
 import { withWriteResources, type WriteLease } from '../lock/coordinator.js'
 import { recoverPendingTransaction } from '../lock/recovery.js'
@@ -131,7 +132,7 @@ export async function reviewGroupedMessages(context: GroupedReviewContext, optio
         if (!group.valid || group.observedValue === undefined) { report.skipped.structural++; continue }
         const entry = group.members[0]?.entry
         if (!entry) throw new Error('Runtime group has no source')
-        const source = tokenize(group.members.map(member => member.entry.value).join(' | '), config.interpolation,
+        const source = tokenize(projectSourceGroupedMessage(RuntimeGroupSchema.strip().parse(group)), config.interpolation,
           { protectVueI18nSyntax: group.render.format !== 'i18next' })
         const translation = tokenizeWithSourceIds(group.observedValue, group.render.interpolation, source.tokenized, {
           protectVueI18nSyntax: group.render.format !== 'i18next',
@@ -143,7 +144,7 @@ export async function reviewGroupedMessages(context: GroupedReviewContext, optio
         candidates.push({ group, target, checks: [...new Set(open.map(finding => finding.check))], item: { id, source, existing: group.observedValue } })
         request.texts.push({ id, key: entry.key, value: source.tokenized, translation, flags: open.map(finding => `${finding.check}: ${finding.message}`),
           ...(contexts.length ? { context: contexts.join('\n') } : {}), example: entry.example, note: entry.note,
-          maxLength: entry.maxLength, contextVariant: entry.contextVariant,
+          ...(group.render.targetForms === 1 ? { maxLength: entry.maxLength } : {}), contextVariant: entry.contextVariant,
           ...(group.render.format === 'i18next' ? { pluralForm: entry.pluralForm } : {
             pipePluralForms: group.render.targetForms, ...(group.requiredForms.length ? { pipePluralCategories: group.requiredForms } : {}),
             ...(group.countMessage ? { countMessage: true } : {}),
@@ -301,9 +302,8 @@ export async function reviewGroupedMessages(context: GroupedReviewContext, optio
           const recovery = durable || (await snapshot(transactionJournalPath(lockFile))).hash !== null
           if (durable) account()
           else item.result.dropped += eligible.length
-          if (!recovery && !(error instanceof TransactionError)) throw error
           result.diagnostics.push({ file: error instanceof TransactionError ? error.file : lockFile, locale, code: recovery ? 'RECOVERY_REQUIRED' : error instanceof TransactionError ? error.code : 'TRANSACTION_FAILED', severity: 'error', message: 'Review transaction could not finish cleanly' })
-          if (recovery) { notReached(index + 1); break }
+          if (recovery || !(error instanceof TransactionError)) { notReached(index + 1); break }
         }
       }
       if (response.aborted) { result.stopped = response.aborted; notReached(index + 1); break }
