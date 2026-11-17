@@ -145,6 +145,18 @@ export function ensureLocalConfigIgnored(cwd: string): boolean {
   return true
 }
 
+export function ensureGitIgnorePatterns(cwd: string, patterns: readonly string[]): boolean {
+  const insideRepo = isInsideGitRepo(cwd)
+  if (insideRepo === false || insideRepo === undefined && !existsSync(join(cwd, '.git'))) return false
+  const file = join(cwd, '.gitignore')
+  const existing = existsSync(file) ? readFileSync(file, 'utf8') : ''
+  const lines = new Set(existing.split(/\r?\n/).map(line => line.trim()))
+  const missing = patterns.filter(pattern => !lines.has(pattern))
+  if (missing.length === 0) return false
+  appendFileSync(file, `${existing === '' || existing.endsWith('\n') ? '' : '\n'}${missing.join('\n')}\n`)
+  return true
+}
+
 export async function pickAiProvider(
   detections: ProviderDetection[],
   options: PickAiProviderOptions,

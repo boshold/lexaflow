@@ -1,4 +1,4 @@
-import { effectiveTier, isAiProvider } from '@bosdev/lexaflow-library'
+import { effectiveTier, isAiProvider, parseGroupId } from '@bosdev/lexaflow-library'
 import type { AdapterEstimate, LexaflowConfig, TranslateResult, UsageBilling } from '@bosdev/lexaflow-library'
 
 type UsageReport = NonNullable<TranslateResult['usage']>
@@ -67,11 +67,14 @@ export function renderEstimate(report: EstimateReport, context: ReportContext): 
 
 const MAX_LISTED_ECHOES = 20
 
-/** `namespace::key (plural, variant)` from an entry id `namespace::key::plural::variant`. */
+/** Display a portable runtime GroupId; retain opaque custom IDs unchanged. */
 export function formatEntryId(id: string): string {
-  const [namespace = '', key = '', ...rest] = id.split('::')
-  const variant = rest.filter(Boolean).join(', ')
-  return `${namespace ? `${namespace}::` : ''}${key}${variant ? ` (${variant})` : ''}`
+  try {
+    const [namespace, segments] = parseGroupId(id)
+    const key = segments.reduce<string>((path, segment) => typeof segment === 'number'
+      ? `${path}[${segment}]` : `${path}${path ? '.' : ''}${segment}`, '')
+    return `${namespace ? `${namespace}::` : ''}${key}`
+  } catch { return id }
 }
 
 /** One line per locale with values written although they echo the source, then their keys; undefined when there are none. */

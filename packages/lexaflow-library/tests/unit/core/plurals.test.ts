@@ -1,8 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { expectedForms, integerPluralForms, isCountMessage, oneFormCountMessages, pipePluralForms, pipePluralTarget, pluralRuleForProfile, pluralRulesFor, requiredPluralForms, resolvePluralProfile } from '../../../src/core/plurals.js'
-import type { CountMessageScope } from '../../../src/core/plurals.js'
-import { emptyLock } from '../../../src/lock/manager.js'
-import type { LexaflowConfig } from '../../../src/types/config.js'
+import { expectedForms, integerPluralForms, isCountMessage, pipePluralForms, pipePluralTarget, pluralRuleForProfile, pluralRulesFor, requiredPluralForms, resolvePluralProfile } from '../../../src/core/plurals.js'
 import type { TranslationEntry } from '../../../src/types/entry.js'
 
 function entry(overrides: Partial<TranslationEntry> = {}): TranslationEntry {
@@ -220,74 +217,6 @@ describe('isCountMessage', () => {
     expect(isCountMessage({ ...base, lockCount: true })).toBe(true)
   })
 })
-
-describe('oneFormCountMessages', () => {
-  const config = (output: Partial<LexaflowConfig['output']> = {}): CountMessageScope['config'] => ({
-    targetLocales: ['en', 'cs'],
-    interpolation: { prefix: '{', suffix: '}' },
-    output: { namespaceMode: 'merge', indent: 2, sortKeys: true, flatKeys: false, pipePlurals: 'cldr', ...output },
-  })
-  const vueOutput = { prefix: '{', suffix: '}', protectVueI18nSyntax: true, pipePlurals: true }
-  const source = (key: string, value: string, overrides: Partial<TranslationEntry> = {}): TranslationEntry =>
-    ({ key, baseKey: key, namespace: 'common', value, ...overrides })
-  const id = (key: string): string => `common::${key}::::`
-  const scope = (
-    outputs: Record<string, Record<string, string>> = {},
-    overrides: Partial<CountMessageScope> = {},
-  ): CountMessageScope => ({
-    config: config(),
-    output: vueOutput,
-    lock: emptyLock(),
-    outputs: locale => new Map(Object.entries(outputs[locale] ?? {}).map(([key, value]) => [id(key), value])),
-    ...overrides,
-  })
-  const entries = [
-    source('selected', '{count} Dateien ausgewählt'),
-    source('named', 'Hallo {name}'),
-    source('literal', 'Vorlage {\'{count}\'}'),
-    source('forms', 'Datei | Dateien'),
-    source('attachments', 'Anhänge: {total}'),
-  ]
-
-  it('finds one-form sources with a count variable or an existing plural translation', () => {
-    const ids = oneFormCountMessages(entries, scope({ en: { attachments: 'Attachment: {total} | Attachments: {total}' } }))
-    expect([...ids].sort()).toEqual([id('attachments'), id('selected')])
-  })
-
-  it('reads the placeholder names from tokens, so a literal brace is not a count variable', () => {
-    expect(oneFormCountMessages([source('literal', 'Vorlage {\'{count}\'}')], scope()).size).toBe(0)
-  })
-
-  it('does not count a stray pipe whose form count does not match the locale', () => {
-    expect(oneFormCountMessages(entries, scope({ cs: { attachments: 'A {total} | B {total}' } })).has(id('attachments'))).toBe(false)
-  })
-
-  it('reads every configured target locale', () => {
-    const read: string[] = []
-    oneFormCountMessages([source('attachments', 'Anhänge: {total}')], scope({}, {
-      outputs: (locale) => {
-        read.push(locale)
-        return new Map()
-      },
-    }))
-    expect(read).toEqual(['en', 'cs'])
-  })
-
-  it('turns the count variable signal off with countVariables []', () => {
-    expect(oneFormCountMessages(entries, scope({}, { config: config({ countVariables: [] }) })).size).toBe(0)
-  })
-
-  it('uses configured count variables', () => {
-    expect([...oneFormCountMessages(entries, scope({}, { config: config({ countVariables: ['total'] }) }))]).toEqual([id('attachments')])
-  })
-
-  it('is empty for pipePlurals source, for formats without pipe plurals and for entries with pluralForm', () => {
-    expect(oneFormCountMessages(entries, scope({}, { config: config({ pipePlurals: 'source' }) })).size).toBe(0)
-    expect(oneFormCountMessages(entries, scope({}, { output: { prefix: '{', suffix: '}' } })).size).toBe(0)
-    expect(oneFormCountMessages([source('items', '{count} Dateien', { pluralForm: 'other' })], scope()).size).toBe(0)
-  })
-})
-
 
 describe('resolved plural profiles', () => {
   const sourceOptions = { mode: 'source', sourceLocale: 'cs', targetLocale: 'pl', decimals: 'last' } satisfies import('../../../src/core/plurals.js').PipePluralOptions

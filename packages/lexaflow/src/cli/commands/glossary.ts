@@ -1,10 +1,9 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, extname, resolve } from 'node:path'
-import { createEngine, createLogger, GLOSSARY_REFERENCE_MODES, parseSourceFile, serializeSourceFile } from '@bosdev/lexaflow-library'
+import { createLoadedEngine, loadLexaflowConfigWithSources, createLogger, GLOSSARY_REFERENCE_MODES, parseSourceFile, serializeSourceFile } from '@bosdev/lexaflow-library'
 import type { Glossary } from '@bosdev/lexaflow-library'
 import { z } from 'zod'
 import type { GlobalOptions } from '../../options.js'
-import { loadConfigDeferringAi } from '../deferred-adapter.js'
 import { renderEstimate, renderUsage, reportContext } from '../report.js'
 import { isUserError } from '../user-error.js'
 
@@ -79,10 +78,11 @@ export async function glossarySuggestHandler(opts: GlossarySuggestCliOptions): P
       return 2
     }
 
-    const config = await loadConfigDeferringAi({ configFile: opts.config })
+    const loaded = await loadLexaflowConfigWithSources({ configFile: opts.config, requireAiProvider: false })
+    const config = loaded.config
     const file = readGlossaryFile(out, locales)
     const existing = file.glossary
-    const result = await createEngine(config).suggestGlossary({
+    const result = await createLoadedEngine(loaded).suggestGlossary({
       locales,
       existing,
       ...(opts.fromGlossary ? { fromGlossary: opts.fromGlossary } : {}),

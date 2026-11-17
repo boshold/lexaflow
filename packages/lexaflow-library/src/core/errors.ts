@@ -17,11 +17,9 @@ export class LockFileError extends Error {
 export class RunStoppedError extends Error {
   override readonly name = 'RunStoppedError'
 
-  constructor(public readonly result: TranslateResult) {
+  constructor(public readonly result: TranslateResult, message?: string) {
     const stopped = result.stopped
-    if (!stopped) throw new Error('RunStoppedError requires a stopped result')
-    super(
-      `CI mode: run stopped (${stopped.reason}): ${stopped.message}; ${result.translated} translated, ${result.pending} pending`,
-    )
+    if (!stopped && message === undefined) throw new Error('RunStoppedError requires a stopped result')
+    super(message ?? (stopped === undefined ? '' : `CI mode: run stopped (${stopped.reason}): ${stopped.message}; ${result.translated} translated, ${result.pending} pending`))
   }
 }

@@ -6,7 +6,6 @@ import { AiAdapter } from '../../src/adapters/ai/adapter.js'
 import { AiConfigSchema } from '../../src/adapters/ai/schema.js'
 import { runPipeline } from '../../src/core/engine.js'
 import { flagTranslation } from '../../src/core/qa.js'
-import { I18nextEmitter } from '../../src/emitters/i18next.js'
 import type { LexaflowConfig, TranslationConfig } from '../../src/types/config.js'
 import { translatorModel } from '../unit/adapters/ai/mock-model.js'
 import type { PromptItem } from '../unit/adapters/ai/mock-model.js'
@@ -84,10 +83,11 @@ async function run(
     ai,
   }
   const adapter = new AiAdapter(ai, translation, { model })
+  adapter.checkStatus = async () => ({ available: true })
   const result = await runPipeline({
     config,
     adapter,
-    emitter: new I18nextEmitter({ namespaceMode: 'merge' }),
+    sources: [{ file: 'common.json', namespace: 'common' }],
     cwd: dir,
   })
   return { result, model, dir, adapter }
@@ -127,7 +127,7 @@ describe('echo rejection in the engine', () => {
 
     expect(result).toMatchObject({ translated: 5, failed: 0, acceptedEchoes: { es: 5 } })
     expect(result.acceptedEchoIds).toEqual({
-      es: ['common::details::::', 'common::diesel::::', 'common::email::::', 'common::iban::::', 'common::status::::'],
+      es: ['details', 'diesel', 'email', 'iban', 'status'].map(key => JSON.stringify(['common', [key]])),
     })
     const single = model.doGenerateCalls.filter(call => itemCount(call) === 1)
     expect(single).toHaveLength(5)

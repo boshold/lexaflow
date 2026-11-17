@@ -13,10 +13,10 @@ import { z } from 'zod'
 import { AiAdapter } from '../../src/adapters/ai/adapter.js'
 import { AiConfigSchema } from '../../src/adapters/ai/schema.js'
 import { verifyItem } from '../../src/adapters/ai/verify.js'
-import { resolveAndParse, runPipeline } from '../../src/core/engine.js'
+import { runPipeline } from '../../src/core/engine.js'
+import { buildSourceCatalog } from '../../src/core/source-catalog.js'
 import { expectedForms } from '../../src/core/plurals.js'
 import { detokenize, tokenize } from '../../src/core/tokenizer.js'
-import { I18nextEmitter } from '../../src/emitters/i18next.js'
 import type { AiConfig, LexaflowConfig } from '../../src/types/config.js'
 import type { TranslationEntry } from '../../src/types/entry.js'
 import { renderQualityReport, type QualityReportLocale } from './report.js'
@@ -193,7 +193,7 @@ describe('live translation quality', () => {
         const result = await runPipeline({
           config: lexaflowConfig,
           adapter,
-          emitter: new I18nextEmitter(),
+          sources: [{ file: 'fixture.json', namespace: 'fixture' }],
           cwd: dir,
         })
 
@@ -203,7 +203,7 @@ describe('live translation quality', () => {
         expect(result.usage).toBeDefined()
         if (!result.usage) throw new Error('Live run returned no usage')
 
-        const { entries } = resolveAndParse(lexaflowConfig, dir)
+        const { entries } = buildSourceCatalog(JSON.parse(await readFile(join(dir, 'fixture.json'), 'utf8')), { file: join(dir, 'fixture.json'), namespace: 'fixture' })
         const reportLocales = await Promise.all(
           locales.map(locale => localeReport(dir, locale, entries, initials)),
         )

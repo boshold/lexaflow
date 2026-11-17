@@ -1,0 +1,224 @@
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { runGroupedPipeline, type GroupedPipelineContext } from '../../src/core/grouped-pipeline.js'
+import { RunStoppedError } from '../../src/core/errors.js'
+import type { AdapterEstimate, TranslationAdapter, TranslateBatchRequest } from '../../src/types/adapter.js'
+
+const logs = vi.hoisted(() => ({ warn: vi.fn() }))
+vi.mock('../../src/utils/logger.js', () => ({ createLogger: () => ({ warn: logs.warn, debug: vi.fn(), info: vi.fn(), error: vi.fn() }) }))
+const directories: string[] = []
+afterEach(async () => {
+  vi.restoreAllMocks()
+  logs.warn.mockClear()
+  for (const directory of directories.splice(0)) await rm(directory, { recursive: true, force: true })
+})
+
+const estimate = (patch: Partial<AdapterEstimate> = {}): AdapterEstimate => ({
+  requests: 1, inputTokens: 10, outputTokens: 3, costUsd: 0.7, paidEquivalentUsd: 0.7, model: 'google/test-model', ...patch,
+})
+async function fixture(source: unknown = { hello: 'Hello' }, patch: Record<string, unknown> = {}) {
+  const cwd = await mkdtemp(resolve('.grouped-budget-'))
+  directories.push(cwd)
+  await writeFile(join(cwd, 'source.json'), JSON.stringify(source))
+  const config = { sourceLocale: 'en', targetLocales: ['de', 'fr'], sourceFiles: ['source.json'], outputDir: 'out', outputFormat: 'vue-i18n', adapter: 'custom-test', ...patch }
+  const calls: TranslateBatchRequest[] = []
+  const adapter: TranslationAdapter = {
+    name: 'custom-test', validateConfig: vi.fn(), checkStatus: vi.fn(async () => ({ available: true })),
+    translateBatch: vi.fn(async request => {
+      calls.push(request)
+      return { translations: request.texts.map(text => ({ id: text.id, translatedValue: `DE ${text.value}` })) }
+    }),
+  }
+  const createAdapter = vi.fn(() => adapter)
+  const estimateOffline = vi.fn(async (_request: TranslateBatchRequest) => estimate())
+  const context: GroupedPipelineContext = { cwd, config, sources: [{ file: 'source.json', namespace: '' }], createAdapter, estimateOffline }
+  return { cwd, config, adapter, calls, createAdapter, estimateOffline, context }
+}
+async function filesBelow(directory: string, prefix = ''): Promise<string[]> {
+  const files: string[] = []
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    const name = join(prefix, entry.name)
+    if (entry.isDirectory()) files.push(...await filesBelow(join(directory, entry.name), name))
+    else files.push(name)
+  }
+  return files.sort()
+}
+
+describe('grouped pipeline budget and retained engine contracts', () => {
+  it.each([false, true])('refuses the whole multi-locale estimate above maxCost before provider work (dry=%s)', async dry => {
+    const f = await fixture()
+    const before = await readdir(f.cwd)
+    const result = await runGroupedPipeline(f.context, { dry, maxCost: 1 })
+    expect(f.estimateOffline.mock.calls.map(([request]) => request.targetLocale)).toEqual(['de', 'fr'])
+    expect(result).toMatchObject({ translated: 0, pending: 2, failed: 0, toTranslate: 2, sourceFilesWritten: 0,
+      estimate: { perLocale: { de: { paidEquivalentUsd: 0.7 }, fr: { paidEquivalentUsd: 0.7 } }, total: { paidEquivalentUsd: 1.4 } },
+      stopped: { reason: 'budget', pending: 2, message: 'Estimate $1.40 exceeds budget $1.00; nothing sent' } })
+    expect(f.createAdapter).not.toHaveBeenCalled()
+    expect(f.adapter.checkStatus).not.toHaveBeenCalled()
+    expect(f.adapter.translateBatch).not.toHaveBeenCalled()
+    expect(await filesBelow(f.cwd)).toEqual(['source.json'])
+    if (dry) expect(await readdir(f.cwd)).toEqual(before)
+  })
+
+  it.each([false, true])('refuses an unpriced API estimate without provider requests (dry=%s)', async dry => {
+    const f = await fixture()
+    f.estimateOffline.mockResolvedValue(estimate({ costUsd: null, paidEquivalentUsd: null }))
+    const result = await runGroupedPipeline(f.context, { dry, maxCost: 1 })
+    expect(result.stopped).toEqual({ reason: 'budget', pending: 2, message: 'Cannot enforce maxCost: no price data for google/test-model' })
+    expect(result.estimate?.total.paidEquivalentUsd).toBeNull()
+    expect(f.createAdapter).not.toHaveBeenCalled()
+    expect(logs.warn).not.toHaveBeenCalled()
+    expect(await filesBelow(f.cwd)).toEqual(['source.json'])
+    if (dry) expect(await readdir(f.cwd)).toEqual(['source.json'])
+  })
+
+  it.each([false, true])('warns once and continues for unpriced subscription estimates (dry=%s)', async dry => {
+    const f = await fixture({ hello: 'Hello', second: 'Second' })
+    f.estimateOffline.mockResolvedValue(estimate({ costUsd: 0, paidEquivalentUsd: null, billing: 'subscription', model: 'claude-code/claude-future' }))
+    const result = await runGroupedPipeline(f.context, { dry, maxCost: 1 })
+    expect(result.stopped).toBeUndefined()
+    expect(logs.warn.mock.calls).toEqual([['Cannot enforce maxCost: no price data for claude-code/claude-future; continuing (subscription run)']])
+    expect(result.estimate?.total).toMatchObject({ costUsd: 0, paidEquivalentUsd: null, billing: 'subscription' })
+    if (dry) {
+      expect(f.createAdapter).not.toHaveBeenCalled()
+      expect(await readdir(f.cwd)).toEqual(['source.json'])
+    } else {
+      expect(f.createAdapter).toHaveBeenCalledOnce()
+      expect(f.adapter.translateBatch).toHaveBeenCalledTimes(2)
+      expect(result).toMatchObject({ translated: 4, failed: 0, pending: 0 })
+    }
+  })
+
+  it('enforces known subscription list prices even when incremental API cost is zero', async () => {
+    const f = await fixture()
+    f.estimateOffline.mockResolvedValue(estimate({ costUsd: 0, billing: 'subscription' }))
+    expect((await runGroupedPipeline(f.context, { maxCost: 1 })).stopped?.reason).toBe('budget')
+    expect(f.createAdapter).not.toHaveBeenCalled()
+  })
+
+  it('does not treat an unpriced API locale as an unpriced subscription', async () => {
+    const f = await fixture()
+    f.estimateOffline.mockImplementation(async request => estimate({ paidEquivalentUsd: null,
+      billing: request.targetLocale === 'de' ? 'paid' : 'subscription', costUsd: request.targetLocale === 'de' ? null : 0 }))
+    expect((await runGroupedPipeline(f.context, { maxCost: 1 })).stopped?.reason).toBe('budget')
+    expect(logs.warn).not.toHaveBeenCalled()
+    expect(f.createAdapter).not.toHaveBeenCalled()
+  })
+
+  it('check ignores estimates and budget without guards, output or provider construction', async () => {
+    const f = await fixture()
+    f.estimateOffline.mockImplementation(async () => { throw new Error('Must not estimate') })
+    const result = await runGroupedPipeline(f.context, { check: true, maxCost: 0.01 })
+    expect(result).toMatchObject({ translated: 0, pending: 2, toTranslate: 2 })
+    expect(result.estimate).toBeUndefined()
+    expect(result.stopped).toBeUndefined()
+    expect(f.estimateOffline).not.toHaveBeenCalled()
+    expect(f.createAdapter).not.toHaveBeenCalled()
+    expect(await readdir(f.cwd)).toEqual(['source.json'])
+  })
+
+  it('uses configured maxCost and lets the explicit option override it', async () => {
+    const f = await fixture(undefined, { translation: { maxCost: 1 } })
+    expect((await runGroupedPipeline(f.context)).stopped?.reason).toBe('budget')
+    expect(f.createAdapter).not.toHaveBeenCalled()
+    expect(await runGroupedPipeline(f.context, { maxCost: 2 })).toMatchObject({ translated: 2, pending: 0, failed: 0 })
+    expect(f.calls.map(call => call.budget?.maxCostUsd)).toEqual([2, 2])
+  })
+
+  it('passes the overridden budget with cumulative list-price spend rather than API spend', async () => {
+    const f = await fixture(undefined, { translation: { maxCost: 9 } })
+    f.estimateOffline.mockResolvedValue(estimate({ costUsd: 0.1, paidEquivalentUsd: 0.25 }))
+    f.adapter.translateBatch = vi.fn(async request => {
+      f.calls.push(request)
+      return { translations: request.texts.map(text => ({ id: text.id, translatedValue: `DE ${text.value}` })),
+        usage: { requests: 1, inputTokens: 1, outputTokens: 1, costUsd: 0.1, paidEquivalentUsd: 0.25, model: 'test-model' } }
+    })
+    await runGroupedPipeline(f.context, { maxCost: 2 })
+    expect(f.calls.map(call => call.budget)).toEqual([{ maxCostUsd: 2, spentUsd: 0 }, { maxCostUsd: 2, spentUsd: 0.25 }])
+  })
+
+  it('estimates only eligible selected nonraw work and retains handwritten skipReview', async () => {
+    const f = await fixture({ hello: 'Hello', raw: { $raw: true, $value: 'Brand' }, blank: ' ' }, { handWrittenLocales: ['de'] })
+    expect(await runGroupedPipeline(f.context, { dry: true, locales: ['de'], maxCost: 1 })).toMatchObject({ pending: 3 })
+    expect(f.estimateOffline).toHaveBeenCalledOnce()
+    expect(f.estimateOffline).toHaveBeenCalledWith(expect.objectContaining({ targetLocale: 'de', skipReview: true,
+      texts: [expect.objectContaining({ key: 'hello' })] }), expect.objectContaining({ handWrittenLocales: ['de'] }))
+    expect(f.createAdapter).not.toHaveBeenCalled()
+    expect(await readdir(f.cwd)).toEqual(['source.json'])
+  })
+
+  it('does not estimate raw-only work even with a budget', async () => {
+    const f = await fixture({ raw: { $raw: true, $value: 'Brand' } })
+    expect(await runGroupedPipeline(f.context, { maxCost: 0.01 })).toMatchObject({ translated: 2, failed: 0 })
+    expect(f.estimateOffline).not.toHaveBeenCalled()
+    expect(f.createAdapter).not.toHaveBeenCalled()
+  })
+
+  it('does not expose SDK errors when an offline estimator fails', async () => {
+    const f = await fixture()
+    f.estimateOffline.mockRejectedValue(new Error('SECRET_SENTINEL_sdk_body'))
+    await expect(runGroupedPipeline(f.context, { maxCost: 1 })).rejects.toThrow('Offline translation estimate failed')
+    expect(f.createAdapter).not.toHaveBeenCalled()
+    expect(await filesBelow(f.cwd)).toEqual(['source.json'])
+  })
+
+  it('forwards authored context, example, note, length and plural/gender metadata to the adapter', async () => {
+    const f = await fixture({ greeting: { '$female.$one': 'Hello', $context: 'Greeting label', $example: 'Hello Jane', $note: 'Short greeting', $maxLength: 24 } }, { targetLocales: ['de'] })
+    await runGroupedPipeline(f.context)
+    expect(f.calls[0]?.texts).toEqual([expect.objectContaining({ key: 'greeting', value: 'Hello', context: 'Greeting label', example: 'Hello Jane',
+      note: 'Short greeting', maxLength: 24, pluralForm: 'one', contextVariant: 'female' })])
+  })
+
+  it('retains per-locale usage and nullable monetary totals end to end', async () => {
+    const f = await fixture()
+    f.adapter.translateBatch = vi.fn(async request => ({
+      translations: request.texts.map(text => ({ id: text.id, translatedValue: `DE ${text.value}` })),
+      usage: { requests: 2, inputTokens: 10, outputTokens: 4, ...(request.targetLocale === 'de' ? { cacheReadTokens: 3 } : {}),
+        costUsd: request.targetLocale === 'de' ? 0.1 : null, paidEquivalentUsd: request.targetLocale === 'de' ? 0.2 : null, model: 'test-model' },
+    }))
+    const result = await runGroupedPipeline(f.context)
+    expect(result.usage?.perLocale.de).toMatchObject({ requests: 2, inputTokens: 10, cacheReadTokens: 3, costUsd: 0.1, paidEquivalentUsd: 0.2 })
+    expect(result.usage?.perLocale.fr).toMatchObject({ requests: 2, inputTokens: 10, costUsd: null, paidEquivalentUsd: null })
+    expect(result.usage?.total).toEqual({ requests: 4, inputTokens: 20, outputTokens: 8, cacheReadTokens: 3, costUsd: null, paidEquivalentUsd: null, model: 'test-model' })
+  })
+
+  it('throws RunStoppedError with a safe complete partial result for CI adapter stops', async () => {
+    const f = await fixture({ a: 'Alpha', b: 'Beta' }, { targetLocales: ['de'] })
+    f.adapter.translateBatch = vi.fn(async () => ({ translations: [], aborted: { reason: 'budget', message: 'SECRET_SENTINEL_sdk_body' } }))
+    const error: unknown = await runGroupedPipeline(f.context, { ci: true }).catch((caught: unknown) => caught)
+    expect(error).toBeInstanceOf(RunStoppedError)
+    if (!(error instanceof RunStoppedError)) throw new Error('Expected CI partial result')
+    expect(error.result).toMatchObject({ translated: 0, pending: 2, failed: 0, toTranslate: 2, stopped: { reason: 'budget', pending: 2 } })
+    expect(error.message).toBe('CI mode: run stopped (budget): Translation stopped by budget; 0 translated, 2 pending')
+    expect(error.message).not.toContain('SECRET_SENTINEL')
+  })
+
+  it('throws RunStoppedError for CI preflight budget refusal without constructing a provider', async () => {
+    const f = await fixture()
+    const error: unknown = await runGroupedPipeline(f.context, { ci: true, maxCost: 1 }).catch((caught: unknown) => caught)
+    expect(error).toBeInstanceOf(RunStoppedError)
+    if (!(error instanceof RunStoppedError)) throw new Error('Expected CI partial result')
+    expect(error.result).toMatchObject({ translated: 0, pending: 2, stopped: { reason: 'budget' }, estimate: { total: { paidEquivalentUsd: 1.4 } } })
+    expect(f.createAdapter).not.toHaveBeenCalled()
+  })
+
+  it('preserves the ordinary live CI failure message after translations commit', async () => {
+    const f = await fixture(undefined, { targetLocales: ['de'] })
+    const error: unknown = await runGroupedPipeline(f.context, { ci: true }).catch((caught: unknown) => caught)
+    expect(error).toBeInstanceOf(RunStoppedError)
+    if (!(error instanceof RunStoppedError)) throw new Error('Expected CI partial result')
+    expect(error.message).toBe('CI mode: 1 translations needed, 0 failed')
+    expect(error.result).toMatchObject({ translated: 1, pending: 0, failed: 0, sourceFilesWritten: 1, toTranslate: 0 })
+    expect(await readFile(join(f.cwd, 'out/de.json'), 'utf8')).toContain('DE Hello')
+    expect((await readdir(f.cwd)).some(name => name.includes('.lexaflow-write'))).toBe(false)
+  })
+
+  it('keeps fully current CI runs successful without new requests', async () => {
+    const f = await fixture(undefined, { targetLocales: ['de'] })
+    await runGroupedPipeline(f.context)
+    f.createAdapter.mockClear()
+    expect(await runGroupedPipeline(f.context, { ci: true })).toMatchObject({ translated: 0, failed: 0, pending: 0 })
+    expect(f.createAdapter).not.toHaveBeenCalled()
+  })
+})

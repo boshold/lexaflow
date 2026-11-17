@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { LexaflowConfigSchema, DeepLConfigSchema, TranslationLockSchema, ReservedDollarKeys } from '../../../src/config/schema.js'
-import lockSample from '../../fixtures/log-sample.json'
+import { createGroupId } from '../../../src/utils/identity.js'
 
 describe('LexaflowConfigSchema', () => {
   const validMinimalConfig = {
@@ -32,7 +32,7 @@ describe('LexaflowConfigSchema', () => {
     expect(result.interpolation).toEqual({ prefix: '{{', suffix: '}}' })
     expect(result.output).toEqual({ namespaceMode: 'merge', indent: 2, sortKeys: true, flatKeys: false })
     expect(result.watch).toEqual({ debounce: 500 })
-    expect(result.translation).toEqual({ concurrency: 1, retries: 3, failureMode: 'continue' })
+    expect(result.translation).toEqual({ concurrency: 1, retries: 3, failureMode: 'continue', mode: 'incremental', humanEdits: 'preserve' })
     expect(result.validation).toEqual({
       keyCollisions: true,
       crossFileCollisions: true,
@@ -40,6 +40,8 @@ describe('LexaflowConfigSchema', () => {
       orphanedKeys: 'warn',
       dollarCheck: true,
       consistentInterpolation: true,
+      linkFallbackLocales: {},
+      htmlMessages: 'allow',
     })
     expect(result.adapter).toBe('deepl')
   })
@@ -92,22 +94,20 @@ describe('LexaflowConfigSchema', () => {
     })).toThrow()
   })
 
-  it('requires deepl config when deepl adapter is selected', () => {
+  it('defers DeepL readiness until eligible provider work', () => {
     const result = LexaflowConfigSchema.safeParse({
       ...validMinimalConfig,
       adapter: 'deepl',
       deepl: undefined,
     })
 
-    expect(result.success).toBe(false)
-    if (!result.success) expect(result.error.issues[0]?.path).toEqual(['deepl'])
+    expect(result.success).toBe(true)
   })
 
-  it('requires ai config when ai adapter is selected', () => {
+  it('defers AI readiness until eligible provider work', () => {
     const result = LexaflowConfigSchema.safeParse({ ...validMinimalConfig, adapter: 'ai' })
 
-    expect(result.success).toBe(false)
-    if (!result.success) expect(result.error.issues[0]?.path).toEqual(['ai'])
+    expect(result.success).toBe(true)
   })
 
   it('validates ai with the file-level schema', () => {
@@ -117,7 +117,7 @@ describe('LexaflowConfigSchema', () => {
     }
     const result = LexaflowConfigSchema.parse({ ...validMinimalConfig, adapter: 'ai', ai })
 
-    expect(result.ai).toEqual(ai)
+    expect(result.ai).toMatchObject(ai)
   })
 
   it('accepts an ai section without provider or apiKey', () => {
@@ -140,11 +140,11 @@ describe('LexaflowConfigSchema', () => {
     }
   })
 
-  it('passes a flat resolved ai config unchanged', () => {
+  it('preserves flat resolved AI settings while adding defaults', () => {
     const ai = { provider: 'google', model: 'gemini-x', reviewModel: 'gemini-y', apiKey: 'secret', tier: 'paid' }
     const result = LexaflowConfigSchema.parse({ ...validMinimalConfig, adapter: 'ai', ai })
 
-    expect(result.ai).toEqual(ai)
+    expect(result.ai).toMatchObject(ai)
   })
 
   it('rejects invalid watch debounce below minimum', () => {
@@ -209,26 +209,21 @@ describe('DeepLConfigSchema', () => {
 })
 
 describe('TranslationLockSchema', () => {
-  it('validates sample lock file', () => {
-    const result = TranslationLockSchema.parse(lockSample)
+  const id = createGroupId('common', ['nav', 'home'])
+  const lock = { version: 8, revision: 0, groups: { [id]: { targets: { de: {
+    valueHash: 'a'.repeat(64), inputHash: 'b'.repeat(64), origin: 'machine',
+  } } } } }
 
-    expect(result.version).toBe(7)
-    expect(Object.keys(result.entries)).toHaveLength(2)
-    expect(result.entries['common::nav.home::::']?.targets).toHaveProperty('de')
+  it('validates grouped state through the public schema', () => {
+    expect(TranslationLockSchema.parse(lock)).toEqual(lock)
   })
 
-  it('rejects invalid version', () => {
-    expect(() => TranslationLockSchema.parse({
-      ...lockSample,
-      version: 1,
-    })).toThrow()
+  it.each([1, 6, 7, 9])('rejects unsupported version %s', version => {
+    expect(() => TranslationLockSchema.parse({ ...lock, version })).toThrow()
   })
 
-  it('rejects unknown top-level fields such as generatedAt', () => {
-    expect(() => TranslationLockSchema.parse({
-      ...lockSample,
-      generatedAt: '2025-03-07T12:00:00Z',
-    })).toThrow()
+  it('rejects unknown top-level fields', () => {
+    expect(() => TranslationLockSchema.parse({ ...lock, generatedAt: '2025-03-07T12:00:00Z' })).toThrow()
   })
 })
 

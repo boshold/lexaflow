@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdirSync, rmSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -109,7 +109,22 @@ describe('initHandler', () => {
 
     expect(readFileSync(resolve(testDir, '.gitattributes'), 'utf-8')).toBe('.lexaflow-lock.json merge=lexaflow\n')
     expect(execFileSync('git', ['config', 'merge.lexaflow.driver'], { cwd: testDir, encoding: 'utf8' }).trim())
-      .toBe('npx --no-install lexaflow lock merge-driver %O %A %B')
+      .toBe('pnpm exec lexaflow lock merge-driver %O %A %B')
+  })
+
+  it('ignores only transient transaction evidence and keeps project files visible', async () => {
+    execFileSync('git', ['init', '-q'], { cwd: testDir })
+    expect(await initHandler({})).toBe(0)
+    const id = '12345678-1234-1234-1234-123456789012'
+    for (const file of ['out.json.lexaflow-transaction.json', `out.json.lexaflow-${id}.stage`, `out.json.lexaflow-${id}.backup`, `out.json.lexaflow-write.${id}.stage`]) {
+      writeFileSync(resolve(testDir, file), 'test')
+      expect(spawnSync('git', ['check-ignore', '-q', file], { cwd: testDir }).status).toBe(0)
+    }
+    mkdirSync(resolve(testDir, 'out.json.lexaflow-write'))
+    expect(spawnSync('git', ['check-ignore', '-q', 'out.json.lexaflow-write/'], { cwd: testDir }).status).toBe(0)
+    for (const file of ['.lexaflow-lock.json', 'lexaflow.config.ts', 'out.json']) {
+      expect(spawnSync('git', ['check-ignore', '-q', file], { cwd: testDir }).status).toBe(1)
+    }
   })
 
   it('does not create .gitignore outside a git repo', async () => {

@@ -261,7 +261,7 @@ describe('grouped inspection', () => {
       suggestGlossary: unavailable, mergeLocks: unavailable, watch: unavailable, stopWatch() {} }
     let output = ''
     let written = false
-    const reporter = createJsonReporter({ json: true, stdout: new Writable({ write(chunk: Buffer, _encoding, done) { output += chunk.toString(); done() } }), env: {}, isTTY: false })
+    const reporter = createJsonReporter({ json: true, stdout: new Writable({ write(chunk: Buffer, _encoding, done) { output += chunk.toString(); done() } }), stderr: new Writable({ write(_chunk, _encoding, done) { done() } }), env: {}, isTTY: false })
     const handlers = createGroupedCommandHandlers({ engineFactory: async () => ({ engine, sourceLocale: 'en' }), importCatalog: unavailable, reporter,
       cwd: f.cwd, env: {}, baseline: { read: async () => new Set((await f.qa()).findings.map(qaFindingFingerprint)), write: async () => { written = true } } })
     expect(await handlers.qa(options)).toBe(1)

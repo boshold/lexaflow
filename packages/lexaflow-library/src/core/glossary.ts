@@ -49,7 +49,8 @@ export interface SuggestGlossaryContext {
   entries: TranslationEntry[]
   /** `ai.glossary` from the config */
   glossary: Glossary
-  getAdapter: () => TranslationAdapter
+  getAdapter: () => TranslationAdapter | Promise<TranslationAdapter>
+  estimateOffline?: (request: TranslateBatchRequest) => Promise<AdapterEstimate | undefined>
 }
 
 export const DEFAULT_MAX_TERMS = 50
@@ -205,12 +206,14 @@ export async function suggestGlossary(
   if (requests.length === 0) return result
 
   if (options.dry || options.maxCost !== undefined) {
-    const adapter = ctx.getAdapter()
-    if (adapter.estimate) {
+    const adapter = ctx.estimateOffline === undefined ? await ctx.getAdapter() : undefined
+    const estimateRequest = ctx.estimateOffline ?? adapter?.estimate?.bind(adapter)
+    if (estimateRequest) {
       const perLocale: Record<string, AdapterEstimate> = {}
       let total: AdapterEstimate | undefined
       for (const { locale, request } of requests) {
-        const estimate = await adapter.estimate(request)
+        const estimate = await estimateRequest(request)
+        if (estimate === undefined) continue
         perLocale[locale] = estimate
         total = total ? sumEstimate(total, estimate) : estimate
       }
@@ -229,7 +232,7 @@ export async function suggestGlossary(
     if (message !== undefined) return { ...result, stopped: { reason: 'budget', message, pending } }
   }
 
-  const adapter = ctx.getAdapter()
+  const adapter = await ctx.getAdapter()
   const usagePerLocale: Record<string, AdapterUsage> = {}
   let totalUsage: AdapterUsage | undefined
   let remaining = pending

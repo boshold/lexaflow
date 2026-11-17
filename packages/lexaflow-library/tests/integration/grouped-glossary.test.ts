@@ -11,10 +11,10 @@ import type { AdapterEstimate, AdapterUsage, TranslateBatchRequest, TranslateBat
 const cli = vi.hoisted(() => ({ createEngine: vi.fn(), loadConfig: vi.fn(), log: vi.fn(), error: vi.fn(), warn: vi.fn() }))
 vi.mock('@bosdev/lexaflow-library', async importOriginal => ({
   ...await importOriginal<typeof import('@bosdev/lexaflow-library')>(),
-  createEngine: cli.createEngine,
+  createLoadedEngine: cli.createEngine,
+  loadLexaflowConfigWithSources: cli.loadConfig,
   createLogger: () => ({ log: cli.log, error: cli.error, warn: cli.warn, info: vi.fn(), debug: vi.fn() }),
 }))
-vi.mock('../../../lexaflow/src/cli/deferred-adapter.js', () => ({ loadConfigDeferringAi: cli.loadConfig }))
 import { glossarySuggestHandler } from '../../../lexaflow/src/cli/commands/glossary.js'
 
 const directories: string[] = []
@@ -50,7 +50,7 @@ function fixture(translate?: (request: TranslateBatchRequest) => TranslateBatchR
   }
   const engine = composeGroupEngine(services)
   cli.createEngine.mockReturnValue(engine)
-  cli.loadConfig.mockResolvedValue(config)
+  cli.loadConfig.mockResolvedValue({ config, cwd: process.cwd(), configFiles: [] })
   return { adapter, config, engine, getAdapter }
 }
 

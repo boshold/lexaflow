@@ -3,13 +3,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
-import { AiAdapter, AiConfigSchema, loadLexaflowConfig } from '@bosdev/lexaflow-library'
+import { AiAdapter, AiConfigSchema, loadLexaflowConfigWithSources } from '@bosdev/lexaflow-library'
 import type { LexaflowConfig, TranslationConfig } from '@bosdev/lexaflow-library'
-import { translateHandler } from '../../src/cli/commands/translate.js'
+import { createRuntimeHandlers } from '../../src/cli/grouped-runtime.js'
 
 vi.mock('@bosdev/lexaflow-library', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@bosdev/lexaflow-library')>()
-  return { ...actual, loadLexaflowConfig: vi.fn() }
+  return { ...actual, loadLexaflowConfigWithSources: vi.fn() }
 })
 
 interface PromptItem {
@@ -93,16 +93,18 @@ async function translateWith(answer: (items: PromptItem[]) => PromptItem[]) {
     adapter: new AiAdapter(ai, translation, { model: fake.model }),
     ai,
   }
-  vi.mocked(loadLexaflowConfig).mockResolvedValue(config)
-  const code = await translateHandler({ nonInteractive: true })
-  return { code, calls: fake.calls, dir }
+  if (typeof config.adapter !== 'string') vi.spyOn(config.adapter, 'checkStatus').mockResolvedValue({ available: true })
+  vi.mocked(loadLexaflowConfigWithSources).mockResolvedValue({ config, cwd: dir, configFiles: [] })
+  let result: unknown
+  const code = await createRuntimeHandlers({ reporter: { json: true, progressEnabled: false, result: async value => { result = value }, error: async error => { result = error; return 3 }, log: async () => {} } }).translate({ nonInteractive: true })
+  return { code, calls: fake.calls, dir, result }
 }
 
 describe('translate with a provider that echoes the source', () => {
   it('writes echoes that survive a single-item request and exits with 0', async () => {
-    const { code, calls, dir } = await translateWith(items => items)
+    const { code, calls, dir, result } = await translateWith(items => items)
 
-    expect(code).toBe(0)
+    expect(code, result instanceof Error ? result.stack : JSON.stringify(result)).toBe(0)
     // 1 batch, then one single-item request with the echo hint per item
     expect(calls.map(items => items.length)).toEqual([2, 1, 1])
     expect(JSON.parse(readFileSync(join(dir, 'output', 'es.json'), 'utf8'))).toEqual({

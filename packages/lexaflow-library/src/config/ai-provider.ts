@@ -99,6 +99,14 @@ export function selectAiProvider(
 }
 
 export function resolveAiProvider(fileAi: AiFileConfig, input: AiProviderSelectionInput = {}): AiProviderResolution {
+  return resolveSelectedAi(fileAi, input, true)
+}
+
+export function resolveAiEstimateConfig(fileAi: AiFileConfig, input: AiProviderSelectionInput = {}): AiProviderResolution {
+  return resolveSelectedAi(fileAi, input, false)
+}
+
+function resolveSelectedAi(fileAi: AiFileConfig, input: AiProviderSelectionInput, requireKey: boolean): AiProviderResolution {
   const ai = normalizeAiFileConfig(fileAi) ?? {}
   const env = input.env ?? process.env
   const selected = selectProvider(ai, input, env)
@@ -112,8 +120,9 @@ export function resolveAiProvider(fileAi: AiFileConfig, input: AiProviderSelecti
     logger.debug(`Ignoring apiKey/tier for subscription provider "${provider}"`)
   }
   const { apiKey: _ignoredKey, tier: _ignoredTier, ...subscriptionSettings } = rawSettings
+  const { apiKey: _estimateKey, ...estimateSettings } = rawSettings
   const settings: AiProviderSettings = resolveEnvVars(
-    isSubscription ? subscriptionSettings : rawSettings,
+    isSubscription ? subscriptionSettings : requireKey ? rawSettings : estimateSettings,
     ['ai', 'providers', provider],
     env,
   )
@@ -130,7 +139,7 @@ export function resolveAiProvider(fileAi: AiFileConfig, input: AiProviderSelecti
     provider,
     ...(model !== undefined && { model }),
     ...(settings.reviewModel !== undefined && { reviewModel: settings.reviewModel }),
-    ...(!isSubscription && { apiKey: resolveApiKey(provider, settings, rawSettings.apiKey, env) }),
+    ...(!isSubscription && requireKey && { apiKey: resolveApiKey(provider, settings, rawSettings.apiKey, env) }),
     ...(!isSubscription && settings.tier !== undefined && { tier: settings.tier }),
     ...(reasoning !== undefined && { reasoning }),
     ...(reviewReasoning !== undefined && { reviewReasoning }),

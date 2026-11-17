@@ -64,7 +64,7 @@ describe('schema defaults match config/defaults.ts constants', () => {
 
   it('validation defaults match DEFAULT_VALIDATION', () => {
     const parsed = LexaflowConfigSchema.parse(minimalConfig)
-    expect(parsed.validation).toEqual(DEFAULT_VALIDATION)
+    expect(parsed.validation).toEqual({ ...DEFAULT_VALIDATION, linkFallbackLocales: {}, htmlMessages: 'allow' })
   })
 })
 

@@ -8,6 +8,7 @@ const RecordSchema = z.record(z.string(), z.unknown())
 
 const RESOLVED_CONFIG = Symbol('resolvedConfig')
 const AI_PROVIDER_SELECTED = Symbol('aiProviderSelected')
+const DEEPL_KEY_DEFERRED = Symbol('deeplKeyDeferred')
 
 function hasMarker(input: unknown, marker: symbol): boolean {
   return typeof input === 'object'
@@ -54,6 +55,14 @@ export function resolveDeeplEnv(adapter: unknown, deepl: unknown): unknown {
   return adapter === undefined || adapter === 'deepl' ? resolveEnvVars(deepl, ['deepl']) : deepl
 }
 
+export function deferDeeplKey(adapter: unknown, deepl: unknown): unknown {
+  if (adapter !== undefined && adapter !== 'deepl') return deepl
+  const parsed = RecordSchema.safeParse(deepl)
+  if (!parsed.success) return deepl
+  const { apiKey, ...settings } = parsed.data
+  return { ...resolveEnvVars(settings, ['deepl']), ...(apiKey === undefined ? {} : { apiKey }) }
+}
+
 /** Resolves `$ENV` references in `ai`, except for the keys listed, which provider selection resolves later. */
 export function resolveAiEnv(ai: unknown, deferredKeys: ReadonlySet<string>): unknown {
   const parsed = RecordSchema.safeParse(ai)
@@ -67,16 +76,31 @@ export function resolveAiEnv(ai: unknown, deferredKeys: ReadonlySet<string>): un
 /** `ai` keys that provider selection resolves later, and only for the selected provider. */
 export const DEFERRED_AI_KEYS: ReadonlySet<string> = new Set(['providers', 'model', 'reviewModel', 'apiKey', 'tier'])
 
-function resolveInputEnv(input: unknown): unknown {
+function resolveInputEnv(input: unknown, deferKey = false): unknown {
   const parsed = RecordSchema.safeParse(input)
   if (!parsed.success) return resolveEnvVars(input)
   const { ai, deepl, ...rest } = parsed.data
   const resolved = resolveEnvVars(rest)
   return {
     ...resolved,
-    ...(deepl !== undefined && { deepl: resolveDeeplEnv(resolved.adapter, deepl) }),
+    ...(deepl !== undefined && { deepl: (deferKey ? deferDeeplKey : resolveDeeplEnv)(resolved.adapter, deepl) }),
     ...(ai !== undefined && { ai: resolveAiEnv(ai, DEFERRED_AI_KEYS) }),
   }
+}
+
+export function isDeeplKeyDeferred(config: LexaflowConfig): boolean {
+  return hasMarker(config, DEEPL_KEY_DEFERRED)
+}
+
+export function resolveEngineConfig(input: unknown): LexaflowConfig {
+  if (isResolvedConfig(input)) {
+    const config = parseConfig(input)
+    if (hasMarker(input, DEEPL_KEY_DEFERRED)) Object.defineProperty(config, DEEPL_KEY_DEFERRED, { value: true, enumerable: true })
+    return config
+  }
+  const config = parseConfig(resolveInputEnv(input, true))
+  Object.defineProperty(config, DEEPL_KEY_DEFERRED, { value: true, enumerable: true })
+  return config
 }
 
 export function resolveConfig(input: unknown): LexaflowConfig {

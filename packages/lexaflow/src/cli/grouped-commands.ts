@@ -1,7 +1,10 @@
 import { resolve } from 'node:path'
 import { z } from 'zod'
-import { AI_PROVIDER_NAMES, REVIEW_CHECKS, RunStoppedError, leftoverWordCounts, newQaFindings } from '@bosdev/lexaflow-library'
+import { AI_PROVIDER_NAMES, FLAGGED_REVIEW_SHARE, REVIEW_CHECKS, RunStoppedError, leftoverWordCounts, newQaFindings } from '@bosdev/lexaflow-library'
 import type { AiProvider, GroupCommandError, GroupEngine, GroupImportCatalog, GroupQaResult, GroupReviewResult, GroupTranslateOptions, GroupTranslateResult, QaFinding, TranslateResult } from '@bosdev/lexaflow-library'
+import type { LexaflowConfig } from '@bosdev/lexaflow-library'
+import { renderAcceptedEchoes, renderBatchSizeChanges, renderReviewFlagged, renderBudgetLine, renderEstimate, renderStop, renderUsage, reportContext } from './report.js'
+import { renderQaSummary, renderLeftoverWords } from './qa-report.js'
 import type { JsonReporter } from './json-reporter.js'
 
 const text = z.string().min(1).refine(value => value.trim().length > 0)
@@ -62,7 +65,7 @@ export interface GroupEngineFactoryRequest {
   requireAiProvider: boolean
   nonInteractive: boolean
 }
-export interface GroupCommandContext { engine: GroupEngine; sourceLocale: string }
+export interface GroupCommandContext { engine: GroupEngine; sourceLocale: string; config?: LexaflowConfig }
 export interface GroupedCommandDependencies {
   engineFactory(request: GroupEngineFactoryRequest): Promise<GroupCommandContext>
   importCatalog: GroupImportCatalog
@@ -129,6 +132,7 @@ function translateExit(result: TranslateResult & { cancelled?: true; deadlineExc
   if (result.cancelled) return 130
   if (result.deadlineExceeded) return 3
   if (result.stopped) return 4
+  if ('diagnostics' in result && Array.isArray(result.diagnostics) && result.diagnostics.some(diagnostic => typeof diagnostic === 'object' && diagnostic !== null && 'severity' in diagnostic && diagnostic.severity === 'error')) return 3
   if (result.failed > 0 || options.check && result.pending > 0 || !options.dry && result.pending > 0) return 3
   if (options.ci && result.translated > 0) return 3
   if (options.ci && result.errors.length > 0) return 1
@@ -141,6 +145,8 @@ function reviewExit(result: GroupReviewResult): number {
   return result.locales.some(locale => locale.failed > 0) || result.diagnostics?.some(diagnostic => diagnostic.severity === 'error') ? 3 : 0
 }
 
+const ResultDiagnosticsSchema = z.object({ diagnostics: z.array(z.object({ code: z.string(), message: z.string(), file: z.string().optional() })).optional() })
+
 interface CommandOutcome { result: unknown; code: number; terminal: string }
 export function createGroupedCommandHandlers(dependencies: GroupedCommandDependencies) {
   const { reporter } = dependencies
@@ -150,7 +156,13 @@ export function createGroupedCommandHandlers(dependencies: GroupedCommandDepende
     let outcome: CommandOutcome | { code: number }
     try { outcome = await work() }
     catch (error) { return reporter.error(normalizeGroupedCommandError(error)) }
-    if ('result' in outcome) await reporter.result(outcome.result, outcome.terminal)
+    if ('result' in outcome) {
+      const diagnostics = ResultDiagnosticsSchema.safeParse(outcome.result)
+      if (diagnostics.success) for (const diagnostic of diagnostics.data.diagnostics ?? []) {
+        await reporter.log(`${diagnostic.code}: ${diagnostic.message}${diagnostic.file ? ` (${diagnostic.file})` : ''}`)
+      }
+      await reporter.result(outcome.result, outcome.terminal)
+    }
     return outcome.code
   }
   function parse<T>(schema: z.ZodType<T>, input: unknown): T {
@@ -183,7 +195,7 @@ export function createGroupedCommandHandlers(dependencies: GroupedCommandDepende
     translate: (input: unknown) => run(async () => {
       const options = parse(TranslateSchema, input)
       if (options.watch && reporter.json) throw commandError('INVALID_OPTIONS', 'JSON watch is unsupported.')
-      const { engine } = await context(options, !options.check && !options.dry)
+      const { engine, config } = await context(options, !options.check && !options.dry)
       const request: GroupTranslateOptions = {
         mode: options.mode, humanEdits: options.includeAdopted ? 'replace' : options.humanEdits,
         dry: options.dry, check: options.check, ci: options.ci, force: options.force, prune: options.prune,
@@ -192,9 +204,9 @@ export function createGroupedCommandHandlers(dependencies: GroupedCommandDepende
       }
       if (options.watch) { await engine.watch(request); return { code: 0 } }
       let result: TranslateResult | GroupTranslateResult
-      try { result = await engine.translate(request) }
+      try { result = await engine.translate(options.ci ? { ...request, ci: false } : request) }
       catch (error) { if (!(error instanceof RunStoppedError)) throw error; result = error.result }
-      return { result, code: translateExit(result, request), terminal: `${result.translated} translated, ${result.pending} pending, ${result.failed} failed` }
+      return { result, code: translateExit(result, request), terminal: translationSummary(result, config, options.maxCost ?? config?.translation.maxCost) }
     }),
     validate: (input: unknown) => run(async () => {
       const { engine } = await context(parse(ValidateSchema, input), false)
@@ -226,16 +238,24 @@ export function createGroupedCommandHandlers(dependencies: GroupedCommandDepende
       const structuralFailure = result.diagnostics.some(diagnostic => diagnostic.severity === 'error')
       const failed = structuralFailure || options.writeBaseline === undefined && (filtered ? open.some(finding => finding.severity !== 'info') : result.errors > 0)
       const report = { ...result, ...(filtered ? { newFindings: findings } : {}), leftoverWords: leftoverWordCounts(shown, sourceLocale) }
-      const limit = options.all ? shown.length : options.limit ?? 20
-      const lines = shown.slice(0, limit).map(finding => `[${finding.locale}] ${finding.key}: ${finding.message}`)
-      return { result: report, code: failed ? 1 : 0, terminal: [...lines, `${result.errors} errors, ${result.warnings} warnings, ${result.infos} info`].join('\n') }
+      const lines = [...renderQaSummary(shown, Object.keys(result.checked)), ...renderLeftoverWords(report.leftoverWords)]
+      for (const check of [...new Set(shown.map(finding => finding.check))]) {
+        const findings = shown.filter(finding => finding.check === check)
+        const listed = options.all ? findings : findings.slice(0, options.limit ?? 20)
+        lines.push(`${check} (${findings[0]!.severity}, ${findings.length})`)
+        for (const finding of listed) lines.push(`[${finding.locale}] ${finding.namespace ? `${finding.namespace}::` : ''}${finding.key}: ${finding.message}`, `  source: ${finding.source}`, `  target: ${finding.target}`)
+        if (listed.length < findings.length) lines.push(`... ${findings.length - listed.length} more (--all lists them)`)
+      }
+      lines.push(`${result.errors} errors, ${result.warnings} warnings, ${result.infos} info`)
+      return { result: report, code: failed ? 1 : 0, terminal: lines.join('\n') }
+
     }),
     review: (input: unknown) => run(async () => {
       const options = parse(ReviewSchema, input)
       const baseline = options.baseline === undefined ? undefined : await readBaseline(options.baseline)
-      const { engine } = await context(options, !options.dry)
+      const { engine, config } = await context(options, !options.dry)
       const result = await engine.review({ locales: options.locales, keys: options.keys, checks: options.checks, baseline, dry: options.dry, maxCost: options.maxCost, recheck: options.recheck, minSeverity: options.minSeverity })
-      return { result, code: reviewExit(result), terminal: [...result.locales.map(locale => `${locale.locale}: ${locale.corrected} corrected, ${locale.failed} failed, ${locale.notSent} not sent`), ...(result.diagnostics ?? []).map(diagnostic => `${diagnostic.code}: ${diagnostic.message}`)].join('\n') || 'No review work' }
+      return { result, code: reviewExit(result), terminal: reviewSummary(result, config, options.maxCost ?? config?.translation.maxCost, options.dry === true) }
     }),
     merge: (input: unknown) => run(async () => {
       const options = parse(MergeSchema, input)
@@ -246,7 +266,7 @@ export function createGroupedCommandHandlers(dependencies: GroupedCommandDepende
       })
       const { engine } = await context(options, false)
       const result = await engine.mergeLocks({ sources, dry: options.dry })
-      return { result, code: result.diagnostics?.some(diagnostic => diagnostic.severity === 'error') ? 3 : 0, terminal: [`${result.added} added, ${result.unchanged} unchanged, ${result.conflicts.length} conflicts`, ...(result.diagnostics ?? []).map(diagnostic => `${diagnostic.code}: ${diagnostic.message}`)].join('\n') }
+      return { result, code: result.diagnostics?.some(diagnostic => diagnostic.severity === 'error') ? 3 : 0, terminal: `${result.added} added, ${result.unchanged} unchanged, ${result.conflicts.length} conflicts` }
     }),
     import: (input: unknown) => run(async () => {
       const options = parse(ImportSchema, input)
@@ -254,4 +274,67 @@ export function createGroupedCommandHandlers(dependencies: GroupedCommandDepende
       return { result, code: result.diagnostics.some(diagnostic => diagnostic.severity === 'error') ? 3 : 0, terminal: `${result.imported} imported${result.written ? '' : ', unchanged'}` }
     }),
   }
+}
+
+function translationSummary(result: TranslateResult, config?: LexaflowConfig, maxCost?: number): string {
+  const lines = [`${result.translated} translated, ${result.pending} pending, ${result.failed} failed`]
+  if (result.handWritten !== undefined) lines.push(`Hand-written: ${result.handWritten.join(', ')} (only missing and source-changed values are translated)`)
+  if (result.countPending) lines.push(`${result.countPending} count message(s) need plural forms`)
+  for (const error of result.errors) lines.push(`[${error.locale}] ${error.key}: ${error.error}`)
+  const report = result.usage ?? result.estimate
+  if (report) {
+    const context = reportContext(config, report.total.model, report.total.billing)
+    if (result.usage) lines.push(renderUsage(result.usage, context))
+    for (const line of [renderReviewFlagged(result), renderAcceptedEchoes(result), renderBatchSizeChanges(result)]) if (line !== undefined) lines.push(line)
+    if (result.estimate) {
+      lines.push(renderEstimate(result.estimate, context))
+      if (config?.ai?.review === 'flagged') lines.push(`Review: flagged items only; the estimate assumes ${Math.round(FLAGGED_REVIEW_SHARE * 100)}% of the items are flagged`)
+      if (maxCost !== undefined) {
+        const line = renderBudgetLine(maxCost, result.estimate.total)
+        if (line !== undefined) lines.push(line)
+      }
+    }
+  }
+  if (result.stopped) lines.push(renderStop(result))
+  return lines.join('\n')
+}
+
+function reviewSummary(result: GroupReviewResult, config: LexaflowConfig | undefined, maxCost: number | undefined, dry: boolean): string {
+  const lines = result.locales.map(locale => {
+    const { skipped } = locale
+    if (skipped.handWritten !== undefined) return `${locale.locale}: hand-written locale, not reviewed (${skipped.handWritten} with findings)`
+    const counts = dry ? [`${locale.toReview} to review`] : [
+      `${locale.reviewed} reviewed`, `${locale.corrected} corrected`, `${locale.unchanged} unchanged`,
+      ...(locale.dropped > 0 ? [`${locale.dropped} correction(s) dropped`] : []),
+      ...(locale.failed > 0 ? [`${locale.failed} failed`] : []),
+      ...(locale.notSent > 0 ? [`${locale.notSent} not sent (stopped)`] : []),
+    ]
+    const skips = [
+      ...(skipped.adopted > 0 ? [`${skipped.adopted} adopted`] : []),
+      ...(skipped.pending > 0 ? [`${skipped.pending} pending`] : []),
+      ...(skipped.drifted > 0 ? [`${skipped.drifted} drifted`] : []),
+      ...(skipped.structural > 0 ? [`${skipped.structural} structural`] : []),
+      ...(skipped.reviewed > 0 ? [`${skipped.reviewed} accepted earlier (--recheck sends them)`] : []),
+    ]
+    return `${locale.locale}: ${locale.selected} with findings, ${counts.join(', ')}${skips.length ? `; skipped ${skips.join(', ')}` : ''}`
+  })
+  const report = result.usage ?? result.estimate
+  if (report) {
+    const context = reportContext(config, report.total.model, report.total.billing)
+    if (result.usage) lines.push(renderUsage(result.usage, context))
+    if (result.estimate) {
+      lines.push(renderEstimate(result.estimate, context))
+      if (maxCost !== undefined) {
+        const line = renderBudgetLine(maxCost, result.estimate.total)
+        if (line !== undefined) lines.push(line)
+      }
+    }
+  }
+  if (dry) lines.push('Dry run: nothing sent, nothing written')
+  if (result.stopped) {
+    const hint = dry ? 'Raise --max-cost to run it.' : result.locales.some(locale => locale.reviewed > 0)
+      ? 'Corrections so far are written; raise --max-cost or rerun later.' : 'Raise --max-cost or rerun later.'
+    lines.push(`Stopped: ${result.stopped.message}. ${hint}`)
+  }
+  return lines.join('\n') || 'No review work'
 }

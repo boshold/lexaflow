@@ -11,23 +11,24 @@ const loggerWarn = vi.hoisted(() => vi.fn())
 vi.mock('@bosdev/lexaflow-library', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@bosdev/lexaflow-library')>()
   return {
+    ...actual,
     adapterCapabilities: actual.adapterCapabilities,
     effectiveTier: actual.effectiveTier,
     isAiProvider: actual.isAiProvider,
     GLOSSARY_REFERENCE_MODES: actual.GLOSSARY_REFERENCE_MODES,
     parseSourceFile: actual.parseSourceFile,
     serializeSourceFile: actual.serializeSourceFile,
-    createEngine: vi.fn(),
-    loadLexaflowConfig: vi.fn(),
+    createLoadedEngine: vi.fn(),
+    loadLexaflowConfigWithSources: vi.fn(),
     createLogger: vi.fn(() => ({ info: vi.fn(), warn: loggerWarn, error: loggerError, debug: vi.fn(), log: loggerLog })),
   }
 })
 
-import { createEngine, loadLexaflowConfig } from '@bosdev/lexaflow-library'
+import { createLoadedEngine, loadLexaflowConfigWithSources, resolveConfig } from '@bosdev/lexaflow-library'
 import { glossarySuggestHandler } from '../../src/cli/commands/glossary.js'
 
-const mockLoadConfig = vi.mocked(loadLexaflowConfig)
-const mockCreateEngine = vi.mocked(createEngine)
+const mockLoadConfig = vi.mocked(loadLexaflowConfigWithSources)
+const mockCreateEngine = vi.mocked(createLoadedEngine)
 
 function result(overrides: Partial<SuggestGlossaryResult> = {}): SuggestGlossaryResult {
   return {
@@ -62,7 +63,7 @@ describe('glossarySuggestHandler', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     dir = mkdtempSync(join(tmpdir(), 'lexaflow-glossary-'))
-    mockLoadConfig.mockResolvedValue({ adapter: 'ai' } as LexaflowConfig)
+    mockLoadConfig.mockResolvedValue({ config: resolveConfig({ targetLocales: [], sourceFiles: [], outputFormat: 'i18next', adapter: 'ai', ai: {} }), cwd: dir, configFiles: [] })
   })
 
   afterEach(() => rmSync(dir, { recursive: true, force: true }))

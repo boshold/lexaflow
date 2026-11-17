@@ -1,6 +1,7 @@
-import type { TranslateOptions } from '@bosdev/lexaflow-library'
+import type { GroupHumanEdits, GroupTranslationMode, GroupTranslateOptions } from '@bosdev/lexaflow-library'
 
 export interface GlobalOptions {
+  json?: boolean
   config?: string
   ci?: boolean
   dry?: boolean
@@ -10,6 +11,8 @@ export interface GlobalOptions {
 }
 
 export interface TranslateCliOptions extends GlobalOptions {
+  mode?: GroupTranslationMode
+  humanEdits?: GroupHumanEdits
   check?: boolean
   nonInteractive?: boolean
   locales?: string
@@ -30,8 +33,10 @@ export function toLogLevel(opts: GlobalOptions): number {
   return 3
 }
 
-export function toTranslateOptions(opts: TranslateCliOptions): TranslateOptions {
+export function toTranslateOptions(opts: TranslateCliOptions): GroupTranslateOptions {
   return {
+    mode: opts.mode,
+    humanEdits: opts.includeAdopted ? 'replace' : opts.humanEdits,
     dry: opts.dry,
     ci: opts.ci,
     ...(opts.check ? { check: true } : {}),

@@ -15,10 +15,10 @@ import type {
 import { resolveEnvVars } from '../utils/env.js'
 import { createLogger } from '../utils/logger.js'
 import { normalizeAiFileConfig } from './ai-normalize.js'
-import { resolveAiProvider, selectAiProvider } from './ai-provider.js'
+import { resolveAiProvider, resolveAiEstimateConfig, selectAiProvider } from './ai-provider.js'
 import type { AiProviderSelectionInput } from './ai-provider.js'
 import { buildDefaultConfig, defaultAdapter } from './defaults.js'
-import { DEFERRED_AI_KEYS, parseEnvResolvedConfig, resolveAiEnv, resolveDeeplEnv } from './resolve.js'
+import { DEFERRED_AI_KEYS, parseEnvResolvedConfig, resolveAiEnv, resolveDeeplEnv, deferDeeplKey } from './resolve.js'
 
 const logger = createLogger('config')
 
@@ -151,7 +151,7 @@ async function loadConfigSources(options: Pick<LoadConfigOptions, 'configFile' |
     ? undefined
     : normalizeAiFileConfig(mergeReplacingArrays({}, overridesAi, localAi, sharedAi))
 
-  return { fileConfig, local, sharedDir, sharedAi, localAi, mergedAi }
+  return { fileConfig, sharedFile, local, sharedDir, sharedAi, localAi, mergedAi }
 }
 
 export interface AiProviderStatus {
@@ -176,8 +176,22 @@ export async function loadAiProviderStatus(
   }
 }
 
+export interface LoadedLexaflowConfig {
+  config: LexaflowConfig
+  cwd: string
+  configFiles: string[]
+  createAdapter?: () => Promise<import('../types/adapter.js').TranslationAdapter>
+  estimateConfig?: () => ReturnType<typeof resolveAiEstimateConfig>
+}
+
 export async function loadLexaflowConfig(options: LoadConfigOptions = {}): Promise<LexaflowConfig> {
-  const { fileConfig, local, sharedDir, sharedAi, localAi, mergedAi } = await loadConfigSources(options)
+  return (await loadLexaflowConfigWithSources(options)).config
+}
+
+export async function loadLexaflowConfigWithSources(options: LoadConfigOptions = {}): Promise<LoadedLexaflowConfig> {
+  const cwd = resolve(options.cwd ?? process.cwd())
+  options = { ...options, cwd }
+  const { fileConfig, sharedFile, local, sharedDir, sharedAi, localAi, mergedAi } = await loadConfigSources(options)
 
   const adapter = defaultAdapter({
     adapter: options.overrides?.adapter ?? local.config.adapter ?? fileConfig?.adapter,
@@ -193,7 +207,7 @@ export async function loadLexaflowConfig(options: LoadConfigOptions = {}): Promi
   // Unused deepl sections keep their env references, so a missing DeepL key does not block other adapters.
   const resolvedRest = deepl === undefined
     ? resolvedBase
-    : { ...resolvedBase, deepl: resolveDeeplEnv(resolvedBase.adapter, deepl) }
+    : { ...resolvedBase, deepl: (options.requireAiProvider === false ? deferDeeplKey : resolveDeeplEnv)(resolvedBase.adapter, deepl) }
   const ai = await resolveLoadedAi(resolvedRest.adapter, mergedAi, options, { local: localAi, shared: sharedAi }, sharedDir)
 
   const overriddenKeys = new Set(Object.keys(options.overrides ?? {}))
@@ -205,9 +219,20 @@ export async function loadLexaflowConfig(options: LoadConfigOptions = {}): Promi
     return fromLocal ? `${joined} (${local.file})` : joined
   }
 
-  return parseEnvResolvedConfig({ ...resolvedRest, ...(ai !== undefined && { ai }) }, formatPath, {
+  const config = parseEnvResolvedConfig({ ...resolvedRest, ...(ai !== undefined && { ai }) }, formatPath, {
     aiProviderSelected: resolvedRest.adapter === 'ai' && options.requireAiProvider !== false,
   })
+  return {
+    config, cwd,
+    configFiles: [sharedFile, local.file].filter((file): file is string => file !== undefined).map(file => resolve(cwd, file)),
+    estimateConfig: () => resolveAiEstimateConfig(mergedAi ?? {}, { provider: options.aiProvider, model: options.aiModel, sources: { local: localAi, shared: sharedAi } }),
+    createAdapter: async () => {
+      const { resolveAdapter } = await import('../adapters/registry.js')
+      const selectedAi = await resolveLoadedAi(config.adapter, mergedAi, { ...options, requireAiProvider: true }, { local: localAi, shared: sharedAi }, sharedDir)
+      const selected = parseEnvResolvedConfig({ ...config, ...(options.requireAiProvider === false && config.deepl !== undefined ? { deepl: resolveDeeplEnv(config.adapter, config.deepl) } : {}), ...(selectedAi === undefined ? {} : { ai: selectedAi }) }, formatPath, { aiProviderSelected: config.adapter === 'ai' })
+      return resolveAdapter(selected.adapter, selected)
+    },
+  }
 }
 
 /**

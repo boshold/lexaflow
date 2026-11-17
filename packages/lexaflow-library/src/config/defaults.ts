@@ -23,12 +23,15 @@ export const DEFAULT_WATCH: WatchConfig = {
 }
 
 export const DEFAULT_TRANSLATION: TranslationConfig = {
+  mode: 'incremental',
+  humanEdits: 'preserve',
   concurrency: 1,
   retries: 3,
   failureMode: 'continue',
 }
 
 export const DEFAULT_VALIDATION: ValidationConfig = {
+  linkFallbackLocales: {},
   keyCollisions: true,
   crossFileCollisions: true,
   requiredSuffixes: [],

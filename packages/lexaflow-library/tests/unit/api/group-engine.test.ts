@@ -59,7 +59,7 @@ describe('group engine facade', () => {
 })
 
 describe('group configuration and policy contracts', () => {
-  it('defaults grouped policy without activating the public config schema', () => {
+  it('defaults canonical grouped policy', () => {
     const config = GroupConfigSchema.parse(configInput)
     expect(config.translation).toMatchObject({ mode: 'incremental', humanEdits: 'preserve' })
     expect(config.handWrittenLocales).toEqual([])

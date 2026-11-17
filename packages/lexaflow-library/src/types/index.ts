@@ -15,5 +15,4 @@ export type {
 } from './adapter.js'
 export type { OutputEmitter, OutputInterpolationConfig } from './emitter.js'
 export type { LexaflowEngine, TranslateOptions, TranslateResult, StatusOptions, StatusResult, LocaleStatus, AdoptOptions, AdoptResult, AdoptLocaleResult, MergeLocksOptions, MergeLocksResult, ReviewOptions, ReviewLocaleResult, ReviewRunResult } from './engine.js'
-export type { DiffResult } from './diff.js'
 export type { ValidationResult, ValidationIssue } from './validation.js'

@@ -1,6 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { createEngine as createActualEngine } from '../../../lexaflow-library/src/api/engine.js'
-import { ConfigError } from '../../../lexaflow-library/src/core/errors.js'
 
 // Mock lexaflow-library
 const mockEngine = {
@@ -60,7 +59,7 @@ describe('lexaflow-nuxt module', () => {
     expect(mockCreateEngine).toHaveBeenCalledWith({ targetLocales: ['de'] })
   })
 
-  it('resolves DeepL API key environment references through createEngine', () => {
+  it('defers DeepL API key readiness through createEngine', async () => {
     process.env.TEST_KEY = 'resolved-key'
     const config = {
       targetLocales: ['de'],
@@ -72,7 +71,10 @@ describe('lexaflow-nuxt module', () => {
 
     expect(() => createActualEngine(config)).not.toThrow()
     delete process.env.TEST_KEY
-    expect(() => createActualEngine(config)).toThrowError(ConfigError)
+    const engine = createActualEngine({ ...config, sourceFiles: [] })
+    expect(await engine.translate({ check: true })).toMatchObject({ pending: 0 })
+    expect(await engine.translate({ dry: true })).toMatchObject({ pending: 0 })
+    expect(await engine.status()).toMatchObject({ totalKeys: 0 })
   })
 
   it('does not pass watchOnDev to createEngine', async () => {

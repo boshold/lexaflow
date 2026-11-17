@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process'
 import { appendFileSync, existsSync, readFileSync, realpathSync } from 'node:fs'
 import { join, relative, resolve, sep } from 'node:path'
 
-export const DEFAULT_DRIVER_COMMAND = 'npx --no-install lexaflow'
+export const DEFAULT_DRIVER_COMMAND = 'pnpm exec lexaflow'
 const DRIVER_NAME = 'lexaflow'
 
 function git(cwd: string, args: string[]): { status: number | undefined; stdout: string } {

@@ -12,14 +12,23 @@ import type { TargetState } from '../lock/v8-schema.js'
 import type { AdapterEstimate, TranslationAdapter, TranslateBatchRequest } from '../types/adapter.js'
 import { GroupConfigSchema, type GroupConfig, type GroupEngineServices, type GroupTranslateOptions, type GroupTranslateResult } from '../types/group-engine.js'
 import type { RuntimeGroup } from '../types/runtime-group.js'
+import type { QaCheck } from '../types/qa.js'
+import type { OutputSnapshot } from './output-snapshot.js'
 import type { MessageWorkPlan, OrphanGroup } from '../types/work-planner.js'
-import { parseGroupId } from '../utils/identity.js'
+import { createEntryId, parseGroupId } from '../utils/identity.js'
+import { acceptedGroupChecks, reviewPolicyHash, withAcceptedGroupChecks } from '../lock/review-policy.js'
+import { resolveGroupReviewPolicy } from '../api/group-engine.js'
 import { OUTPUT_PATH_PRESETS, renderPathPattern } from '../utils/path-pattern.js'
+import { createLogger } from '../utils/logger.js'
+import { RunStoppedError } from './errors.js'
 import { readInspectionSnapshot } from './inspection-snapshot.js'
 import { validateCandidateGroup } from './message-gate.js'
-import { buildRuntimeGroups, buildSourceRuntimeGroups } from './runtime-groups.js'
+import { buildRuntimeGroups, buildSourceRuntimeGroups, groupInputHash } from './runtime-groups.js'
 import { planSourceArtifacts } from './source-artifacts.js'
-import { collapseEqualPipeForms, detokenize, tokenize } from './tokenizer.js'
+import { collapseEqualPipeForms, detokenize, splitPipePluralForms, tokenize } from './tokenizer.js'
+import { consistencyIndexForLocale, leftoverIndexForLocale, unchangedInOtherLocales } from './qa.js'
+import { localeLanguage } from './locale-language.js'
+import { REVIEW_CHECKS } from './review-memory.js'
 import { planMessageWork } from './work-planner.js'
 import { sumEstimate, sumUsage } from './usage.js'
 
@@ -35,15 +44,23 @@ export interface GroupedPipelineContext {
 }
 
 const hash = (bytes: Uint8Array | string) => createHash('sha256').update(bytes).digest('hex')
+const logger = createLogger('engine')
 const pair = (group: { id: string; locale: string }) => JSON.stringify([group.id, group.locale])
+const EstimateSchema = z.object({
+  requests: z.number().int().nonnegative(), inputTokens: z.number().nonnegative(), outputTokens: z.number().nonnegative(),
+  costUsd: z.number().nonnegative().nullable(), paidEquivalentUsd: z.number().nonnegative().nullable(), model: z.string(),
+  billing: z.enum(['free', 'paid', 'subscription']).optional(),
+})
 const ResponseSchema = z.object({
   translations: z.array(z.object({ id: z.string(), translatedValue: z.string() })),
   errors: z.array(z.object({ id: z.string(), error: z.string() })).optional(),
   acceptedEchoes: z.number().int().nonnegative().optional(),
   acceptedEchoIds: z.array(z.string()).optional(),
   reviewFlagged: z.object({ flagged: z.number().int().nonnegative(), total: z.number().int().nonnegative() }).optional(),
+  reviewAccepted: z.array(z.object({ id: z.string(), checks: z.array(z.string()) })).optional(),
   batchSizeChanges: z.array(z.object({ afterBatch: z.number().int().nonnegative(), from: z.number().positive(), to: z.number().positive() })).optional(),
 })
+const ReviewCheckSchema = z.enum(REVIEW_CHECKS)
 const snapshotOf = (file: string, bytes: Uint8Array | null): TransactionSnapshot => ({ file, hash: bytes === null ? null : hash(bytes) })
 async function bytesAt(file: string): Promise<Uint8Array | null> {
   try { return await readFile(file) }
@@ -79,6 +96,68 @@ function requestFor(groups: readonly RuntimeGroup[], config: GroupConfig, skipRe
   const targetPluralForms = [...new Set(groups.flatMap(group => group.requiredForms))]
   return { texts: [...texts.values()], sourceLocale: config.sourceLocale, targetLocale: groups[0]?.locale ?? '', skipReview,
     ...(targetPluralForms.length ? { targetPluralForms } : {}) }
+}
+
+function memberOutputValues(group: RuntimeGroup, value: string): Map<string, string> {
+  if (group.members.length === 1) return new Map(group.members.map(member => [member.id, value]))
+  const parts = splitPipePluralForms(value)
+  if (parts.length !== group.members.length && !(parts.length === 1 && group.countMessage)) return new Map()
+  return new Map(group.members.flatMap((member, index) => {
+    const part = parts[parts.length === 1 ? 0 : index]
+    return part === undefined ? [] : [[member.id, part.trim()]]
+  }))
+}
+
+function restoreMember(group: RuntimeGroup, member: RuntimeGroup['members'][number], value: string): string {
+  const source = tokenize(member.entry.value, group.render.sourceInterpolation, { protectVueI18nSyntax: group.render.format !== 'i18next' })
+  return detokenize(value, { ...group.render.interpolation,
+    ...(group.render.format === 'i18next' ? {} : { escapeLiteral: escapeVueI18nLiteral }) }, source.variableSpacing)
+}
+
+function inlineReviewCatalogs(config: GroupConfig, groups: readonly RuntimeGroup[], outputs: readonly OutputSnapshot[]) {
+  const observed = new Map(outputs.flatMap(output => output.groups.map(group => [pair(group), group] as const)))
+  return new Map(config.targetLocales.map(locale => {
+    const definitions = groups.filter(group => group.locale === locale)
+    const entries = definitions.flatMap(group => group.members.map(member => member.entry))
+    const values = new Map<string, string>()
+    for (const group of definitions) {
+      const value = observed.get(pair(group))?.observedValue
+      if (value !== undefined) for (const [id, member] of memberOutputValues(group, value)) values.set(id, member)
+    }
+    const byId = new Map(definitions.flatMap(group => group.members.map(member => [member.id, { group, member }] as const)))
+    return [locale, { entries, values, byId }] as const
+  }))
+}
+
+function addInlineReviewEvidence(request: TranslateBatchRequest, config: GroupConfig, catalogs: ReturnType<typeof inlineReviewCatalogs>, target: (group: RuntimeGroup) => TargetState | undefined): void {
+  if (config.ai?.review !== 'flagged' || request.skipReview) return
+  const catalog = catalogs.get(request.targetLocale)
+  if (!catalog) return
+  const output = { ...(config.outputFormat === 'i18next' ? { prefix: '{{', suffix: '}}' } : { prefix: '{', suffix: '}' }),
+    pipePlurals: config.outputFormat !== 'i18next', protectVueI18nSyntax: config.outputFormat !== 'i18next', escapeLiteral: escapeVueI18nLiteral }
+  const ctx = { sourceLocale: config.sourceLocale, targetLocale: request.targetLocale, sourceInterpolation: config.interpolation,
+    output, glossary: config.ai.glossary, qa: config.qa ?? {}, entryIdentity: createEntryId }
+  const otherTargets = (id: string) => [...catalogs].flatMap(([locale, other]) => locale === request.targetLocale
+    || localeLanguage(locale) === localeLanguage(config.sourceLocale) ? [] : other.values.get(id) ?? [])
+  if (localeLanguage(request.targetLocale) !== localeLanguage(config.sourceLocale) && config.qa?.severity?.leftover !== 'off') {
+    request.leftover = { index: leftoverIndexForLocale(catalog.entries, catalog.values, ctx), otherTargets }
+  }
+  if (config.qa?.severity?.inconsistent !== 'off' || config.qa?.severity?.unchanged !== 'off') {
+    request.consistency = consistencyIndexForLocale(catalog.entries, catalog.values, ctx)
+  }
+  if (config.qa?.severity?.unchanged !== 'off') request.unchangedElsewhere = id => {
+    const entry = catalog.byId.get(id)?.member.entry
+    return entry === undefined ? { unchanged: 0, total: 0 } : unchangedInOtherLocales(entry, otherTargets(id), ctx)
+  }
+  const policyHash = reviewPolicyHash(resolveGroupReviewPolicy(config, request.targetLocale))
+  request.reviewedChecks = (id, translation) => {
+    const item = catalog.byId.get(id)
+    if (!item || item.group.members.length !== 1) return new Set()
+    let candidate = renderGroupedMessage(item.group, new Map([[id, restoreMember(item.group, item.member, translation)]]))
+    if (item.group.countMessage && item.group.render.sourceForms === 1) candidate = collapseEqualPipeForms(candidate)
+    const gate = validateCandidateGroup(item.group, candidate, { producer: 'existing', htmlMessages: config.validation.htmlMessages })
+    return acceptedGroupChecks(target(item.group), { valueHash: hash(candidate), inputHash: groupInputHash(item.group), policyHash, structurallyValid: gate.accepted })
+  }
 }
 
 export function createGroupedTranslationService(context: GroupedPipelineContext): GroupEngineServices['translate'] {
@@ -139,16 +218,33 @@ export async function runGroupedPipeline(context: GroupedPipelineContext, option
       if (options.deadlineAt !== undefined && Date.now() >= options.deadlineAt) { result.deadlineExceeded = true; return true }
       return false
     }
-    if (options.check || options.dry) {
-      if (options.dry && !options.check && context.estimateOffline !== undefined) {
+    const maxCostUsd = options.maxCost ?? config.translation.maxCost
+    if (!options.check && (options.dry || maxCostUsd !== undefined)) {
+      if (context.estimateOffline !== undefined) {
         const estimates: Record<string, AdapterEstimate> = {}
         for (const locale of config.targetLocales) {
           const work = plan.actions.filter(action => action.kind === 'translate' && action.group.locale === locale && !authoredBlank(action.group)).map(action => action.group)
-          if (work.length) estimates[locale] = await context.estimateOffline(requestFor(work, config, config.handWrittenLocales.includes(locale)), config)
+          if (work.length) {
+            try { estimates[locale] = EstimateSchema.parse(await context.estimateOffline(requestFor(work, config, config.handWrittenLocales.includes(locale)), config)) }
+            catch { throw new Error('Offline translation estimate failed') }
+          }
         }
         const first = Object.values(estimates)[0]
         if (first) result.estimate = { perLocale: estimates, total: Object.values(estimates).reduce(sumEstimate, { ...first, requests: 0, inputTokens: 0, outputTokens: 0, costUsd: 0, paidEquivalentUsd: 0 }) }
       }
+      const estimate = result.estimate?.total
+      if (maxCostUsd !== undefined && estimate !== undefined) {
+        if (estimate.paidEquivalentUsd === null) {
+          const unpriced = Object.values(result.estimate?.perLocale ?? {}).filter(value => value.paidEquivalentUsd === null)
+          const message = `Cannot enforce maxCost: no price data for ${estimate.model}`
+          if (unpriced.every(value => value.billing === 'subscription')) logger.warn(`${message}; continuing (subscription run)`)
+          else result.stopped = { reason: 'budget', message, pending: result.pending }
+        } else if (estimate.paidEquivalentUsd > maxCostUsd) {
+          result.stopped = { reason: 'budget', message: `Estimate $${estimate.paidEquivalentUsd.toFixed(2)} exceeds budget $${maxCostUsd.toFixed(2)}; nothing sent`, pending: result.pending }
+        }
+      }
+    }
+    if (options.check || options.dry || result.stopped !== undefined) {
       return { ...result, duration: Date.now() - started }
     }
     if (lease === undefined) throw new Error('Mutating pipeline requires a write lease')
@@ -165,6 +261,10 @@ export async function runGroupedPipeline(context: GroupedPipelineContext, option
     let adapter: TranslationAdapter | undefined
     const echoMembers = new Map<string, ReadonlySet<string>>()
     const unidentifiedEchoCounts = new Map<string, number>()
+    const reviewCatalogs = config.ai?.review === 'flagged' ? inlineReviewCatalogs(config, groups, inspection.outputs) : undefined
+    const acceptedReviews = new Map<string, Map<string, QaCheck[]>>()
+    let fatalToolUse = false
+    let fatalLocale: string | undefined
     for (const locale of config.targetLocales) {
       if (stop()) break
       const work = plan.actions.filter(action => (action.kind === 'translate' || action.kind === 'raw') && action.group.locale === locale)
@@ -191,8 +291,9 @@ export async function runGroupedPipeline(context: GroupedPipelineContext, option
       }
       if (stop()) break
       const request = requestFor(generated, config, config.handWrittenLocales.includes(locale))
-      const maxCostUsd = options.maxCost ?? config.translation.maxCost
-      if (maxCostUsd !== undefined) request.budget = { maxCostUsd, spentUsd: result.usage?.total.costUsd ?? 0 }
+      if (reviewCatalogs !== undefined) addInlineReviewEvidence(request, config, reviewCatalogs,
+        group => options.resetLock ? undefined : planningLock.groups[group.id]?.targets[group.locale])
+      if (maxCostUsd !== undefined) request.budget = { maxCostUsd, spentUsd: result.usage?.total.paidEquivalentUsd ?? 0 }
       for (const group of generated) attemptedGroups.add(pair(group))
       try {
         const response = await adapter.translateBatch(request)
@@ -215,19 +316,31 @@ export async function runGroupedPipeline(context: GroupedPipelineContext, option
           seen.add(item.id)
         }
         const translations = new Map(checked.translations.filter(item => !duplicates.has(item.id)).map(item => [item.id, item.translatedValue]))
+        if (config.ai?.review === 'flagged' && !request.skipReview) {
+          const accepted = new Map<string, QaCheck[]>()
+          const seenReviews = new Set<string>()
+          for (const item of checked.reviewAccepted ?? []) {
+            if (seenReviews.has(item.id)) { accepted.delete(item.id); continue }
+            seenReviews.add(item.id)
+            if (!expected.has(item.id) || !translations.has(item.id)) continue
+            accepted.set(item.id, item.checks.flatMap(check => {
+              const known = ReviewCheckSchema.safeParse(check)
+              return known.success ? [known.data] : []
+            }))
+          }
+          if (!unknown) acceptedReviews.set(locale, accepted)
+        }
         for (const group of generated) {
-          if (response.aborted && !unknown && group.memberIds.every(id => !seen.has(id))) {
+          if (response.aborted && !unknown && group.members.every(member => !seen.has(member.id))) {
             attemptedGroups.delete(pair(group))
             continue
           }
-          if (unknown || group.memberIds.some(id => !translations.has(id))) { fail(group, 'Invalid, duplicate or missing response member ID'); continue }
+          if (unknown || group.members.some(member => !translations.has(member.id))) { fail(group, 'Invalid, duplicate or missing response member ID'); continue }
           const restored = new Map<string, string>()
           for (const member of group.members) {
-            const tokenized = tokenize(member.entry.value, config.interpolation, { protectVueI18nSyntax: group.render.format !== 'i18next' })
             const translated = translations.get(member.id)
             if (translated === undefined) continue
-            restored.set(member.id, detokenize(translated, { ...group.render.interpolation,
-              ...(group.render.format === 'i18next' ? {} : { escapeLiteral: escapeVueI18nLiteral }) }, tokenized.variableSpacing))
+            restored.set(member.id, restoreMember(group, member, translated))
           }
           let candidate = renderGroupedMessage(group, restored)
           if (group.countMessage && group.render.sourceForms === 1) candidate = collapseEqualPipeForms(candidate)
@@ -237,8 +350,15 @@ export async function runGroupedPipeline(context: GroupedPipelineContext, option
           else fail(group, 'Candidate refused by mandatory gate')
         }
         if (response.aborted) { result.stopped = { reason: response.aborted.reason, message: `Translation stopped by ${response.aborted.reason}`, pending: result.pending }; break }
-      } catch {
-        for (const group of generated) fail(group, 'Adapter request failed or returned an invalid response')
+      } catch (error) {
+        fatalToolUse = error instanceof Error && error.message.startsWith('AI_AGENT_TOOL_USE')
+        for (const group of generated) fail(group, fatalToolUse ? 'AI_AGENT_TOOL_USE' : 'Adapter request failed or returned an invalid response')
+        if (fatalToolUse) {
+          fatalLocale = locale
+          for (const action of work) values.delete(pair(action.group))
+          result.diagnostics.push({ code: 'AI_AGENT_TOOL_USE', locale, severity: 'error', message: 'AI_AGENT_TOOL_USE' })
+          break
+        }
       }
       if (config.translation.failureMode === 'abort' && result.errors.length) break
     }
@@ -283,6 +403,7 @@ export async function runGroupedPipeline(context: GroupedPipelineContext, option
     }
     let recoveryRequired = false
     for (const locale of config.targetLocales) {
+      if (locale === fatalLocale) break
       if (options.locales !== undefined && !options.locales.includes(locale)) continue
       const actions = plan.actions.filter(action => action.group.locale === locale && !affected(action.group))
       const patches: { id: string; target?: TargetState }[] = []
@@ -291,7 +412,16 @@ export async function runGroupedPipeline(context: GroupedPipelineContext, option
       for (const action of actions) {
         const candidate = values.get(pair(action.group))
         if ((action.kind === 'translate' || action.kind === 'raw') && candidate !== undefined) {
-          patches.push({ id: action.group.id, target: { inputHash: action.inputHash, valueHash: hash(candidate), origin: 'machine', ...(action.group.countMessage ? { count: true } : {}) } })
+          let target: TargetState = { inputHash: action.inputHash, valueHash: hash(candidate), origin: 'machine', ...(action.group.countMessage ? { count: true } : {}) }
+          if (action.kind === 'translate' && !action.skipReview && config.ai?.review === 'flagged') {
+            const current = { inputHash: action.inputHash, valueHash: target.valueHash, policyHash: reviewPolicyHash(resolveGroupReviewPolicy(config, locale)), structurallyValid: true }
+            const previous = acceptedGroupChecks(options.resetLock ? undefined : planningLock.groups[action.group.id]?.targets[locale], current)
+            const accepted = acceptedReviews.get(locale)
+            const checks = action.group.members.every(member => accepted?.has(member.id))
+              ? (accepted?.get(action.group.members[0]?.id ?? '') ?? []).filter(check => action.group.members.every(member => accepted?.get(member.id)?.includes(check))) : []
+            target = withAcceptedGroupChecks(target, current, [...new Set([...previous, ...checks])])
+          }
+          patches.push({ id: action.group.id, target })
           completed.push(action.group)
         } else if (action.kind === 'accept' || action.kind === 'record-drift') patches.push({ id: action.group.id, target: action.state })
       }
@@ -321,7 +451,7 @@ export async function runGroupedPipeline(context: GroupedPipelineContext, option
         for (const group of completed) committedGroups.add(pair(group))
         const acceptedMembers = echoMembers.get(locale)
         if (acceptedMembers !== undefined) {
-          const ids = completed.filter(group => group.memberIds.some(id => acceptedMembers.has(id))).map(group => group.id)
+          const ids = completed.filter(group => group.members.some(member => acceptedMembers.has(member.id))).map(group => group.id)
           result.acceptedEchoIds = { ...result.acceptedEchoIds, [locale]: [...new Set(ids)] }
           result.acceptedEchoes = { ...result.acceptedEchoes, [locale]: new Set(ids).size }
         } else {
@@ -366,7 +496,7 @@ export async function runGroupedPipeline(context: GroupedPipelineContext, option
       }
     }
     for (const artifact of plan.sourceArtifacts) {
-      if (recoveryRequired) break
+      if (recoveryRequired || fatalToolUse) break
       const artifactGroups = sourceGroups.filter(group => group.outputPath === artifact.file)
       const inputs = artifactDependencies.get(artifact.file) ?? []
       if (globalChange || changedOutputs.has(artifact.file) || artifactGroups.some(affected) || inputs.some(input => changedSources.has(input.file))) continue
@@ -399,7 +529,12 @@ export async function runGroupedPipeline(context: GroupedPipelineContext, option
     if (result.stopped) result.stopped.pending = result.pending
     return { ...result, duration: Date.now() - started }
   }
-  return options.check || options.dry ? execute() : withWriteResources(resources, execute, { signal: options.signal })
+  const result = await (options.check || options.dry ? execute() : withWriteResources(resources, execute, { signal: options.signal }))
+  if (options.ci && result.stopped !== undefined) throw new RunStoppedError(result)
+  if (options.ci && !options.check && !options.dry && (result.translated > 0 || result.failed > 0)) {
+    throw new RunStoppedError(result, `CI mode: ${result.translated} translations needed, ${result.failed} failed`)
+  }
+  return result
 }
 
 export async function groupedWriteResources(context: Pick<GroupedPipelineContext, 'sources' | 'configFiles'>, config: GroupConfig, cwd: string) {

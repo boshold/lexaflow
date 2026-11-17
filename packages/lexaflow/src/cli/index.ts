@@ -1,31 +1,30 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, resolve } from 'node:path'
 import { Command } from 'commander'
+import { consola, type ConsolaReporter } from 'consola'
+import { formatWithOptions } from 'node:util'
 import { setLogLevel } from '@bosdev/lexaflow-library'
-import { translateHandler } from './commands/translate.js'
-import { validateHandler } from './commands/validate.js'
-import { statusHandler } from './commands/status.js'
 import type { StatusCliOptions } from './commands/status.js'
-import { qaHandler } from './commands/qa.js'
 import type { QaCliOptions } from './commands/qa.js'
-import { reviewHandler } from './commands/review.js'
 import type { ReviewCliOptions } from './commands/review.js'
 import { glossarySuggestHandler } from './commands/glossary.js'
 import type { GlossarySuggestCliOptions } from './commands/glossary.js'
-import { adoptHandler } from './commands/adopt.js'
 import type { AdoptCliOptions } from './commands/adopt.js'
-import { lockMergeDriverHandler, lockMergeHandler, lockSetupGitHandler } from './commands/lock.js'
+import { lockMergeDriverHandler, lockSetupGitHandler } from './commands/lock.js'
 import type { LockSetupGitCliOptions } from './commands/lock.js'
 import { initHandler } from './commands/init.js'
 import { providerHandler } from './commands/provider.js'
 import type { ProviderCliOptions } from './commands/provider.js'
-import { importHandler } from './commands/import.js'
 import type { ImportCliOptions } from './commands/import.js'
 import type { TranslateCliOptions } from '../options.js'
 import type { GlobalOptions } from '../options.js'
 import { toLogLevel } from '../options.js'
 import { exitAfterFlush, ignoreBrokenPipe } from './exit.js'
+import { createRuntimeHandlers } from './grouped-runtime.js'
+import type { GroupedCommandDependencies } from './grouped-commands.js'
+import { createJsonReporter, rawArgumentsRequestJson, runReportedCommand } from './json-reporter.js'
+import type { JsonReporter } from './json-reporter.js'
 
 function loadVersion(): string {
   try {
@@ -47,31 +46,43 @@ export function resolveConfigOption(...candidates: unknown[]): string | undefine
   return candidates.find((value): value is string => typeof value === 'string' && value.length > 0)
 }
 
-const program = new Command()
+export interface ProgramOptions {
+  reporter?: JsonReporter
+  dependencies?: Partial<GroupedCommandDependencies>
+  cwd?: string
+  exit?: (code: number) => Promise<void>
+}
 
+export function createProgram(options: ProgramOptions = {}) {
+const program = new Command()
+const cwd = resolve(options.cwd ?? process.cwd())
+function handlersFor(commandOptions: { json?: boolean }) {
+  return createRuntimeHandlers({ reporter: options.reporter, json: commandOptions.json, cwd, dependencies: options.dependencies })
+}
+let actionCode = 0
+async function finish(code: number): Promise<void> {
+  actionCode = code
+  await options.exit?.(code)
+}
 program
   .name('lexaflow')
   .description('Translation pipeline CLI for i18n projects')
   .version(version)
-  // Program options only before the subcommand, so `lexaflow qa --config x` reaches the subcommand
   .enablePositionalOptions()
-  .option('--config <path>', 'Config file path for every command (env LEXAFLOW_CONFIG); a subcommand --config wins')
+  .option('--config <path>', 'Config file path; subcommand selection wins')
   .hook('preAction', async (_program, action) => {
-    // Commands without --config (init, lock merge-driver) ignore the global flag and LEXAFLOW_CONFIG
-    if (!action.options.some(option => option.long === '--config')) return
+    if (action.name() === 'import' || !action.options.some(option => option.long === '--config')) return
     const config = resolveConfigOption(action.opts().config, program.opts().config, process.env.LEXAFLOW_CONFIG)
-    if (config === undefined) return
-    if (!existsSync(resolve(config))) {
-      console.error(`Config file not found: ${config}`)
-      await exitAfterFlush(2)
-    }
-    action.setOptionValue('config', config)
+    if (config !== undefined) action.setOptionValue('config', config)
   })
 
 program
   .command('translate', { isDefault: true })
   .description('Run the translation pipeline')
   .option('--config <path>', 'Config file path override')
+  .option('--mode <mode>', 'Translation mode: incremental or missing')
+  .option('--human-edits <policy>', 'Human edits: preserve or replace')
+  .option('--json', 'Machine-readable JSON output')
   .option('--check', 'Exit 3 when translations are pending; translates and writes nothing, needs no API key')
   .option('--non-interactive', 'Never prompt (also when stdin and stdout are terminals)')
   .option('--ci', 'Legacy: no prompts, and exit with an error when anything was translated')
@@ -91,17 +102,18 @@ program
   .option('--watch', 'Watch mode')
   .action(async (opts: TranslateCliOptions) => {
     setLogLevel(toLogLevel(opts))
-    const code = await translateHandler(opts)
-    if (!opts.watch || code !== 0) await exitAfterFlush(code)
+    const code = await handlersFor(opts).translate(opts)
+    if (!opts.watch || code !== 0) await finish(code)
   })
 
 program
   .command('validate')
   .description('Validate source translation files')
   .option('--config <path>', 'Config file path override')
+  .option('--json', 'Machine-readable JSON output')
   .action(async (opts: GlobalOptions) => {
-    const code = await validateHandler(opts)
-    await exitAfterFlush(code)
+    const code = await handlersFor(opts).validate(opts)
+    await finish(code)
   })
 
 program
@@ -111,8 +123,8 @@ program
   .option('--json', 'Machine-readable JSON output')
   .option('--locales <locales>', 'Comma-separated locale filter')
   .action(async (opts: StatusCliOptions) => {
-    const code = await statusHandler(opts)
-    await exitAfterFlush(code)
+    const code = await handlersFor(opts).status(opts)
+    await finish(code)
   })
 
 program
@@ -122,9 +134,10 @@ program
   .option('--config <path>', 'Config file path override')
   .option('--dry', 'Print counts, write nothing')
   .option('--reset-lock', 'Ignore the existing lock file and start from an empty lock')
+  .option('--json', 'Machine-readable JSON output')
   .action(async (opts: AdoptCliOptions) => {
-    const code = await adoptHandler(opts)
-    await exitAfterFlush(code)
+    const code = await handlersFor(opts).adopt(opts)
+    await finish(code)
   })
 
 program
@@ -141,8 +154,8 @@ program
   .option('--include-reviewed', 'Also list findings accepted by review (review memory); they never fail qa')
   .option('--config <path>', 'Config file path override')
   .action(async (opts: QaCliOptions) => {
-    const code = await qaHandler(opts)
-    await exitAfterFlush(code)
+    const code = await handlersFor(opts).qa(opts)
+    await finish(code)
   })
 
 program
@@ -163,8 +176,8 @@ program
   .option('--config <path>', 'Config file path override')
   .action(async (opts: ReviewCliOptions) => {
     setLogLevel(toLogLevel(opts))
-    const code = await reviewHandler(opts)
-    await exitAfterFlush(code)
+    const code = await handlersFor(opts).review(opts)
+    await finish(code)
   })
 
 const glossary = program
@@ -185,7 +198,7 @@ glossary
   .option('--config <path>', 'Config file path override')
   .action(async (opts: GlossarySuggestCliOptions) => {
     const code = await glossarySuggestHandler(opts)
-    await exitAfterFlush(code)
+    await finish(code)
   })
 
 const lock = program
@@ -198,9 +211,10 @@ lock
   .argument('<sources...>', 'Older lock files as <file>=<namespace> (empty namespace for the root)')
   .option('--config <path>', 'Config file path override')
   .option('--dry', 'Print counts, write nothing')
+  .option('--json', 'Machine-readable JSON output')
   .action(async (sources: string[], opts: GlobalOptions) => {
-    const code = await lockMergeHandler({ ...opts, sources })
-    await exitAfterFlush(code)
+    const code = await handlersFor(opts).merge({ ...opts, sources })
+    await finish(code)
   })
 
 lock
@@ -210,16 +224,16 @@ lock
   .argument('<ours>', 'Current version, receives the result (%A)')
   .argument('<theirs>', 'Other branch (%B)')
   .action(async (base: string, ours: string, theirs: string) => {
-    await exitAfterFlush(lockMergeDriverHandler(base, ours, theirs))
+    await finish(await lockMergeDriverHandler(base, ours, theirs))
   })
 
 lock
   .command('setup-git')
   .description('Register the lock merge driver in .gitattributes and the local git config')
   .option('--config <path>', 'Config file path override')
-  .option('--command <cmd>', 'Command that runs lexaflow in this repository (default: npx --no-install lexaflow)')
+  .option('--command <cmd>', 'Command that runs lexaflow in this repository (default: pnpm exec lexaflow)')
   .action(async (opts: LockSetupGitCliOptions) => {
-    await exitAfterFlush(await lockSetupGitHandler(opts))
+    await finish(await lockSetupGitHandler(opts))
   })
 
 program
@@ -230,7 +244,7 @@ program
   .option('--json', 'Machine-readable JSON output (with --list)')
   .action(async (opts: ProviderCliOptions) => {
     const code = await providerHandler(opts)
-    await exitAfterFlush(code)
+    await finish(code)
   })
 
 program
@@ -239,7 +253,7 @@ program
   .option('--ci', 'CI mode (not supported for init)')
   .action(async (opts: GlobalOptions) => {
     const code = await initHandler(opts)
-    await exitAfterFlush(code)
+    await finish(code)
   })
 
 program
@@ -250,15 +264,36 @@ program
   .requiredOption('--output <path>', 'Output file path')
   .option('--config <path>', 'Config file path override')
   .option('--locale <locale>', 'Override locale detection')
+  .option('--json', 'Machine-readable JSON output')
   .action(async (opts: ImportCliOptions) => {
-    const code = await importHandler(opts)
-    await exitAfterFlush(code)
+    const code = await handlersFor(opts).import(opts)
+    await finish(code)
   })
 
-export { program }
+return { program, actionExit: () => actionCode }
+}
 
-export function run(): void {
+export const program = createProgram({ exit: exitAfterFlush }).program
+
+export async function run(args = process.argv.slice(2)): Promise<void> {
   ignoreBrokenPipe(process.stdout)
   ignoreBrokenPipe(process.stderr)
-  program.parse()
+  const reporter = createJsonReporter({ json: rawArgumentsRequestJson(args), stdout: process.stdout, stderr: process.stderr, isTTY: process.stdout.isTTY })
+  const pendingLogs = new Set<Promise<void>>()
+  let logFailure: { error: unknown } | undefined
+  const logReporter: ConsolaReporter = {
+    log(log) {
+      const pending = reporter.log(formatWithOptions({ colors: false }, ...log.args))
+      pendingLogs.add(pending)
+      void pending.then(() => { pendingLogs.delete(pending) }, error => { pendingLogs.delete(pending); logFailure = { error } })
+    },
+  }
+  for (const previous of [...consola.options.reporters]) consola.removeReporter(previous)
+  consola.addReporter(logReporter)
+  const runtime = createProgram({ reporter })
+  const code = await runReportedCommand(runtime.program, args, reporter, runtime.actionExit)
+  await Promise.all(pendingLogs)
+  if (logFailure) throw logFailure.error
+  const watch = runtime.program.commands.find(command => command.name() === 'translate')?.opts().watch === true
+  if (!watch || code !== 0) await exitAfterFlush(code)
 }

@@ -1,3 +1,4 @@
+import type { GroupHumanEdits, GroupTranslationMode } from './group-engine.js'
 import type { PluralForm } from './entry.js'
 import type { TranslationAdapter } from './adapter.js'
 import type { QaConfig } from './qa.js'
@@ -20,7 +21,7 @@ export interface LexaflowConfig {
   validation: ValidationConfig
   qa?: QaConfig
   adapter: string | TranslationAdapter
-  deepl?: DeepLConfig
+  deepl?: Omit<DeepLConfig, 'apiKey'> & { apiKey?: string }
   ai?: AiFileConfig
 }
 
@@ -160,6 +161,8 @@ export interface WatchConfig {
 }
 
 export interface TranslationConfig {
+  mode?: GroupTranslationMode
+  humanEdits?: GroupHumanEdits
   concurrency: number
   retries: number
   failureMode: 'continue' | 'abort'
@@ -168,6 +171,8 @@ export interface TranslationConfig {
 }
 
 export interface ValidationConfig {
+  linkFallbackLocales?: Record<string, string[]>
+  htmlMessages?: 'reject' | 'allow'
   keyCollisions: boolean
   crossFileCollisions: boolean
   requiredSuffixes: string[]

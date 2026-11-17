@@ -46,7 +46,7 @@ export interface TranslationAdapter {
 
 export interface TranslateBatchRequest {
   texts: Array<{
-    /** `entryId(entry)` = `namespace::key::plural::variant`; unique within the request */
+    /** Opaque provider member ID, unique within the request; return unchanged */
     id: string
     /** full key path; used for `includeKeyContext` */
     key: string
@@ -128,7 +128,7 @@ export interface TranslateBatchResult {
     /** matches the request `id`; the field results are joined on */
     id: string
     translatedValue: string
-    /** @deprecated join by `id`; retained for legacy adapters that emit `key` only */
+    /** Optional display key; matching always uses the opaque id */
     key?: string
   }>
   billedCharacters?: number

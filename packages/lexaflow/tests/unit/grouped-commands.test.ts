@@ -55,7 +55,7 @@ describe('injected grouped routes', () => {
   it('maps include-adopted to explicit replacement and carries legacy flags', async () => {
     const test = harness()
     expect(await test.handlers.translate({ force: true, includeAdopted: true, prune: true, resetLock: true, dry: true, ci: true, quiet: true })).toBe(0)
-    expect(test.engine.translate).toHaveBeenCalledWith(expect.objectContaining({ humanEdits: 'replace', includeAdopted: true, force: true, prune: true, resetLock: true, dry: true, ci: true }))
+    expect(test.engine.translate).toHaveBeenCalledWith(expect.objectContaining({ humanEdits: 'replace', includeAdopted: true, force: true, prune: true, resetLock: true, dry: true, ci: false }))
     expect(test.engineFactory).toHaveBeenCalledWith(expect.objectContaining({ requireAiProvider: false, nonInteractive: true }))
   })
 
@@ -276,7 +276,7 @@ describe('QA and review report contracts', () => {
     expect(test.json()).toMatchObject({ diagnostics: result.diagnostics, errors: 1 })
     expect(test.stdout().trim().split('\n')).toHaveLength(1)
     expect(test.stdout()).not.toContain('"error":')
-    expect(test.stderr()).toBe('')
+    expect(test.stderr()).toBe('TOKEN_MISMATCH: Missing linked token\n')
     if ('writeBaseline' in options) {
       expect(test.baseline.write).toHaveBeenCalledWith(resolve('/project', options.writeBaseline), result.findings)
     } else expect(test.baseline.write).not.toHaveBeenCalled()
@@ -363,5 +363,35 @@ describe('isolated root integration', () => {
     expect(await runReportedCommand(program, ['translate', '--json'], test.reporter, () => exit)).toBe(3)
     expect(test.json()).toMatchObject({ pending: 2 })
     expect(test.stdout()).not.toContain('"error":')
+  })
+})
+
+describe('grouped terminal compatibility reports', () => {
+  const usage = { requests: 2, inputTokens: 100, outputTokens: 20, costUsd: 0.01, paidEquivalentUsd: 0.02, model: 'fake/model' }
+  it('retains usage, flagged/echo/batch telemetry and hand-written/count reports', async () => {
+    const test = harness({ translate: vi.fn(async () => translationResult({
+      handWritten: ['fr'], countPending: 2,
+      usage: { perLocale: { fr: usage }, total: usage },
+      acceptedEchoes: { fr: 1 }, acceptedEchoIds: { fr: ['opaque-id'] },
+      reviewFlagged: { fr: { flagged: 1, total: 2 } }, batchSizeChanges: { fr: [{ afterBatch: 1, from: 40, to: 20 }] },
+    })) }, { json: false })
+    expect(await test.handlers.translate({})).toBe(0)
+    for (const text of ['Usage', 'Hand-written: fr', '2 count message(s)', '1 of 2', 'opaque-id', '40', '20']) expect(test.stdout()).toContain(text)
+  })
+  it('retains dry review counts, memory/hand-written skips and offline estimates', async () => {
+    const test = harness({ review: vi.fn(async () => reviewResult({
+      locales: [
+        { locale: 'de', selected: 3, toReview: 1, reviewed: 0, corrected: 0, unchanged: 0, dropped: 0, failed: 0, notSent: 0, skipped: { adopted: 0, pending: 0, drifted: 0, structural: 0, reviewed: 2 } },
+        { locale: 'fr', selected: 2, toReview: 0, reviewed: 0, corrected: 0, unchanged: 0, dropped: 0, failed: 0, notSent: 0, skipped: { handWritten: 2, adopted: 0, pending: 0, drifted: 0, structural: 0, reviewed: 0 } },
+      ], estimate: { perLocale: { de: usage }, total: usage }, stopped: { reason: 'budget', message: 'Budget reached' },
+    })) }, { json: false })
+    expect(await test.handlers.review({ dry: true, maxCost: '0.5' })).toBe(4)
+    for (const text of ['1 to review', '2 accepted earlier', 'fr: hand-written locale, not reviewed', 'Estimate', 'Dry run: nothing sent', 'Raise --max-cost to run it.']) expect(test.stdout()).toContain(text)
+  })
+  it('keeps partial translation diagnostics as one result and fails the command', async () => {
+    const test = harness({ translate: vi.fn(async () => translationResult({ diagnostics: [{ code: 'OUTPUT_CHANGED', message: 'Edits preserved', severity: 'error', file: '/output.json' }] })) })
+    expect(await test.handlers.translate({})).toBe(3)
+    expect(test.json()).toMatchObject({ diagnostics: [{ code: 'OUTPUT_CHANGED' }] })
+    expect(test.stdout().trim().split('\n')).toHaveLength(1)
   })
 })

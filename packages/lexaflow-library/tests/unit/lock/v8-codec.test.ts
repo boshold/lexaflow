@@ -12,8 +12,8 @@ const id = createGroupId('', ['items', 0, 'title'])
 function lock() { return withGroupTarget(emptyGroupLock(), id, 'en', state) }
 
 describe('internal v8 group lock', () => {
-  it('keeps public v7 and starts an empty v8 lock at revision zero', () => {
-    expect(LOCK_VERSION).toBe(7)
+  it('exposes public v8 and starts an empty lock at revision zero', () => {
+    expect(LOCK_VERSION).toBe(8)
     expect(emptyGroupLock()).toEqual({ version: 8, revision: 0, groups: {} })
     expect(parseGroupLock(serializeGroupLock(emptyGroupLock()), 'lock.json')).toEqual(emptyGroupLock())
   })

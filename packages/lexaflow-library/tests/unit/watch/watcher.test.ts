@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { LexaflowConfig } from '../../../src/types/config.js'
-import type { TranslationAdapter } from '../../../src/types/adapter.js'
-import type { OutputEmitter } from '../../../src/types/emitter.js'
+import type { GroupTranslateResult } from '../../../src/types/group-engine.js'
 import {
   DEFAULT_SOURCE_LOCALE,
   DEFAULT_OUTPUT_DIR,
@@ -38,10 +37,8 @@ vi.mock('../../../src/utils/logger.js', () => ({
   createLogger: () => mockLogger,
 }))
 
-const mockRunPipeline = vi.fn(async () => ({ translated: 1, pending: 0, skipped: 0, failed: 0, errors: [] }))
-vi.mock('../../../src/core/engine.js', () => ({
-  runPipeline: mockRunPipeline,
-}))
+const emptyResult = (): GroupTranslateResult => ({ translated: 1, pending: 0, skipped: 0, failed: 0, errors: [], duration: 0, toTranslate: 0, protected: 0, untracked: 0, invalid: 0, sourceFilesWritten: 0, diagnostics: [] })
+const mockRunPipeline = vi.fn(async (): Promise<GroupTranslateResult> => emptyResult())
 
 const { createWatcher } = await import('../../../src/watch/watcher.js')
 const { watch: chokidarWatch } = await import('chokidar')
@@ -69,27 +66,10 @@ function mockConfig(overrides?: Partial<LexaflowConfig>): LexaflowConfig {
   }
 }
 
-function mockAdapter(): TranslationAdapter {
-  return {
-    name: 'mock',
-    translateBatch: vi.fn(async () => ({ translations: [] })),
-    checkStatus: vi.fn(async () => ({ available: true })),
-    validateConfig: vi.fn(),
-  }
-}
-
-function mockEmitter(): OutputEmitter {
-  return {
-    name: 'mock',
-    emit: vi.fn(async () => []),
-  }
-}
-
 function makeWatcher(overrides?: Partial<LexaflowConfig>) {
   return createWatcher({
     config: mockConfig(overrides),
-    adapter: mockAdapter(),
-    emitter: mockEmitter(),
+    translate: mockRunPipeline,
     cwd: '/tmp/test',
   })
 }
@@ -103,11 +83,19 @@ describe('createWatcher', () => {
     mockLogger.warn.mockClear()
     mockLogger.error.mockClear()
     mockRunPipeline.mockClear()
-    mockRunPipeline.mockResolvedValue({ translated: 1, pending: 0, skipped: 0, failed: 0, errors: [] })
+    mockRunPipeline.mockResolvedValue(emptyResult())
   })
 
   afterEach(() => {
     vi.useRealTimers()
+  })
+
+  it('starts idle without invoking grouped translation', async () => {
+    const watcher = makeWatcher()
+    const pending = watcher.start()
+    expect(mockRunPipeline).not.toHaveBeenCalled()
+    watcher.stop()
+    await pending
   })
 
   it('stopWatch cleans up watcher', async () => {
@@ -130,7 +118,7 @@ describe('createWatcher', () => {
     expect(mockRunPipeline).toHaveBeenCalledOnce()
 
     // Watcher still works after error
-    mockRunPipeline.mockResolvedValueOnce({ translated: 1, pending: 0, skipped: 0, failed: 0, errors: [] })
+    mockRunPipeline.mockResolvedValueOnce(emptyResult())
     emitChokidar('change', 'src/test.json')
     await vi.advanceTimersByTimeAsync(600)
     expect(mockRunPipeline).toHaveBeenCalledTimes(2)
@@ -204,8 +192,7 @@ describe('createWatcher', () => {
   it('forwards translate options to the pipeline', async () => {
     const watcher = createWatcher({
       config: mockConfig(),
-      adapter: mockAdapter(),
-      emitter: mockEmitter(),
+      translate: mockRunPipeline,
       cwd: '/tmp/test',
       translateOptions: { dry: true, locales: ['de'] },
     })
@@ -213,7 +200,7 @@ describe('createWatcher', () => {
 
     emitChokidar('change', 'src/test.json')
     await vi.advanceTimersByTimeAsync(600)
-    expect(mockRunPipeline).toHaveBeenCalledWith(expect.anything(), { dry: true, locales: ['de'] })
+    expect(mockRunPipeline).toHaveBeenCalledWith({ dry: true, locales: ['de'] })
 
     watcher.stop()
     await startPromise
@@ -221,6 +208,7 @@ describe('createWatcher', () => {
 
   it('warns with pending count and appends usage when stopped', async () => {
     mockRunPipeline.mockResolvedValueOnce({
+      ...emptyResult(),
       translated: 2,
       pending: 3,
       skipped: 1,

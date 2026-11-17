@@ -2,8 +2,8 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { hash, parseLock, serializeLock } from '@bosdev/lexaflow-library'
-import type { TranslationLock } from '@bosdev/lexaflow-library'
+import { parseGroupLock, serializeGroupLock } from '@bosdev/lexaflow-library'
+import type { GroupLock } from '@bosdev/lexaflow-library'
 import { setupLockMergeDriver } from '../../src/cli/lock-merge-driver.js'
 
 const LOCK = 'lexaflow.lock.json'
@@ -14,11 +14,10 @@ afterEach(() => {
   for (const repo of repos.splice(0)) rmSync(repo, { recursive: true, force: true })
 })
 
-function lockWith(keys: string[], edits: Record<string, string> = {}): TranslationLock {
-  return {
-    version: 7,
-    entries: Object.fromEntries(keys.map(key => [`app::${key}::::`, { sourceHash: hash(key), targets: { de: edits[key] ?? hash(`${key}-de`) } }])),
-  }
+function lockWith(keys: string[], edits: Record<string, string> = {}, revision = 0): GroupLock {
+  return { version: 8, revision, groups: Object.fromEntries(keys.map(key => [JSON.stringify(['app', [key]]), { targets: { de: {
+    valueHash: (edits[key] === 'ours' ? 'b' : edits[key] === 'theirs' ? 'c' : edits[key] === 'same' ? 'd' : 'a').repeat(64).slice(0, 64).replace(/[^a-f0-9]/g, 'b'), inputHash: 'c'.repeat(64), origin: 'machine',
+  } } }])) }
 }
 
 function git(repo: string, ...args: string[]): string {
@@ -26,13 +25,13 @@ function git(repo: string, ...args: string[]): string {
 }
 
 /** Commits `base`, then `ours` and `theirs` on two branches, and merges theirs into ours. */
-function merge(base: TranslationLock | undefined, ours: TranslationLock, theirs: TranslationLock, driver = true): { clean: boolean; lock: () => TranslationLock; raw: () => string } {
+function merge(base: GroupLock | undefined, ours: GroupLock, theirs: GroupLock, driver = true): { clean: boolean; lock: () => GroupLock; raw: () => string } {
   // Inside the test tree, not the system temp dir
   const repo = mkdtempSync(join(import.meta.dirname, '.git-merge-'))
   repos.push(repo)
   git(repo, 'init', '-q', '-b', 'main')
   if (driver) setupLockMergeDriver(repo, LOCK, `node "${BIN}"`)
-  const write = (lock: TranslationLock) => writeFileSync(join(repo, LOCK), serializeLock(lock))
+  const write = (lock: GroupLock) => writeFileSync(join(repo, LOCK), serializeGroupLock(lock))
   if (base) write(base)
   else writeFileSync(join(repo, 'README.md'), 'test\n')
   git(repo, 'add', '.')
@@ -53,20 +52,22 @@ function merge(base: TranslationLock | undefined, ours: TranslationLock, theirs:
     clean = false
   }
   const raw = () => readFileSync(join(repo, LOCK), 'utf8')
-  return { clean, raw, lock: () => parseLock(raw(), LOCK).lock }
+  return { clean, raw, lock: () => parseGroupLock(raw(), LOCK) }
 }
 
 const base = Array.from({ length: 10 }, (_, index) => `key${10 + index}`)
 
 describe('lock merge driver in git', () => {
-  it('merges outdated markers of hand-written locales per locale', () => {
-    const entry = (targets: Record<string, string>, outdated?: string[]): TranslationLock => ({
-      version: 7,
-      entries: { 'app::save::::': { sourceHash: 's2', targets, ...(outdated && { outdated }) } },
-    })
-    const result = merge(entry({ de: 'd1', en: 'e1' }, ['en']), entry({ de: 'd2', en: 'e1' }, ['en']), entry({ de: 'd1', en: 'e2' }))
+  it('merges hand-written stale input baselines per locale', () => {
+    const entry = (de: string, en: string): GroupLock => ({ version: 8, revision: 0, groups: {
+      '["app",["save"]]': { targets: {
+        de: { valueHash: de.repeat(64), inputHash: 'a'.repeat(64), origin: 'machine' },
+        en: { valueHash: en.repeat(64), inputHash: 'b'.repeat(64), origin: 'machine' },
+      } },
+    } })
+    const result = merge(entry('a', 'b'), entry('c', 'b'), entry('a', 'd'))
     expect(result.clean).toBe(true)
-    expect(result.lock()).toEqual(entry({ de: 'd2', en: 'e2' }))
+    expect(result.lock()).toEqual({ ...entry('c', 'd'), revision: 1 })
   })
 
   it('is registered in .gitattributes and the local git config', () => {
@@ -86,13 +87,13 @@ describe('lock merge driver in git', () => {
   ])('merges keys added at the same place (%s)', (_place, ourKey, theirKey) => {
     const result = merge(lockWith(base), lockWith([...base, ourKey]), lockWith([...base, theirKey]))
     expect(result.clean).toBe(true)
-    expect(result.raw()).toBe(serializeLock(lockWith([...base, ourKey, theirKey])))
+    expect(result.raw()).toBe(serializeGroupLock(lockWith([...base, ourKey, theirKey], {}, 1)))
   })
 
   it('merges edits of adjacent entries without reverting either', () => {
     const result = merge(lockWith(base), lockWith(base, { key14: 'ours' }), lockWith(base, { key15: 'theirs' }))
     expect(result.clean).toBe(true)
-    expect(result.lock()).toEqual(lockWith(base, { key14: 'ours', key15: 'theirs' }))
+    expect(result.lock()).toEqual(lockWith(base, { key14: 'ours', key15: 'theirs' }, 1))
   })
 
   it('accepts the same edit of one entry on both sides', () => {
@@ -106,7 +107,7 @@ describe('lock merge driver in git', () => {
     const result = merge(lockWith(base), lockWith(base, { key12: 'ours' }), lockWith(base, { key12: 'theirs', key18: 'theirs' }))
     expect(result.clean).toBe(false)
     expect(result.raw()).not.toMatch(/^<{7}/m)
-    expect(result.lock()).toEqual(lockWith(base, { key12: 'ours', key18: 'theirs' }))
+    expect(result.lock()).toEqual(lockWith(base, { key12: 'ours', key18: 'theirs' }, 1))
   })
 
   it('merges deletions on both sides with an addition', () => {
@@ -116,13 +117,13 @@ describe('lock merge driver in git', () => {
       lockWith([...base.filter(key => key !== 'key17'), 'key20']),
     )
     expect(result.clean).toBe(true)
-    expect(result.lock()).toEqual(lockWith([...base.filter(key => key !== 'key12' && key !== 'key17'), 'key20']))
+    expect(result.lock()).toEqual(lockWith([...base.filter(key => key !== 'key12' && key !== 'key17'), 'key20'], {}, 1))
   })
 
   it('merges a lock created on both branches (empty base)', () => {
     const result = merge(undefined, lockWith(['key10', 'key11']), lockWith(['key11', 'key12']))
     expect(result.clean).toBe(true)
-    expect(result.lock()).toEqual(lockWith(['key10', 'key11', 'key12']))
+    expect(result.lock()).toEqual(lockWith(['key10', 'key11', 'key12'], {}, 1))
   })
 
   it('without the driver, git falls back to a text conflict instead of a silent revert', () => {

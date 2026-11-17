@@ -1,11 +1,13 @@
 import type { AdapterCapabilities, TranslationAdapter } from '../types/adapter.js'
 import type { AiConfig, LexaflowConfig } from '../types/config.js'
 import { DeepLAdapter } from './deepl/adapter.js'
+import { resolveEnvVars } from '../utils/env.js'
 import { ConfigError } from '../core/errors.js'
 import { resolveAiProvider } from '../config/ai-provider.js'
-import { isAiProviderSelected } from '../config/resolve.js'
+import { isAiProviderSelected, isDeeplKeyDeferred } from '../config/resolve.js'
 import { AiAdapter } from './ai/adapter.js'
 import { AiConfigSchema } from './ai/schema.js'
+import { DeepLConfigSchema } from '../config/schema.js'
 
 function resolvedAiConfig(config: LexaflowConfig): AiConfig {
   if (isAiProviderSelected(config)) {
@@ -27,9 +29,11 @@ function isVueFormat(config: LexaflowConfig): boolean {
 const BUILTIN_ADAPTERS: Record<string, (config: LexaflowConfig) => TranslationAdapter> = {
   deepl: (config) => {
     if (!config.deepl) {
-      throw new Error('DeepL adapter requires "deepl" configuration section')
+      throw new ConfigError('DeepL adapter requires "deepl.apiKey" configuration')
     }
-    return new DeepLAdapter(config.deepl, config.translation)
+    const parsed = DeepLConfigSchema.safeParse(isDeeplKeyDeferred(config) ? resolveEnvVars(config.deepl, ['deepl']) : config.deepl)
+    if (!parsed.success || parsed.data.apiKey.length === 0) throw new ConfigError('DeepL adapter requires "deepl.apiKey" configuration')
+    return new DeepLAdapter(parsed.data, config.translation)
   },
   ai: config => new AiAdapter(resolvedAiConfig(config), config.translation, {
     interpolation: config.interpolation,

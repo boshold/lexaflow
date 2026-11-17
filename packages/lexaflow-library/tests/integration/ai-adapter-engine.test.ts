@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -10,7 +10,6 @@ import type { PriceLookup } from '../../src/adapters/ai/usage.js'
 import type { AiConfig, TranslationConfig } from '../../src/types/config.js'
 import { AiConfigSchema } from '../../src/adapters/ai/schema.js'
 import { runPipeline } from '../../src/core/engine.js'
-import { I18nextEmitter } from '../../src/emitters/i18next.js'
 import type { LexaflowConfig } from '../../src/types/config.js'
 import { z } from 'zod'
 import { scriptedModel } from '../unit/adapters/ai/mock-model.js'
@@ -49,6 +48,7 @@ describe('AI adapter engine integration', () => {
       model,
       priceLookup: tokens => (tokens.inputTokens + tokens.outputTokens * 2) / 1_000_000,
     })
+    adapter.checkStatus = async () => ({ available: true })
     const config: LexaflowConfig = {
       sourceLocale: 'en',
       targetLocales: ['de'],
@@ -76,7 +76,7 @@ describe('AI adapter engine integration', () => {
     const result = await runPipeline({
       config,
       adapter,
-      emitter: new I18nextEmitter({ namespaceMode: 'merge' }),
+      sources: [{ file: 'common.json', namespace: 'common' }],
       cwd: dir,
     })
 
@@ -95,11 +95,11 @@ describe('AI adapter engine integration', () => {
     })
     const lock: unknown = JSON.parse(readFileSync(join(dir, '.lexaflow-lock.json'), 'utf8'))
     expect(lock).toMatchObject({
-      version: 7,
-      entries: {
-        'common::greeting::::': { targets: { de: expect.any(String) } },
-        'common::items::one::': { targets: { de: expect.any(String) } },
-        'common::items::other::': { targets: { de: expect.any(String) } },
+      version: 8,
+      groups: {
+        [JSON.stringify(['common', ['greeting']])]: { targets: { de: { valueHash: expect.any(String), origin: 'machine' } } },
+        [JSON.stringify(['common', ['items_one']])]: { targets: { de: { valueHash: expect.any(String), origin: 'machine' } } },
+        [JSON.stringify(['common', ['items_other']])]: { targets: { de: { valueHash: expect.any(String), origin: 'machine' } } },
       },
     })
   })
@@ -154,7 +154,7 @@ describe('AI adapter engine integration', () => {
         ai,
       }
       return { dir, runner, run: (maxCost?: number) => runPipeline(
-        { config, adapter, emitter: new I18nextEmitter({ namespaceMode: 'merge' }), cwd: dir },
+        { config, adapter, sources: [{ file: 'common.json', namespace: 'common' }], cwd: dir },
         maxCost === undefined ? {} : { maxCost },
       ) }
     }
@@ -197,7 +197,7 @@ describe('AI adapter engine integration', () => {
     it('stops at list price when a price is known', async () => {
       const { runner, run } = setup({ steps: [echo('Übersetzt'), echo('Übersetzt')], priceLookup: () => 10 })
       const result = await run(5)
-      expect(result.stopped).toMatchObject({ reason: 'budget', message: expect.stringContaining('exceeds budget') })
+      expect(result.stopped).toMatchObject({ reason: 'budget', message: 'Translation stopped by budget' })
       expect(runner.run).not.toHaveBeenCalled()
     })
 
@@ -217,8 +217,8 @@ describe('AI adapter engine integration', () => {
       expect(runner.run).toHaveBeenCalledTimes(2)
     })
 
-    it('fails the run on tool use', async () => {
-      const { run } = setup({
+    it('halts with a safe partial failure on tool use', async () => {
+      const { dir, run } = setup({
         steps: [
           () => {
             throw new AgentError('tool-use', 'AI_AGENT_TOOL_USE: Claude Code attempted to use the tool "Bash"')
@@ -227,7 +227,12 @@ describe('AI adapter engine integration', () => {
         ],
         priceLookup: () => 0.001,
       })
-      await expect(run()).rejects.toThrow(/^AI_AGENT_TOOL_USE/)
+      const result = await run()
+      expect(result).toMatchObject({ translated: 0, pending: 2, failed: 2, sourceFilesWritten: 0 })
+      expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: 'AI_AGENT_TOOL_USE', message: 'AI_AGENT_TOOL_USE' }))
+      expect(JSON.stringify(result)).not.toContain('Claude Code attempted')
+      expect(existsSync(join(dir, 'output', 'de.json'))).toBe(false)
+      expect(existsSync(join(dir, '.lexaflow-lock.json'))).toBe(false)
     })
   })
 })

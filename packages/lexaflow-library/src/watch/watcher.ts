@@ -1,9 +1,6 @@
 import { watch as chokidarWatch, type FSWatcher } from 'chokidar'
 import type { LexaflowConfig } from '../types/config.js'
-import type { TranslationAdapter } from '../types/adapter.js'
-import type { OutputEmitter } from '../types/emitter.js'
-import type { TranslateOptions } from '../types/engine.js'
-import { runPipeline, type EngineContext } from '../core/engine.js'
+import type { GroupEngine, GroupTranslateOptions } from '../types/group-engine.js'
 import { createDebounce } from './debounce.js'
 import { createLogger } from '../utils/logger.js'
 import { isExcludedPath, isSourceFile, resolveWatchRoots } from '../utils/glob.js'
@@ -12,14 +9,13 @@ const logger = createLogger('watch')
 
 export interface WatcherOptions {
   config: LexaflowConfig
-  adapter: TranslationAdapter
-  emitter: OutputEmitter
+  translate: GroupEngine['translate']
   cwd: string
-  translateOptions?: TranslateOptions
+  translateOptions?: GroupTranslateOptions
 }
 
 export function createWatcher(options: WatcherOptions): { start: () => Promise<void>; stop: () => void } {
-  const { config, adapter, emitter, cwd, translateOptions } = options
+  const { config, translate, cwd, translateOptions } = options
   let fsWatcher: FSWatcher | undefined
   let resolveStop: (() => void) | undefined
 
@@ -28,8 +24,7 @@ export function createWatcher(options: WatcherOptions): { start: () => Promise<v
   function handleChange(): void {
     debounce(async () => {
       try {
-        const ctx: EngineContext = { config, adapter, emitter, cwd }
-        const result = await runPipeline(ctx, translateOptions)
+        const result = await translate(translateOptions)
         const usage = result.usage?.total
         const usageSummary = usage
           ? `, usage ${usage.requests} requests, ${usage.inputTokens} input / ${usage.outputTokens} output tokens`

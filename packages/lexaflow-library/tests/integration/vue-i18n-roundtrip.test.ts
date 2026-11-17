@@ -6,7 +6,6 @@ import { createI18n } from 'vue-i18n'
 import { z } from 'zod'
 import { runPipeline } from '../../src/core/engine.js'
 import { pluralRulesFor } from '../../src/core/plurals.js'
-import { VueI18nEmitter } from '../../src/emitters/vue-i18n.js'
 import type { TranslationAdapter } from '../../src/types/adapter.js'
 import type { LexaflowConfig } from '../../src/types/config.js'
 
@@ -64,7 +63,7 @@ describe('vue-i18n round trip', () => {
       validation: { keyCollisions: true, crossFileCollisions: true, requiredSuffixes: [], orphanedKeys: 'ignore', dollarCheck: false, consistentInterpolation: true },
       adapter: 'mock',
     }
-    const result = await runPipeline({ config, adapter, emitter: new VueI18nEmitter(), cwd: dir })
+    const result = await runPipeline({ config, adapter, sources: [{ file: 'common.json', namespace: 'common' }], cwd: dir })
     expect(result.failed).toBe(0)
 
     const messages = z.record(z.string(), z.string()).parse(JSON.parse(readFileSync(join(dir, 'output', 'pl.json'), 'utf8')))
@@ -126,7 +125,7 @@ describe('vue-i18n round trip', () => {
       validation: { keyCollisions: true, crossFileCollisions: true, requiredSuffixes: [], orphanedKeys: 'ignore', dollarCheck: false, consistentInterpolation: true },
       adapter: 'mock',
     }
-    const result = await runPipeline({ config, adapter: identity, emitter: new VueI18nEmitter(), cwd: dir })
+    const result = await runPipeline({ config, adapter: identity, sources: [{ file: 'common.json', namespace: 'common' }], cwd: dir })
     expect(result.failed).toBe(0)
 
     const read = (locale: string): string => readFileSync(join(dir, 'output', `${locale}.json`), 'utf8')

@@ -78,8 +78,8 @@ describe('CLI reports', () => {
   })
 
   it('lists the keys of accepted echoes, at most 20 per locale', () => {
-    const ids = Array.from({ length: 22 }, (_, index) => `common::label${String(index).padStart(2, '0')}::::`)
-    ids[0] = 'common::items::one::'
+    const ids = Array.from({ length: 22 }, (_, index) => JSON.stringify(['common', [`label${String(index).padStart(2, '0')}`]]))
+    ids[0] = '["common",["items_one"]]'
     const result: TranslateResult = {
       translated: 22, pending: 0, skipped: 0, failed: 0, errors: [], duration: 1,
       acceptedEchoes: { es: 22 },
@@ -87,8 +87,10 @@ describe('CLI reports', () => {
     }
     const lines = renderAcceptedEchoes(result)?.split('\n') ?? []
     expect(lines[0]).toBe('Accepted echoes es: 22 (same as the source after a single-item request; check with lexaflow qa)')
-    expect(lines[1]).toMatch(/^ {2}common::items \(one\), common::label01, .*common::label19, \.\.\. 2 more$/)
-    expect(formatEntryId('::title::::')).toBe('title')
+    expect(lines[1]).toMatch(/^ {2}common::items_one, common::label01, .*common::label19, \.\.\. 2 more$/)
+    expect(formatEntryId('["",["title"]]')).toBe('title')
+    expect(formatEntryId('["common",["list",0,"title"]]')).toBe('common::list[0].title')
+    expect(formatEntryId('opaque::provider:id')).toBe('opaque::provider:id')
   })
 
   it('renders the flagged review share per locale', () => {
