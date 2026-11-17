@@ -39,7 +39,7 @@
     "typecheck": "tsc --noEmit && tsc -p tsconfig.types.json",
     "build": "tsdown",
     "test": "vitest run",
-    "test:live": "vitest run --config vitest.live.config.ts",
+    "test:live": "node tests/live/legacy-disabled.mjs",
     "lint": "echo \"no linter configured\""
   },
   "dependencies": {

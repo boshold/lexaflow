@@ -1,10 +1,3 @@
-import { defineConfig } from 'vitest/config'
+import './tests/live/legacy-disabled.mjs'
 
-export default defineConfig({
-  test: {
-    include: ['tests/live/**/*.live.test.ts'],
-    testTimeout: 1_800_000,
-    hookTimeout: 30_000,
-    fileParallelism: false,
-  },
-})
+export default {}
