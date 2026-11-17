@@ -16,6 +16,6 @@ Run installed contracts with hosted Node sockets denied:
 TestRunner run test:consumer --no-start
 ```
 
-Child processes use synthetic homes and reject dependency resolution outside their installed workspace. Claude and Codex packages are closed test doubles; the Codex companion is a local Node executable. These checks prove installed loading and workflows, not vendor generation or an OS network sandbox.
+Child processes use synthetic homes and reject dependency resolution outside their installed workspace. Claude and Codex packages are closed test doubles; the Codex companion is a local Node executable. An independent third copy stages the pinned Codex SDK JavaScript with a controlled Node companion. It verifies physical native/bridge exit, partial receipts and usage for same-format and mixed ESM/CJS cancellation/deadline paths. No vendor executable or real subscription is used; the SDK version/code hash and controlled companion hash are recorded in setup evidence. These controls are not an OS network sandbox.
 
 Generated installs, tarballs, compiler traces and execution evidence stay in `.work/`. Runtime projects use unique directories and are removed after the suite. Nuxt dev/SSR services are registered for later consumer checks and do not start automatically. Other Node majors and genuine Nuxt/browser rendering have separate gates.

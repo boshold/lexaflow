@@ -1,3 +1,4 @@
+import { z } from 'zod'
 import { UsageError } from './errors.js'
 import type { ReviewRunResult, TranslateResult } from '../types/engine.js'
 
@@ -15,12 +16,21 @@ export interface ExecutionControl extends ExecutionControlOptions {
   dispose(): void
 }
 
+const STOP_MESSAGES = { CANCELLED: 'Execution cancelled', DEADLINE_EXCEEDED: 'Execution deadline exceeded' }
+const stoppedErrorKey = Symbol.for('@bosdev/lexaflow/execution-stopped-error')
+const StoppedErrorMarkerSchema = z.strictObject({
+  version: z.literal(1),
+  code: z.enum(['CANCELLED', 'DEADLINE_EXCEEDED']),
+  stoppedAt: z.number().finite(),
+})
+
 export class ExecutionStoppedError extends Error {
   override readonly name = 'ExecutionStoppedError'
   readonly stoppedAt = Date.now()
 
   constructor(readonly code: 'CANCELLED' | 'DEADLINE_EXCEEDED') {
-    super(code === 'CANCELLED' ? 'Execution cancelled' : 'Execution deadline exceeded')
+    super(STOP_MESSAGES[code])
+    Object.defineProperty(this, stoppedErrorKey, { value: Object.freeze({ version: 1, code, stoppedAt: this.stoppedAt }) })
   }
 }
 
@@ -31,14 +41,51 @@ export class ExecutionCleanupError extends Error {
   constructor(readonly result?: TranslateResult | ReviewRunResult) { super('Execution cleanup timed out') }
 }
 
-const shutdownDeadlines = new WeakMap<ExecutionControlOptions, number>()
-
 interface CleanupScope {
   pending: Set<Promise<void>>
+  shutdownTimeoutMs: number
   parent?: CleanupScope
 }
 
-const cleanupScopes = new WeakMap<AbortSignal, CleanupScope>()
+interface ExecutionRegistry {
+  version: 1
+  shutdownDeadlines: WeakMap<ExecutionControlOptions, number>
+  cleanupScopes: WeakMap<AbortSignal, CleanupScope>
+}
+
+function ownValue(value: object, key: PropertyKey): unknown {
+  const descriptor = Object.getOwnPropertyDescriptor(value, key)
+  return descriptor && 'value' in descriptor ? descriptor.value : undefined
+}
+
+function isExecutionRegistry(value: unknown): value is ExecutionRegistry {
+  try {
+    return typeof value === 'object' && value !== null && Object.isFrozen(value)
+      && Reflect.ownKeys(value).length === 3 && ownValue(value, 'version') === 1
+      && ownValue(value, 'shutdownDeadlines') instanceof WeakMap && ownValue(value, 'cleanupScopes') instanceof WeakMap
+  } catch { return false }
+}
+
+function executionRegistry(): ExecutionRegistry {
+  const key = Symbol.for('@bosdev/lexaflow/execution-control/v1')
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, key)
+  if (descriptor !== undefined) {
+    const value: unknown = 'value' in descriptor ? descriptor.value : undefined
+    if (descriptor.enumerable || descriptor.configurable || descriptor.writable || !isExecutionRegistry(value)) {
+      throw new UsageError('Incompatible execution control registry')
+    }
+    return value
+  }
+  const value: ExecutionRegistry = Object.freeze({
+    version: 1,
+    shutdownDeadlines: new WeakMap<ExecutionControlOptions, number>(),
+    cleanupScopes: new WeakMap<AbortSignal, CleanupScope>(),
+  })
+  Object.defineProperty(globalThis, key, { value })
+  return value
+}
+
+const { shutdownDeadlines, cleanupScopes } = executionRegistry()
 
 export function trackExecutionCleanup<T>(promise: Promise<T>, options: ExecutionControlOptions): Promise<T> {
   const scopes: CleanupScope[] = []
@@ -71,7 +118,9 @@ export async function drainExecutionCleanup(options: ExecutionControlOptions): P
 export function executionShutdownDeadline(options: ExecutionControlOptions = {}): number {
   const reason: unknown = options.signal?.reason
   const started = options.signal?.aborted && isExecutionStopped(reason) ? reason.stoppedAt : Date.now()
-  const stoppedDeadline = started + (options.shutdownTimeoutMs ?? 10_000)
+  const inheritedTimeout = options.signal === undefined ? undefined : cleanupScopes.get(options.signal)?.shutdownTimeoutMs
+  const timeout = Math.min(options.shutdownTimeoutMs ?? inheritedTimeout ?? 10_000, inheritedTimeout ?? Number.POSITIVE_INFINITY)
+  const stoppedDeadline = started + timeout
   const deadline = Math.min(shutdownDeadlines.get(options) ?? Number.POSITIVE_INFINITY, stoppedDeadline)
   shutdownDeadlines.set(options, deadline)
   return deadline
@@ -83,7 +132,19 @@ export function resumeExecutionAfterCleanup(options: ExecutionControlOptions): v
 }
 
 export function isExecutionStopped(error: unknown): error is ExecutionStoppedError {
-  return error instanceof ExecutionStoppedError
+  if (typeof error !== 'object' || error === null) return false
+  try {
+    const descriptor = Object.getOwnPropertyDescriptor(error, stoppedErrorKey)
+    if (!descriptor || !('value' in descriptor) || descriptor.enumerable || descriptor.configurable || descriptor.writable) return false
+    const marker: unknown = descriptor.value
+    if (typeof marker !== 'object' || marker === null || !Object.isFrozen(marker) || Reflect.ownKeys(marker).length !== 3) return false
+    const parsed = StoppedErrorMarkerSchema.safeParse({
+      version: ownValue(marker, 'version'), code: ownValue(marker, 'code'), stoppedAt: ownValue(marker, 'stoppedAt'),
+    })
+    return parsed.success && ownValue(error, 'name') === 'ExecutionStoppedError'
+      && ownValue(error, 'code') === parsed.data.code && ownValue(error, 'stoppedAt') === parsed.data.stoppedAt
+      && ownValue(error, 'message') === STOP_MESSAGES[parsed.data.code]
+  } catch { return false }
 }
 
 export function throwIfExecutionStopped(options: ExecutionControlOptions = {}): void {
@@ -98,11 +159,12 @@ export function createExecutionControl(options: ExecutionControlOptions = {}): E
   const { signal, deadlineAt, shutdownTimeoutMs: requestedShutdownTimeoutMs } = options
   if (signal !== undefined && !(signal instanceof AbortSignal)) throw new UsageError('signal must be an AbortSignal')
   if (deadlineAt !== undefined && !Number.isFinite(deadlineAt)) throw new UsageError('deadlineAt must be finite')
-  const shutdownTimeoutMs = requestedShutdownTimeoutMs ?? 10_000
-  if (!Number.isSafeInteger(shutdownTimeoutMs) || shutdownTimeoutMs <= 0) throw new UsageError('shutdownTimeoutMs must be a positive integer')
-  const controller = new AbortController()
   const parent = signal === undefined ? undefined : cleanupScopes.get(signal)
-  cleanupScopes.set(controller.signal, { pending: new Set(), ...(parent === undefined ? {} : { parent }) })
+  const requestedTimeout = requestedShutdownTimeoutMs ?? parent?.shutdownTimeoutMs ?? 10_000
+  if (!Number.isSafeInteger(requestedTimeout) || requestedTimeout <= 0) throw new UsageError('shutdownTimeoutMs must be a positive integer')
+  const shutdownTimeoutMs = Math.min(requestedTimeout, parent?.shutdownTimeoutMs ?? Number.POSITIVE_INFINITY)
+  const controller = new AbortController()
+  cleanupScopes.set(controller.signal, { pending: new Set(), shutdownTimeoutMs, ...(parent === undefined ? {} : { parent }) })
   const onAbort = () => {
     const reason: unknown = signal?.reason
     controller.abort(isExecutionStopped(reason) ? reason : new ExecutionStoppedError('CANCELLED'))

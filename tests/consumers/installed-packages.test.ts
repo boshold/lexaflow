@@ -89,6 +89,14 @@ describe('current installed package contracts', () => {
     evidence[`missing-${format}-${provider}`] = result
   })
 
+  it.each([['esm', 'cjs', 'claude-code'], ['cjs', 'esm', 'claude-code'], ['esm', 'cjs', 'codex'], ['cjs', 'esm', 'codex']])('retains missing %s engine/%s adapter/%s diagnostics across public formats', async (engineFormat, adapterFormat, provider) => {
+    const workspace = join(workRoot, 'api')
+    const cwd = await project(workspace, `mixed-${engineFormat}-${adapterFormat}-${provider}`)
+    const result = ObjectSchema.parse(output(await invoke(workspace, [join(workspace, 'programs/mixed-provider.mjs'), engineFormat, adapterFormat, provider], cwd)))
+    expect(result).toMatchObject({ engineFormat, adapterFormat, provider, translateCode: 'AI_SDK_MISSING', reviewCode: 'AI_SDK_MISSING', requests: 0, reviewRequests: 0, missingPeer: true })
+    evidence[`mixed-${engineFormat}-${adapterFormat}-${provider}`] = result
+  })
+
   it('runs the installed CLI binary with offline reads, missing-only translation and one JSON result', async () => {
     const workspace = join(workRoot, 'api')
     const cwd = await project(workspace, 'cli')
@@ -127,6 +135,27 @@ describe('current installed package contracts', () => {
     expect(report).toMatchObject({ translated: 0, pending: 1, failed: 1, usage: { total: { requests: 0 } } })
     expect(report.diagnostics).toContainEqual(expect.objectContaining({ code: 'AI_SDK_MISSING' }))
     evidence[`cli-missing-${provider}`] = report
+  })
+
+  it.each(['claude-code', 'codex'])('retains missing %s diagnostics through installed ESM CLI and CJS config adapter', async provider => {
+    const workspace = join(workRoot, 'api')
+    const cwd = await project(workspace, `cli-cjs-${provider}`)
+    await writeFile(join(cwd, 'source.json'), '{"greeting":"Hello friend"}\n')
+    const config = { sourceLocale: 'en', targetLocales: ['de'], sourceFiles: ['source.json'], outputDir: 'out', outputFormat: 'vue-i18n', adapter: 'ai', ai: { provider, review: false } }
+    await writeFile(join(cwd, 'lexaflow.config.cjs'), `const library = require('@bosdev/lexaflow-library'); const config = library.LexaflowConfigSchema.parse(${JSON.stringify(config)}); module.exports = { ...config, adapter: library.resolveAdapter('ai', config) };\n`)
+    const binary = join(workspace, 'node_modules/.bin/lexaflow')
+    const env = await consumerEnvironment(workspace)
+    const check = await runProcess(binary, ['translate', '--check', '--mode', 'missing', '--json', '--non-interactive'], { cwd, env })
+    expect(check.code).toBe(3)
+    expect(ObjectSchema.parse(JSON.parse(check.stdout))).toMatchObject({ translated: 0, pending: 1, failed: 0 })
+    await expect(readFile(join(cwd, '.lexaflow-lock.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+    const result = await runProcess(binary, ['translate', '--mode', 'missing', '--json', '--non-interactive'], { cwd, env })
+    expect(result.code).toBe(3)
+    const report = z.object({ translated: z.number(), pending: z.number(), failed: z.number(), diagnostics: z.array(z.object({ code: z.string(), message: z.string() })), usage: z.object({ total: z.object({ requests: z.number() }) }) }).parse(JSON.parse(result.stdout))
+    expect(report).toMatchObject({ translated: 0, pending: 1, failed: 1, usage: { total: { requests: 0 } } })
+    expect(report.diagnostics).toContainEqual(expect.objectContaining({ code: 'AI_SDK_MISSING', message: 'AI_SDK_MISSING: Install the optional SDK for the selected subscription provider.' }))
+    await expect(readFile(join(cwd, 'out/de.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+    evidence[`cli-cjs-${provider}`] = report
   })
 
   it('terminates an uncooperative owned consumer process before rejecting timeout', async () => {

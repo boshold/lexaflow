@@ -5,6 +5,7 @@ import { basename, join } from 'node:path'
 import { parseAllDocuments } from 'yaml'
 import { z } from 'zod'
 import { inside } from './network.ts'
+import { NativeConsumerSchema, prepareNativeConsumer } from './native.ts'
 import { consumersRoot, repositoryRoot, runProcess, setupEnvironment, workRoot } from './process.ts'
 
 export const consumerNames = ['api', 'subscriptions'] as const
@@ -19,7 +20,7 @@ const packageSpecs = [
 ]
 const ManifestSchema = z.object({ name: z.string(), version: z.string(), engines: z.object({ node: z.string() }).optional() }).passthrough()
 export const ArtifactSchema = z.object({ name: z.string(), version: z.string(), artifact: z.string(), sha256: z.string(), integrity: z.string(), manifest: z.record(z.string(), z.unknown()), sourceHash: z.string(), files: z.record(z.string(), z.string()) })
-export const SetupEvidenceSchema = z.object({ node: z.string(), artifacts: z.array(ArtifactSchema), fixtures: z.record(z.string(), z.object({ externalGraphHash: z.string(), lockHash: z.string() })) })
+export const SetupEvidenceSchema = z.object({ node: z.string(), artifacts: z.array(ArtifactSchema), native: NativeConsumerSchema, fixtures: z.record(z.string(), z.object({ externalGraphHash: z.string(), lockHash: z.string() })) })
 export type SetupEvidence = z.infer<typeof SetupEvidenceSchema>
 
 export function hash(value: string | Buffer): string { return createHash('sha256').update(value).digest('hex') }
@@ -129,7 +130,8 @@ export async function prepareConsumers(): Promise<SetupEvidence> {
     assert.equal(externalGraphHash(installedLock), externalGraphHash(baseline), 'Frozen install changed external fixture graph')
     fixtures[name] = { externalGraphHash: externalGraphHash(baseline), lockHash: hash(installedLock) }
   }
-  const evidence = { node: process.version, artifacts, fixtures }
+  const native = await prepareNativeConsumer()
+  const evidence = { node: process.version, artifacts, fixtures, native }
   await writeFile(join(workRoot, 'setup-evidence.json'), `${JSON.stringify(evidence, null, 2)}\n`)
   return evidence
 }
