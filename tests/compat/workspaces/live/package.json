@@ -1,0 +1,16 @@
+{
+  "name": "lexaflow-compat-live",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.18.0",
+  "dependencies": {
+    "@bosdev/lexaflow-library": "file:../../../consumers/.work/artifacts/library.tgz",
+    "@bosdev/lexaflow": "file:../../../consumers/.work/artifacts/cli.tgz",
+    "@anthropic-ai/claude-agent-sdk": "0.3.322",
+    "@openai/codex-sdk": "0.167.2",
+    "@openai/codex": "0.167.2",
+    "ai": "7.0.170",
+    "@ai-sdk/anthropic": "4.0.102",
+    "@anthropic-ai/sdk": "1.8.0"
+  }
+}

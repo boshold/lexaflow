@@ -22,14 +22,14 @@ it('does not infer approval from credentials or subscription flags', () => {
   expect(() => requireLiveOptIn({ ANTHROPIC_API_KEY: 'sentinel', LEXAFLOW_LIVE_SUBSCRIPTION: 'claude-code,codex' })).toThrow('LIVE_VALIDATION_DENIED')
   expect(() => requireLiveOptIn({ LEXAFLOW_LIVE_VALIDATION: 'approve-shared-20-usd' })).not.toThrow()
 })
-it.each([undefined, 'approve-shared-20-usd'])('refuses initial live configuration without dispatch even with approval=%s', async approval => {
+it.each([undefined, 'approve-shared-20-usd'])('refuses live configuration without frozen corpus approval and dispatch even with approval=%s', async approval => {
   const result = await new Promise<{ code: number | null; text: string }>((done, reject) => {
     const child = spawn(process.execPath, ['node_modules/vitest/vitest.mjs', 'run', '--config', 'tests/compat/vitest.live.config.ts'], { cwd: resolve('.'), env: { PATH: process.env.PATH, NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent("import { Socket } from 'node:net'; const deny = () => { process.stderr.write('LIVE_DISPATCH_ATTEMPTED'); throw new Error('LIVE_SENTINEL_DENIED') }; Socket.prototype.connect = deny; globalThis.fetch = deny")}`, ANTHROPIC_API_KEY: 'sentinel-never-dispatch', LEXAFLOW_LIVE_VALIDATION: approval, CI: 'true', NO_COLOR: '1' }, stdio: ['ignore', 'pipe', 'pipe'] })
     let text = ''; child.stdout.on('data', chunk => { text += String(chunk) }); child.stderr.on('data', chunk => { text += String(chunk) })
     child.once('error', reject); child.once('close', code => done({ code, text }))
   })
   expect(result.code).not.toBe(0)
-  expect(result.text).toContain(approval === undefined ? 'LIVE_VALIDATION_DENIED' : 'LIVE_VALIDATION_NOT_IMPLEMENTED')
+  expect(result.text).toContain(approval === undefined ? 'LIVE_VALIDATION_DENIED' : 'LIVE_CORPUS_APPROVAL_REQUIRED')
   expect(result.text).not.toContain('sentinel-never-dispatch')
   expect(result.text).not.toContain('LIVE_DISPATCH_ATTEMPTED')
 })
