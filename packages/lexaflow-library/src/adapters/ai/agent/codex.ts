@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { createExecutionControl, executionShutdownDeadline, waitForExecution, type ExecutionControl, type ExecutionControlOptions } from '../../../core/execution-control.js'
 import { existsSync, realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
@@ -262,19 +263,40 @@ export interface CommandOutcome {
   output: string
 }
 
-function runLoginStatus(binary: string, cwd: string): Promise<CommandOutcome> {
+function runLoginStatus(binary: string, cwd: string, control: ExecutionControl): Promise<CommandOutcome> {
+  control.throwIfStopped()
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [binary, 'login', 'status'], {
-      cwd,
-      env: buildCodexEnv(),
-      stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: PREFLIGHT_TIMEOUT_MS,
+      cwd, env: buildCodexEnv(), stdio: ['ignore', 'pipe', 'pipe'],
     })
     const chunks: Buffer[] = []
+    let stopped: Error | undefined
+    let killTimer: ReturnType<typeof setTimeout> | undefined
+    const terminate = (reason: Error) => {
+      stopped ??= reason
+      child.kill('SIGTERM')
+      killTimer ??= setTimeout(() => child.kill('SIGKILL'), Math.max(0, executionShutdownDeadline(control) - Date.now()))
+    }
+    const onAbort = () => {
+      try { control.throwIfStopped() }
+      catch (error) { if (error instanceof Error) terminate(error) }
+    }
+    const timeout = setTimeout(() => terminate(new AgentError('transient', 'Codex login status did not finish in time')), PREFLIGHT_TIMEOUT_MS)
+    const cleanup = () => {
+      clearTimeout(timeout)
+      if (killTimer !== undefined) clearTimeout(killTimer)
+      control.signal.removeEventListener('abort', onAbort)
+    }
+    control.signal.addEventListener('abort', onAbort, { once: true })
+    if (control.signal.aborted) onAbort()
     child.stdout.on('data', (chunk: Buffer) => chunks.push(chunk))
     child.stderr.on('data', (chunk: Buffer) => chunks.push(chunk))
-    child.once('error', reject)
-    child.once('close', exitCode => resolve({ exitCode, output: Buffer.concat(chunks).toString('utf8') }))
+    child.once('error', error => { cleanup(); reject(stopped ?? error) })
+    child.once('close', exitCode => {
+      cleanup()
+      if (stopped) reject(stopped)
+      else resolve({ exitCode, output: Buffer.concat(chunks).toString('utf8') })
+    })
   })
 }
 
@@ -290,6 +312,7 @@ export function checkLoginStatus(outcome: CommandOutcome): void {
 export interface CodexRunnerOptions {
   importSdk?: SdkImporter
   loginStatus?: () => Promise<CommandOutcome>
+  resolveBinary?: () => string
   // Test seam: inspect the temp working directory after a run, before it is removed.
   beforeCleanup?: WorkingDirectoryHook
 }
@@ -302,51 +325,75 @@ export function createCodexRunner(options: CodexRunnerOptions = {}): AgentRunner
     request: AgentRunRequest,
     cwd: string,
     effort: ModelReasoningEffort | undefined,
+    control: ExecutionControl,
   ): Promise<CollectedTurn> {
+    control.throwIfStopped()
     const controller = new AbortController()
+    let events: AsyncGenerator<ThreadEvent> | undefined
     const onAbort = (): void => controller.abort(request.abortSignal?.reason)
     request.abortSignal?.addEventListener('abort', onAbort, { once: true })
     if (request.abortSignal?.aborted) onAbort()
     try {
       const codex = new sdk.Codex(buildCodexOptions(request.instructions))
       const thread = codex.startThread(buildThreadOptions(request, cwd, effort))
-      const { events } = await thread.runStreamed(request.prompt, {
-        outputSchema: request.jsonSchema,
-        signal: controller.signal,
-      })
-      return await collectTurn(events, () => controller.abort())
+      const streamed = await control.wait(thread.runStreamed(request.prompt, {
+        outputSchema: request.jsonSchema, signal: controller.signal,
+      }))
+      events = streamed.events
+      return await control.wait(collectTurn(events, () => controller.abort()))
     } finally {
       request.abortSignal?.removeEventListener('abort', onAbort)
+      if (control.signal.aborted) controller.abort(control.signal.reason)
+      if (events !== undefined) {
+        await waitForExecution(events.return(undefined), { deadlineAt: executionShutdownDeadline(control) }).catch(error => {
+          if (!control.signal.aborted) throw error
+        })
+      }
     }
   }
 
   return {
     async run(request) {
-      const sdk = await loadSdk()
-      return withTempDir('lexaflow-codex-', async cwd => {
-        const effort = codexReasoningEffort(request.reasoning)
-        try {
-          let turn: CollectedTurn
+      const control = createExecutionControl({ ...request, signal: request.abortSignal })
+      try {
+        control.throwIfStopped()
+        const sdk = await control.wait(loadSdk())
+        const controlled = { ...request, abortSignal: control.signal }
+        return await withTempDir('lexaflow-codex-', async cwd => {
+          const effort = codexReasoningEffort(request.reasoning)
           try {
-            turn = await runTurn(sdk, request, cwd, effort)
+            let turn: CollectedTurn
+            try {
+              turn = await runTurn(sdk, controlled, cwd, effort, control)
+            } catch (error) {
+              control.throwIfStopped()
+              if (effort !== 'minimal' || !isUnsupportedMinimal(error)) throw error
+              turn = await runTurn(sdk, controlled, cwd, 'low', control)
+            }
+            return toRunResult(turn, request.model)
           } catch (error) {
-            if (effort !== 'minimal' || !isUnsupportedMinimal(error)) throw error
-            turn = await runTurn(sdk, request, cwd, 'low')
+            control.throwIfStopped()
+            throw mapCodexError(error)
           }
-          return toRunResult(turn, request.model)
-        } catch (error) {
-          if (request.abortSignal?.aborted) throw error
-          throw mapCodexError(error)
-        }
-      }, options.beforeCleanup)
+        }, options.beforeCleanup, control)
+      } finally {
+        control.dispose()
+      }
     },
 
-    async preflight() {
-      await loadSdk()
-      const outcome = await (options.loginStatus
-        ? options.loginStatus()
-        : withTempDir('lexaflow-codex-', cwd => runLoginStatus(resolveCodexBinary(), cwd)))
-      checkLoginStatus(outcome)
+    async preflight(optionsControl: ExecutionControlOptions = {}) {
+      const control = createExecutionControl(optionsControl)
+      try {
+        control.throwIfStopped()
+        await control.wait(loadSdk())
+        const outcome = await (options.loginStatus
+          ? control.wait(options.loginStatus())
+          : withTempDir('lexaflow-codex-', cwd => runLoginStatus(options.resolveBinary?.() ?? resolveCodexBinary(), cwd, control), undefined, control))
+        control.throwIfStopped()
+        checkLoginStatus(outcome)
+      } finally {
+        control.dispose()
+      }
     },
   }
 }

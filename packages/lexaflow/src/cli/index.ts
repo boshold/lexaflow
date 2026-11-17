@@ -5,6 +5,7 @@ import { Command } from 'commander'
 import { consola, type ConsolaReporter } from 'consola'
 import { formatWithOptions } from 'node:util'
 import { setLogLevel } from '@bosdev/lexaflow-library'
+import type { GroupExecutionControl } from '@bosdev/lexaflow-library'
 import type { StatusCliOptions } from './commands/status.js'
 import type { QaCliOptions } from './commands/qa.js'
 import type { ReviewCliOptions } from './commands/review.js'
@@ -51,13 +52,23 @@ export interface ProgramOptions {
   dependencies?: Partial<GroupedCommandDependencies>
   cwd?: string
   exit?: (code: number) => Promise<void>
+  executionControl?: GroupExecutionControl
 }
 
 export function createProgram(options: ProgramOptions = {}) {
 const program = new Command()
 const cwd = resolve(options.cwd ?? process.cwd())
-function handlersFor(commandOptions: { json?: boolean }) {
-  return createRuntimeHandlers({ reporter: options.reporter, json: commandOptions.json, cwd, dependencies: options.dependencies })
+function handlersFor(commandOptions: { json?: boolean }, executionControl?: GroupExecutionControl) {
+  return createRuntimeHandlers({ reporter: options.reporter, json: commandOptions.json, cwd, dependencies: options.dependencies, executionControl })
+}
+async function withExecutionControl(work: (control: GroupExecutionControl) => Promise<number>): Promise<number> {
+  const controller = new AbortController()
+  const configured = options.executionControl ?? options.dependencies?.executionControl
+  const signal = configured?.signal === undefined ? controller.signal : AbortSignal.any([controller.signal, configured.signal])
+  const cancel = () => controller.abort()
+  process.on('SIGINT', cancel)
+  try { return await work({ ...configured, signal }) }
+  finally { process.removeListener('SIGINT', cancel) }
 }
 let actionCode = 0
 async function finish(code: number): Promise<void> {
@@ -102,7 +113,9 @@ program
   .option('--watch', 'Watch mode')
   .action(async (opts: TranslateCliOptions) => {
     setLogLevel(toLogLevel(opts))
-    const code = await handlersFor(opts).translate(opts)
+    const code = opts.watch
+      ? await handlersFor(opts, options.executionControl).translate(opts)
+      : await withExecutionControl(control => handlersFor(opts, control).translate(opts))
     if (!opts.watch || code !== 0) await finish(code)
   })
 
@@ -176,7 +189,7 @@ program
   .option('--config <path>', 'Config file path override')
   .action(async (opts: ReviewCliOptions) => {
     setLogLevel(toLogLevel(opts))
-    const code = await handlersFor(opts).review(opts)
+    const code = await withExecutionControl(control => handlersFor(opts, control).review(opts))
     await finish(code)
   })
 

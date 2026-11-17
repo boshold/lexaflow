@@ -1,10 +1,11 @@
 import { Writable } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createProgram, resolveConfigOption } from '../../src/cli/index.js'
+import type { GroupExecutionControl } from '@bosdev/lexaflow-library'
 import { createJsonReporter, runReportedCommand } from '../../src/cli/json-reporter.js'
 import { createFakeGroupEngine, translationResult } from '../helpers/group-engine.js'
 
-function harness() {
+function harness(options: { executionControl?: GroupExecutionControl } = {}) {
   let stdout = ''
   let stderr = ''
   const reporter = createJsonReporter({ json: true,
@@ -14,7 +15,7 @@ function harness() {
   const engine = createFakeGroupEngine()
   const engineFactory = vi.fn(async () => ({ engine, sourceLocale: 'en' }))
   const importCatalog = vi.fn(async () => ({ imported: 1, written: true, diagnostics: [] }))
-  const runtime = createProgram({ reporter, dependencies: { engineFactory, importCatalog } })
+  const runtime = createProgram({ reporter, dependencies: { engineFactory, importCatalog }, ...options })
   return { engine, engineFactory, importCatalog, json: () => JSON.parse(stdout), lines: () => stdout.trim().split('\n'), stderr: () => stderr,
     run: (args: string[]) => runReportedCommand(runtime.program, args, reporter, runtime.actionExit),
   }
@@ -22,6 +23,51 @@ function harness() {
 afterEach(() => { vi.unstubAllEnvs() })
 
 describe('actual root grouped routing', () => {
+  it('cancels actual translate routing on SIGINT and removes its listener after partial reporting', async () => {
+    const test = harness()
+    const before = process.listenerCount('SIGINT')
+    const started = Promise.withResolvers<AbortSignal>()
+    vi.mocked(test.engine.translate).mockImplementation(async options => {
+      if (options?.signal === undefined) throw new Error('Control signal missing')
+      const signal = options.signal
+      started.resolve(signal)
+      await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))
+      return translationResult({ translated: 1, pending: 2, cancelled: true })
+    })
+    const running = test.run(['translate', '--json'])
+    const signal = await started.promise
+    expect(process.listenerCount('SIGINT')).toBe(before + 1)
+    process.emit('SIGINT')
+    expect(await running).toBe(130)
+    expect(signal.aborted).toBe(true)
+    expect(test.json()).toMatchObject({ translated: 1, pending: 2, cancelled: true })
+    expect(test.lines()).toHaveLength(1)
+    expect(process.listenerCount('SIGINT')).toBe(before)
+  })
+  it('propagates configured absolute control to review and removes listeners after failure', async () => {
+    const controller = new AbortController()
+    const deadlineAt = Date.now() + 60_000
+    const test = harness({ executionControl: { signal: controller.signal, deadlineAt } })
+    const before = process.listenerCount('SIGINT')
+    vi.mocked(test.engine.review).mockImplementation(async options => {
+      expect(options?.deadlineAt).toBe(deadlineAt)
+      controller.abort()
+      expect(options?.signal?.aborted).toBe(true)
+      throw Object.assign(new Error('SDK secret must not escape'), { name: 'ExecutionStoppedError', code: 'DEADLINE_EXCEEDED' })
+    })
+    expect(await test.run(['review', '--json'])).toBe(3)
+    expect(test.json()).toEqual({ error: { code: 'DEADLINE_EXCEEDED', message: 'Command deadline exceeded.' } })
+    expect(test.lines()).toHaveLength(1)
+    expect(process.listenerCount('SIGINT')).toBe(before)
+  })
+  it('removes the one-shot signal listener when config loading fails', async () => {
+    const test = harness()
+    const before = process.listenerCount('SIGINT')
+    test.engineFactory.mockRejectedValue(new Error('Config failure'))
+    expect(await test.run(['translate', '--json'])).toBe(3)
+    expect(process.listenerCount('SIGINT')).toBe(before)
+    expect(test.lines()).toHaveLength(1)
+  })
   it('routes policy, scoped filters, provider and legacy flags through the engine', async () => {
     const test = harness()
     expect(await test.run(['translate', '--json', '--mode', 'incremental', '--human-edits', 'replace', '--locales', 'fr,de', '--keys', 'app.*', '--provider', 'ai', '--ai-provider', 'openai', '--ai-model', 'fake', '--force', '--include-adopted', '--reset-lock', '--prune', '--max-cost', '0.5', '--ci'])).toBe(0)

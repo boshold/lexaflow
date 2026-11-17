@@ -16,6 +16,7 @@ import { GroupConfigSchema, type GroupConfig, type GroupDiagnostic, type GroupEn
 import type { QaCheck } from '../types/qa.js'
 import { RuntimeGroupSchema, type ObservedRuntimeGroup } from '../types/runtime-group.js'
 import { UsageError } from './errors.js'
+import { createExecutionControl, isExecutionStopped, type ExecutionControl, type ExecutionControlOptions } from './execution-control.js'
 import { groupedWriteResources } from './grouped-pipeline.js'
 import { qaGroupedSnapshot } from './grouped-qa.js'
 import { inspectGrouped } from './grouped-status.js'
@@ -32,7 +33,7 @@ export interface GroupedReviewContext {
   cwd?: string
   configFiles?: readonly string[]
   adapter?: TranslationAdapter
-  createAdapter?: (config: GroupConfig) => TranslationAdapter | Promise<TranslationAdapter>
+  createAdapter?: (config: GroupConfig, control?: ExecutionControlOptions) => TranslationAdapter | Promise<TranslationAdapter>
   estimateOffline?: (request: ReviewRequest, config: GroupConfig) => Promise<AdapterEstimate>
   transactionBarrier?: GroupTransactionPlan['barrier']
 }
@@ -77,6 +78,13 @@ export function createGroupedReviewService(context: GroupedReviewContext): Group
 
 /** Standalone flagged review over a single leased source/output/state snapshot. */
 export async function reviewGroupedMessages(context: GroupedReviewContext, options: GroupReviewOptions = {}): Promise<GroupedReviewResult> {
+  const control = createExecutionControl(options)
+  try { return await reviewControlledMessages(context, options, control) }
+  finally { control.dispose() }
+}
+
+async function reviewControlledMessages(context: GroupedReviewContext, options: GroupReviewOptions, control: ExecutionControl): Promise<GroupedReviewResult> {
+  control.throwIfStopped()
   const started = Date.now()
   if (!OptionsSchema.safeParse(options).success) throw new UsageError('review: invalid review options')
   const cwd = resolve(context.cwd ?? process.cwd())
@@ -87,6 +95,7 @@ export async function reviewGroupedMessages(context: GroupedReviewContext, optio
   const checks: ReadonlySet<QaCheck> = new Set(options.checks ?? REVIEW_CHECKS)
   const selection = { named: new Set(options.checks ?? []), minSeverity: options.minSeverity }
   const { sources, lockFile, configFiles, resources } = await groupedWriteResources(context, config, cwd)
+  let partial: GroupedReviewResult | undefined
   const execute = async (lease?: WriteLease): Promise<GroupedReviewResult> => {
     if (lease) await recoverPendingTransaction({ anchor: lockFile, projectLockPath: lockFile, resources, lease })
     const { snapshot: inspection } = await inspectGrouped({ config, sources, cwd }, 'require-current-lock')
@@ -106,6 +115,7 @@ export async function reviewGroupedMessages(context: GroupedReviewContext, optio
     let lockSnapshot: TransactionSnapshot = { file: lockFile, hash: inspection.lock.bytes === null ? null : fingerprint(inspection.lock.bytes) }
     let revision = lock.revision
     const result: GroupedReviewResult = { locales: [], correctedIds: {}, duration: 0, diagnostics: [] }
+    partial = result
     const work: LocaleWork[] = []
     for (const locale of [...new Set(options.locales ?? config.targetLocales)]) {
       const handWritten = config.handWrittenLocales.includes(locale)
@@ -113,7 +123,8 @@ export async function reviewGroupedMessages(context: GroupedReviewContext, optio
         skipped: { ...(handWritten ? { handWritten: 0 } : {}), adopted: 0, pending: 0, drifted: 0, reviewed: 0, structural: 0 } }
       result.locales.push(report)
       const candidates: Candidate[] = []
-      const request: ReviewRequest = { texts: [], sourceLocale: config.sourceLocale, targetLocale: locale }
+      const request: ReviewRequest = { texts: [], sourceLocale: config.sourceLocale, targetLocale: locale,
+        signal: control.signal, deadlineAt: control.deadlineAt, shutdownTimeoutMs: control.shutdownTimeoutMs }
       const policyHash = reviewPolicyHash(resolveGroupReviewPolicy(config, locale))
       for (const group of inspection.outputs.flatMap(output => output.groups).filter(group => group.locale === locale)) {
         const selected = (findingsByGroup.get(JSON.stringify([locale, group.id])) ?? []).filter(finding => selects(finding, checks, selection))
@@ -155,16 +166,23 @@ export async function reviewGroupedMessages(context: GroupedReviewContext, optio
       report.toReview = candidates.length
       work.push({ request, candidates, result: report })
     }
-    const finish = () => ({ ...result, duration: Date.now() - started })
     const stop = () => {
-      if (options.signal?.aborted) { result.cancelled = true; return true }
-      if (options.deadlineAt !== undefined && Date.now() >= options.deadlineAt) { result.deadlineExceeded = true; return true }
+      if (result.cancelled || result.deadlineExceeded) return true
+      try { control.throwIfStopped() }
+      catch (error) {
+        if (!isExecutionStopped(error)) throw error
+        if (error.code === 'CANCELLED') result.cancelled = true
+        else result.deadlineExceeded = true
+        return true
+      }
       return false
     }
+    const finish = () => { stop(); return { ...result, duration: Date.now() - started } }
     const notReached = (from: number) => { for (const item of work.slice(from)) item.result.notSent = item.result.toReview }
     let adapter: TranslationAdapter | undefined
     const getAdapter = async () => {
-      adapter ??= context.adapter ?? await context.createAdapter?.(config)
+      control.throwIfStopped()
+      adapter ??= context.adapter ?? await control.wait(Promise.resolve(context.createAdapter?.(config, control)))
       if (!adapter?.review) throw new UsageError('review: eligible work requires an adapter supporting review')
       return adapter
     }
@@ -175,7 +193,8 @@ export async function reviewGroupedMessages(context: GroupedReviewContext, optio
       const estimator = context.estimateOffline ?? (options.dry ? undefined : (await getAdapter()).estimateReview?.bind(adapter))
       if (estimator) for (const item of work) {
         if (!item.candidates.length) continue
-        const estimate = await estimator(item.request, config)
+        control.throwIfStopped()
+        const estimate = await control.wait(estimator(item.request, config))
         result.estimate = { perLocale: { ...result.estimate?.perLocale, [item.result.locale]: estimate }, total: result.estimate ? sumEstimate(result.estimate.total, estimate) : estimate }
       }
       if (maxCost !== undefined && result.estimate) {
@@ -192,13 +211,26 @@ export async function reviewGroupedMessages(context: GroupedReviewContext, optio
       if (stop()) { notReached(index); break }
       if (!item.candidates.length) continue
       const { locale } = item.result
-      const provider = await getAdapter()
-      if (stop()) { notReached(index); break }
       let response: Awaited<ReturnType<NonNullable<TranslationAdapter['review']>>>
+      let dispatched = false
       try {
+        const provider = await getAdapter()
+        if (stop()) { notReached(index); break }
         if (!provider.review) throw new Error('Review unavailable')
-        response = await provider.review({ ...item.request, ...(maxCost === undefined ? {} : { budget: { maxCostUsd: maxCost, spentUsd: result.usage?.total.paidEquivalentUsd ?? 0 } }) })
-      } catch {
+        dispatched = true
+        response = await control.wait(provider.review({ ...item.request, ...(maxCost === undefined ? {} : { budget: { maxCostUsd: maxCost, spentUsd: result.usage?.total.paidEquivalentUsd ?? 0 } }) }))
+      } catch (error) {
+        if (isExecutionStopped(error) || stop()) {
+          if (isExecutionStopped(error)) {
+            if (error.code === 'CANCELLED') result.cancelled = true
+            else result.deadlineExceeded = true
+          }
+          if (dispatched) item.result.reviewed = item.result.toReview
+          else item.result.notSent = item.result.toReview
+          notReached(index + 1)
+          break
+        }
+        if (!dispatched) throw error
         item.result.reviewed = item.result.toReview
         item.result.failed = item.result.toReview
         continue
@@ -310,5 +342,15 @@ export async function reviewGroupedMessages(context: GroupedReviewContext, optio
     }
     return finish()
   }
-  return options.dry ? execute() : withWriteResources(resources, execute, { signal: options.signal })
+  try { return await (options.dry ? execute() : withWriteResources(resources, execute, { signal: control.signal })) }
+  catch (error) {
+    let stopped = isExecutionStopped(error) ? error : undefined
+    if (stopped === undefined) {
+      try { control.throwIfStopped() } catch (reason) { if (isExecutionStopped(reason)) stopped = reason; else throw reason }
+    }
+    if (stopped === undefined) throw error
+    if (partial === undefined) throw stopped
+    for (const locale of partial.locales) locale.notSent = Math.max(locale.notSent, locale.toReview - locale.reviewed)
+    return { ...partial, duration: Date.now() - started, ...(stopped.code === 'CANCELLED' ? { cancelled: true } : { deadlineExceeded: true }) }
+  }
 }

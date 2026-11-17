@@ -2,13 +2,14 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { createLoadedEngine, importRuntimeCatalog, loadLexaflowConfigWithSources, parseQaBaseline, serializeQaBaseline } from '@bosdev/lexaflow-library'
+import type { GroupExecutionControl } from '@bosdev/lexaflow-library'
 import { createGroupedCommandHandlers } from './grouped-commands.js'
 import type { GroupedCommandDependencies } from './grouped-commands.js'
 import { createJsonReporter } from './json-reporter.js'
 import type { JsonReporter } from './json-reporter.js'
 import { pickAiProvider } from './provider-picker.js'
 
-export function createRuntimeHandlers(options: { reporter?: JsonReporter; json?: boolean; cwd?: string; dependencies?: Partial<GroupedCommandDependencies> } = {}) {
+export function createRuntimeHandlers(options: { reporter?: JsonReporter; json?: boolean; cwd?: string; dependencies?: Partial<GroupedCommandDependencies>; executionControl?: GroupExecutionControl } = {}) {
   const cwd = resolve(options.cwd ?? process.cwd())
   return createGroupedCommandHandlers({
     cwd,
@@ -37,5 +38,6 @@ export function createRuntimeHandlers(options: { reporter?: JsonReporter; json?:
       async write(file, findings) { await writeFile(file, serializeQaBaseline(findings)) },
     },
     ...options.dependencies,
+    executionControl: options.executionControl ?? options.dependencies?.executionControl,
   })
 }

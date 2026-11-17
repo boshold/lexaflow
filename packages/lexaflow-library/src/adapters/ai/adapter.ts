@@ -17,6 +17,7 @@ import type { QaConfig } from '../../types/qa.js'
 import { flagTranslation } from '../../core/qa.js'
 import { detokenize } from '../../core/tokenizer.js'
 import { ConfigError } from '../../core/errors.js'
+import { createExecutionControl, isExecutionStopped, throwIfExecutionStopped, waitForExecution, type ExecutionControlOptions } from '../../core/execution-control.js'
 import { hash } from '../../lock/hasher.js'
 import { createSemaphore, mapConcurrent, type Semaphore } from '../../utils/concurrency.js'
 import { createLogger } from '../../utils/logger.js'
@@ -102,7 +103,7 @@ interface EchoedItem {
 class FatalAiError extends Error {}
 
 /** Request fields a review request needs */
-type ReviewScope = Pick<TranslateBatchRequest, 'sourceLocale' | 'targetLocale' | 'targetPluralForms' | 'budget'>
+type ReviewScope = Pick<TranslateBatchRequest, 'sourceLocale' | 'targetLocale' | 'targetPluralForms' | 'budget' | 'signal' | 'deadlineAt' | 'shutdownTimeoutMs'>
 
 interface ReviewRun {
   /** Corrections by request id */
@@ -187,7 +188,7 @@ export class AiAdapter implements TranslationAdapter {
   private readonly tier: AiTier
   private readonly billing: UsageBilling
   private readonly info: ProviderInfo
-  private preflight?: Promise<void>
+  private preflightReady = false
   private readonly requestSlots?: Semaphore
   private budgetNoticeLogged = false
   private fatalError?: Error
@@ -278,6 +279,19 @@ export class AiAdapter implements TranslationAdapter {
   }
 
   async translateBatch(request: TranslateBatchRequest): Promise<TranslateBatchResult> {
+    const control = createExecutionControl(request)
+    try {
+      control.throwIfStopped()
+      return await this.translateControlled({ ...request, signal: control.signal })
+    } catch (error) {
+      control.throwIfStopped()
+      throw error
+    } finally {
+      control.dispose()
+    }
+  }
+
+  private async translateControlled(request: TranslateBatchRequest): Promise<TranslateBatchResult> {
     const paused = this.startCall()
     if (paused !== undefined) {
       return {
@@ -286,7 +300,7 @@ export class AiAdapter implements TranslationAdapter {
         aborted: { reason: 'quota', message: paused },
       }
     }
-    await this.runPreflight()
+    await this.runPreflight(request)
     this.fatalError = undefined
     const batches = await buildBatches(request.texts, {
       batchSize: this.config.batchSize,
@@ -322,7 +336,7 @@ export class AiAdapter implements TranslationAdapter {
           throw error
         }
       },
-      { stopOnError: this.translationConfig.failureMode === 'abort' },
+      { ...request, stopOnError: this.translationConfig.failureMode === 'abort' },
     )
     const translations: BatchResult['translations'] = []
     const errors: BatchResult['errors'] = []
@@ -337,6 +351,7 @@ export class AiAdapter implements TranslationAdapter {
         if (result.value.aborted) abortError = result.value.aborted
         continue
       }
+      if (isExecutionStopped(result.reason)) throw result.reason
       if (result.reason instanceof QuotaExhaustedError || result.reason instanceof BudgetExhaustedError) continue
       if (result.reason instanceof FatalAiError || result.reason instanceof ConfigError) {
         throw this.fatalError ?? result.reason
@@ -374,13 +389,17 @@ export class AiAdapter implements TranslationAdapter {
     }
   }
 
-  private runPreflight(): Promise<void> {
-    this.preflight ??= (this.meta.preflight?.() ?? Promise.resolve()).catch((error: unknown) => {
-      this.preflight = undefined
+  private async runPreflight(control: ExecutionControlOptions): Promise<void> {
+    throwIfExecutionStopped(control)
+    if (this.preflightReady) return
+    try {
+      await waitForExecution(this.meta.preflight?.(control) ?? Promise.resolve(), control)
+      throwIfExecutionStopped(control)
+      this.preflightReady = true
+    } catch (error) {
       const agent = agentError(error)
       throw (agent && setupError(agent)) ?? error
-    })
-    return this.preflight
+    }
   }
 
   /**
@@ -389,11 +408,24 @@ export class AiAdapter implements TranslationAdapter {
    * translation share one review item.
    */
   async review(request: ReviewRequest): Promise<ReviewResult> {
+    const control = createExecutionControl(request)
+    try {
+      control.throwIfStopped()
+      return await this.reviewControlled({ ...request, signal: control.signal })
+    } catch (error) {
+      control.throwIfStopped()
+      throw error
+    } finally {
+      control.dispose()
+    }
+  }
+
+  private async reviewControlled(request: ReviewRequest): Promise<ReviewResult> {
     const paused = this.startCall()
     if (paused !== undefined) {
       return { corrections: [], confirmedIds: [], failed: 0, dropped: 0, notSent: request.texts.length, usage: this.usage.snapshot(), aborted: { reason: 'quota', message: paused } }
     }
-    await this.runPreflight()
+    await this.runPreflight(request)
     this.fatalError = undefined
     const translationById = new Map(request.texts.map(text => [text.id, text.translation]))
     const flagsById = new Map(request.texts.map(text => [text.id, text.flags]))
@@ -444,6 +476,7 @@ export class AiAdapter implements TranslationAdapter {
     batchCount: () => number = () => 1,
     stats?: BatchStats,
   ): Promise<BatchResult> {
+    throwIfExecutionStopped(request)
     let collected: BatchResult
     try {
       const response = await this.requestBatch(batch, request, retryContext)
@@ -474,6 +507,7 @@ export class AiAdapter implements TranslationAdapter {
     request: TranslateBatchRequest,
     context?: RetryContext,
   ): Promise<TranslationOutput> {
+    throwIfExecutionStopped(request)
     const start = Date.now()
     const basePrompt = buildUserPayload(batch, {
       sourceLocale: request.sourceLocale,
@@ -498,8 +532,10 @@ export class AiAdapter implements TranslationAdapter {
           instructionTokens + promptTokens,
           Math.ceil(itemTokens.reduce((total, tokens) => total + tokens, 0) * 1.3),
           request.budget,
+          request,
           () => generateText({
             model: this.model,
+            abortSignal: request.signal,
             instructions,
             prompt,
             ...this.temperatureOption(),
@@ -508,10 +544,11 @@ export class AiAdapter implements TranslationAdapter {
             output: batch.items.some(item => formCategories(item) !== undefined)
               ? Output.object({ schema: PluralTranslationResponseSchema })
               : Output.object({ schema: TranslationResponseSchema }),
-            providerOptions: this.meta.providerOptions({ instructionsHash: hash(instructions) }),
+            providerOptions: { ...this.meta.providerOptions({ instructionsHash: hash(instructions) }), ...this.agentControl(request) },
           }),
         ),
         {
+          ...request,
           retries: this.translationConfig.retries,
           shouldRetry: error => this.shouldRetryProvider(error),
           waitFor: error => this.rateLimitWait(error),
@@ -525,6 +562,7 @@ export class AiAdapter implements TranslationAdapter {
         },
       )
     } catch (error) {
+      throwIfExecutionStopped(request)
       throw this.quotaError(error)
     }
     logger.debug(`Response ${request.sourceLocale} → ${request.targetLocale}: ${batch.items.length} item(s), ${Date.now() - start}ms`)
@@ -547,6 +585,7 @@ export class AiAdapter implements TranslationAdapter {
     const batch: AiBatch = { items: [item], idMap: new Map([[item.id, requestIds]]) }
 
     for (let attempt = 0; attempt < this.translationConfig.retries; attempt++) {
+      throwIfExecutionStopped(request)
       try {
         const response = await this.requestBatch(batch, request, { previousAttempt, problem })
         const candidate = response.items.find(output => output.id === item.id)
@@ -826,7 +865,7 @@ export class AiAdapter implements TranslationAdapter {
         echo: item => this.echoOptions(item, request),
         textChecks: this.textChecks(request.targetLocale),
         request: reviewItems => this.requestReview(batch, request, reviewItems, false),
-        isStopError: error => error instanceof QuotaExhaustedError
+        isStopError: error => isExecutionStopped(error) || error instanceof QuotaExhaustedError
           || error instanceof BudgetExhaustedError
           || error instanceof FatalAiError
           || error instanceof ConfigError,
@@ -964,7 +1003,7 @@ export class AiAdapter implements TranslationAdapter {
             echo: item => this.echoOptions(item, request),
             textChecks: this.textChecks(request.targetLocale),
             request: reviewItems => this.requestReview(batch, request, reviewItems, true),
-            isStopError: error => error instanceof QuotaExhaustedError
+            isStopError: error => isExecutionStopped(error) || error instanceof QuotaExhaustedError
               || error instanceof BudgetExhaustedError
               || error instanceof FatalAiError
               || error instanceof ConfigError,
@@ -984,6 +1023,7 @@ export class AiAdapter implements TranslationAdapter {
           throw error
         }
       },
+      request,
     )
     for (const result of settled) {
       if (result.status === 'rejected') throw result.reason
@@ -1029,8 +1069,10 @@ export class AiAdapter implements TranslationAdapter {
           instructionTokens + promptTokens,
           estimatedOutputTokens,
           request.budget,
+          request,
           () => generateText({
             model: this.reviewModel,
+            abortSignal: request.signal,
             instructions: reviewInstructions,
             prompt,
             ...this.temperatureOption(reviewModelName),
@@ -1042,10 +1084,11 @@ export class AiAdapter implements TranslationAdapter {
             output: items.some(item => formCategories(item.item) !== undefined)
               ? Output.object({ schema: PluralReviewResponseSchema })
               : Output.object({ schema: ReviewResponseSchema }),
-            providerOptions: this.meta.providerOptions({ instructionsHash: hash(reviewInstructions) }),
+            providerOptions: { ...this.meta.providerOptions({ instructionsHash: hash(reviewInstructions) }), ...this.agentControl(request) },
           }),
         ),
         {
+          ...request,
           retries: this.translationConfig.retries,
           shouldRetry: error => this.shouldRetryProvider(error),
           waitFor: error => this.rateLimitWait(error),
@@ -1065,6 +1108,7 @@ export class AiAdapter implements TranslationAdapter {
       )
       return output
     } catch (error) {
+      throwIfExecutionStopped(request)
       if (this.meta.classifyFatal(error) === 'tool-use') throw this.providerError(error)
       throw this.quotaError(error)
     }
@@ -1085,6 +1129,14 @@ export class AiAdapter implements TranslationAdapter {
       this.localeInstructions.set(locale, built)
     }
     return built
+  }
+
+  private agentControl(control: ExecutionControlOptions): Record<string, Record<string, number>> {
+    if (this.info.kind !== 'subscription') return {}
+    return { lexaflow: {
+      ...(control.deadlineAt === undefined ? {} : { deadlineAt: control.deadlineAt }),
+      ...(control.shutdownTimeoutMs === undefined ? {} : { shutdownTimeoutMs: control.shutdownTimeoutMs }),
+    } }
   }
 
   private temperatureOption(model = this.modelName): { temperature?: number } {
@@ -1111,8 +1163,10 @@ export class AiAdapter implements TranslationAdapter {
     estimatedInputTokens: number,
     estimatedOutputTokens: number,
     budget: TranslateBatchRequest['budget'],
+    control: ExecutionControlOptions,
     request: () => Promise<T>,
   ): Promise<T> {
+    throwIfExecutionStopped(control)
     estimatedInputTokens += this.info.requestOverheadTokens ?? 0
     const pricingModelId = kind === 'review' ? this.reviewPricingModelId : this.translationPricingModelId
     const estimatedPrice = this.usage.priceOf({
@@ -1141,9 +1195,17 @@ export class AiAdapter implements TranslationAdapter {
     this.reservedBudgetUsd += estimatedPrice ?? 0
     const limiter = kind === 'review' ? this.reviewLimiter : this.translationLimiter
     const estimatedTokens = estimatedInputTokens + estimatedOutputTokens
-    const reservation = await limiter.acquireTracked(estimatedTokens)
+    let reservation: Awaited<ReturnType<TrackedRateLimiter['acquireTracked']>> | undefined
+    let dispatched = false
+    const dispatch = () => {
+      throwIfExecutionStopped(control)
+      dispatched = true
+      return waitForExecution(request(), control)
+    }
     try {
-      const result = await (this.requestSlots ? this.requestSlots.run(request) : request())
+      reservation = await limiter.acquireTracked(estimatedTokens, control)
+      throwIfExecutionStopped(control)
+      const result = await (this.requestSlots ? this.requestSlots.run(dispatch, control) : dispatch())
       limiter.record(result.usage === undefined
         ? estimatedTokens
         : (result.usage.inputTokens ?? 0) + (result.usage.outputTokens ?? 0), reservation)
@@ -1156,9 +1218,12 @@ export class AiAdapter implements TranslationAdapter {
       return result
     } catch (error) {
       const usage = NoObjectGeneratedError.isInstance(error) ? error.usage : undefined
-      limiter.record(usage === undefined
-        ? estimatedTokens
-        : (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0), reservation)
+      if (reservation !== undefined) {
+        if (!dispatched) limiter.release(reservation)
+        else limiter.record(usage === undefined
+          ? estimatedTokens
+          : (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0), reservation)
+      }
       if (NoObjectGeneratedError.isInstance(error)) this.usage.add(error, modelName)
       throw error
     } finally {
@@ -1171,6 +1236,7 @@ export class AiAdapter implements TranslationAdapter {
   }
 
   private shouldRetryProvider(error: unknown): boolean {
+    if (isExecutionStopped(error) || error instanceof Error && error.name === 'AbortError') return false
     const providerDecision = this.meta.shouldRetry?.(error)
     if (providerDecision !== undefined) return providerDecision
     if (this.meta.classifyFatal(error)) return false
@@ -1198,6 +1264,7 @@ export class AiAdapter implements TranslationAdapter {
   }
 
   private quotaError(error: unknown): Error {
+    if (isExecutionStopped(error)) return error
     if (error instanceof QuotaExhaustedError) return error
     const dailyQuota = this.meta.dailyQuota(error, this.clock.now())
     if (dailyQuota) {
@@ -1226,6 +1293,7 @@ export class AiAdapter implements TranslationAdapter {
   }
 
   private providerError(error: unknown): Error {
+    if (isExecutionStopped(error)) return error
     const fatal = this.meta.classifyFatal(error)
     const detail = this.meta.parseErrorBody(error).message ?? errorMessage(error)
     const agent = agentError(error)
@@ -1244,16 +1312,22 @@ export class AiAdapter implements TranslationAdapter {
     return error instanceof Error ? error : new Error(`${this.config.provider}: ${detail}`)
   }
 
-  async checkStatus(): Promise<AdapterStatus> {
-    const apiKey = this.config.apiKey
-    const statusRequest = apiKey === undefined ? undefined : this.meta.statusRequest?.(apiKey, this.modelName)
-    if (!statusRequest) return { available: true }
+  async checkStatus(options: ExecutionControlOptions = {}): Promise<AdapterStatus> {
+    const control = createExecutionControl(options)
     try {
-      const response = await fetch(statusRequest.url, { method: 'GET', headers: statusRequest.headers })
+      control.throwIfStopped()
+      const apiKey = this.config.apiKey
+      const statusRequest = apiKey === undefined ? undefined : this.meta.statusRequest?.(apiKey, this.modelName)
+      if (!statusRequest) return { available: true }
+      const response = await control.wait(fetch(statusRequest.url, { method: 'GET', headers: statusRequest.headers, signal: control.signal }))
       if (response.ok) return { available: true }
       return { available: false, error: `HTTP ${response.status}` }
     } catch (error) {
+      control.throwIfStopped()
+      if (isExecutionStopped(error)) throw error
       return { available: false, error: errorMessage(error) }
+    } finally {
+      control.dispose()
     }
   }
 

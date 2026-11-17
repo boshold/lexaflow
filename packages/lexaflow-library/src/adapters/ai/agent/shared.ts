@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { executionShutdownDeadline, waitForExecution, type ExecutionControlOptions } from '../../../core/execution-control.js'
 import { installHint } from '../../../utils/package-manager.js'
 import { AgentError, isModuleNotFound } from './errors.js'
 
@@ -59,15 +60,28 @@ export async function withTempDir<T>(
   prefix: string,
   run: (cwd: string) => Promise<T>,
   beforeCleanup?: WorkingDirectoryHook,
+  control: ExecutionControlOptions = {},
 ): Promise<T> {
   const cwd = await mkdtemp(join(tmpdir(), prefix))
+  let failed = false
+  let failure: unknown
   try {
     return await run(cwd)
+  } catch (error) {
+    failed = true
+    failure = error
+    throw error
   } finally {
+    const deadlineAt = executionShutdownDeadline(control)
     try {
-      await beforeCleanup?.(cwd)
-    } finally {
-      await rm(cwd, { recursive: true, force: true })
+      try {
+        await waitForExecution(Promise.resolve(beforeCleanup?.(cwd)), { deadlineAt })
+      } finally {
+        await waitForExecution(rm(cwd, { recursive: true, force: true }), { deadlineAt })
+      }
+    } catch (error) {
+      if (failed) throw failure
+      throw error
     }
   }
 }

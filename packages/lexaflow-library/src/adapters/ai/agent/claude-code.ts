@@ -1,5 +1,6 @@
 import type { EffortLevel, Options, Query, SDKMessage, SDKResultMessage } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
+import { createExecutionControl, type ExecutionControl, type ExecutionControlOptions } from '../../../core/execution-control.js'
 import { AgentError, type AgentErrorKind } from './errors.js'
 import type { AgentReasoning, AgentRunner, AgentRunRequest, AgentRunResult } from './language-model.js'
 import { baseAgentEnv, messageOf, sdkLoader, withTempDir, type WorkingDirectoryHook } from './shared.js'
@@ -187,13 +188,13 @@ async function* idlePrompt(signal: AbortSignal): AsyncGenerator<never> {
   await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))
 }
 
-async function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+async function withTimeout<T>(promise: Promise<T>, ms: number, message: string, control: ExecutionControl): Promise<T> {
   let timer: NodeJS.Timeout | undefined
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new AgentError('transient', message)), ms)
   })
   try {
-    return await Promise.race([promise, timeout])
+    return await control.wait(Promise.race([promise, timeout]))
   } finally {
     clearTimeout(timer)
   }
@@ -209,48 +210,67 @@ export function createClaudeCodeRunner(options: ClaudeCodeRunnerOptions = {}): A
   const loadSdk = sdkLoader(SDK_PACKAGE, 'claude-code', options.importSdk ?? importSdk)
   return {
     async run(request) {
-      const sdk = await loadSdk()
-      return withTempDir('lexaflow-claude-', async cwd => {
-        const abortController = new AbortController()
-        const onAbort = (): void => abortController.abort(request.abortSignal?.reason)
-        request.abortSignal?.addEventListener('abort', onAbort, { once: true })
-        if (request.abortSignal?.aborted) onAbort()
-        const query = sdk.query({ prompt: request.prompt, options: buildClaudeOptions(request, cwd, abortController) })
-        try {
-          return await consume(query)
-        } catch (error) {
-          throw mapThrown(error)
-        } finally {
-          request.abortSignal?.removeEventListener('abort', onAbort)
-          query.close()
-        }
-      }, options.beforeCleanup)
+      const control = createExecutionControl({ ...request, signal: request.abortSignal })
+      try {
+        control.throwIfStopped()
+        const sdk = await control.wait(loadSdk())
+        return await withTempDir('lexaflow-claude-', async cwd => {
+          control.throwIfStopped()
+          const abortController = new AbortController()
+          const onAbort = (): void => abortController.abort(control.signal.reason)
+          control.signal.addEventListener('abort', onAbort, { once: true })
+          let query: Query | undefined
+          try {
+            query = sdk.query({ prompt: request.prompt, options: buildClaudeOptions(request, cwd, abortController) })
+            return await control.wait(consume(query))
+          } catch (error) {
+            control.throwIfStopped()
+            throw mapThrown(error)
+          } finally {
+            control.signal.removeEventListener('abort', onAbort)
+            query?.close()
+          }
+        }, options.beforeCleanup, control)
+      } finally {
+        control.dispose()
+      }
     },
 
-    async preflight() {
-      const sdk = await loadSdk()
-      await withTempDir('lexaflow-claude-', async cwd => {
-        const idle = new AbortController()
-        const query = sdk.query({ prompt: idlePrompt(idle.signal), options: lockdownOptions(cwd) })
-        try {
-          const account = await withTimeout(
-            query.accountInfo(),
-            PREFLIGHT_TIMEOUT_MS,
-            'Claude Code did not report account information in time',
-          )
-          if (account.apiProvider !== 'firstParty' || !account.subscriptionType) {
-            throw new AgentError(
-              'auth',
-              'AI_NOT_LOGGED_IN: Claude Code is not logged in with a Claude subscription. Run "claude" and log in.',
+    async preflight(options: ExecutionControlOptions = {}) {
+      const control = createExecutionControl(options)
+      try {
+        control.throwIfStopped()
+        const sdk = await control.wait(loadSdk())
+        await withTempDir('lexaflow-claude-', async cwd => {
+          control.throwIfStopped()
+          const idle = new AbortController()
+          const onAbort = (): void => idle.abort(control.signal.reason)
+          control.signal.addEventListener('abort', onAbort, { once: true })
+          let query: Query | undefined
+          try {
+            query = sdk.query({ prompt: idlePrompt(idle.signal), options: { ...lockdownOptions(cwd), abortController: idle } })
+            const account = await withTimeout(
+              query.accountInfo(), PREFLIGHT_TIMEOUT_MS,
+              'Claude Code did not report account information in time', control,
             )
+            if (account.apiProvider !== 'firstParty' || !account.subscriptionType) {
+              throw new AgentError(
+                'auth',
+                'AI_NOT_LOGGED_IN: Claude Code is not logged in with a Claude subscription. Run "claude" and log in.',
+              )
+            }
+          } catch (error) {
+            control.throwIfStopped()
+            throw mapThrown(error)
+          } finally {
+            control.signal.removeEventListener('abort', onAbort)
+            idle.abort()
+            query?.close()
           }
-        } catch (error) {
-          throw mapThrown(error)
-        } finally {
-          idle.abort()
-          query.close()
-        }
-      })
+        }, undefined, control)
+      } finally {
+        control.dispose()
+      }
     },
   }
 }

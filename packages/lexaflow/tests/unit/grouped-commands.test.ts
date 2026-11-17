@@ -3,12 +3,12 @@ import { resolve } from 'node:path'
 import { Command } from 'commander'
 import { describe, expect, it, vi } from 'vitest'
 import { ConfigError, LockFileError, RunStoppedError, newQaFindings, qaFindingFingerprint } from '@bosdev/lexaflow-library'
-import type { GroupCommandError, GroupEngine, QaFinding } from '@bosdev/lexaflow-library'
+import type { GroupCommandError, GroupEngine, GroupExecutionControl, QaFinding } from '@bosdev/lexaflow-library'
 import { createGroupedCommandHandlers } from '../../src/cli/grouped-commands.js'
 import { createJsonReporter, rawArgumentsRequestJson, runReportedCommand } from '../../src/cli/json-reporter.js'
 import { adoptResult, createFakeGroupEngine, qaResult, reviewResult, statusResult, translationResult } from '../helpers/group-engine.js'
 
-function harness(overrides: Partial<GroupEngine> = {}, options: { env?: NodeJS.ProcessEnv; globalConfig?: string; json?: boolean } = {}) {
+function harness(overrides: Partial<GroupEngine> = {}, options: { env?: NodeJS.ProcessEnv; globalConfig?: string; json?: boolean; executionControl?: GroupExecutionControl } = {}) {
   let stdout = ''
   let stderr = ''
   const engine = createFakeGroupEngine(overrides)
@@ -21,7 +21,7 @@ function harness(overrides: Partial<GroupEngine> = {}, options: { env?: NodeJS.P
     stderr: new Writable({ write(chunk: Buffer, _encoding, done) { stderr += chunk.toString(); done() } }),
     env: {}, isTTY: false,
   })
-  const handlers = createGroupedCommandHandlers({ engineFactory, importCatalog, reporter, baseline, cwd: '/project', env: options.env ?? {}, globalConfig: options.globalConfig })
+  const handlers = createGroupedCommandHandlers({ engineFactory, importCatalog, reporter, baseline, cwd: '/project', env: options.env ?? {}, globalConfig: options.globalConfig, executionControl: options.executionControl })
   return { engine, engineFactory, importCatalog, baseline, reporter, handlers, stdout: () => stdout, stderr: () => stderr, json: (): unknown => JSON.parse(stdout) }
 }
 
@@ -146,6 +146,87 @@ describe('injected grouped routes', () => {
 })
 
 describe('partial results and safe failures', () => {
+  it.each(['translate', 'review'] as const)('stops a pre-aborted %s before configuration or engine construction', async command => {
+    const caller = new AbortController()
+    caller.abort()
+    const test = harness({}, { executionControl: { signal: caller.signal } })
+    expect(await test.handlers[command]({})).toBe(130)
+    expect(test.engineFactory).not.toHaveBeenCalled()
+    expect(test.engine.translate).not.toHaveBeenCalled()
+    expect(test.engine.review).not.toHaveBeenCalled()
+    expect(test.json()).toEqual({ error: { code: 'CANCELLED', message: 'Command cancelled.' } })
+  })
+  it.each(['translate', 'review'] as const)('interrupts held %s configuration and never dispatches after late resolution', async command => {
+    const caller = new AbortController()
+    const test = harness({}, { executionControl: { signal: caller.signal } })
+    const held = Promise.withResolvers<Awaited<ReturnType<typeof test.engineFactory>>>()
+    const started = Promise.withResolvers<void>()
+    test.engineFactory.mockImplementation(() => { started.resolve(); return held.promise })
+    const running = test.handlers[command]({})
+    await started.promise
+    caller.abort()
+    expect(await running).toBe(130)
+    expect(test.json()).toEqual({ error: { code: 'CANCELLED', message: 'Command cancelled.' } })
+    expect(test.stdout().trim().split('\n')).toHaveLength(1)
+    held.resolve({ engine: test.engine, sourceLocale: 'de' })
+    await Promise.resolve()
+    expect(test.engine.translate).not.toHaveBeenCalled()
+    expect(test.engine.review).not.toHaveBeenCalled()
+  })
+  it.each(['translate', 'review'] as const)('expires held %s configuration at the absolute deadline', async command => {
+    vi.useFakeTimers()
+    try {
+      const test = harness({}, { executionControl: { deadlineAt: Date.now() + 100 } })
+      const held = Promise.withResolvers<Awaited<ReturnType<typeof test.engineFactory>>>()
+      const started = Promise.withResolvers<void>()
+      test.engineFactory.mockImplementation(() => { started.resolve(); return held.promise })
+      const running = test.handlers[command]({})
+      await started.promise
+      await vi.advanceTimersByTimeAsync(100)
+      expect(await running).toBe(3)
+      expect(test.json()).toEqual({ error: { code: 'DEADLINE_EXCEEDED', message: 'Command deadline exceeded.' } })
+      expect(test.stdout().trim().split('\n')).toHaveLength(1)
+      expect(vi.getTimerCount()).toBe(0)
+      held.resolve({ engine: test.engine, sourceLocale: 'de' })
+      await Promise.resolve()
+      expect(test.engine.translate).not.toHaveBeenCalled()
+      expect(test.engine.review).not.toHaveBeenCalled()
+    } finally { vi.useRealTimers() }
+  })
+  it('interrupts held review baseline loading before configuration starts', async () => {
+    const caller = new AbortController()
+    const test = harness({}, { executionControl: { signal: caller.signal } })
+    const held = Promise.withResolvers<ReadonlySet<string>>()
+    const started = Promise.withResolvers<void>()
+    test.baseline.read.mockImplementation(() => { started.resolve(); return held.promise })
+    const running = test.handlers.review({ baseline: 'qa.json' })
+    await started.promise
+    caller.abort()
+    expect(await running).toBe(130)
+    expect(test.json()).toMatchObject({ error: { code: 'CANCELLED' } })
+    expect(test.engineFactory).not.toHaveBeenCalled()
+    expect(test.engine.review).not.toHaveBeenCalled()
+    held.resolve(new Set())
+  })
+  it('forwards transient control outside parsed flags and retains a deadline partial result', async () => {
+    const controller = new AbortController()
+    const executionControl = { signal: controller.signal, deadlineAt: Date.now() + 60_000 }
+    const result = reviewResult({ deadlineExceeded: true })
+    const test = harness({ review: vi.fn(async () => result) }, { executionControl })
+    expect(await test.handlers.review({})).toBe(3)
+    expect(test.engine.review).toHaveBeenCalledWith(expect.objectContaining(executionControl))
+    expect(test.json()).toEqual(result)
+    expect(test.stdout().trim().split('\n')).toHaveLength(1)
+  })
+  it.each([
+    ['CANCELLED', 130, 'Command cancelled.'],
+    ['DEADLINE_EXCEEDED', 3, 'Command deadline exceeded.'],
+  ])('maps a pre-result %s safely', async (code, exit, message) => {
+    const test = harness({ translate: vi.fn(async () => { throw Object.assign(new Error('raw credential details'), { name: 'ExecutionStoppedError', code }) }) })
+    expect(await test.handlers.translate({})).toBe(exit)
+    expect(test.json()).toEqual({ error: { code, message } })
+    expect(test.stdout().trim().split('\n')).toHaveLength(1)
+  })
   it.each([
     [{ pending: 2 }, {}, 3], [{ pending: 2 }, { dry: true }, 0], [{ pending: 2 }, { check: true }, 3],
     [{ failed: 1 }, {}, 3], [{ cancelled: true }, {}, 130], [{ deadlineExceeded: true }, {}, 3],

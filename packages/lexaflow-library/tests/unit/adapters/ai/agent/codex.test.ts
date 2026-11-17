@@ -1,4 +1,6 @@
 import { existsSync } from 'node:fs'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   buildCodexEnv,
@@ -8,6 +10,7 @@ import {
   createCodexRunner,
   parseResetAt,
   resolveCodexBinary,
+  type CommandOutcome,
 } from '../../../../../src/adapters/ai/agent/codex.js'
 import { AgentError } from '../../../../../src/adapters/ai/agent/errors.js'
 import type { AgentRunRequest } from '../../../../../src/adapters/ai/agent/language-model.js'
@@ -22,6 +25,7 @@ const sdk = vi.hoisted(() => ({
   results: [] as (unknown[] | Error)[],
   cwdExistedDuringRun: false,
   eventsAfterAbort: 0,
+  beforeEvents: vi.fn<(signal?: AbortSignal) => Promise<void>>(),
 }))
 
 vi.mock('@openai/codex-sdk', async () => {
@@ -44,6 +48,7 @@ vi.mock('@openai/codex-sdk', async () => {
           if (result instanceof Error) throw result
           const scripted = result
           async function* events() {
+            await sdk.beforeEvents(turn.signal)
             for (const event of scripted) {
               if (turn.signal?.aborted) sdk.eventsAfterAbort++
               yield event
@@ -114,9 +119,11 @@ beforeEach(() => {
   sdk.results = []
   sdk.cwdExistedDuringRun = false
   sdk.eventsAfterAbort = 0
+  sdk.beforeEvents.mockReset()
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllEnvs()
 })
 
@@ -292,12 +299,46 @@ describe('codex runner run()', () => {
     await expect(createCodexRunner().run(request())).rejects.toMatchObject({ kind: 'transient' })
   })
 
-  it('rethrows the original error when the request was aborted', async () => {
+  it('refuses an already cancelled request before SDK dispatch', async () => {
     const controller = new AbortController()
     controller.abort()
-    const aborted = new Error('aborted')
-    sdk.results = [aborted]
-    await expect(createCodexRunner().run(request({ abortSignal: controller.signal }))).rejects.toBe(aborted)
+    await expect(createCodexRunner().run(request({ abortSignal: controller.signal }))).rejects.toMatchObject({ code: 'CANCELLED' })
+    expect(sdk.calls).toHaveLength(0)
+  })
+
+  it('cancels an active SDK turn without fallback dispatch', async () => {
+    const entered = Promise.withResolvers<AbortSignal | undefined>()
+    sdk.results = [turn()]
+    sdk.beforeEvents.mockImplementation(signal => {
+      entered.resolve(signal)
+      return new Promise<void>(resolve => signal?.addEventListener('abort', () => resolve(), { once: true }))
+    })
+    const controller = new AbortController()
+    const running = createCodexRunner().run(request({ abortSignal: controller.signal }))
+    const native = await entered.promise
+    controller.abort()
+    await expect(running).rejects.toMatchObject({ code: 'CANCELLED' })
+    expect(native?.aborted).toBe(true)
+    expect(sdk.calls).toHaveLength(1)
+    expect(sdk.calls[0]?.threads).toHaveLength(1)
+    expect(existsSync(sdk.calls[0]?.threads[0]?.options.workingDirectory ?? '')).toBe(false)
+  })
+
+  it('bounds a non-cooperative stream drain within the original shutdown budget', async () => {
+    vi.useFakeTimers()
+    const entered = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<void>()
+    sdk.results = [turn()]
+    sdk.beforeEvents.mockImplementation(() => { entered.resolve(); return held.promise })
+    const controller = new AbortController()
+    const running = createCodexRunner().run(request({ abortSignal: controller.signal, shutdownTimeoutMs: 20 }))
+    const outcome = expect(running).rejects.toMatchObject({ code: 'CANCELLED' })
+    await entered.promise
+    controller.abort()
+    await vi.advanceTimersByTimeAsync(20)
+    await outcome
+    held.resolve()
+    expect(sdk.calls).toHaveLength(1)
   })
 
   it('retries once with low effort when minimal is rejected', async () => {
@@ -322,6 +363,23 @@ describe('codex runner preflight()', () => {
     await expect(runner.preflight()).resolves.toBeUndefined()
   })
 
+  it('cancels held login readiness and permits a later independent check', async () => {
+    const entered = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<{ exitCode: number; output: string }>()
+    const loginStatus = vi.fn<() => Promise<CommandOutcome>>()
+      .mockImplementationOnce(() => { entered.resolve(); return held.promise })
+      .mockResolvedValue({ exitCode: 0, output: 'Logged in using ChatGPT' })
+    const runner = createCodexRunner({ loginStatus })
+    const controller = new AbortController()
+    const running = runner.preflight({ signal: controller.signal })
+    await entered.promise
+    controller.abort()
+    await expect(running).rejects.toMatchObject({ code: 'CANCELLED' })
+    await expect(runner.preflight()).resolves.toBeUndefined()
+    expect(loginStatus).toHaveBeenCalledTimes(2)
+    held.resolve({ exitCode: 0, output: 'Logged in using ChatGPT' })
+  })
+
   it.each([
     [{ exitCode: 1, output: 'Not logged in\n' }],
     [{ exitCode: 0, output: 'Logged in using an API key - sk-***\n' }],
@@ -329,6 +387,30 @@ describe('codex runner preflight()', () => {
   ])('fails with auth for %o', async outcome => {
     const runner = createCodexRunner({ loginStatus: async () => outcome })
     await expect(runner.preflight()).rejects.toMatchObject({ kind: 'auth' })
+  })
+
+  it('force-terminates an owned login child that ignores graceful cancellation', async () => {
+    const fixtureRoot = join(process.cwd(), 'tests', '.tmp')
+    await mkdir(fixtureRoot, { recursive: true })
+    const fixture = await mkdtemp(join(fixtureRoot, 'codex-stop-'))
+    const ready = join(fixture, 'ready')
+    const binary = join(fixture, 'fake-codex.mjs')
+    await writeFile(binary, `import {writeFileSync} from 'node:fs'; process.on('SIGTERM',()=>{}); writeFileSync(${JSON.stringify(ready)},String(process.pid)); setInterval(()=>{},1000);`)
+    const controller = new AbortController()
+    const running = createCodexRunner({ resolveBinary: () => binary }).preflight({ signal: controller.signal, shutdownTimeoutMs: 50 })
+    const outcome = expect(running).rejects.toMatchObject({ code: 'CANCELLED' })
+    try {
+      await vi.waitFor(() => expect(existsSync(ready)).toBe(true))
+      const pid = Number(await readFile(ready, 'utf8'))
+      expect(Number.isSafeInteger(pid) && pid > 0).toBe(true)
+      controller.abort()
+      await outcome
+      expect(() => process.kill(pid, 0)).toThrow()
+    } finally {
+      controller.abort()
+      await running.catch(() => undefined)
+      await rm(fixture, { recursive: true, force: true })
+    }
   })
 
   it('treats a killed status command as transient', () => {

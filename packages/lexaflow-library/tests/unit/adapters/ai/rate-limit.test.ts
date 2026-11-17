@@ -5,6 +5,37 @@ import { createRateLimiter } from '../../../../src/adapters/ai/rate-limit.js'
 afterEach(() => vi.useRealTimers())
 
 describe('createRateLimiter', () => {
+  it('releases an unsent reservation once without refunding a dispatched request', async () => {
+    const limiter = createRateLimiter({ rpm: 1, tpm: 1, rpd: 1 })
+    const first = await limiter.acquireTracked(1)
+    limiter.release(first)
+    expect(limiter.requestsToday).toBe(0)
+    const next = await limiter.acquireTracked(1)
+    limiter.release(first)
+    expect(limiter.requestsToday).toBe(1)
+    limiter.record(1, next)
+    limiter.release(next)
+    expect(limiter.requestsToday).toBe(1)
+  })
+
+  it('refunds an unsent reservation after its minute window without refunding another day', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(0)
+    const limiter = createRateLimiter({ rpm: 1, tpm: 1 })
+    const old = await limiter.acquireTracked(1)
+    vi.setSystemTime(60_001)
+    const current = await limiter.acquireTracked(1)
+    expect(limiter.requestsToday).toBe(2)
+    limiter.release(old)
+    expect(limiter.requestsToday).toBe(1)
+    vi.setSystemTime(86_400_001)
+    const tomorrow = await limiter.acquireTracked(1)
+    limiter.release(current)
+    expect(limiter.requestsToday).toBe(1)
+    limiter.release(tomorrow)
+    expect(limiter.requestsToday).toBe(0)
+  })
+
   it('waits for an RPM slot', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(0)

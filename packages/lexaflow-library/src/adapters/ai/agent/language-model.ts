@@ -6,6 +6,7 @@ import type {
   LanguageModelV4Prompt,
 } from '@ai-sdk/provider'
 import { AgentError } from './errors.js'
+import type { ExecutionControlOptions } from '../../../core/execution-control.js'
 
 export type AgentReasoning = NonNullable<LanguageModelV4CallOptions['reasoning']>
 
@@ -16,6 +17,8 @@ export interface AgentRunRequest {
   model?: string
   reasoning: AgentReasoning
   abortSignal?: AbortSignal
+  deadlineAt?: number
+  shutdownTimeoutMs?: number
 }
 
 export interface AgentRunResult {
@@ -27,7 +30,7 @@ export interface AgentRunResult {
 
 export interface AgentRunner {
   run(request: AgentRunRequest): Promise<AgentRunResult>
-  preflight(): Promise<void>
+  preflight(control?: ExecutionControlOptions): Promise<void>
 }
 
 function instructionsOf(prompt: LanguageModelV4Prompt): string {
@@ -48,6 +51,9 @@ function toRequest(provider: string, modelId: string | undefined, options: Langu
   if (format?.type !== 'json' || !format.schema) {
     throw new Error(`Provider "${provider}" only supports JSON output with a schema`)
   }
+  const control = options.providerOptions?.lexaflow
+  const deadlineAt = control?.deadlineAt
+  const shutdownTimeoutMs = control?.shutdownTimeoutMs
   return {
     instructions: instructionsOf(options.prompt),
     prompt: userTextOf(options.prompt),
@@ -55,6 +61,8 @@ function toRequest(provider: string, modelId: string | undefined, options: Langu
     ...(modelId === undefined ? {} : { model: modelId }),
     reasoning: options.reasoning ?? 'provider-default',
     ...(options.abortSignal === undefined ? {} : { abortSignal: options.abortSignal }),
+    ...(typeof deadlineAt === 'number' && Number.isFinite(deadlineAt) ? { deadlineAt } : {}),
+    ...(typeof shutdownTimeoutMs === 'number' && Number.isInteger(shutdownTimeoutMs) && shutdownTimeoutMs > 0 ? { shutdownTimeoutMs } : {}),
   }
 }
 

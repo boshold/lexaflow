@@ -327,7 +327,7 @@ Your translation content goes to Anthropic or OpenAI under your own account's te
 - Claude Code: https://code.claude.com/docs/en/legal-and-compliance
 - Codex: https://learn.chatgpt.com/docs/auth
 
-The runner requests disabled tools and uses a new, empty temporary directory. Claude Code loads no project settings, hooks, MCP servers or memory files. Codex runs with a read-only sandbox and no network or web search. Both runners construct a restricted environment from `PATH`, `HOME`, `LANG` and fixed vendor switches. Pinned-SDK isolation and cancellation hardening are still pending in this unreleased branch; configuration restrictions alone are not proof that every SDK version enforces them. If a response still contains tool activity, the run aborts with `AI_AGENT_TOOL_USE` and nothing from that batch is used.
+The runner requests disabled tools and uses a new, empty temporary directory. Claude Code loads no project settings, hooks, MCP servers or memory files. Codex runs with a read-only sandbox and no network or web search. Both runners construct a restricted environment from `PATH`, `HOME`, `LANG` and fixed vendor switches. Cancellation reaches supported SDK abort controls and bounds runner waits. Pinned-SDK isolation hardening remains pending; configuration restrictions and mocked cancellation tests do not prove that every native SDK child terminates. If a response still contains tool activity, the run aborts with `AI_AGENT_TOOL_USE` and nothing from that batch is used.
 
 Subscription runs send at most two requests at a time. The usage report shows `tier: subscription` and a cost of $0, with the list price of the same tokens next to it when lexaflow has a price for the model (otherwise `n/a`). `--max-cost` and `translation.maxCost` still apply to that list price when lexaflow has a price for the model. Without a price, lexaflow warns once and runs without the cap. Codex adds a fixed overhead of about 12,000 input tokens to every request, so `codex` uses batches of 80 items by default. When the plan's usage limit is reached, the run stops like a quota stop: completed translations are saved and the command exits with code 4.
 
@@ -946,6 +946,8 @@ const plan = await engine.translate({ locales: ['en'], mode: 'missing', check: t
 
 An explicit `createEngine(config, { cwd: projectRoot })` wins over the loader's project root. Otherwise a config retaining loader provenance uses that root; other input resolves from the process working directory. The loader-to-engine chain preserves provider-specific defaults and deferred credentials while honoring explicit config edits. Offline/no-work operations do not construct a provider. `validate`, `status`, `qa`, `adopt`, `review`, `suggestGlossary`, `mergeLocks`, `watch`, and `stopWatch` remain engine methods. The awaited WatchSession API is pending; current `watch` returns `Promise<void>` and `stopWatch` returns void.
 
+Translation and review accept `signal`, an absolute epoch-millisecond `deadlineAt`, and a positive `shutdownTimeoutMs` with a 10000 ms default. The same deadline applies to readiness, queues, requests and retries. Stops preserve completed work and leave unfinished work pending. The CLI handles SIGINT for one-shot translation and review. DeepL's SDK has no native abort option; cancellation stops waiting and prevents further requests, but cannot retract an HTTP request already sent.
+
 ## Nuxt module
 
 Install the module and library:
@@ -990,11 +992,11 @@ lexaflow sends source strings and prompt context to the selected provider. API k
 | 0 | Success |
 | 1 | `qa` found errors; CI error result (translation failures use code 3) |
 | 2 | Invalid config/options/source/output, unsupported or invalid lock, unresolved required environment reference, invalid budget, missing provider/key, or subscription setup failure |
-| 3 | Failed/unresolved selected work, including protected pending values in incremental mode; check with pending work; partial review/adopt/merge or persistence failure |
+| 3 | Failed/unresolved selected work, including protected pending values in incremental mode; check with pending work; deadline exceeded; partial review/adopt/merge or persistence failure |
 | 4 | Run stopped by quota, plan limit, or budget, including an estimate over budget or missing price data with a cap |
-| 130 | Provider picker cancelled |
+| 130 | Provider picker cancelled or one-shot translation/review interrupted by SIGINT |
 
-Dry pending work alone is not failure. Missing-only success does not certify existing values as valid or fresh; run QA separately. Status is descriptive and exits successfully despite missing or stale values. Validate is lock-independent and exits 2 for invalid source/config/present-output structure. Cancellation/deadline propagation is pending provider-hardening work; the table does not claim that later contract is verified.
+Dry pending work alone is not failure. Missing-only success does not certify existing values as valid or fresh; run QA separately. Status is descriptive and exits successfully despite missing or stale values. Validate is lock-independent and exits 2 for invalid source/config/present-output structure. Cancellation and deadline results retain partial counters; pre-result stops use safe `CANCELLED` or `DEADLINE_EXCEEDED` errors. Awaited watch shutdown and native SDK isolation remain separate pending work.
 
 `--json` emits one result object on stdout for translate, status, QA, review, adopt, validate, import, and lock merge. Logs go to stderr. A fatal pre-result failure, including unknown flags or malformed config, emits one object such as:
 

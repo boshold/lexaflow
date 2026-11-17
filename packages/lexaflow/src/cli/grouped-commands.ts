@@ -1,7 +1,7 @@
 import { resolve } from 'node:path'
 import { z } from 'zod'
-import { AI_PROVIDER_NAMES, FLAGGED_REVIEW_SHARE, REVIEW_CHECKS, RunStoppedError, leftoverWordCounts, newQaFindings } from '@bosdev/lexaflow-library'
-import type { AiProvider, GroupCommandError, GroupEngine, GroupImportCatalog, GroupQaResult, GroupReviewResult, GroupTranslateOptions, GroupTranslateResult, QaFinding, TranslateResult } from '@bosdev/lexaflow-library'
+import { AI_PROVIDER_NAMES, FLAGGED_REVIEW_SHARE, REVIEW_CHECKS, RunStoppedError, createExecutionControl, leftoverWordCounts, newQaFindings } from '@bosdev/lexaflow-library'
+import type { AiProvider, GroupCommandError, GroupEngine, GroupExecutionControl, GroupImportCatalog, GroupQaResult, GroupReviewResult, GroupTranslateOptions, GroupTranslateResult, QaFinding, TranslateResult } from '@bosdev/lexaflow-library'
 import type { LexaflowConfig } from '@bosdev/lexaflow-library'
 import { renderAcceptedEchoes, renderBatchSizeChanges, renderReviewFlagged, renderBudgetLine, renderEstimate, renderStop, renderUsage, reportContext } from './report.js'
 import { renderQaSummary, renderLeftoverWords } from './qa-report.js'
@@ -77,6 +77,7 @@ export interface GroupedCommandDependencies {
   globalConfig?: string
   env?: NodeJS.ProcessEnv
   cwd?: string
+  executionControl?: GroupExecutionControl
 }
 
 function commandError(code: string, message: string, exitCode = 2): GroupCommandError {
@@ -97,6 +98,8 @@ const DomainErrorSchema = z.object({
 })
 const domainNames = new Set(['GroupLockError', 'InspectionSnapshotError', 'TransactionError', 'RecoveryConflictError', 'WriteResourceError', 'OutputSnapshotError', 'SourceCatalogError'])
 const domainCodes: Record<string, { code: string; message: string; exitCode: number }> = {
+  CANCELLED: { code: 'CANCELLED', message: 'Command cancelled.', exitCode: 130 },
+  DEADLINE_EXCEEDED: { code: 'DEADLINE_EXCEEDED', message: 'Command deadline exceeded.', exitCode: 3 },
   LOCK_UNSUPPORTED_VERSION: { code: 'LOCK_VERSION_UNSUPPORTED', message: 'Lock version is unsupported; snapshot output and explicitly rebuild/adopt the lock.', exitCode: 2 },
   LOCK_INVALID_JSON: { code: 'LOCK_INVALID', message: 'Lock data is invalid.', exitCode: 2 },
   LOCK_INVALID_SCHEMA: { code: 'LOCK_INVALID', message: 'Lock data is invalid.', exitCode: 2 },
@@ -121,6 +124,9 @@ export function normalizeGroupedCommandError(error: unknown): unknown {
   if (name === 'ConfigError') return { ...commandError('CONFIG_INVALID', 'Configuration is invalid.'), ...(parsed.data.file === undefined ? {} : { file: parsed.data.file }) }
   if (name === 'UsageError') return commandError('INVALID_OPTIONS', 'Command options are invalid.')
   if (name === 'LockFileError') return commandError('LOCK_INVALID', 'Lock data is invalid.')
+  if (name === 'ExecutionStoppedError' && (code === 'CANCELLED' || code === 'DEADLINE_EXCEEDED')) {
+    return { name: 'GroupCommandError', ...domainCodes[code] }
+  }
   if (domainNames.has(name) && code !== undefined && Object.hasOwn(domainCodes, code)) {
     const { file, path, paths, resources, key, locale } = parsed.data
     return { name: 'GroupCommandError', ...domainCodes[code], file: file ?? path ?? paths?.[0] ?? resources?.[0], key, locale }
@@ -178,6 +184,15 @@ export function createGroupedCommandHandlers(dependencies: GroupedCommandDepende
       requireAiProvider, nonInteractive: options.nonInteractive === true || options.ci === true || reporter.json,
     })
   }
+  async function controlledContext(options: Parameters<typeof context>[0], requireAiProvider: boolean, baselineFile?: string) {
+    const control = createExecutionControl(dependencies.executionControl)
+    try {
+      control.throwIfStopped()
+      const baseline = baselineFile === undefined ? undefined : await control.wait(readBaseline(baselineFile))
+      const loaded = await control.wait(context(options, requireAiProvider))
+      return { ...loaded, baseline }
+    } finally { control.dispose() }
+  }
   function baselineIO() {
     if (!dependencies.baseline) throw commandError('BASELINE_INVALID', 'Baseline file access is unavailable.')
     return dependencies.baseline
@@ -195,8 +210,9 @@ export function createGroupedCommandHandlers(dependencies: GroupedCommandDepende
     translate: (input: unknown) => run(async () => {
       const options = parse(TranslateSchema, input)
       if (options.watch && reporter.json) throw commandError('INVALID_OPTIONS', 'JSON watch is unsupported.')
-      const { engine, config } = await context(options, !options.check && !options.dry)
+      const { engine, config } = await controlledContext(options, !options.check && !options.dry)
       const request: GroupTranslateOptions = {
+        ...dependencies.executionControl,
         mode: options.mode, humanEdits: options.includeAdopted ? 'replace' : options.humanEdits,
         dry: options.dry, check: options.check, ci: options.ci, force: options.force, prune: options.prune,
         locales: options.locales, keys: options.keys, maxCost: options.maxCost,
@@ -258,9 +274,8 @@ export function createGroupedCommandHandlers(dependencies: GroupedCommandDepende
     }),
     review: (input: unknown) => run(async () => {
       const options = parse(ReviewSchema, input)
-      const baseline = options.baseline === undefined ? undefined : await readBaseline(options.baseline)
-      const { engine, config } = await context(options, !options.dry)
-      const result = await engine.review({ locales: options.locales, keys: options.keys, checks: options.checks, baseline, dry: options.dry, maxCost: options.maxCost, recheck: options.recheck, minSeverity: options.minSeverity })
+      const { engine, config, baseline } = await controlledContext(options, !options.dry, options.baseline)
+      const result = await engine.review({ ...dependencies.executionControl, locales: options.locales, keys: options.keys, checks: options.checks, baseline, dry: options.dry, maxCost: options.maxCost, recheck: options.recheck, minSeverity: options.minSeverity })
       return { result, code: reviewExit(result), terminal: reviewSummary(result, config, options.maxCost ?? config?.translation.maxCost, options.dry === true) }
     }),
     merge: (input: unknown) => run(async () => {
@@ -284,6 +299,8 @@ export function createGroupedCommandHandlers(dependencies: GroupedCommandDepende
 
 function translationSummary(result: TranslateResult, config?: LexaflowConfig, maxCost?: number): string {
   const lines = [`${result.translated} translated, ${result.pending} pending, ${result.failed} failed`]
+  if (result.cancelled) lines.push('Run cancelled.')
+  if (result.deadlineExceeded) lines.push('Run deadline exceeded.')
   if (result.handWritten !== undefined) lines.push(`Hand-written: ${result.handWritten.join(', ')} (only missing and source-changed values are translated)`)
   if (result.countPending) lines.push(`${result.countPending} count message(s) need plural forms`)
   for (const error of result.errors) lines.push(`[${error.locale}] ${error.key}: ${error.error}`)
@@ -337,6 +354,8 @@ function reviewSummary(result: GroupReviewResult, config: LexaflowConfig | undef
     }
   }
   if (dry) lines.push('Dry run: nothing sent, nothing written')
+  if (result.cancelled) lines.push('Run cancelled.')
+  if (result.deadlineExceeded) lines.push('Run deadline exceeded.')
   if (result.stopped) {
     const hint = dry ? 'Raise --max-cost to run it.' : result.locales.some(locale => locale.reviewed > 0)
       ? 'Corrections so far are written; raise --max-cost or rerun later.' : 'Raise --max-cost or rerun later.'

@@ -1,6 +1,7 @@
 import type { ConsistencyIndex } from '../core/consistency.js'
 import type { LeftoverIndex } from '../core/leftover.js'
 import type { ContextVariant, PluralForm } from './entry.js'
+import type { ExecutionControlOptions } from '../core/execution-control.js'
 
 export type UsageBilling = 'free' | 'paid' | 'subscription'
 
@@ -40,11 +41,11 @@ export interface TranslationAdapter {
   /** Reviews existing translations and returns verified corrections only */
   review?(request: ReviewRequest): Promise<ReviewResult>
   estimateReview?(request: ReviewRequest): Promise<AdapterEstimate>
-  checkStatus(): Promise<AdapterStatus>
+  checkStatus(control?: ExecutionControlOptions): Promise<AdapterStatus>
   validateConfig(config: unknown): void
 }
 
-export interface TranslateBatchRequest {
+export interface TranslateBatchRequest extends ExecutionControlOptions {
   texts: Array<{
     /** Opaque provider member ID, unique within the request; return unchanged */
     id: string
@@ -91,7 +92,7 @@ export interface TranslateBatchRequest {
   }
 }
 
-export interface ReviewRequest {
+export interface ReviewRequest extends ExecutionControlOptions {
   /** Request texts with the existing translation (tokenized like `value`) and the reasons it was flagged */
   texts: Array<TranslateBatchRequest['texts'][number] & { translation: string; flags: string[] }>
   sourceLocale: string

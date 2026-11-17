@@ -1,6 +1,7 @@
 import type { GroupHumanEdits, GroupTranslationMode } from './group-engine.js'
 import type { QaCheck } from './qa.js'
 import type { AdapterEstimate, AdapterUsage, BatchSizeChange } from './adapter.js'
+import type { ExecutionControlOptions } from '../core/execution-control.js'
 
 export type LexaflowEngine = import('./group-engine.js').GroupEngine
 
@@ -9,11 +10,9 @@ export interface StatusOptions {
   locales?: string[]
 }
 
-export interface TranslateOptions {
+export interface TranslateOptions extends ExecutionControlOptions {
   mode?: GroupTranslationMode
   humanEdits?: GroupHumanEdits
-  signal?: AbortSignal
-  deadlineAt?: number
   dry?: boolean
   /** Count pending work without translating, writing or estimating; no adapter, provider or key is needed */
   check?: boolean
@@ -140,9 +139,7 @@ export interface MergeLocksResult {
   written: boolean
 }
 
-export interface ReviewOptions {
-  signal?: AbortSignal
-  deadlineAt?: number
+export interface ReviewOptions extends ExecutionControlOptions {
   /** Target locales; default all */
   locales?: string[]
   /** Key glob */

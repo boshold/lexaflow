@@ -90,7 +90,7 @@ Lock v8 uses `version`, local `revision`, and `groups`. A GroupId is canonical J
 
 Runtime action/status counters now count emitted groups. One Vue pipe message counts once. Provider translation rows retain EntryIds; standalone review requests and runtime result IDs use GroupIds. Existing report fields remain, with additive diagnostics and selection counters. `reviewFlagged` and `batchSizeChanges` retain provider-row units. Monetary observations may be unknown; retain null rather than inventing zero spend.
 
-JSON-mode commands emit one object on stdout and logs on stderr. Fatal pre-result errors use `{ "error": { "code", "message", "file"?, "key"?, "locale"? } }`; partial work returns the normal result with errors/diagnostics and a nonzero exit. No second error object follows. `--json --watch` is refused. Existing exits remain 0 success, 1 QA gate, 2 invalid setup/input, 3 failed or unresolved work, 4 budget/quota stop, and 130 picker cancellation. End-to-end cancellation/deadline support remains pending, so picker cancellation does not establish that later contract.
+JSON-mode commands emit one object on stdout and logs on stderr. Fatal pre-result errors use `{ "error": { "code", "message", "file"?, "key"?, "locale"? } }`; partial work returns the normal result with errors/diagnostics and a nonzero exit. No second error object follows. `--json --watch` is refused. Existing exits remain 0 success, 1 QA gate, 2 invalid setup/input, 3 failed/unresolved work or deadline, 4 budget/quota stop, and 130 cancellation. One-shot CLI translation/review handles SIGINT; library callers can pass `signal` and absolute `deadlineAt`, with a positive `shutdownTimeoutMs` defaulting to 10000. Stops retain completed work and partial counters without dispatching later requests.
 
 ## Runtime and guidance safety
 
@@ -150,6 +150,6 @@ Restore any other changed local/shared configs and runtime rules from that same 
 
 ## Implementation and verification limits
 
-The grouped engine/CLI, explicit rebuilding, shared message gate, recoverable local writes, and fake-provider workflows are implemented. Real SDK cancellation/isolation/failed-attempt usage hardening, awaited WatchSession, installed Nuxt/browser tests, and packaged CI orchestration remain later work.
+The grouped engine/CLI, explicit rebuilding, shared message gate, recoverable local writes, and fake-provider workflows are implemented. Cancellation/deadline propagation, interruptible queues and retries, supported SDK abort controls and bounded runner waits pass fake-provider/SDK and real CLI signal tests. DeepL cannot natively retract a sent HTTP request; hidden native SDK children have only the SDK's supported abort controls. Native isolation/termination evidence, failed-attempt usage hardening, awaited WatchSession, installed Nuxt/browser tests, and packaged CI orchestration remain later work.
 
 The current Nuxt module still defaults `watchOnDev` to true and translates before production builds. Planned false opt-in defaults and `translateOnBuild` are not available yet. Do not rely on pending defaults to avoid provider work. Package layout is unchanged; the measured approximately 76 MB mandatory dependency baseline without optional subscription SDKs was accepted, so no slim build is required by this migration.

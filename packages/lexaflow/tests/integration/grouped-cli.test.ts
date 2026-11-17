@@ -1,10 +1,10 @@
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { mkdtemp, readFile, rm, writeFile, mkdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { Writable } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createLoadedEngine, loadLexaflowConfigWithSources } from '@bosdev/lexaflow-library'
-import type { TranslationAdapter } from '@bosdev/lexaflow-library'
+import { createLoadedEngine, loadLexaflowConfigWithSources, parseGroupLock } from '@bosdev/lexaflow-library'
+import type { GroupExecutionControl, TranslateBatchRequest, TranslationAdapter } from '@bosdev/lexaflow-library'
 import { createProgram } from '../../src/cli/index.js'
 import { createJsonReporter, runReportedCommand } from '../../src/cli/json-reporter.js'
 import type { GroupedCommandDependencies } from '../../src/cli/grouped-commands.js'
@@ -24,11 +24,11 @@ async function fixture() {
     const loaded = await loadLexaflowConfigWithSources({ cwd: request.cwd, configFile: request.config, requireAiProvider: false })
     return { engine: createLoadedEngine({ ...loaded, config: { ...loaded.config, adapter }, createAdapter: async () => adapter }), sourceLocale: loaded.config.sourceLocale }
   }
-  async function run(args: string[], realFactory = false) {
+  async function run(args: string[], realFactory = false, executionControl?: GroupExecutionControl) {
     let stdout = ''
     let stderr = ''
     const reporter = createJsonReporter({ json: true, stdout: new Writable({ write(chunk: Buffer, _encoding, done) { stdout += chunk.toString(); done() } }), stderr: new Writable({ write(chunk: Buffer, _encoding, done) { stderr += chunk.toString(); done() } }) })
-    const runtime = createProgram({ cwd, reporter, dependencies: realFactory ? undefined : { engineFactory } })
+    const runtime = createProgram({ cwd, reporter, dependencies: realFactory ? undefined : { engineFactory }, executionControl })
     const code = await runReportedCommand(runtime.program, args, reporter, runtime.actionExit)
     expect(stdout.trim().split('\n')).toHaveLength(1)
     return { code, json: JSON.parse(stdout), stderr }
@@ -81,11 +81,102 @@ export default {
 }`)
     const binary = resolve(import.meta.dirname, '../../dist/bin/lexaflow.js')
     const child = spawnSync(process.execPath, [binary, 'translate', '--config', 'custom.mjs', '--json', '--verbose'], { cwd: f.cwd, encoding: 'utf8' })
+    expect(child.error).toBeUndefined()
     expect(child.status, child.stderr).toBe(0)
     expect(child.stdout.trim().split('\n')).toHaveLength(1)
     expect(JSON.parse(child.stdout)).toMatchObject({ translated: 3 })
     expect(child.stderr).toContain('Offline provider progress')
     expect(child.stderr).toContain('Offline provider debug')
+  })
+  it('handles real SIGINT with one partial result, completed output and no later dispatch', async () => {
+    const f = await fixture()
+    await writeFile(join(f.cwd, 'cancel.mjs'), `import { appendFile } from 'node:fs/promises'
+export default {
+  sourceLocale: 'en', targetLocales: ['de', 'fr', 'es'], sourceFiles: ['source.json'], outputFormat: 'vue-i18n', outputDir: 'out',
+  adapter: { name: 'offline', validateConfig() {}, async checkStatus() { return { available: true } },
+    async translateBatch(request) {
+      await appendFile('dispatch.log', request.targetLocale + '\\n')
+      if (request.targetLocale === 'fr') {
+        const signal = request.signal
+        if (!signal) throw new Error('Request control missing')
+        console.error('WAITING_FR')
+        await new Promise((resolve, reject) => {
+          const timer = setTimeout(resolve, 60000)
+          const stop = () => { clearTimeout(timer); reject(signal.reason) }
+          if (signal.aborted) stop()
+          else signal.addEventListener('abort', stop, { once: true })
+        })
+      }
+      return { translations: request.texts.map(text => ({ id: text.id, translatedValue: text.value })) }
+    }
+  }
+}`)
+    const binary = resolve(import.meta.dirname, '../../dist/bin/lexaflow.js')
+    const child = spawn(process.execPath, [binary, 'translate', '--config', 'cancel.mjs', '--json', '--non-interactive'], { cwd: f.cwd, stdio: 'pipe' })
+    child.stdin.end()
+    let stdout = ''
+    let stderr = ''
+    const ready = Promise.withResolvers<void>()
+    const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
+      child.once('error', reject)
+      child.once('close', (code, signal) => resolve({ code, signal }))
+    })
+    child.stdout.on('data', (chunk: Buffer) => { stdout += chunk.toString() })
+    child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString(); if (stderr.includes('WAITING_FR')) ready.resolve() })
+    void exited.then(() => ready.reject(new Error(`CLI exited before request barrier: ${stderr}`)), error => ready.reject(error))
+    const startupTimer = setTimeout(() => ready.reject(new Error(`CLI request barrier timed out: ${stderr}`)), 10_000)
+    let shutdownTimer: ReturnType<typeof setTimeout> | undefined
+    try {
+      await ready.promise
+      expect(child.kill('SIGINT')).toBe(true)
+      const stopped = await Promise.race([exited, new Promise<never>((_resolve, reject) => {
+        shutdownTimer = setTimeout(() => reject(new Error(`CLI shutdown timed out: ${stderr}`)), 5_000)
+      })])
+      expect(stopped).toEqual({ code: 130, signal: null })
+      expect(stdout.trim().split('\n')).toHaveLength(1)
+      expect(JSON.parse(stdout)).toMatchObject({ translated: 3, pending: 6, failed: 0, cancelled: true })
+      expect(JSON.parse(stdout)).not.toHaveProperty('error')
+      expect(stderr).toContain('WAITING_FR')
+      expect(await readFile(join(f.cwd, 'dispatch.log'), 'utf8')).toBe('de\nfr\n')
+      expect(await f.read('out/de.json')).toEqual({ title: 'Open settings', list: ['First item', 'Second item'] })
+      await expect(readFile(join(f.cwd, 'out/fr.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+      await expect(readFile(join(f.cwd, 'out/es.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+      const lockFile = join(f.cwd, '.lexaflow-lock.json')
+      const lock = parseGroupLock(await readFile(lockFile, 'utf8'), lockFile)
+      expect(lock.version).toBe(8)
+      expect(Object.keys(lock.groups)).toHaveLength(3)
+      expect(Object.values(lock.groups).every(group => Object.keys(group.targets).join(',') === 'de')).toBe(true)
+    } finally {
+      clearTimeout(startupTimer)
+      clearTimeout(shutdownTimer)
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+      await exited.catch(() => undefined)
+    }
+  }, 20_000)
+  it('propagates an absolute deadline through actual routing and reports one stopped result', async () => {
+    const f = await fixture()
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    try {
+      const deadlineAt = Date.now() + 5_000
+      const started = Promise.withResolvers<TranslateBatchRequest>()
+      vi.mocked(f.adapter.translateBatch).mockImplementation(async request => {
+        started.resolve(request)
+        if (request.signal === undefined) throw new Error('Control signal missing')
+        const signal = request.signal
+        return new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+      })
+      const running = f.run(['translate', '--json'], false, { deadlineAt })
+      const request = await started.promise
+      expect(request.deadlineAt).toBe(deadlineAt)
+      await vi.advanceTimersByTimeAsync(5_000)
+      const result = await running
+      expect(result.code).toBe(3)
+      expect(result.json).toMatchObject({ translated: 0, pending: 6, failed: 0, deadlineExceeded: true })
+      expect(result.json).not.toHaveProperty('error')
+      expect(f.adapter.translateBatch).toHaveBeenCalledOnce()
+      expect(request.signal?.aborted).toBe(true)
+      await expect(readFile(join(f.cwd, 'out/de.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+    } finally { vi.useRealTimers() }
   })
   it('rejects legacy state, validates independently, then permits explicit reset adoption', async () => {
     const f = await fixture()

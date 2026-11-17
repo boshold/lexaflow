@@ -20,6 +20,8 @@ const sdk = vi.hoisted(() => ({
   account: {} as Record<string, unknown>,
   close: vi.fn(),
   cwdExistedDuringRun: false,
+  beforeMessages: vi.fn<() => Promise<void>>(),
+  beforeAccount: vi.fn<() => Promise<void>>(),
 }))
 
 vi.mock('@anthropic-ai/claude-agent-sdk', async () => {
@@ -29,9 +31,10 @@ vi.mock('@anthropic-ai/claude-agent-sdk', async () => {
       sdk.calls.push(params)
       return {
         close: sdk.close,
-        accountInfo: async () => sdk.account,
+        accountInfo: async () => { await sdk.beforeAccount(); return sdk.account },
         async *[Symbol.asyncIterator]() {
           sdk.cwdExistedDuringRun = exists(params.options.cwd)
+          await sdk.beforeMessages()
           for (const message of sdk.messages) yield message
           if (sdk.thrown) throw sdk.thrown
         },
@@ -96,9 +99,12 @@ beforeEach(() => {
   sdk.account = {}
   sdk.close.mockClear()
   sdk.cwdExistedDuringRun = false
+  sdk.beforeMessages.mockReset()
+  sdk.beforeAccount.mockReset()
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllEnvs()
 })
 
@@ -163,13 +169,28 @@ describe('claude-code runner run()', () => {
     expect(options).not.toHaveProperty('effort')
   })
 
-  it('aborts the SDK query when the request signal aborts', async () => {
-    sdk.messages = [successResult()]
+  it('refuses an already cancelled request before SDK dispatch', async () => {
     const controller = new AbortController()
     controller.abort()
-    await createClaudeCodeRunner().run(request({ abortSignal: controller.signal }))
-    const abortController = sdk.calls[0]?.options.abortController
-    expect(abortController instanceof AbortController && abortController.signal.aborted).toBe(true)
+    await expect(createClaudeCodeRunner().run(request({ abortSignal: controller.signal }))).rejects.toMatchObject({ code: 'CANCELLED' })
+    expect(sdk.calls).toHaveLength(0)
+  })
+
+  it('aborts a held SDK query and closes it without transient mapping', async () => {
+    const entered = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<void>()
+    sdk.messages = [successResult()]
+    sdk.beforeMessages.mockImplementation(() => { entered.resolve(); return held.promise })
+    const controller = new AbortController()
+    const running = createClaudeCodeRunner().run(request({ abortSignal: controller.signal }))
+    await entered.promise
+    const native = sdk.calls[0]?.options.abortController
+    controller.abort()
+    await expect(running).rejects.toMatchObject({ code: 'CANCELLED' })
+    expect(native instanceof AbortController && native.signal.aborted).toBe(true)
+    expect(sdk.close).toHaveBeenCalledOnce()
+    expect(existsSync(sdk.calls[0]?.options.cwd ?? '')).toBe(false)
+    held.resolve()
   })
 
   it('calls beforeCleanup with the still-existing working directory, then removes it', async () => {
@@ -299,6 +320,26 @@ describe('claude-code runner preflight()', () => {
     expect(typeof params?.prompt).toBe('object')
     expect(params?.options).toMatchObject({ tools: [], settingSources: [], persistSession: false, mcpServers: {} })
     expect(Object.keys(params?.options.env ?? {})).not.toContain('ANTHROPIC_API_KEY')
+  })
+
+  it('stops a held account lookup at the original deadline and can retry', async () => {
+    vi.useFakeTimers()
+    const entered = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<void>()
+    sdk.account = { apiProvider: 'firstParty', subscriptionType: 'max' }
+    sdk.beforeAccount.mockImplementationOnce(() => { entered.resolve(); return held.promise })
+    const runner = createClaudeCodeRunner()
+    const running = runner.preflight({ deadlineAt: Date.now() + 100 })
+    const outcome = expect(running).rejects.toMatchObject({ code: 'DEADLINE_EXCEEDED' })
+    await entered.promise
+    await vi.advanceTimersByTimeAsync(100)
+    await outcome
+    expect(sdk.close).toHaveBeenCalledOnce()
+    const native = sdk.calls[0]?.options.abortController
+    expect(native instanceof AbortController && native.signal.aborted).toBe(true)
+    held.resolve()
+    await expect(runner.preflight()).resolves.toBeUndefined()
+    expect(sdk.close).toHaveBeenCalledTimes(2)
   })
 
   it.each([

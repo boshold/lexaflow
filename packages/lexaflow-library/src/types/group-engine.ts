@@ -5,6 +5,7 @@ import type { SuggestGlossaryOptions, SuggestGlossaryResult } from '../core/glos
 import type { AdoptOptions, AdoptResult, MergeLocksOptions, ReviewOptions, ReviewRunResult, StatusOptions, StatusResult, TranslateOptions, TranslateResult } from './engine.js'
 import type { LeftoverWordCount, QaOptions, QaResult } from './qa.js'
 import type { ValidationResult } from './validation.js'
+import type { ExecutionControlOptions } from '../core/execution-control.js'
 
 export { GroupTranslationModeSchema, GroupHumanEditsSchema } from '../config/schema.js'
 export type GroupTranslationMode = z.infer<typeof GroupTranslationModeSchema>
@@ -29,10 +30,7 @@ export const GroupCommandErrorSchema = z.object({
 })
 export type GroupCommandError = z.infer<typeof GroupCommandErrorSchema>
 
-export interface GroupExecutionControl {
-  signal?: AbortSignal
-  deadlineAt?: number
-}
+export interface GroupExecutionControl extends ExecutionControlOptions {}
 export interface GroupEngineOptions { cwd?: string }
 export type GroupTranslateOptions = TranslateOptions
 export type GroupTranslateResult = TranslateResult

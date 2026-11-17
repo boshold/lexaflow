@@ -21,6 +21,7 @@ import { resolveGroupReviewPolicy } from '../api/group-engine.js'
 import { OUTPUT_PATH_PRESETS, renderPathPattern } from '../utils/path-pattern.js'
 import { createLogger } from '../utils/logger.js'
 import { RunStoppedError } from './errors.js'
+import { createExecutionControl, isExecutionStopped, type ExecutionControl, type ExecutionControlOptions } from './execution-control.js'
 import { readInspectionSnapshot } from './inspection-snapshot.js'
 import { validateCandidateGroup } from './message-gate.js'
 import { buildRuntimeGroups, buildSourceRuntimeGroups, groupInputHash } from './runtime-groups.js'
@@ -37,7 +38,7 @@ export interface GroupedPipelineContext {
   sources: readonly { file: string; namespace: string }[]
   cwd?: string
   configFiles?: readonly string[]
-  createAdapter?: (config: GroupConfig) => TranslationAdapter | Promise<TranslationAdapter>
+  createAdapter?: (config: GroupConfig, control?: ExecutionControlOptions) => TranslationAdapter | Promise<TranslationAdapter>
   adapter?: TranslationAdapter
   estimateOffline?: (request: TranslateBatchRequest, config: GroupConfig) => Promise<AdapterEstimate>
   transactionBarrier?: GroupTransactionPlan['barrier']
@@ -72,7 +73,7 @@ async function bytesAt(file: string): Promise<Uint8Array | null> {
 function outputPath(config: GroupConfig, locale: string, namespace: string): string {
   return resolve(renderPathPattern(config.output.path ?? OUTPUT_PATH_PRESETS[config.output.namespaceMode], { outputDir: config.outputDir, locale, namespace }))
 }
-function requestFor(groups: readonly RuntimeGroup[], config: GroupConfig, skipReview: boolean): TranslateBatchRequest {
+function requestFor(groups: readonly RuntimeGroup[], config: GroupConfig, skipReview: boolean, control?: ExecutionControlOptions): TranslateBatchRequest {
   const texts = new Map<string, TranslateBatchRequest['texts'][number]>()
   for (const group of groups) for (const member of group.members) {
     const entry = member.entry
@@ -95,6 +96,7 @@ function requestFor(groups: readonly RuntimeGroup[], config: GroupConfig, skipRe
   }
   const targetPluralForms = [...new Set(groups.flatMap(group => group.requiredForms))]
   return { texts: [...texts.values()], sourceLocale: config.sourceLocale, targetLocale: groups[0]?.locale ?? '', skipReview,
+    ...(control === undefined ? {} : { signal: control.signal, deadlineAt: control.deadlineAt, shutdownTimeoutMs: control.shutdownTimeoutMs }),
     ...(targetPluralForms.length ? { targetPluralForms } : {}) }
 }
 
@@ -166,11 +168,19 @@ export function createGroupedTranslationService(context: GroupedPipelineContext)
 
 /** Internal v8 orchestration. Public engine selection stays independent. */
 export async function runGroupedPipeline(context: GroupedPipelineContext, options: GroupTranslateOptions = {}): Promise<GroupTranslateResult> {
+  const control = createExecutionControl(options)
+  try { return await runControlledPipeline(context, options, control) }
+  finally { control.dispose() }
+}
+
+async function runControlledPipeline(context: GroupedPipelineContext, options: GroupTranslateOptions, control: ExecutionControl): Promise<GroupTranslateResult> {
+  control.throwIfStopped()
   const started = Date.now()
   const cwd = resolve(context.cwd ?? process.cwd())
   const parsed = GroupConfigSchema.parse(context.config)
   const config = { ...parsed, outputDir: resolve(cwd, parsed.outputDir), lockFile: resolve(cwd, parsed.lockFile) }
   const { sources, lockFile, configFiles, resources } = await groupedWriteResources(context, config, cwd)
+  let partial: GroupTranslateResult | undefined
 
   const execute = async (lease?: WriteLease): Promise<GroupTranslateResult> => {
     if (lease !== undefined) await recoverPendingTransaction({ anchor: lockFile, projectLockPath: lockFile, resources, lease })
@@ -213,11 +223,19 @@ export async function runGroupedPipeline(context: GroupedPipelineContext, option
       invalid: plan.metrics.invalid, sourceFilesWritten: 0, diagnostics: plan.diagnostics,
       countPending: plan.metrics.countPending, handWritten: config.handWrittenLocales,
     }
+    partial = result
     const stop = () => {
-      if (options.signal?.aborted) { result.cancelled = true; return true }
-      if (options.deadlineAt !== undefined && Date.now() >= options.deadlineAt) { result.deadlineExceeded = true; return true }
+      if (result.cancelled || result.deadlineExceeded) return true
+      try { control.throwIfStopped() }
+      catch (error) {
+        if (!isExecutionStopped(error)) throw error
+        if (error.code === 'CANCELLED') result.cancelled = true
+        else result.deadlineExceeded = true
+        return true
+      }
       return false
     }
+    if (stop()) return { ...result, duration: Date.now() - started }
     const maxCostUsd = options.maxCost ?? config.translation.maxCost
     if (!options.check && (options.dry || maxCostUsd !== undefined)) {
       const suppliedEstimate = context.estimateOffline === undefined ? context.adapter?.estimate?.bind(context.adapter) : undefined
@@ -228,8 +246,14 @@ export async function runGroupedPipeline(context: GroupedPipelineContext, option
         for (const locale of config.targetLocales) {
           const work = plan.actions.filter(action => action.kind === 'translate' && action.group.locale === locale && !authoredBlank(action.group)).map(action => action.group)
           if (work.length) {
-            try { estimates[locale] = EstimateSchema.parse(await estimateOffline(requestFor(work, config, config.handWrittenLocales.includes(locale)), config)) }
-            catch { throw new Error('Offline translation estimate failed') }
+            try {
+              control.throwIfStopped()
+              estimates[locale] = EstimateSchema.parse(await control.wait(estimateOffline(requestFor(work, config, config.handWrittenLocales.includes(locale), control), config)))
+            } catch (error) {
+              if (isExecutionStopped(error)) throw error
+              control.throwIfStopped()
+              throw new Error('Offline translation estimate failed')
+            }
           }
         }
         const first = Object.values(estimates)[0]
@@ -248,6 +272,7 @@ export async function runGroupedPipeline(context: GroupedPipelineContext, option
       }
     }
     if (options.check || options.dry || result.stopped !== undefined) {
+      stop()
       return { ...result, duration: Date.now() - started }
     }
     if (lease === undefined) throw new Error('Mutating pipeline requires a write lease')
@@ -286,20 +311,25 @@ export async function runGroupedPipeline(context: GroupedPipelineContext, option
         } else generated.push(action.group)
       }
       if (generated.length === 0) continue
-      if (adapter === undefined) {
-        adapter = context.adapter ?? await context.createAdapter?.(config)
-        if (adapter === undefined) throw new Error('Eligible translation work requires an adapter factory')
-        const status = await adapter.checkStatus()
-        if (!status.available) throw new Error('Translation adapter unavailable')
-      }
-      if (stop()) break
-      const request = requestFor(generated, config, config.handWrittenLocales.includes(locale))
-      if (reviewCatalogs !== undefined) addInlineReviewEvidence(request, config, reviewCatalogs,
-        group => options.resetLock ? undefined : planningLock.groups[group.id]?.targets[group.locale])
-      if (maxCostUsd !== undefined) request.budget = { maxCostUsd, spentUsd: result.usage?.total.paidEquivalentUsd ?? 0 }
-      for (const group of generated) attemptedGroups.add(pair(group))
+      let dispatched = false
       try {
-        const response = await adapter.translateBatch(request)
+        control.throwIfStopped()
+        if (adapter === undefined) {
+          adapter = context.adapter ?? await control.wait(Promise.resolve(context.createAdapter?.(config, control)))
+          if (adapter === undefined) throw new Error('Eligible translation work requires an adapter factory')
+          control.throwIfStopped()
+          const status = await control.wait(adapter.checkStatus(control))
+          if (!status.available) throw new Error('Translation adapter unavailable')
+        }
+        if (stop()) break
+        const request = requestFor(generated, config, config.handWrittenLocales.includes(locale), control)
+        if (reviewCatalogs !== undefined) addInlineReviewEvidence(request, config, reviewCatalogs,
+          group => options.resetLock ? undefined : planningLock.groups[group.id]?.targets[group.locale])
+        if (maxCostUsd !== undefined) request.budget = { maxCostUsd, spentUsd: result.usage?.total.paidEquivalentUsd ?? 0 }
+        dispatched = true
+        for (const group of generated) attemptedGroups.add(pair(group))
+        control.throwIfStopped()
+        const response = await control.wait(adapter.translateBatch(request))
         if (response.usage) {
           const previous = result.usage?.total
           result.usage = { perLocale: { ...result.usage?.perLocale, [locale]: response.usage }, total: previous === undefined ? response.usage : sumUsage(previous, response.usage) }
@@ -354,6 +384,15 @@ export async function runGroupedPipeline(context: GroupedPipelineContext, option
         }
         if (response.aborted) { result.stopped = { reason: response.aborted.reason, message: `Translation stopped by ${response.aborted.reason}`, pending: result.pending }; break }
       } catch (error) {
+        if (isExecutionStopped(error) || stop()) {
+          if (isExecutionStopped(error)) {
+            if (error.code === 'CANCELLED') result.cancelled = true
+            else result.deadlineExceeded = true
+          }
+          for (const group of generated) attemptedGroups.delete(pair(group))
+          break
+        }
+        if (!dispatched) throw error
         fatalToolUse = error instanceof Error && error.message.startsWith('AI_AGENT_TOOL_USE')
         for (const group of generated) fail(group, fatalToolUse ? 'AI_AGENT_TOOL_USE' : 'Adapter request failed or returned an invalid response')
         if (fatalToolUse) {
@@ -408,7 +447,9 @@ export async function runGroupedPipeline(context: GroupedPipelineContext, option
     for (const locale of config.targetLocales) {
       if (locale === fatalLocale) break
       if (options.locales !== undefined && !options.locales.includes(locale)) continue
-      const actions = plan.actions.filter(action => action.group.locale === locale && !affected(action.group))
+      const stopped = stop()
+      const actions = plan.actions.filter(action => action.group.locale === locale && !affected(action.group)
+        && (!stopped || values.has(pair(action.group))))
       const patches: { id: string; target?: TargetState }[] = []
       const outputs: TransactionOutput[] = []
       const completed: RuntimeGroup[] = []
@@ -428,7 +469,7 @@ export async function runGroupedPipeline(context: GroupedPipelineContext, option
           completed.push(action.group)
         } else if (action.kind === 'accept' || action.kind === 'record-drift') patches.push({ id: action.group.id, target: action.state })
       }
-      const prunes = plan.prunes.filter(prune => !globalChange && !changedOutputs.has(prune.file) && changedSources.size === 0
+      const prunes = plan.prunes.filter(prune => !stopped && !globalChange && !changedOutputs.has(prune.file) && changedSources.size === 0
         && prune.groups.every(group => group.locale === locale) && prune.required.every(group => values.has(pair(group))))
       for (const prune of prunes) for (const group of prune.groups) patches.push({ id: group.id })
       const files = new Set([...completed.map(group => group.outputPath), ...prunes.map(prune => prune.file)])
@@ -439,7 +480,7 @@ export async function runGroupedPipeline(context: GroupedPipelineContext, option
           values: new Map(completed.filter(group => group.outputPath === file).map(group => [group.id, values.get(pair(group)) ?? ''])),
           prunes: prunes.filter(prune => prune.file === file).map(prune => prune.prune) })
       }
-      if (patches.length === 0 && outputs.length === 0 && !resetPending) continue
+      if (patches.length === 0 && outputs.length === 0 && (!resetPending || stopped)) continue
       // Acceptance without an output mutation still compares the observed output.
       const acceptanceSnapshots = actions.filter(action => action.kind === 'accept' || action.kind === 'record-drift').flatMap(action => {
         const snapshot = outputsBefore.get(action.group.outputPath)
@@ -499,7 +540,7 @@ export async function runGroupedPipeline(context: GroupedPipelineContext, option
       }
     }
     for (const artifact of plan.sourceArtifacts) {
-      if (recoveryRequired || fatalToolUse) break
+      if (recoveryRequired || fatalToolUse || stop()) break
       const artifactGroups = sourceGroups.filter(group => group.outputPath === artifact.file)
       const inputs = artifactDependencies.get(artifact.file) ?? []
       if (globalChange || changedOutputs.has(artifact.file) || artifactGroups.some(affected) || inputs.some(input => changedSources.has(input.file))) continue
@@ -527,12 +568,23 @@ export async function runGroupedPipeline(context: GroupedPipelineContext, option
         else throw error
       }
     }
+    stop()
     result.toTranslate = plan.actions.filter(action => action.kind === 'translate' && !committedGroups.has(pair(action.group))).length
     result.failed = failedGroups.size
     if (result.stopped) result.stopped.pending = result.pending
     return { ...result, duration: Date.now() - started }
   }
-  const result = await (options.check || options.dry ? execute() : withWriteResources(resources, execute, { signal: options.signal }))
+  let result: GroupTranslateResult
+  try { result = await (options.check || options.dry ? execute() : withWriteResources(resources, execute, { signal: control.signal })) }
+  catch (error) {
+    let stopped = isExecutionStopped(error) ? error : undefined
+    if (stopped === undefined) {
+      try { control.throwIfStopped() } catch (reason) { if (isExecutionStopped(reason)) stopped = reason; else throw reason }
+    }
+    if (stopped === undefined) throw error
+    if (partial === undefined) throw stopped
+    result = { ...partial, duration: Date.now() - started, ...(stopped.code === 'CANCELLED' ? { cancelled: true } : { deadlineExceeded: true }) }
+  }
   if (options.ci && result.stopped !== undefined) throw new RunStoppedError(result)
   if (options.ci && !options.check && !options.dry && (result.translated > 0 || result.failed > 0)) {
     throw new RunStoppedError(result, `CI mode: ${result.translated} translations needed, ${result.failed} failed`)
