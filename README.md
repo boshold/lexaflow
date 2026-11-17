@@ -984,14 +984,17 @@ export default defineNuxtConfig({
       provider: 'anthropic',
       apiKey: '$ANTHROPIC_API_KEY',
     },
-    watchOnDev: true,
+    watchOnDev: false,
+    translateOnBuild: false,
   },
 })
 ```
 
-Development mode watches source files when `watchOnDev` is true. Production builds translate with CI checks. A quota or budget stop throws an error and fails the build, while completed translations remain saved.
+Both options default to false. Normal development starts no translation watcher. Production builds validate config, source and present-output structure offline; missing, stale or protected messages alone do not fail the build. Run a separate scoped `lexaflow translate --check` when CI must enforce completeness or freshness.
 
-The current module still defaults `watchOnDev` to true and performs CI-style translation before production builds. The planned opt-in defaults (`watchOnDev: false`, new `translateOnBuild: false`), project-root lifecycle changes and installed Nuxt/browser verification are not implemented yet. The current module already awaits watcher readiness and asynchronous shutdown, and observes background session failures. Do not rely on those future defaults to prevent provider work in this branch.
+Set `watchOnDev: true` to watch source edits during development, or `translateOnBuild: true` to translate before production builds. Successful translation permits the build; unresolved selected messages, provider failures, cancellation, deadlines and quota or budget stops fail it. Completed translations remain saved. Watch startup waits for readiness, and Nuxt close awaits cleanup of queued and active work. Background failures produce one safe diagnostic per session.
+
+Relative source, output and lock paths resolve from the Nuxt project root, even when the caller runs elsewhere. The module does not discover `lexaflow.config.ts`; import a shared configuration object into both that file and the Nuxt `lexaflow` options to keep CLI and module settings aligned.
 
 ## Privacy
 

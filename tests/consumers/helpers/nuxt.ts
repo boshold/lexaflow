@@ -9,7 +9,7 @@ import { prepareNuxtServiceTools } from './nuxt-services.ts'
 export const nuxtWorkspace = join(workRoot, 'nuxt')
 export const nuxtTemplate = join(consumersRoot, 'nuxt')
 const Evidence = z.object({ externalGraphHash: z.string(), lockHash: z.string(), templateHashes: z.record(z.string(), z.string()) })
-const templateFiles = ['package.json', 'pnpm-workspace.yaml', 'nuxt.config.ts', 'lexaflow.config.ts', 'fixture-data.mjs', 'parser-oracle.mjs', 'graph-probe.mjs', 'i18n/i18n.config.ts', 'app/pages/index.vue', 'i18n/source/common.de.json5', 'i18n/source/workshop.de.json5', 'i18n/source/account.de.json5']
+const templateFiles = ['package.json', 'pnpm-workspace.yaml', 'nuxt.config.ts', 'lexaflow.config.ts', 'fixture-data.mjs', 'lifecycle-adapter.mjs', 'lifecycle-probe.mjs', 'parser-oracle.mjs', 'graph-probe.mjs', 'i18n/i18n.config.ts', 'app/pages/index.vue', 'i18n/source/common.de.json5', 'i18n/source/workshop.de.json5', 'i18n/source/account.de.json5']
 
 export async function prepareNuxtConsumer(): Promise<void> {
   await prepareNuxtServiceTools()

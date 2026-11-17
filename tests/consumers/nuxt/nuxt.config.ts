@@ -1,3 +1,5 @@
+import lexaflow from './lexaflow.config'
+
 export default defineNuxtConfig({
   rootDir: import.meta.dirname,
   workspaceDir: import.meta.dirname,
@@ -5,7 +7,8 @@ export default defineNuxtConfig({
   devtools: { enabled: false },
   telemetry: false,
   postcss: { plugins: { cssnano: { preset: 'default' } } },
-  modules: ['@nuxtjs/i18n'],
+  modules: ['@bosdev/lexaflow-nuxt', '@nuxtjs/i18n'],
+  lexaflow,
   i18n: {
     strategy: 'no_prefix',
     defaultLocale: 'de',
