@@ -88,11 +88,27 @@ describe('restored message gate', () => {
   it('does not turn blank plural branches into standalone blank exceptions', () => {
     const input = group({ $one: '', $other: 'Other' })
     expect(codes(validateCandidateGroup(input, ' | Other', {}))).toContain('SOURCE_MESSAGE_INVALID')
+    expect(codes(validateCandidateGroup(input, 'One | Other', {}))).toContain('SOURCE_MESSAGE_INVALID')
     const full = group({ $one: '', $other: '' })
     expect(validateCandidateGroup(full, '', {}).accepted).toBe(false)
     const explicit = group({ $one: "{''}", $other: 'Other' })
     expect(validateCandidateGroup(explicit, "{''} | Andere", {}).accepted).toBe(true)
   })
+
+  it.each(['translation', 'raw', 'source', 'adopt', 'existing', 'review-confirmation'] satisfies MessagePolicy['producer'][])(
+    'rejects blank plural source and candidate branches for %s', (producer) => {
+      for (const source of [{ $one: ' ', $other: 'Other' }, { $other: '' }, ' | Other', 'One | ']) {
+        const input = group(source)
+        expect(codes(validateCandidateGroup(input, 'One | Other', { producer }))).toContain('SOURCE_MESSAGE_INVALID')
+      }
+      const valid = group({ $one: 'One', $other: 'Other' })
+      expect(validateCandidateGroup(valid, ' | Other', { producer }).accepted).toBe(false)
+      expect(validateCandidateGroup(valid, 'One | ', { producer }).accepted).toBe(false)
+      expect(validateCandidateGroup(valid, '  |  ', { producer }).accepted).toBe(false)
+      const i18next = group({ $other: '' }, config => { config.outputFormat = 'i18next' })
+      expect(validateCandidateGroup(i18next, '', { producer }).accepted).toBe(false)
+    },
+  )
 
   it('never lets raw source bypass runtime syntax or target token preservation', () => {
     const input = group({ $raw: true, $value: 'Raw {{name}}' })
@@ -158,7 +174,7 @@ describe('restored message gate', () => {
 
   it('accepts Unicode and RTL text with the same named token requirements', () => {
     const input = group('Hello {{name}}')
-    expect(validateCandidateGroup(input, 'مرحبا {name} שלום 👋', {}).accepted).toBe(true)
+    expect(validateCandidateGroup(input, 'مرحبا {name} שלום 👋', { producer: 'existing' }).accepted).toBe(true)
   })
 })
 

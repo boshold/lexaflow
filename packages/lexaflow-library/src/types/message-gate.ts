@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { LexaflowConfigSchema } from '../config/schema.js'
 import { SourcePathSchema } from './source-tree.js'
 
 export const MessageDiagnosticSchema = z.strictObject({
@@ -13,7 +14,8 @@ export const MessageDiagnosticSchema = z.strictObject({
 export type MessageDiagnostic = z.infer<typeof MessageDiagnosticSchema>
 
 export const MessagePolicySchema = z.strictObject({
-  producer: z.enum(['translation', 'review', 'adopt', 'import', 'raw', 'source']).default('translation'),
+  producer: z.enum(['translation', 'review', 'adopt', 'import', 'raw', 'source', 'existing', 'review-confirmation']).default('translation'),
+  qa: LexaflowConfigSchema.shape.qa,
   htmlMessages: z.enum(['reject', 'allow']).optional(),
   linkSnapshot: z.strictObject({
     locale: z.string(),

@@ -1,11 +1,12 @@
 import { detectEcho } from '../../core/echo.js'
-import { misDecoded, misDecodedFinding } from '../../core/encoding.js'
-import { foreignScriptLetters } from '../../core/script.js'
+import { generatedTextFailures, MARKUP_PATTERN, plainText, type TextChecks } from '../../core/generated-text.js'
 import type { EchoOptions } from '../../core/echo.js'
 import { collapseEqualPipeForms, countPipePluralForms, detectLinkedMessages, detokenize, parseTokens } from '../../core/tokenizer.js'
 import type { InterpolationConfig } from '../../types/config.js'
 import type { PluralForm } from '../../types/entry.js'
 import type { ModelForms } from './response.js'
+
+export type { TextChecks } from '../../core/generated-text.js'
 
 export type VerifyFailureCode =
   | 'tag_missing'
@@ -56,20 +57,10 @@ interface VerifyItemInput {
   textChecks?: TextChecks
 }
 
-export interface TextChecks {
-  targetLocale: string
-  encoding: boolean
-  script: boolean
-  /** `qa.script.allow` of the target locale */
-  allow: readonly string[]
-}
-
 interface Token {
   id: string
   name: string
 }
-
-const MARKUP_PATTERN = /<[^>]*>|<\/?x[^>]*(?:>|$)/g
 
 function difference<T>(expected: T[], actual: T[], key: (item: T) => string): T[] {
   const counts = new Map<string, number>()
@@ -168,15 +159,6 @@ const VUE_LITERAL_PATTERN = /\{'(?:[^'\\]|\\.)*'\}/g
 function plainLiterals(value: string): string[] {
   const plain = value.replace(/<x id="\d+">[^<]*<\/x>/g, '')
   return Array.from(plain.matchAll(VUE_LITERAL_PATTERN), match => match[0])
-}
-
-/** Text without placeholder tokens, linked messages and markup. */
-function plainText(value: string): string {
-  const withoutLinks = detectLinkedMessages(value).reduce((text, link) => text.replace(link.raw, ' '), value)
-  return withoutLinks
-    .replace(/<x id="\d+">[^<]*<\/x>/g, ' ')
-    .replace(MARKUP_PATTERN, ' ')
-    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
 }
 
 /** Joins `forms` in the order of `categories`; one form `other` stands for every count when `oneFormValid`. */
@@ -298,23 +280,8 @@ function verifyText(input: VerifyItemInput, oneFormValid: boolean): VerifyResult
     }
   }
 
-  if (input.textChecks) failures.push(...textFailures(plainText(input.source), plainText(text), input.textChecks))
+  if (input.textChecks) failures.push(...generatedTextFailures(input.source, text, input.textChecks))
 
   if (failures.length > 0) return { ok: false, failures }
   return { ok: true, text: input.countMessage ? collapseEqualPipeForms(text) : text }
-}
-
-function textFailures(source: string, translation: string, checks: TextChecks): VerifyFailure[] {
-  const failures: VerifyFailure[] = []
-  const locale = checks.targetLocale
-  // Only certain findings: real words can look like a short own-script finding, which qa reports instead
-  const garbled = checks.encoding ? misDecodedFinding(translation, locale) : undefined
-  if (garbled?.certain === true && misDecoded(source, locale) === undefined) {
-    failures.push({ code: 'encoding', reason: `encoding: mis-decoded characters "${garbled.text}"; write every character as proper Unicode text` })
-  }
-  const foreign = checks.script ? foreignScriptLetters(source, translation, locale, checks.allow) : []
-  if (foreign.length > 0) {
-    failures.push({ code: 'script', reason: `script: letters of a script ${locale} does not use (${foreign.join(' ')}); write the text in the script of ${locale}` })
-  }
-  return failures
 }

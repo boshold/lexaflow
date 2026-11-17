@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { z } from 'zod'
-import { LexaflowConfigSchema } from '../config/schema.js'
+import { GroupConfigSchema } from '../types/group-engine.js'
 import { renderSourceGroupedMessage } from '../emitters/grouped.js'
 import { canonicalWriteResource, writeOwnerLiveness } from '../lock/coordinator.js'
 import { inspectTransactionGuards } from '../lock/recovery.js'
@@ -64,7 +64,7 @@ function inspectLock(file: string, bytes: Uint8Array | null): InspectionLock {
 /** Read-only structural inspection; freshness requires the explicit current-lock mode. */
 export async function readInspectionSnapshot(request: InspectionRequest): Promise<InspectionSnapshot> {
   z.enum(['require-current-lock', 'lock-independent-validation']).parse(request.mode)
-  const parsed = LexaflowConfigSchema.parse(request.config)
+  const parsed = GroupConfigSchema.parse(request.config)
   const cwd = resolve(request.cwd ?? process.cwd())
   const config = { ...parsed, outputDir: resolve(cwd, parsed.outputDir) }
   const io = request.io ?? defaultIO

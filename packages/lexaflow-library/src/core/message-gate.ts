@@ -3,8 +3,10 @@ import { z } from 'zod'
 import { renderSourceGroupedMessage } from '../emitters/grouped.js'
 import { CandidateGateResultSchema, MessagePolicySchema, type CandidateGateResult, type MessageDiagnostic, type MessagePolicy } from '../types/message-gate.js'
 import { ObservedRuntimeGroupSchema, RuntimeGroupSchema, type RuntimeGroup } from '../types/runtime-group.js'
+import { generatedTextFailures } from './generated-text.js'
+import { localeListFor } from './locale-list.js'
 import { singletonMagnitudeForProfile, type ResolvedPluralProfile } from './plural-profile.js'
-import { detectLinkedMessages, parseTokens, splitPipePluralForms, tokenize } from './tokenizer.js'
+import { detectLinkedMessages, detokenize, parseTokens, splitPipePluralForms, tokenize } from './tokenizer.js'
 
 export { CandidateGateResultSchema, MessagePolicySchema } from '../types/message-gate.js'
 export type { CandidateGateResult, MessageDiagnostic, MessagePolicy } from '../types/message-gate.js'
@@ -120,6 +122,11 @@ export function validateCandidateGroup(input: RuntimeGroup, candidate: string, i
     return finish()
   }
   const vue = group.render.format !== 'i18next'
+  const emptySourceBranch = group.sourceMembers.some(({ entry }) => entry.pluralForm !== undefined
+    ? entry.value.trim().length === 0
+    : vue && group.render.sourceForms > 1 && splitPipePluralForms(tokenize(entry.value, group.render.sourceInterpolation,
+      { protectVueI18nSyntax: true }).tokenized).some(part => part.trim().length === 0))
+  if (emptySourceBranch) diagnostic('SOURCE_MESSAGE_INVALID', 'Authored plural branches must not be blank')
   const parse = (value: string, sourceMessage: boolean): MessageForm[] | undefined => {
     if (!vue) {
       const tokens = tokenize(value, group.render.interpolation)
@@ -146,7 +153,11 @@ export function validateCandidateGroup(input: RuntimeGroup, candidate: string, i
   if (sourceForms.length !== expectedCount) diagnostic('SOURCE_MESSAGE_INVALID', 'Rendered source does not fulfill its required form count')
   const collapsed = expectedCount > 1 && candidateForms.length === 1 && group.countMessage
   if (candidateForms.length !== expectedCount && !collapsed) diagnostic('MESSAGE_FORMS_INVALID', `Expected ${expectedCount} message form(s), received ${candidateForms.length}`)
-  const authoredBlank = expectedCount === 1 && source.trim().length === 0 && candidate === source
+  const authoredBlank = expectedCount === 1 && group.render.sourceForms === 1 && group.sourceMembers.length === 1
+    && group.sourceMembers[0]?.entry.pluralForm === undefined && source.trim().length === 0 && candidate === source
+  if (vue && candidateForms.length > 1 && splitPipePluralForms(candidate).some(part => part.trim().length === 0)) {
+    diagnostic('MESSAGE_EMPTY', 'Plural message forms must not be blank')
+  }
   if (candidate.trim().length === 0 && !authoredBlank) diagnostic('MESSAGE_EMPTY', 'Blank output is not the exact authored standalone source value')
   if (vue && detectHtmlTag(candidate)) {
     const html = policy.htmlMessages ?? (group.render.format === 'nuxt-i18n' ? 'reject' : 'allow')
@@ -177,6 +188,19 @@ export function validateCandidateGroup(input: RuntimeGroup, candidate: string, i
     if (member?.entry.maxLength !== undefined && (rawParts[collapsed ? 0 : index]?.length ?? 0) > member.entry.maxLength) {
       diagnostic('MESSAGE_MAX_LENGTH', `Message form exceeds its ${member.entry.maxLength} character limit`, 'error', index)
     }
+  }
+  if (policy.producer === 'translation' || policy.producer === 'review') {
+    const plainProtected = (value: string): string => {
+      const tokenized = tokenize(value, group.render.interpolation, { protectVueI18nSyntax: vue }).tokenized
+      const withoutTokens = parseTokens(tokenized).reduce((text, token) => text.replace(`<x id="${token.id}">${token.name}</x>`, ' '), tokenized)
+      return detokenize(withoutTokens, group.render.interpolation)
+    }
+    for (const failure of generatedTextFailures(plainProtected(source), plainProtected(candidate), {
+      targetLocale: group.locale,
+      encoding: policy.qa?.severity?.encoding !== 'off',
+      script: policy.qa?.severity?.script !== 'off',
+      allow: localeListFor(policy.qa?.script?.allow, group.locale),
+    })) diagnostic(failure.code === 'encoding' ? 'MESSAGE_ENCODING_INVALID' : 'MESSAGE_SCRIPT_INVALID', failure.reason)
   }
   const links = candidateForms.flatMap(form => form.links)
   const snapshot = policy.linkSnapshot
