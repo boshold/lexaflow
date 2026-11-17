@@ -105,6 +105,33 @@ describe('public loader to factory provenance', () => {
     expect(sdk.created).toHaveBeenCalledExactlyOnceWith('$PROVENANCE_LITERAL_KEY')
   })
 
+  it('rejects a missing overridden key even when mixed profiles reject provider bindings', async () => {
+    vi.stubEnv('REVIEW_MISSING_DEEPL_KEY', undefined)
+    const first = await fixture({ adapter: 'deepl', deepl: { apiKey: 'first-fixture-key' } }, 1, true)
+    const second = await fixture({ adapter: 'deepl', deepl: { apiKey: 'second-fixture-key' } }, 1, true)
+    const config = { ...first.config, output: second.config.output, deepl: { ...first.config.deepl, apiKey: '$REVIEW_MISSING_DEEPL_KEY' } }
+    const engine = createEngine(config, { cwd: first.cwd })
+    await engine.status(); await engine.translate({ check: true }); await engine.translate({ dry: true })
+    await expect(engine.translate()).rejects.toThrow(/REVIEW_MISSING_DEEPL_KEY.*not set/)
+    expect(sdk.created).not.toHaveBeenCalled()
+  })
+
+  it('resolves an explicit mixed-profile key without borrowing either profile credential', async () => {
+    vi.stubEnv('REVIEW_EXPLICIT_DEEPL_KEY', 'explicit-resolved-key')
+    const first = await fixture({ adapter: 'deepl', deepl: { apiKey: 'first-fixture-key' } }, 1, true)
+    const second = await fixture({ adapter: 'deepl', deepl: { apiKey: 'second-fixture-key' } }, 1, true)
+    expect(await createEngine({ ...first.config, output: second.config.output, deepl: { ...first.config.deepl, apiKey: '$REVIEW_EXPLICIT_DEEPL_KEY' } }, { cwd: first.cwd }).translate()).toMatchObject({ translated: 1 })
+    expect(sdk.created).toHaveBeenCalledExactlyOnceWith('explicit-resolved-key')
+  })
+
+  it('keeps an unchanged resolved escaped key literal across mixed profile containers', async () => {
+    vi.stubEnv('REVIEW_LITERAL_DEEPL_KEY', undefined)
+    const first = await fixture({ adapter: 'deepl', deepl: { apiKey: '$$REVIEW_LITERAL_DEEPL_KEY' } }, 1, true)
+    const second = await fixture({ adapter: 'deepl', deepl: { apiKey: 'second-fixture-key' } }, 1, true)
+    expect(await createEngine({ ...first.config, output: second.config.output, deepl: { ...first.config.deepl, formality: 'less' } }, { cwd: first.cwd }).translate()).toMatchObject({ translated: 1 })
+    expect(sdk.created).toHaveBeenCalledExactlyOnceWith('$REVIEW_LITERAL_DEEPL_KEY')
+  })
+
   it('preserves actual config role collisions through the plain public chain', async () => {
     const f = await fixture({ adapter: 'ai', ai: {}, lockFile: 'lexaflow.config.json' })
     await expect(createEngine(f.config, { cwd: f.cwd }).translate()).rejects.toThrow(/collid/i)

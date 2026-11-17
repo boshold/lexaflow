@@ -2,18 +2,34 @@ import type { LexaflowConfig } from '../types/config.js'
 import { ConfigError } from '../core/errors.js'
 import { z } from 'zod'
 import { resolveEnvVars } from '../utils/env.js'
-import { LexaflowConfigSchema } from './schema.js'
+import { DeepLConfigSchema, LexaflowConfigSchema } from './schema.js'
 
 const RecordSchema = z.record(z.string(), z.unknown())
 
 const RESOLVED_CONFIG = Symbol('resolvedConfig')
 const AI_PROVIDER_SELECTED = Symbol('aiProviderSelected')
 const DEEPL_KEY_DEFERRED = Symbol('deeplKeyDeferred')
+// Opaque tokens survive config spreads without exposing key snapshots.
+const DEEPL_KEY_EVIDENCE = Symbol('deeplKeyEvidence')
+const deeplKeyEvidence = new WeakMap<object, { key: string | undefined; deferred: boolean }>()
+const DeepLKeySchema = z.object({ deepl: DeepLConfigSchema.pick({ apiKey: true }).partial().optional() })
 
 function hasMarker(input: unknown, marker: symbol): boolean {
   return typeof input === 'object'
     && input !== null
     && Object.getOwnPropertyDescriptor(input, marker)?.value === true
+}
+
+function deferredDeeplKey(input: unknown): boolean {
+  if (typeof input === 'object' && input !== null) {
+    const token: unknown = Object.getOwnPropertyDescriptor(input, DEEPL_KEY_EVIDENCE)?.value
+    const evidence = typeof token === 'object' && token !== null ? deeplKeyEvidence.get(token) : undefined
+    const current = DeepLKeySchema.safeParse(input)
+    if (evidence !== undefined && current.success) {
+      return current.data.deepl?.apiKey === evidence.key ? evidence.deferred : true
+    }
+  }
+  return hasMarker(input, DEEPL_KEY_DEFERRED)
 }
 
 function isResolvedConfig(input: unknown): boolean {
@@ -35,7 +51,7 @@ function parseConfig(
   input: unknown,
   formatPath: IssuePathFormatter = defaultPathFormatter,
   aiProviderSelected = hasMarker(input, AI_PROVIDER_SELECTED),
-  deeplKeyDeferred = hasMarker(input, DEEPL_KEY_DEFERRED),
+  deeplKeyDeferred = deferredDeeplKey(input),
 ): LexaflowConfig {
   const result = LexaflowConfigSchema.safeParse(input)
 
@@ -49,6 +65,9 @@ function parseConfig(
   Object.defineProperty(result.data, RESOLVED_CONFIG, { value: true, enumerable: true })
   if (aiProviderSelected) Object.defineProperty(result.data, AI_PROVIDER_SELECTED, { value: true, enumerable: true })
   if (deeplKeyDeferred) Object.defineProperty(result.data, DEEPL_KEY_DEFERRED, { value: true, enumerable: true })
+  const token = {}
+  deeplKeyEvidence.set(token, { key: result.data.deepl?.apiKey, deferred: deeplKeyDeferred })
+  Object.defineProperty(result.data, DEEPL_KEY_EVIDENCE, { value: token, enumerable: true })
   return result.data
 }
 
@@ -95,16 +114,14 @@ function resolveInputEnv(input: unknown, deferKey = false): unknown {
 }
 
 export function isDeeplKeyDeferred(config: LexaflowConfig): boolean {
-  return hasMarker(config, DEEPL_KEY_DEFERRED)
+  return deferredDeeplKey(config)
 }
 
 export function resolveEngineConfig(input: unknown): LexaflowConfig {
   if (isResolvedConfig(input)) {
     return parseConfig(input)
   }
-  const config = parseConfig(resolveInputEnv(input, true))
-  Object.defineProperty(config, DEEPL_KEY_DEFERRED, { value: true, enumerable: true })
-  return config
+  return parseConfig(resolveInputEnv(input, true), undefined, undefined, true)
 }
 
 export function resolveConfig(input: unknown): LexaflowConfig {
