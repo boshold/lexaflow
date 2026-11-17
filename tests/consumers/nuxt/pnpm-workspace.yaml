@@ -1,0 +1,9 @@
+packages: []
+autoInstallPeers: false
+overrides:
+  '@bosdev/lexaflow-library': 'file:../artifacts/library.tgz'
+  'nuxt>vue': '3.5.40'
+  '@nuxtjs/i18n>vue-i18n': '11.1.11'
+  'vue-i18n>@intlify/core-base': '11.1.11'
+  '@intlify/core-base>@intlify/message-compiler': '11.1.11'
+  '@intlify/bundle-utils>@intlify/message-compiler': '11.1.11'

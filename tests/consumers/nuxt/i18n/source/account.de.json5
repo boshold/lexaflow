@@ -1,0 +1,8 @@
+{
+  profile: {
+    $context: 'Account profile',
+    form: { name: { $value: 'Anzeigename', $context: 'Public name field', $example: 'Anzeigename', $note: 'Keep this label short', $maxLength: 24 } },
+    steps: ['Papier wählen', { title: 'Form falten', tips: ['Kante glätten', 'Noch einmal prüfen'] }],
+    numericKeys: { '0': 'Fach null', '1': 'Fach eins' },
+  },
+}

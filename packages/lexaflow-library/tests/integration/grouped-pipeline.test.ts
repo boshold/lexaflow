@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
-import { composeGroupEngine } from '../../src/api/group-engine.js'
+import { composeGroupEngine, GroupEngineError } from '../../src/api/group-engine.js'
 import { createGroupedTranslationService, runGroupedPipeline, type GroupedPipelineContext } from '../../src/core/grouped-pipeline.js'
 import { parseGroupLock } from '../../src/lock/v8-codec.js'
 import type { TranslationAdapter, TranslateBatchRequest, TranslateBatchResult } from '../../src/types/adapter.js'
@@ -277,6 +277,16 @@ describe('internal grouped translation pipeline', () => {
     const f = await fixture(source)
     await expect(runGroupedPipeline(f.context)).rejects.toThrow(/Invalid source artifact/)
     expect(f.createAdapter).not.toHaveBeenCalled()
+  })
+
+  it('reports typed source HTML policy failures before provider construction or artifacts', async () => {
+    const f = await fixture({ html: { $value: '<b>Hello {{name}}</b>', $raw: true } }, { outputFormat: 'nuxt-i18n' })
+    const operation = runGroupedPipeline(f.context)
+    await expect(operation).rejects.toBeInstanceOf(GroupEngineError)
+    await expect(operation).rejects.toMatchObject({ code: 'SOURCE_INVALID', exitCode: 3, key: 'html', locale: 'en', file: join(f.cwd, 'source.json') })
+    await expect(operation).rejects.toThrow('HTML_MESSAGE_REJECTED')
+    expect(f.createAdapter).not.toHaveBeenCalled()
+    for (const file of ['out/en.json', 'out/de.json', '.lexaflow-lock.json']) await expect(readFile(join(f.cwd, file))).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
   it('custom adapters cannot bypass final placeholder, encoding or script rejection', async () => {
