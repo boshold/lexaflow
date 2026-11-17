@@ -13,6 +13,8 @@ import {
   type CommandOutcome,
 } from '../../../../../src/adapters/ai/agent/codex.js'
 import { AgentError } from '../../../../../src/adapters/ai/agent/errors.js'
+import { BudgetExhaustedError, QuotaExhaustedError } from '../../../../../src/adapters/ai/errors.js'
+import { ExecutionStoppedError } from '../../../../../src/core/execution-control.js'
 import type { AgentRunRequest } from '../../../../../src/adapters/ai/agent/language-model.js'
 
 interface CodexCall {
@@ -146,6 +148,8 @@ describe('codex runner run()', () => {
       text: FINAL,
       usage: { inputTokens: 12_000, outputTokens: 50, cacheReadTokens: 11_000 },
       modelId: 'gpt-6-luna',
+      finishReason: 'stop',
+      rawFinishReason: 'turn.completed',
     })
   })
 
@@ -214,10 +218,40 @@ describe('codex runner run()', () => {
     expect(lastThread().options).not.toHaveProperty('modelReasoningEffort')
   })
 
-  it('maps null usage to zeros', async () => {
+  it('retains interrupted completion when the terminal event is absent', async () => {
     sdk.results = [turn({ usage: null })]
     const result = await createCodexRunner().run(request({ model: undefined }))
-    expect(result).toEqual({ text: FINAL, usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 } })
+    expect(result).toEqual({ text: FINAL, usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 }, finishReason: 'interrupted' })
+  })
+
+  it.each(['item.started', 'item.updated', 'item.completed'])('does not accept a late %s response after completion', async type => {
+    sdk.results = [[completed({ id: 'm', type: 'agent_message', text: FINAL }), { type: 'turn.completed', usage: USAGE }, { type, item: { id: 'late', type: 'agent_message', text: FINAL } }]]
+    await expect(createCodexRunner().run(request())).resolves.toMatchObject({ finishReason: 'interrupted', text: FINAL })
+  })
+
+  it('cannot borrow the prior turn response when a new completed turn has no response', async () => {
+    sdk.results = [[...turn(), { type: 'turn.started' }, { type: 'turn.completed', usage: USAGE }]]
+    await expect(createCodexRunner().run(request())).rejects.toMatchObject({ kind: 'invalid-output' })
+  })
+
+  it.each([
+    new BudgetExhaustedError('budget'),
+    new QuotaExhaustedError('quota', 'daily'),
+    new ExecutionStoppedError('CANCELLED'),
+    new ExecutionStoppedError('DEADLINE_EXCEEDED'),
+  ])('preserves typed stop objects through runner catches: $name', async error => {
+    sdk.results = [error]
+    await expect(createCodexRunner().run(request())).rejects.toBe(error)
+  })
+
+  it('rejects a fatal stream error after a valid-looking response', async () => {
+    sdk.results = [[completed({ id: 'm', type: 'agent_message', text: FINAL }), { type: 'error', message: 'stream interrupted' }]]
+    await expect(createCodexRunner().run(request())).rejects.toMatchObject({ kind: 'transient' })
+  })
+
+  it('rejects a failed turn after a valid-looking response', async () => {
+    sdk.results = [[completed({ id: 'm', type: 'agent_message', text: FINAL }), { type: 'turn.failed', error: { message: 'stream interrupted' } }]]
+    await expect(createCodexRunner().run(request())).rejects.toMatchObject({ kind: 'transient' })
   })
 
   it.each([

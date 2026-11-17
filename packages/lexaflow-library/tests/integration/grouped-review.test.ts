@@ -361,9 +361,26 @@ describe('grouped standalone flagged review', () => {
     expect(await f.output()).toEqual({ count: '{count} Einträge' })
   })
 
+  it('corrects and remembers an omitted-other count collapse through the real adapter and group gate', async () => {
+    const ai = { provider: 'google', glossary: { pl: { Total: 'Suma' } } }
+    const f = await fixture({ total: 'Total: {{count}}' }, { targetLocales: ['pl'], output: { pipePlurals: 'cldr', pluralForms: { pl: ['one', 'few', 'many'] } },
+      ai })
+    const model = scriptedModel([{ json: { confirmedIds: [], corrections: [{ id: '1', text: '',
+      forms: [{ category: 'other', text: 'Suma: <x id="1">count</x>' }], reason: 'Use the glossary' }] } }])
+    const context: GroupedReviewContext = { ...f.context, createAdapter: () => new AiAdapter(AiConfigSchema.parse({ ...ai, apiKey: 'fixture' }),
+      { concurrency: 1, retries: 0, failureMode: 'continue' }, { model, reviewModel: model, pipePlurals: true, pipePluralCategories: true, protectVueI18nSyntax: true }) }
+    const first = await reviewGroupedMessages(context, { checks: ['glossary'] })
+    expect(first.locales[0]).toMatchObject({ toReview: 1, corrected: 1, dropped: 0, failed: 0 })
+    expect(first.correctedIds.pl).toEqual(['["",["total"]]'])
+    expect(await f.output('pl')).toEqual({ total: 'Suma: {count}' })
+    expect((await f.lock()).groups['["",["total"]]']?.targets.pl?.reviewed?.checks).toContain('glossary')
+    await reviewGroupedMessages(context, { checks: ['glossary'] })
+    expect(model.doGenerateCalls).toHaveLength(1)
+  })
+
   it('passes matching term notes/forms through real standalone review and offline payload estimates', async () => {
     const f = await fixture({ mouse: 'Move the mouse', tree: 'Plant a tree' }, { adapter: 'ai', ai: { provider: 'google', batchSize: 1, termNotes: { mice: { note: 'the pointing device, never the animal', forms: ['mouse'] } } } })
-    const reviewModel = scriptedModel([{ json: { corrections: [] } }, { json: { corrections: [] } }])
+    const reviewModel = scriptedModel([{ json: { confirmedIds: ['1'], corrections: [] } }, { json: { confirmedIds: ['1'], corrections: [] } }])
     const context: GroupedReviewContext = { ...f.context, createAdapter: config => new AiAdapter(AiConfigSchema.parse({ ...config.ai, apiKey: 'not-a-real-key' }),
       { concurrency: 1, retries: 0, failureMode: 'continue' }, { model: reviewModel, reviewModel, pipePlurals: true, protectVueI18nSyntax: true }) }
     expect((await reviewGroupedMessages(context, unchangedOptions())).locales[0]?.unchanged).toBe(2)
@@ -387,7 +404,7 @@ describe('grouped standalone flagged review', () => {
   it('preserves distinct existing translations when identical sources reach built-in dedupe', async () => {
     const f = await fixture({ first: 'Open settings', second: 'Open settings' }, { qa: { severity: { length: 'warning' }, lengthRatio: { min: 0.9, max: 1.1 } } })
     await machineOutput(f, { first: 'Menü', second: 'Öffnen' })
-    const model = scriptedModel([{ json: { corrections: [] } }])
+    const model = scriptedModel([{ json: { confirmedIds: ['1', '2'], corrections: [] } }])
     const context: GroupedReviewContext = { ...f.context, createAdapter: () => new AiAdapter(AiConfigSchema.parse({ provider: 'google', apiKey: 'not-a-real-key' }),
       { concurrency: 1, retries: 0, failureMode: 'continue' }, { model, reviewModel: model, pipePlurals: true, protectVueI18nSyntax: true }) }
     expect((await reviewGroupedMessages(context, { checks: ['length'] })).locales[0]?.unchanged).toBe(2)
@@ -464,7 +481,7 @@ describe('grouped standalone flagged review', () => {
   it('projects opaque pipe branches before built-in review token verification', async () => {
     const f = await fixture({ count: 'One {{name}} invoice | {{count}} invoices' }, { targetLocales: ['ja'], output: { pipePlurals: 'cldr' } })
     await machineOutput(f, { count: '{count} invoices' }, 'ja')
-    const model = scriptedModel([{ json: { corrections: [{ id: '1', text: '<x id="1">count</x> 件の請求書', reason: 'Translate the count label' }] } }])
+    const model = scriptedModel([{ json: { confirmedIds: [], corrections: [{ id: '1', text: '<x id="1">count</x> 件の請求書', reason: 'Translate the count label' }] } }])
     const context: GroupedReviewContext = { ...f.context, createAdapter: () => new AiAdapter(AiConfigSchema.parse({ provider: 'google', apiKey: 'not-a-real-key' }),
       { concurrency: 1, retries: 0, failureMode: 'continue' }, { model, reviewModel: model, pipePlurals: true, protectVueI18nSyntax: true }) }
     const result = await reviewGroupedMessages(context, { checks: ['leftover'] })
@@ -479,7 +496,7 @@ describe('grouped standalone flagged review', () => {
   it.each(['Eine | Andere', 'Eine | Zu lange'] as const)('applies plural max length per form through built-in review: %s', async value => {
     const f = await fixture({ count: { $one: 'First', $other: 'Others', $maxLength: 6 } })
     const before = await f.bytes()
-    const model = scriptedModel([{ json: { corrections: [{ id: '1', text: '', forms: value.split(' | ').map((text, index) => ({ category: index === 0 ? 'one' : 'other', text })), reason: 'Translate the label' }] } }])
+    const model = scriptedModel([{ json: { confirmedIds: [], corrections: [{ id: '1', text: '', forms: value.split(' | ').map((text, index) => ({ category: index === 0 ? 'one' : 'other', text })), reason: 'Translate the label' }] } }])
     const context: GroupedReviewContext = { ...f.context, createAdapter: () => new AiAdapter(AiConfigSchema.parse({ provider: 'google', apiKey: 'not-a-real-key' }),
       { concurrency: 1, retries: 0, failureMode: 'continue' }, { model, reviewModel: model, pipePlurals: true, protectVueI18nSyntax: true }) }
     const result = await reviewGroupedMessages(context, { checks: ['unchanged'] })

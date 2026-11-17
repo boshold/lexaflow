@@ -22,6 +22,8 @@ function fakeRunner(result: Partial<AgentRunResult> = {}): AgentRunner & { reque
       return {
         text: JSON.stringify({ items: [{ id: '1', text: 'Hallo' }] }),
         usage: { inputTokens: 120, outputTokens: 30, cacheReadTokens: 20 },
+        finishReason: 'stop',
+        rawFinishReason: 'stop',
         ...result,
       }
     }),
@@ -128,6 +130,37 @@ describe('createAgentLanguageModel', () => {
     const model = createAgentLanguageModel('codex', undefined, runner)
     await expect(model.doGenerate(callOptions())).rejects.toBe(error)
   })
+
+  it.each(['length', 'interrupted', 'error', 'content-filter', 'other'] as const)('preserves %s for valid-looking JSON', async finishReason => {
+    const model = createAgentLanguageModel('codex', undefined, fakeRunner({ finishReason, rawFinishReason: 'native-status' }))
+    const result = await model.doGenerate(callOptions())
+    expect(result.content).toEqual([{ type: 'text', text: JSON.stringify({ items: [{ id: '1', text: 'Hallo' }] }) }])
+    expect(result.finishReason).toEqual({ unified: finishReason, raw: 'native-status' })
+  })
+
+  it('does not fabricate completion when an untyped runner omits metadata', async () => {
+    const runner = fakeRunner()
+    const model = createAgentLanguageModel('codex', undefined, {
+      preflight: runner.preflight,
+      async run(request) {
+        const result = await runner.run(request)
+        Reflect.deleteProperty(result, 'finishReason')
+        Reflect.deleteProperty(result, 'rawFinishReason')
+        return result
+      },
+    })
+    expect((await model.doGenerate(callOptions())).finishReason).toEqual({ unified: 'interrupted', raw: undefined })
+  })
+
+  it('marks invalid structured output as an error rather than completion', async () => {
+    const model = createAgentLanguageModel('claude-code', undefined, {
+      preflight: async () => {},
+      run: async () => { throw new AgentError('invalid-output', 'no structured output') },
+    })
+    const result = await model.doGenerate(callOptions())
+    expect(result.finishReason).toEqual({ unified: 'error', raw: 'invalid-output' })
+    expect(result.content).toEqual([{ type: 'text', text: '' }])
+  })
 })
 
 describe('generateText over an agent model', () => {
@@ -154,18 +187,19 @@ describe('generateText over an agent model', () => {
     expect(runner.requests[0]?.jsonSchema).toMatchObject({ type: 'object' })
   })
 
-  it('raises NoObjectGeneratedError when the runner reports invalid output', async () => {
+  it('preserves an error finish when the runner reports invalid output', async () => {
     const runner: AgentRunner = {
       preflight: async () => {},
       run: async () => Promise.reject(new AgentError('invalid-output', 'no structured output')),
     }
-    const promise = generateText({
+    const result = await generateText({
       model: createAgentLanguageModel('claude-code', undefined, runner),
       prompt: 'x',
       maxRetries: 0,
       output: Output.object({ schema: Schema }),
     })
-    await expect(promise).rejects.toSatisfy(error => NoObjectGeneratedError.isInstance(error))
+    expect(result.finishReason).toBe('error')
+    expect(result.rawFinishReason).toBe('invalid-output')
   })
 
   it('raises NoObjectGeneratedError for text that is not valid JSON', async () => {

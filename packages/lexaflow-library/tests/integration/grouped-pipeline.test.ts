@@ -579,7 +579,7 @@ describe('internal grouped translation pipeline', () => {
       { json: { items: [{ id: '1', text: 'Bewege die Maus' }] } },
       { json: { items: [{ id: '1', text: 'Baum pflanzen' }] } },
     ])
-    const reviewModel = scriptedModel([{ json: { corrections: [] } }, { json: { corrections: [] } }])
+    const reviewModel = scriptedModel([{ json: { confirmedIds: ['1'], corrections: [] } }, { json: { confirmedIds: ['1'], corrections: [] } }])
     const createAdapter: NonNullable<GroupedPipelineContext['createAdapter']> = config => {
       const adapter = new AiAdapter(AiConfigSchema.parse({ ...config.ai, apiKey: 'not-a-real-key', reviewModel: 'gemini-2.5-pro' }),
         { concurrency: 1, retries: 1, failureMode: 'continue' }, { model, reviewModel, pipePlurals: true, protectVueI18nSyntax: true })

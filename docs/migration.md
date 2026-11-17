@@ -92,11 +92,17 @@ Runtime action/status counters now count emitted groups. One Vue pipe message co
 
 JSON-mode commands emit one object on stdout and logs on stderr. Fatal pre-result errors use `{ "error": { "code", "message", "file"?, "key"?, "locale"? } }`; partial work returns the normal result with errors/diagnostics and a nonzero exit. No second error object follows. `--json --watch` is refused. Existing exits remain 0 success, 1 QA gate, 2 invalid setup/input, 3 failed/unresolved work or deadline, 4 budget/quota stop, and 130 cancellation. One-shot CLI translation/review handles SIGINT; library callers can pass `signal` and absolute `deadlineAt`, with a positive `shutdownTimeoutMs` defaulting to 10000. Stops retain completed work and partial counters without dispatching later requests.
 
+Provider output joins by explicit IDs. Duplicate or missing rows cannot replace output or create review acceptance. The built-in AI model protocol now requires `confirmedIds` alongside `corrections`: every requested review ID appears exactly once in one list. Update injected models and scripted responses; an empty corrections list alone no longer confirms anything. Custom adapters already return explicit `ReviewResult.confirmedIds` and must keep that contract.
+
+Code using internal subscription `AgentRunner` hooks must return `finishReason` and may return `rawFinishReason`. Only an explicitly completed result is accepted; valid-looking JSON from a truncated, refused or interrupted response is withheld. Native budget/quota and cancellation errors retain their stop identity. Usual provider configuration needs no new flags.
+
 ## Runtime and guidance safety
 
 Update browser plural rules and emitted artifacts together. `pluralRulesFor(locales, overrides, { mode, decimals })` must match output `pipePlurals` and `pluralDecimals`. Existing calls without the third argument keep CLDR/decimal-CLDR defaults. Source mode supports one/two/three-form zero/one/other layouts; named two/few/many or unsupported opaque layouts need explicit CLDR mapping. Profile changes affect v8 input freshness.
 
 A literal Vue pipe must use `{'|'}`. Runtime syntax, token multiplicity, links, literals, HTML policy, and complete plural/gender groups pass a shared gate. Nuxt HTML defaults to rejection; explicit allowance must match its compiler. `$raw`, imported, and existing human values still require structural safety. New arrays/extensions wait for every required descendant instead of creating holes or null fillers; direct i18next array-index plural/gender variants need a named key inside the item.
+
+AI verification uses the resolved runtime profile for the narrow singleton count-token exception. Ordinary repeated placeholders, links and literals keep exact parity. A permitted count-review collapse can use one `other` form even when overrides omit that category, while retaining count tokens; unrelated unknown or duplicate categories remain invalid.
 
 Static link availability/cycle warnings are advisory without the application's actual loaded composition. `validation.linkFallbackLocales` is an analysis hint, not a full Nuxt/Vue fallback resolver.
 

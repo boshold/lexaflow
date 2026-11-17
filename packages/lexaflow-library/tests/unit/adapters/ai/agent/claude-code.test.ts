@@ -6,6 +6,8 @@ import {
   createClaudeCodeRunner,
 } from '../../../../../src/adapters/ai/agent/claude-code.js'
 import { AgentError } from '../../../../../src/adapters/ai/agent/errors.js'
+import { BudgetExhaustedError, QuotaExhaustedError } from '../../../../../src/adapters/ai/errors.js'
+import { ExecutionStoppedError } from '../../../../../src/core/execution-control.js'
 import type { AgentRunRequest } from '../../../../../src/adapters/ai/agent/language-model.js'
 
 interface QueryParams {
@@ -65,6 +67,8 @@ function successResult(overrides: Record<string, unknown> = {}): Record<string, 
     type: 'result',
     subtype: 'success',
     is_error: false,
+    stop_reason: 'end_turn',
+    terminal_reason: 'completed',
     result: '',
     structured_output: { items: [{ id: '1', text: 'Hallo' }] },
     modelUsage: {
@@ -117,6 +121,8 @@ describe('claude-code runner run()', () => {
       usage: { inputTokens: 1360, outputTokens: 45, cacheReadTokens: 1200 },
       modelId: 'claude-haiku-5-5',
       listPriceUsd: 0.003,
+      finishReason: 'stop',
+      rawFinishReason: 'end_turn',
     })
     expect(sdk.close).toHaveBeenCalledOnce()
   })
@@ -158,6 +164,80 @@ describe('claude-code runner run()', () => {
       'LANG',
       'PATH',
     ])
+  })
+
+  it.each([
+    ['max_tokens', 'length'],
+    ['model_context_window_exceeded', 'length'],
+    ['refusal', 'content-filter'],
+    ['pause_turn', 'other'],
+    ['future-stop-reason', 'other'],
+    ['completed', 'other'],
+  ])('preserves %s despite valid structured output', async (stopReason, finishReason) => {
+    sdk.messages = [successResult({ stop_reason: stopReason })]
+    const result = await createClaudeCodeRunner().run(request())
+    expect(result.text).toBe(JSON.stringify({ items: [{ id: '1', text: 'Hallo' }] }))
+    expect(result).toMatchObject({ finishReason, rawFinishReason: stopReason })
+  })
+
+  it('requires explicit completion when the native stop reason is absent', async () => {
+    sdk.messages = [successResult({ stop_reason: null, terminal_reason: undefined })]
+    await expect(createClaudeCodeRunner().run(request())).resolves.toMatchObject({ finishReason: 'interrupted' })
+    sdk.messages = [successResult({ stop_reason: null })]
+    await expect(createClaudeCodeRunner().run(request())).resolves.toMatchObject({ finishReason: 'stop', rawFinishReason: 'completed' })
+  })
+
+  it('preserves interrupted terminal states despite success-shaped output', async () => {
+    sdk.messages = [successResult({ terminal_reason: 'aborted_streaming' })]
+    await expect(createClaudeCodeRunner().run(request())).resolves.toMatchObject({ finishReason: 'interrupted', rawFinishReason: 'aborted_streaming' })
+  })
+
+  it.each(['blocking_limit', 'rapid_refill_breaker'])('preserves %s as a typed plan stop', async terminalReason => {
+    sdk.messages = [successResult({ terminal_reason: terminalReason })]
+    await expect(createClaudeCodeRunner().run(request())).rejects.toMatchObject({ kind: 'plan-limit' })
+  })
+
+  it.each([
+    { subtype: 'error_max_budget_usd' },
+    { terminal_reason: 'budget_exhausted' },
+  ])('preserves native budget stops %o', async result => {
+    sdk.messages = [successResult(result)]
+    await expect(createClaudeCodeRunner().run(request())).rejects.toBeInstanceOf(BudgetExhaustedError)
+  })
+
+  it.each([
+    new BudgetExhaustedError('budget'),
+    new QuotaExhaustedError('quota', 'daily'),
+    new ExecutionStoppedError('CANCELLED'),
+    new ExecutionStoppedError('DEADLINE_EXCEEDED'),
+  ])('preserves typed stop objects through runner catches: $name', async error => {
+    sdk.thrown = error
+    await expect(createClaudeCodeRunner().run(request())).rejects.toBe(error)
+  })
+
+  it('accepts the permitted structured-output tool completion', async () => {
+    sdk.messages = [assistant([{ type: 'tool_use', name: 'StructuredOutput' }]), successResult({ stop_reason: 'tool_use', terminal_reason: undefined })]
+    await expect(createClaudeCodeRunner().run(request())).resolves.toMatchObject({ finishReason: 'stop', rawFinishReason: 'tool_use' })
+  })
+
+  it('accepts authoritative completed structured output without a helper frame', async () => {
+    sdk.messages = [successResult({ stop_reason: 'tool_use' })]
+    await expect(createClaudeCodeRunner().run(request())).resolves.toMatchObject({ finishReason: 'stop', rawFinishReason: 'tool_use' })
+  })
+
+  it('permits a completed structured retry after an earlier token limit', async () => {
+    sdk.messages = [assistant([], 'max_output_tokens'), assistant([{ type: 'tool_use', name: 'StructuredOutput' }]), successResult({ stop_reason: 'tool_use' })]
+    await expect(createClaudeCodeRunner().run(request())).resolves.toMatchObject({ finishReason: 'stop', rawFinishReason: 'tool_use' })
+  })
+
+  it('refuses an incomplete tool finish without structured-tool evidence', async () => {
+    sdk.messages = [successResult({ stop_reason: 'tool_use', terminal_reason: undefined })]
+    await expect(createClaudeCodeRunner().run(request())).resolves.toMatchObject({ finishReason: 'tool-calls', rawFinishReason: 'tool_use' })
+  })
+
+  it('retains explicit assistant truncation instead of trusting valid JSON', async () => {
+    sdk.messages = [{ ...assistant([{ type: 'text', text: 'partial' }]), aborted: true }, successResult()]
+    await expect(createClaudeCodeRunner().run(request())).resolves.toMatchObject({ finishReason: 'interrupted' })
   })
 
   it('omits system prompt, model and effort when not given', async () => {

@@ -21,7 +21,7 @@ afterEach(async () => {
   for (const directory of directories.splice(0)) await rm(directory, { recursive: true, force: true })
 })
 const translated = (...texts: string[]): ScriptedResponse => ({ json: { items: texts.map((text, index) => ({ id: String(index + 1), text })) } })
-const confirmed: ScriptedResponse = { json: { corrections: [] } }
+const confirmed: ScriptedResponse = { json: { confirmedIds: ['1'], corrections: [] } }
 async function fixture(source: unknown = { edit: 'Lieferung bearbeiten', open: 'Kran öffnen' }, patch: Record<string, unknown> = {}) {
   const cwd = await mkdtemp(resolve('.grouped-inline-review-'))
   directories.push(cwd)
@@ -63,7 +63,7 @@ const editGroup = createGroupId('common', ['edit'])
 describe('inline flagged review in the grouped pipeline', () => {
   it('reviews leftover info findings and writes verified corrections with the real AI adapter', async () => {
     const f = await fixture()
-    const adapter = realAdapter([translated('Edit Lieferung', 'Open crane')], [{ json: { corrections: [{ id: '1', text: 'Edit delivery', reason: 'German word left' }] } }])
+    const adapter = realAdapter([translated('Edit Lieferung', 'Open crane')], [{ json: { confirmedIds: [], corrections: [{ id: '1', text: 'Edit delivery', reason: 'German word left' }] } }])
     const result = await runGroupedPipeline({ ...f.context, createAdapter: adapter.createAdapter })
     expect(result).toMatchObject({ translated: 2, failed: 0, reviewFlagged: { en: { flagged: 1, total: 2 } } })
     expect(await f.values()).toEqual({ edit: 'Edit delivery', open: 'Open crane' })
@@ -115,7 +115,7 @@ describe('inline flagged review in the grouped pipeline', () => {
     const first = realAdapter([translated('Save changes')])
     expect(await runGroupedPipeline({ ...f.context, createAdapter: first.createAdapter })).toMatchObject({ translated: 3 })
     await writeFile(join(f.cwd, 'source.json'), JSON.stringify(source(['a', 'b', 'c', 'd'])))
-    const second = realAdapter([translated('Store edits')], [{ json: { corrections: [{ id: '1', text: 'Save changes', reason: 'Align wording' }] } }])
+    const second = realAdapter([translated('Store edits')], [{ json: { confirmedIds: [], corrections: [{ id: '1', text: 'Save changes', reason: 'Align wording' }] } }])
     expect(await runGroupedPipeline({ ...f.context, createAdapter: second.createAdapter }, { keys: 'd' })).toMatchObject({ translated: 1, reviewFlagged: { en: { flagged: 1, total: 1 } } })
     expect(reviewPayload(second.reviewModel)[0]?.items[0]?.flags).toEqual(['inconsistent: same source is translated as "Save changes" in 3 other values'])
     expect((await f.values()).d).toBe('Save changes')
@@ -153,7 +153,7 @@ describe('inline flagged review in the grouped pipeline', () => {
 
   it('persists checks that still flag a corrected candidate', async () => {
     const f = await fixture({ edit: 'Lieferung bearbeiten' }, { ai: { provider: 'google', review: 'flagged', glossary: { en: { Lieferung: 'delivery' } } } })
-    const adapter = realAdapter([translated('Edit shipment')], [{ json: { corrections: [{ id: '1', text: 'edit delivery', reason: 'Glossary term' }] } }])
+    const adapter = realAdapter([translated('Edit shipment')], [{ json: { confirmedIds: [], corrections: [{ id: '1', text: 'edit delivery', reason: 'Glossary term' }] } }])
     await runGroupedPipeline({ ...f.context, createAdapter: adapter.createAdapter })
     expect(await f.values()).toEqual({ edit: 'edit delivery' })
     expect((await f.lock()).groups[editGroup]?.targets.en?.reviewed?.checks).toEqual(['capitalization'])
@@ -187,7 +187,7 @@ describe('inline flagged review in the grouped pipeline', () => {
 
   it.each(['failed', 'dropped'] as const)('does not mint memory for %s inline review', async kind => {
     const f = await fixture({ edit: 'Lieferung bearbeiten' }, { ai: { provider: 'google', review: 'flagged', glossary: { en: { Lieferung: 'delivery' } } } })
-    const adapter = realAdapter([translated('Edit shipment')], [kind === 'failed' ? new Error('Reviewer unavailable') : { json: { corrections: [{ id: '1', text: '', reason: 'Invalid blank' }] } }])
+    const adapter = realAdapter([translated('Edit shipment')], [kind === 'failed' ? new Error('Reviewer unavailable') : { json: { confirmedIds: [], corrections: [{ id: '1', text: '', reason: 'Invalid blank' }] } }])
     expect(await runGroupedPipeline({ ...f.context, createAdapter: adapter.createAdapter })).toMatchObject({ translated: 1, failed: 0 })
     expect((await f.lock()).groups[editGroup]?.targets.en?.reviewed).toBeUndefined()
   })
@@ -195,7 +195,7 @@ describe('inline flagged review in the grouped pipeline', () => {
   it.each([false, true])('requires explicit complete plural-member acceptance before recording whole-group checks (complete=%s)', async complete => {
     const f = await fixture({ amount: { $one: 'Eine Lieferung', $other: 'Viele Lieferungen' } }, { outputFormat: 'vue-i18n',
       ai: { provider: 'google', review: 'flagged', glossary: { en: { Lieferung: 'delivery', ...(complete ? { Lieferungen: 'deliveries' } : {}) } } } })
-    const adapter = realAdapter([translated('One shipment', 'Many shipments')], [confirmed])
+    const adapter = realAdapter([translated('One shipment', 'Many shipments')], [{ json: { corrections: [], confirmedIds: complete ? ['1', '2'] : ['1'] } }])
     expect(await runGroupedPipeline({ ...f.context, createAdapter: adapter.createAdapter })).toMatchObject({ translated: 1, failed: 0 })
     const target = (await f.lock()).groups[createGroupId('common', ['amount'])]?.targets.en
     if (complete) expect(target?.reviewed?.checks).toEqual(['glossary'])

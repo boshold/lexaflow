@@ -47,6 +47,7 @@ function output(...texts: string[]): { json: unknown } {
 function corrections(...texts: string[]): { json: unknown } {
   return {
     json: {
+      confirmedIds: [],
       corrections: texts.map((text, index) => ({ id: String(index + 1), text, reason: 'Improved' })),
     },
   }
@@ -179,7 +180,7 @@ describe('AiAdapter', () => {
       texts: [{ id: 'app::days', key: 'days', value: 'Rad | Räder', pipePluralForms: 2 }],
     })).resolves.toMatchObject({ translations: [{ id: 'app::days', translatedValue: 'den | dny' }] })
     expect(model.doGenerateCalls).toHaveLength(2)
-    expect(JSON.stringify(model.doGenerateCalls[1]!.prompt)).toContain("literal {'{'} is not in the source")
+    expect(JSON.stringify(model.doGenerateCalls[1]!.prompt)).toContain("literal {'{'} extra")
   })
 
   it.each([
@@ -232,7 +233,7 @@ describe('AiAdapter', () => {
   it('sends a term note only with the translate and review requests of batches that contain the term', async () => {
     const termNotes = { Mouse: 'the pointing device, never the animal' }
     const model = scriptedModel([output('Bewege die Maus'), output('Baum pflanzen')])
-    const reviewModel = scriptedModel([corrections(), corrections()])
+    const reviewModel = scriptedModel([{ json: { corrections: [], confirmedIds: ['1'] } }, { json: { corrections: [], confirmedIds: ['1'] } }])
     const adapter = new AiAdapter(config('google', { termNotes, batchSize: 1, review: true, reviewModel: 'gemini-2.5-pro' }), translation, { model, reviewModel })
 
     await expect(adapter.translateBatch(request(['Move the mouse', 'Plant a tree']))).resolves.toMatchObject({
@@ -1154,7 +1155,7 @@ describe('AiAdapter with a subscription provider', () => {
   }
 
   function result(text: string, extra: Partial<AgentRunResult> = {}): AgentRunResult {
-    return { text, usage: { inputTokens: 100, outputTokens: 20 }, ...extra }
+    return { text, finishReason: 'stop', usage: { inputTokens: 100, outputTokens: 20 }, ...extra }
   }
 
   function subscription(
@@ -1187,7 +1188,7 @@ describe('AiAdapter with a subscription provider', () => {
   it('translates and reviews through the agent runner with subscription billing and list price', async () => {
     const { adapter, runner } = subscription('claude-code', [
       result(itemsText('Hallo'), { modelId: 'claude-haiku-5-5', listPriceUsd: 0.002 }),
-      result(JSON.stringify({ corrections: [{ id: '1', text: 'Hallo!', reason: 'Tone' }] }), { listPriceUsd: 0.001 }),
+      result(JSON.stringify({ confirmedIds: [], corrections: [{ id: '1', text: 'Hallo!', reason: 'Tone' }] }), { listPriceUsd: 0.001 }),
     ], { overrides: { review: true } })
 
     const translated = await adapter.translateBatch(request())
@@ -1571,7 +1572,7 @@ describe('AiAdapter execution control', () => {
       preflight,
       run: async req => {
         calls.push(req)
-        return { text: JSON.stringify({ items: [{ id: '1', text: 'Hallo' }] }), usage: { inputTokens: 10, outputTokens: 5 } }
+        return { text: JSON.stringify({ items: [{ id: '1', text: 'Hallo' }] }), finishReason: 'stop', usage: { inputTokens: 10, outputTokens: 5 } }
       },
     }, 'low')
     const ai = AiConfigSchema.parse({ provider: 'claude-code', review: false })

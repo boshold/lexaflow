@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { createExecutionControl, executionShutdownDeadline, waitForExecution, type ExecutionControl, type ExecutionControlOptions } from '../../../core/execution-control.js'
+import { createExecutionControl, executionShutdownDeadline, isExecutionStopped, waitForExecution, type ExecutionControl, type ExecutionControlOptions } from '../../../core/execution-control.js'
 import { existsSync, realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
@@ -12,6 +12,7 @@ import type {
   Usage,
 } from '@openai/codex-sdk'
 import { AgentError, type AgentErrorKind } from './errors.js'
+import { BudgetExhaustedError, QuotaExhaustedError } from '../errors.js'
 import type { AgentReasoning, AgentRunner, AgentRunRequest, AgentRunResult } from './language-model.js'
 import { baseAgentEnv, messageOf, sdkLoader, sdkMissingError, withTempDir, type WorkingDirectoryHook } from './shared.js'
 
@@ -165,8 +166,8 @@ function classify(text: string): AgentErrorKind {
   return 'transient'
 }
 
-export function mapCodexError(error: unknown): AgentError {
-  if (error instanceof AgentError) return error
+export function mapCodexError(error: unknown): Error {
+  if (error instanceof AgentError || error instanceof BudgetExhaustedError || error instanceof QuotaExhaustedError || isExecutionStopped(error)) return error
   const text = messageOf(error)
   const kind = classify(text)
   if (kind === 'plan-limit') {
@@ -194,6 +195,7 @@ function isUnsupportedMinimal(error: unknown): boolean {
 interface CollectedTurn {
   finalResponse: string
   usage: Usage | null
+  completed: boolean
 }
 
 function toolUseError(item: ThreadItem): AgentError {
@@ -204,6 +206,7 @@ function toolUseError(item: ThreadItem): AgentError {
 async function collectTurn(events: AsyncGenerator<ThreadEvent>, abort: () => void): Promise<CollectedTurn> {
   let finalResponse = ''
   let usage: Usage | null = null
+  let completed = false
   for await (const event of events) {
     switch (event.type) {
       case 'item.started':
@@ -213,18 +216,29 @@ async function collectTurn(events: AsyncGenerator<ThreadEvent>, abort: () => voi
           abort()
           throw toolUseError(event.item)
         }
-        if (event.type === 'item.completed' && event.item.type === 'agent_message') finalResponse = event.item.text
+        if (event.item.type === 'agent_message') {
+          if (event.type === 'item.completed') finalResponse = event.item.text
+          completed = false
+        }
+        break
+      case 'turn.started':
+        finalResponse = ''
+        usage = null
+        completed = false
         break
       case 'turn.completed':
         usage = event.usage
+        completed = true
         break
       case 'turn.failed':
         throw new Error(event.error.message)
+      case 'error':
+        throw new Error(event.message)
       default:
         break
     }
   }
-  return { finalResponse, usage }
+  return { finalResponse, usage, completed }
 }
 
 function toRunResult(turn: CollectedTurn, modelId: string | undefined): AgentRunResult {
@@ -234,6 +248,8 @@ function toRunResult(turn: CollectedTurn, modelId: string | undefined): AgentRun
   const usage = turn.usage
   return {
     text: turn.finalResponse,
+    finishReason: turn.completed ? 'stop' : 'interrupted',
+    ...(turn.completed ? { rawFinishReason: 'turn.completed' } : {}),
     usage: {
       inputTokens: usage?.input_tokens ?? 0,
       outputTokens: usage?.output_tokens ?? 0,

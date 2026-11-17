@@ -171,6 +171,16 @@ describe('AI prompt builder', () => {
     ])
   })
 
+  it.each(['en', 'ru'])('authorizes count omission only for proven singleton slots in %s', locale => {
+    const categories = locale === 'en' ? ['one', 'other'] as const : ['one', 'few', 'many', 'other'] as const
+    const batch: AiBatch = { items: [{ id: '1', key: 'items', value: '<x id="1">count</x> items', pipePluralForms: categories.length,
+      pipePluralCategories: [...categories], countVariables: ['count'], pluralProfile: { mode: 'cldr', locale, decimals: 'cldr', forms: categories.length, categories, leadingZero: false } }], idMap: new Map([['1', ['original']]]) }
+    const payload = z.object({ items: z.array(z.object({ optionalCountForms: z.array(z.object({ index: z.number(), variables: z.array(z.string()) })).optional() })) })
+      .parse(JSON.parse(buildUserPayload(batch, { sourceLocale: 'de', targetLocale: locale, config: config() })))
+    expect(payload.items[0]?.optionalCountForms).toEqual(locale === 'en' ? [{ index: 0, variables: ['count'] }] : undefined)
+    expect(buildInstructions(config(), { pipePlurals: true, pipePluralCategories: true, countOmission: true })).toContain('only tag-omission exception is item.optionalCountForms')
+  })
+
   it('explains target plural categories only with the cldr option', () => {
     const resolved = config()
     const cldr = buildInstructions(resolved, { pipePlurals: true, pipePluralCategories: true })

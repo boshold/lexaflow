@@ -4,7 +4,7 @@ import { createLogger } from '../../utils/logger.js'
 import type { AiBatchItem } from './batcher.js'
 import { formCategories } from './prompt.js'
 import type { ReviewOutput } from './response.js'
-import { attemptText } from './response.js'
+import { attemptText, reconcileRows } from './response.js'
 import { verifyItem } from './verify.js'
 import type { TextChecks } from './verify.js'
 
@@ -71,13 +71,22 @@ export async function reviewBatch(
   }
 
   const known = new Map(items.map(item => [item.item.id, item]))
-  const droppedIds = new Set<string>()
-  for (const correction of response.corrections) {
+  const rows = reconcileRows([...known.keys()], [
+    ...response.corrections.map(correction => ({ ...correction, kind: 'correction' as const })),
+    ...response.confirmedIds.map(id => ({ id, kind: 'confirmed' as const })),
+  ])
+  dropped += rows.missing.length + rows.refused.size
+  if (rows.unknown.length || rows.refused.size || rows.missing.length) {
+    const warning = `${ctx.locale}: review response has unknown, duplicate or missing IDs`
+    logger.warn(warning)
+    warnings.push(warning)
+  }
+  const confirmed: string[] = []
+  for (const row of rows.accepted.values()) {
+    if (row.kind === 'confirmed') { confirmed.push(row.id); continue }
+    const correction = row
     const original = known.get(correction.id)
-    if (!original || corrections.has(correction.id)) {
-      logger.debug(`${ctx.locale}: ignored review correction for unknown or duplicate id ${correction.id}`)
-      continue
-    }
+    if (!original) continue
     const categories = formCategories(original.item)
     const verified = verifyItem({
       source: original.item.value,
@@ -92,12 +101,14 @@ export async function reviewBatch(
       interpolation: ctx.interpolation,
       ...(ctx.echo && { echo: ctx.echo(original.item) }),
       ...(ctx.textChecks && { textChecks: ctx.textChecks }),
+      pluralProfile: original.item.pluralProfile,
+      pluralFormIndex: original.item.pluralFormIndex,
+      countVariables: original.item.countVariables,
     })
     if (!verified.ok) {
       const problem = verified.failures.map(failure => failure.reason).join('; ')
       logger.debug(`${ctx.locale}: dropped review correction for ${correction.id} (${truncate(correction.reason)}; ${problem}): ${truncate(attemptText(correction))}`)
       dropped++
-      droppedIds.add(correction.id)
       continue
     }
     corrections.set(correction.id, verified.text)
@@ -108,6 +119,5 @@ export async function reviewBatch(
     logger.warn(warning)
     warnings.push(warning)
   }
-  const confirmed = items.map(item => item.item.id).filter(id => !corrections.has(id) && !droppedIds.has(id))
   return { corrections, warnings, dropped, failed: false, confirmed }
 }

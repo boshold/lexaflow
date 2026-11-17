@@ -1,6 +1,6 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AiAdapter } from '../../src/adapters/ai/adapter.js'
 import { AgentError } from '../../src/adapters/ai/agent/errors.js'
@@ -12,7 +12,9 @@ import { AiConfigSchema } from '../../src/adapters/ai/schema.js'
 import { runPipeline } from '../../src/core/engine.js'
 import type { LexaflowConfig } from '../../src/types/config.js'
 import { z } from 'zod'
-import { scriptedModel } from '../unit/adapters/ai/mock-model.js'
+import { scriptedModel, translatorModel } from '../unit/adapters/ai/mock-model.js'
+import { parseGroupLock } from '../../src/lock/v8-codec.js'
+import { createGroupId } from '../../src/utils/identity.js'
 
 const testDirs: string[] = []
 
@@ -21,6 +23,46 @@ afterEach(() => {
 })
 
 describe('AI adapter engine integration', () => {
+  it.each(['duplicate', 'missing', 'corrupt', 'custom-duplicate'] as const)('withholds an entire pipe group after a %s member while committing a valid sibling', async kind => {
+    const dir = mkdtempSync(resolve('.ai-response-groups-'))
+    testDirs.push(dir)
+    const source = (updated: boolean) => ({ amount: { $one: `{{count}} item${updated ? ' updated' : ''}`, $other: `{{count}} items${updated ? ' updated' : ''}` }, ready: `Ready${updated ? ' updated' : ''}` })
+    writeFileSync(join(dir, 'source.json'), JSON.stringify(source(false)))
+    let refuse = false
+    const translate = (text: string) => text.replaceAll('items', 'Artikel').replaceAll('item', 'Artikel').replaceAll('Ready', 'Bereit').replaceAll('updated', 'aktualisiert')
+    const model = translatorModel(items => {
+      const rows = items.map(item => ({ id: item.id, text: translate(item.text) }))
+      const member = items.find(item => item.text.includes(kind === 'corrupt' ? 'items' : 'item'))
+      if (!refuse || !member) return rows
+      if (kind === 'duplicate') return [...rows, { id: member.id, text: 'Mehrdeutig' }]
+      if (kind === 'missing') return rows.filter(row => row.id !== member.id)
+      return rows.map(row => row.id === member.id ? { ...row, text: 'Artikel ohne Platzhalter' } : row)
+    })
+    const ai = AiConfigSchema.parse({ provider: 'anthropic', apiKey: 'fixture', review: false })
+    const adapter = new AiAdapter(ai, { concurrency: 1, retries: 0, failureMode: 'continue' }, { model, pipePlurals: true, pipePluralCategories: true })
+    adapter.checkStatus = async () => ({ available: true })
+    const config = { sourceLocale: 'en', targetLocales: ['de'], sourceFiles: ['source.json'], outputDir: 'out', outputFormat: 'vue-i18n',
+      adapter: 'ai', ai, output: { pipePlurals: 'cldr' }, translation: { concurrency: 1, retries: 0, failureMode: 'continue' } }
+    const context = { cwd: dir, config, adapter, sources: [{ file: 'source.json', namespace: 'common' }] }
+    expect((await runPipeline(context)).translated).toBe(2)
+    const file = join(dir, 'out/de.json')
+    const read = () => z.record(z.string(), z.string()).parse(JSON.parse(readFileSync(file, 'utf8')))
+    const state = () => parseGroupLock(readFileSync(join(dir, '.lexaflow-lock.json'), 'utf8'), '.lexaflow-lock.json')
+    const previous = read().amount
+    const groupId = createGroupId('common', ['amount'])
+    const previousTarget = state().groups[groupId]?.targets.de
+    refuse = true
+    if (kind === 'custom-duplicate') adapter.translateBatch = async request => {
+      const rows = request.texts.map(item => ({ id: item.id, translatedValue: translate(item.value) }))
+      const member = request.texts.find(item => item.value.includes('item'))
+      return { translations: member ? [...rows, { id: member.id, translatedValue: 'Mehrdeutig' }] : rows }
+    }
+    writeFileSync(join(dir, 'source.json'), JSON.stringify(source(true)))
+    expect(await runPipeline(context)).toMatchObject({ translated: 1, failed: 1, pending: 1 })
+    expect(read()).toEqual({ amount: previous, ready: 'Bereit aktualisiert' })
+    expect(state().groups[groupId]?.targets.de).toEqual(previousTarget)
+  })
+
   it('writes plural, placeholder, note, and lock data through runPipeline', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'lexaflow-ai-engine-'))
     testDirs.push(dir)
@@ -164,6 +206,7 @@ describe('AI adapter engine integration', () => {
         const payload = z.object({ items: z.array(z.object({ id: z.string() })) }).parse(JSON.parse(request.prompt))
         return {
           text: JSON.stringify({ items: payload.items.map(item => ({ id: item.id, text })) }),
+          finishReason: 'stop',
           usage: { inputTokens: 1500, outputTokens: 10 },
           ...extra,
         }

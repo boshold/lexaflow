@@ -59,12 +59,13 @@ function sameValues(left: readonly string[], right: readonly string[]): boolean 
   return [...left].sort().every((value, index) => value === sorted[index])
 }
 
-function profileFor(group: RuntimeGroup): ResolvedPluralProfile {
+export function pluralProfileForGroup(group: RuntimeGroup): ResolvedPluralProfile {
   return {
     mode: group.render.pipePlurals ?? 'source', locale: group.locale,
     decimals: group.render.pluralDecimals, forms: group.render.targetForms,
     ...(group.requiredForms.length ? { categories: group.requiredForms } : {}),
     leadingZero: group.requiredForms[0] === 'zero',
+    ...(group.render.sourceFormIndices === null ? {} : { sourceFormIndices: group.render.sourceFormIndices }),
   }
 }
 
@@ -166,7 +167,7 @@ export function validateCandidateGroup(input: RuntimeGroup, candidate: string, i
       : 'HTML is allowed; the consumer strictMessage setting must agree', html === 'reject' ? 'error' : 'warning')
   }
   if (candidateForms.length !== expectedCount && !collapsed || sourceForms.length !== expectedCount) return finish()
-  const profile = profileFor(group)
+  const profile = pluralProfileForGroup(group)
   const knownCounts = new Set(sourceForms.flatMap(form => [...form.placeholders.keys()])
     .filter(key => group.render.countVariables.includes(key.slice(2))))
   const rawParts = vue && candidateForms.length > 1 ? splitPipePluralForms(candidate).map(part => part.trim()) : [candidate]

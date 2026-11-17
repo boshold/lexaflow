@@ -1,7 +1,8 @@
 import { detectEcho } from '../../core/echo.js'
 import { generatedTextFailures, MARKUP_PATTERN, plainText, type TextChecks } from '../../core/generated-text.js'
 import type { EchoOptions } from '../../core/echo.js'
-import { collapseEqualPipeForms, countPipePluralForms, detectLinkedMessages, detokenize, parseTokens } from '../../core/tokenizer.js'
+import { singletonMagnitudeForProfile, type ResolvedPluralProfile } from '../../core/plural-profile.js'
+import { collapseEqualPipeForms, countPipePluralForms, detectLinkedMessages, detokenize, parseTokens, splitPipePluralForms } from '../../core/tokenizer.js'
 import type { InterpolationConfig } from '../../types/config.js'
 import type { PluralForm } from '../../types/entry.js'
 import type { ModelForms } from './response.js'
@@ -46,6 +47,9 @@ interface VerifyItemInput {
   pipePluralCategories?: string[]
   /** Count message with a one-form source: equal forms collapse to one */
   countMessage?: boolean
+  pluralProfile?: ResolvedPluralProfile
+  countVariables?: readonly string[]
+  pluralFormIndex?: number
   /** With `countMessage`: one form is valid too (review of a collapsed value) */
   acceptOneForm?: boolean
   /** vue-i18n syntax is protected as tokens, so a literal `{'…'}` in plain text was invented */
@@ -113,14 +117,14 @@ function repairTokenNames(source: Token[], translation: string, translationToken
  * Set semantics for CLDR pipe plurals: every source placeholder (by name) at least once, repeats allowed,
  * no unknown placeholders. Token names are repaired from the source by id.
  */
-function checkTokenSet(source: Token[], translation: Token[], text: string): { text: string; failures: VerifyFailure[] } {
+function checkTokenSet(source: Token[], translation: Token[], text: string, requireAll = true, allowNewIds = true): { text: string; failures: VerifyFailure[] } {
   const nameById = new Map(source.map(token => [token.id, token.name]))
   // A new id with a known name (the model numbered an added form on) maps to the last source id of that name
   const idByName = new Map(source.map(token => [token.name, token.id]))
   const remapped = new Map<string, string>()
   for (const token of translation) {
     const sourceId = idByName.get(token.name)
-    if (!nameById.has(token.id) && sourceId !== undefined) remapped.set(token.id, sourceId)
+    if (allowNewIds && !nameById.has(token.id) && sourceId !== undefined) remapped.set(token.id, sourceId)
   }
   const failures: VerifyFailure[] = []
   const unknown = new Set<string>()
@@ -133,7 +137,7 @@ function checkTokenSet(source: Token[], translation: Token[], text: string): { t
   const used = new Set(translation.flatMap(token => nameById.get(remapped.get(token.id) ?? token.id) ?? []))
   const missing = new Set<string>()
   for (const token of source) {
-    if (used.has(token.name) || missing.has(token.name)) continue
+    if (!requireAll || used.has(token.name) || missing.has(token.name)) continue
     missing.add(token.name)
     failures.push({ code: 'tag_missing', reason: `placeholder ${formatToken(token)} missing` })
   }
@@ -143,6 +147,109 @@ function checkTokenSet(source: Token[], translation: Token[], text: string): { t
     return name === undefined ? match : `<x id="${sourceId}">${name}</x>`
   })
   return { text: repaired, failures }
+}
+
+function countNames(tokens: Token[]): Map<string, number> {
+  const counts = new Map<string, number>()
+  for (const token of tokens) counts.set(token.name, (counts.get(token.name) ?? 0) + 1)
+  return counts
+}
+
+function formTokenFailures(source: Token[], actual: Token[], optionalCounts: ReadonlySet<string>, sharedCounts: ReadonlySet<string>): VerifyFailure[] {
+  const expected = countNames(source)
+  const received = countNames(actual)
+  const failures: VerifyFailure[] = []
+  for (const name of new Set([...expected.keys(), ...received.keys()])) {
+    const wanted = expected.get(name) ?? 0
+    const got = received.get(name) ?? 0
+    if (wanted === got || wanted > 0 && got === 0 && optionalCounts.has(name)
+      || wanted === 0 && got === 1 && sharedCounts.has(name)) continue
+    const token = source.find(item => item.name === name) ?? actual.find(item => item.name === name)
+    if (!token) continue
+    for (let index = 0; index < Math.abs(wanted - got); index++) {
+      const missing = wanted > got
+      failures.push({ code: missing ? 'tag_missing' : 'tag_extra', reason: `placeholder ${formatToken(token)} ${missing ? 'missing' : 'extra'}` })
+    }
+  }
+  return failures
+}
+
+function commonFormTokenFailures(source: string, translation: string): VerifyFailure[] {
+  const expected = splitPipePluralForms(source).map(value => countNames(parseTokens(value)))
+  const failures: VerifyFailure[] = []
+  const examples = parseTokens(source)
+  for (const value of splitPipePluralForms(translation)) {
+    const actual = countNames(parseTokens(value))
+    for (const name of new Set(examples.map(token => token.name))) {
+      const counts = expected.map(form => form.get(name) ?? 0)
+      const minimum = Math.min(...counts)
+      const maximum = Math.max(...counts)
+      const got = actual.get(name) ?? 0
+      const token = examples.find(item => item.name === name)
+      if (!token || got >= minimum && got <= maximum) continue
+      const missing = got < minimum
+      for (let index = 0; index < (missing ? minimum - got : got - maximum); index++) {
+        failures.push({ code: missing ? 'tag_missing' : 'tag_extra', reason: `placeholder ${formatToken(token)} ${missing ? 'missing' : 'extra'}` })
+      }
+    }
+  }
+  return failures
+}
+
+function checkPluralForms(input: VerifyItemInput, oneFormValid: boolean): { text: string; failures: VerifyFailure[] } | undefined {
+  const profile = input.pluralProfile
+  const source = splitPipePluralForms(input.source)
+  const requestedForms = input.pipePluralForms ?? input.formCategories?.length
+  const directMapping = requestedForms !== undefined && requestedForms > 1
+    && (source.length === requestedForms || source.length === 1 && input.countMessage)
+  if (profile === undefined && !directMapping && !(oneFormValid && splitPipePluralForms(input.translation).length === 1)) return undefined
+  const formIndex = profile === undefined ? undefined : input.pluralFormIndex
+  const scalar = formIndex !== undefined
+  const choicesLength = scalar ? profile?.forms ?? 1 : input.pipePluralForms ?? input.formCategories?.length ?? profile?.forms ?? source.length
+  const fail = (): { text: string; failures: VerifyFailure[] } => ({ text: input.translation, failures: [{ code: 'plural_forms', reason: 'plural source does not match its resolved render profile' }] })
+  if (!Number.isInteger(choicesLength) || choicesLength < 1 || choicesLength > 7) return fail()
+  let expected: string[]
+  if (formIndex !== undefined) {
+    if (source.length !== 1 || !Number.isInteger(formIndex) || formIndex < 0 || formIndex >= choicesLength) return fail()
+    expected = source
+  }
+  else if (source.length === choicesLength) expected = source
+  else if (profile?.sourceFormIndices?.length === choicesLength) {
+    const indices = profile.sourceFormIndices
+    if (indices.some(index => !Number.isInteger(index) || index < 0 || index >= source.length)) return fail()
+    expected = indices.map(index => source[index]!)
+  }
+  else if (source.length === 1 && input.countMessage) expected = Array.from({ length: choicesLength }, () => source[0]!)
+  else return fail()
+
+  const checked = checkTokenSet(parseTokens(input.source), parseTokens(input.translation), input.translation, false,
+    !scalar || input.pipePluralCategories !== undefined)
+  const actual = splitPipePluralForms(checked.text)
+  const collapsed = !scalar && oneFormValid && actual.length === 1 && expected.length > 1
+  if (actual.length !== expected.length && !collapsed) return input.pipePluralForms === expected.length
+    ? checked : { ...checked, failures: [...checked.failures, ...fail().failures] }
+  const knownCounts = new Set(parseTokens(input.source).map(token => token.name)
+    .filter(name => /^\w+$/.test(name) && input.countVariables?.includes(name)))
+  for (const [index, value] of expected.entries()) {
+    const candidate = actual[collapsed ? 0 : index]!
+    const singleton = profile !== undefined && !collapsed && singletonMagnitudeForProfile(profile, formIndex ?? index, choicesLength) !== undefined
+    checked.failures.push(...formTokenFailures(parseTokens(value), parseTokens(candidate), singleton ? knownCounts : new Set(),
+      profile?.mode === 'cldr' ? knownCounts : new Set()))
+    for (const markup of difference(leftoverMarkup(candidate), leftoverMarkup(value), value => value)) {
+      checked.failures.push({ code: 'tag_leftover', reason: `unexpected tag-like sequence ${markup}` })
+    }
+    const links = detectLinkedMessages(value).map(link => link.raw)
+    const candidateLinks = detectLinkedMessages(candidate).map(link => link.raw)
+    for (const link of difference(links, candidateLinks, link => link)) checked.failures.push({ code: 'linked_message', reason: `linked message ${link} missing` })
+    for (const link of difference(candidateLinks, links, link => link)) checked.failures.push({ code: 'linked_message', reason: `linked message ${link} extra` })
+    if (input.protectVueI18nSyntax) {
+      const literals = plainLiterals(value)
+      const candidateLiterals = plainLiterals(candidate)
+      for (const literal of difference(literals, candidateLiterals, literal => literal)) checked.failures.push({ code: 'literal', reason: `literal ${literal} missing` })
+      for (const literal of difference(candidateLiterals, literals, literal => literal)) checked.failures.push({ code: 'literal', reason: `literal ${literal} extra` })
+    }
+  }
+  return checked
 }
 
 function leftoverMarkup(value: string): string[] {
@@ -173,9 +280,9 @@ export function joinForms(forms: ModelForms, categories: readonly PluralForm[], 
     if (byCategory.has(form.category)) return fail(`category ${form.category} twice`)
     byCategory.set(form.category, form.text)
   }
-  const unknown = forms.filter(form => !categories.includes(form.category)).map(form => form.category)
-  if (unknown.length > 0) return fail(`category ${unknown.join(', ')} is not a category of the target language`)
   const one = oneFormValid && forms.length === 1 && forms[0]?.category === 'other'
+  const unknown = forms.filter(form => !categories.includes(form.category) && !one).map(form => form.category)
+  if (unknown.length > 0) return fail(`category ${unknown.join(', ')} is not a category of the target language`)
   const missing = categories.filter(category => !byCategory.has(category))
   if (missing.length > 0 && !one) return fail(`category ${missing.join(', ')} missing`)
   const texts = one ? [byCategory.get('other') ?? ''] : categories.map(category => byCategory.get(category) ?? '')
@@ -202,12 +309,18 @@ function verifyText(input: VerifyItemInput, oneFormValid: boolean): VerifyResult
   const idsMatch = sameMultiset(sourceIds, translationIds, id => id)
   let text = input.translation
   const failures: VerifyFailure[] = []
+  const plural = checkPluralForms(input, oneFormValid)
 
-  if (input.pipePluralCategories !== undefined) {
+  if (plural !== undefined) {
+    text = plural.text
+    failures.push(...plural.failures)
+  }
+  else if (input.pipePluralCategories !== undefined) {
     // CLDR forms the source does not have repeat the placeholders of the source forms
     const checked = checkTokenSet(sourceTokens, translationTokens, text)
     text = checked.text
     failures.push(...checked.failures)
+    if (checked.failures.length === 0) failures.push(...commonFormTokenFailures(input.source, text))
   }
   else if (idsMatch) {
     if (!sameMultiset(sourceTokens, translationTokens, formatToken)) {
@@ -223,19 +336,20 @@ function verifyText(input: VerifyItemInput, oneFormValid: boolean): VerifyResult
     }
   }
 
-  const sourceMarkup = leftoverMarkup(input.source)
-  const translationMarkup = leftoverMarkup(text)
-  for (const markup of difference(translationMarkup, sourceMarkup, value => value)) {
-    failures.push({ code: 'tag_leftover', reason: `unexpected tag-like sequence ${markup}` })
-  }
-
-  const sourceLinks = detectLinkedMessages(input.source).map(message => message.raw)
-  const translationLinks = detectLinkedMessages(text).map(message => message.raw)
-  for (const link of difference(sourceLinks, translationLinks, value => value)) {
-    failures.push({ code: 'linked_message', reason: `linked message ${link} missing` })
-  }
-  for (const link of difference(translationLinks, sourceLinks, value => value)) {
-    failures.push({ code: 'linked_message', reason: `linked message ${link} extra` })
+  if (plural === undefined) {
+    const sourceMarkup = leftoverMarkup(input.source)
+    const translationMarkup = leftoverMarkup(text)
+    for (const markup of difference(translationMarkup, sourceMarkup, value => value)) {
+      failures.push({ code: 'tag_leftover', reason: `unexpected tag-like sequence ${markup}` })
+    }
+    const sourceLinks = detectLinkedMessages(input.source).map(message => message.raw)
+    const translationLinks = detectLinkedMessages(text).map(message => message.raw)
+    for (const link of difference(sourceLinks, translationLinks, value => value)) {
+      failures.push({ code: 'linked_message', reason: `linked message ${link} missing` })
+    }
+    for (const link of difference(translationLinks, sourceLinks, value => value)) {
+      failures.push({ code: 'linked_message', reason: `linked message ${link} extra` })
+    }
   }
 
   if (text.trim().length === 0) {
@@ -254,7 +368,7 @@ function verifyText(input: VerifyItemInput, oneFormValid: boolean): VerifyResult
     }
   }
 
-  if (input.protectVueI18nSyntax) {
+  if (input.protectVueI18nSyntax && plural === undefined) {
     const sourceLiterals = plainLiterals(input.source)
     for (const literal of difference(plainLiterals(text), sourceLiterals, value => value)) {
       failures.push({ code: 'literal', reason: `literal ${literal} is not in the source; write braces and other characters as plain text, without {'…'} escapes` })
@@ -262,9 +376,12 @@ function verifyText(input: VerifyItemInput, oneFormValid: boolean): VerifyResult
   }
 
   if (input.maxLength !== undefined) {
-    const length = detokenize(text, input.interpolation).length
-    if (length > input.maxLength) {
-      failures.push({ code: 'max_length', reason: `text is ${length} characters, limit is ${input.maxLength}` })
+    const values = plural === undefined ? [text] : splitPipePluralForms(text)
+    for (const value of values) {
+      const length = detokenize(values.length > 1 ? value.trim() : value, input.interpolation).length
+      if (length > input.maxLength) {
+        failures.push({ code: 'max_length', reason: `text is ${length} characters, limit is ${input.maxLength}` })
+      }
     }
   }
 

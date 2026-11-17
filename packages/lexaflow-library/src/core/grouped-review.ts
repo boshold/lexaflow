@@ -20,7 +20,7 @@ import { createExecutionControl, isExecutionStopped, type ExecutionControl, type
 import { groupedWriteResources } from './grouped-pipeline.js'
 import { qaGroupedSnapshot } from './grouped-qa.js'
 import { inspectGrouped } from './grouped-status.js'
-import { validateCandidateGroup } from './message-gate.js'
+import { pluralProfileForGroup, validateCandidateGroup } from './message-gate.js'
 import { newQaFindings } from './qa-baseline.js'
 import { REVIEW_CHECKS, selects } from './review-memory.js'
 import { groupInputHash } from './runtime-groups.js'
@@ -157,6 +157,7 @@ async function reviewControlledMessages(context: GroupedReviewContext, options: 
           ...(contexts.length ? { context: contexts.join('\n') } : {}), example: entry.example, note: entry.note,
           ...(group.render.targetForms === 1 ? { maxLength: entry.maxLength } : {}), contextVariant: entry.contextVariant,
           ...(group.render.format === 'i18next' ? { pluralForm: entry.pluralForm } : {
+            pluralProfile: pluralProfileForGroup(group), countVariables: group.render.countVariables,
             pipePluralForms: group.render.targetForms, ...(group.requiredForms.length ? { pipePluralCategories: group.requiredForms } : {}),
             ...(group.countMessage ? { countMessage: true } : {}),
           }) })

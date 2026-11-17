@@ -3,7 +3,8 @@ import type { AiConfig } from '../../types/config.js'
 import { buildBatches } from './batcher.js'
 import { effectiveTier, PROVIDER_INFO } from './provider-info.js'
 import type { AiBatch } from './batcher.js'
-import { buildInstructions, buildReviewInstructions, buildReviewPayload, buildUserPayload } from './prompt.js'
+import { buildInstructions, buildReviewInstructions, buildReviewPayload, buildUserPayload, hasOptionalCountForms } from './prompt.js'
+import type { InstructionOptions } from './prompt.js'
 import { countTokens } from './tokens.js'
 import { UsageMeter } from './usage.js'
 import type { PriceLookup, UsageTokens } from './usage.js'
@@ -20,9 +21,21 @@ export interface EstimateOptions {
   reviewModel?: string
   priceLookup?: PriceLookup
   countTokens?: TokenCounter
+  instructionOptions?: InstructionOptions
 }
 
 type TokenCounter = (text: string) => number | Promise<number>
+
+function renderingFor(texts: TranslateBatchRequest['texts']) {
+  return {
+    pipePlurals: texts.some(text => text.pipePluralForms !== undefined || text.pluralProfile !== undefined),
+    pipePluralCategories: texts.some(text => text.pipePluralCategories !== undefined || text.pluralProfile?.mode === 'cldr'),
+  }
+}
+
+export function reviewResponseOverhead(ids: readonly string[], measure: TokenCounter = countTokens): Promise<number> {
+  return Promise.resolve(measure(JSON.stringify({ corrections: [], confirmedIds: ids })))
+}
 
 interface TokenTotals extends UsageTokens {
   requests: number
@@ -42,7 +55,7 @@ export async function estimateAiRequest(
   const factor = info.tokenFactor ?? 1
   const measure: TokenCounter = async text => Math.ceil(await count(text) * factor)
   const overhead = info.requestOverheadTokens ?? 0
-  const translations = withOverhead(await estimateTranslations(batches, request, options.config, measure), overhead)
+  const translations = withOverhead(await estimateTranslations(batches, request, options.config, measure, options.instructionOptions), overhead)
   const review = request.skipReview ? false : options.config.review
   const reviewBatches = review === 'flagged'
     ? await buildBatches(flaggedSample(request.texts), {
@@ -51,7 +64,7 @@ export async function estimateAiRequest(
         countTokens: count,
       })
     : review ? batches : []
-  const reviews = withOverhead(await estimateReviews(reviewBatches, request, options.config, measure), overhead)
+  const reviews = withOverhead(await estimateReviews(reviewBatches, request, options.config, measure, options.instructionOptions), overhead)
   const billing: UsageBilling = info.kind === 'subscription' ? 'subscription' : effectiveTier(options.config)
   const provider = {
     name: options.config.provider,
@@ -101,9 +114,10 @@ export async function estimateAiReview(
   const info = PROVIDER_INFO[options.config.provider]
   const factor = info.tokenFactor ?? 1
   const measure: TokenCounter = async text => Math.ceil(await count(text) * factor)
-  const instructionTokens = await measure(buildReviewInstructions(options.config, request.targetLocale, true))
   const requests: TokenTotals[] = []
   for (const batch of batches) {
+    const instructionTokens = await measure(buildReviewInstructions(options.config, request.targetLocale, true,
+      options.instructionOptions?.pipePluralCategories ?? renderingFor(request.texts).pipePluralCategories, hasOptionalCountForms(batch.items)))
     const firstId = (id: string): string => batch.idMap.get(id)?.[0] ?? id
     const payload = buildReviewPayload(batch, {
       sourceLocale: request.sourceLocale,
@@ -117,6 +131,7 @@ export async function estimateAiReview(
       requests: 1,
       inputTokens: instructionTokens + await measure(payload) + (info.requestOverheadTokens ?? 0),
       outputTokens: Math.ceil(itemTokens * REVIEW_OUTPUT_FACTOR)
+        + await reviewResponseOverhead(batch.items.map(item => item.id), measure)
         + (options.config.reviewReasoning === 'none' ? 0 : REVIEW_THINKING_ALLOWANCE),
     })
   }
@@ -140,11 +155,12 @@ async function estimateTranslations(
   request: TranslateBatchRequest,
   config: AiConfig,
   measure: TokenCounter,
+  instructionOptions?: InstructionOptions,
 ): Promise<TokenTotals[]> {
   const requests: TokenTotals[] = []
-  const instructionTokens = await measure(buildInstructions(config, { targetLocale: request.targetLocale }))
   const responseWrapperTokens = await measure(JSON.stringify({ items: [] }))
   for (const batch of batches) {
+    const instructionTokens = await measure(buildInstructions(config, { ...(instructionOptions ?? renderingFor(request.texts)), targetLocale: request.targetLocale, countOmission: hasOptionalCountForms(batch.items) }))
     const payload = buildUserPayload(batch, {
       sourceLocale: request.sourceLocale,
       targetLocale: request.targetLocale,
@@ -173,10 +189,12 @@ async function estimateReviews(
   request: TranslateBatchRequest,
   config: AiConfig,
   measure: TokenCounter,
+  instructionOptions?: InstructionOptions,
 ): Promise<TokenTotals[]> {
   const requests: TokenTotals[] = []
-  const instructionTokens = await measure(buildReviewInstructions(config, request.targetLocale))
   for (const batch of batches) {
+    const instructionTokens = await measure(buildReviewInstructions(config, request.targetLocale, config.review === 'flagged',
+      instructionOptions?.pipePluralCategories ?? renderingFor(request.texts).pipePluralCategories, hasOptionalCountForms(batch.items)))
     const translations = new Map(batch.items.map(item => [item.id, item.value]))
     const payload = buildReviewPayload(batch, {
       sourceLocale: request.sourceLocale,
@@ -190,6 +208,7 @@ async function estimateReviews(
       requests: 1,
       inputTokens: instructionTokens + await measure(payload) + translationGrowth,
       outputTokens: Math.ceil(itemTokens * REVIEW_OUTPUT_FACTOR)
+        + await reviewResponseOverhead(batch.items.map(item => item.id), measure)
         + (config.reviewReasoning === 'none' ? 0 : REVIEW_THINKING_ALLOWANCE),
     })
   }

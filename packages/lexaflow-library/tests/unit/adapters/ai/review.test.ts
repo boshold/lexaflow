@@ -10,13 +10,13 @@ function item(id: string, source: string, translation: string): ReviewItem {
   return { item: { id, key: id, value: source }, translation }
 }
 
-function context(corrections: Array<{ id: string; text: string; reason: string; forms?: Array<{ category: 'zero' | 'one' | 'two' | 'few' | 'many' | 'other'; text: string }> }> = []): ReviewBatchContext {
+function context(corrections: Array<{ id: string; text: string; reason: string; forms?: Array<{ category: 'zero' | 'one' | 'two' | 'few' | 'many' | 'other'; text: string }> }> = [], confirmedIds: string[] = []): ReviewBatchContext {
   return {
     locale: 'de',
     batchIndex: 1,
     batchCount: 2,
     interpolation: { prefix: '{{', suffix: '}}' },
-    request: vi.fn().mockResolvedValue({ corrections }),
+    request: vi.fn().mockResolvedValue({ corrections, confirmedIds }),
     isStopError: () => false,
   }
 }
@@ -40,7 +40,7 @@ describe('reviewBatch', () => {
 
     expect(result.corrections.size).toBe(0)
     expect(loggerMocks.debug).toHaveBeenCalledWith(expect.stringContaining('dropped review correction'))
-    expect(loggerMocks.debug).toHaveBeenCalledWith(expect.stringContaining('unknown or duplicate id'))
+    expect(loggerMocks.warn).toHaveBeenCalledWith(expect.stringContaining('unknown, duplicate or missing IDs'))
     expect(loggerMocks.debug.mock.calls[0]![0]).toContain('…; placeholder')
   })
 
@@ -61,7 +61,7 @@ describe('reviewBatch', () => {
   })
 
   it('accepts empty corrections', async () => {
-    await expect(reviewBatch(context(), [item('1', 'Hello', 'Hallo')])).resolves.toEqual({
+    await expect(reviewBatch(context([], ['1']), [item('1', 'Hello', 'Hallo')])).resolves.toEqual({
       corrections: new Map(), warnings: [], dropped: 0, failed: false, confirmed: ['1'],
     })
   })
@@ -70,7 +70,7 @@ describe('reviewBatch', () => {
     const result = await reviewBatch(context([
       { id: '1', text: 'Eins!', reason: 'Better' },
       { id: '2', text: 'Zwei!', reason: 'Better' },
-    ]), [item('1', 'One', 'Eins'), item('2', 'Two', 'Zwei'), item('3', 'Three', 'Drei')])
+    ], ['3']), [item('1', 'One', 'Eins'), item('2', 'Two', 'Zwei'), item('3', 'Three', 'Drei')])
 
     expect(result.warnings).toEqual(['de: review changed 2 of 3 items'])
     expect(loggerMocks.warn).toHaveBeenCalledWith('de: review changed 2 of 3 items')

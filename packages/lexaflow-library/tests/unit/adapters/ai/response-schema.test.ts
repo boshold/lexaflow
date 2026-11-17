@@ -83,7 +83,7 @@ describe('response schemas under strict JSON schema', () => {
       preflight: async () => {},
       run: async (request) => {
         requests.push(request)
-        return { text: '{"items":[],"corrections":[]}', usage: { inputTokens: 1, outputTokens: 1 } }
+        return { text: '{"items":[],"corrections":[],"confirmedIds":[]}', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1 } }
       },
     }
     for (const schema of Object.values(SCHEMAS)) {

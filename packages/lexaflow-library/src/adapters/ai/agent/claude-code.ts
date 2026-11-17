@@ -1,6 +1,7 @@
 import type { EffortLevel, Options, Query, SDKMessage, SDKResultMessage } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
-import { createExecutionControl, type ExecutionControl, type ExecutionControlOptions } from '../../../core/execution-control.js'
+import { createExecutionControl, isExecutionStopped, type ExecutionControl, type ExecutionControlOptions } from '../../../core/execution-control.js'
+import { BudgetExhaustedError, QuotaExhaustedError } from '../errors.js'
 import { AgentError, type AgentErrorKind } from './errors.js'
 import type { AgentReasoning, AgentRunner, AgentRunRequest, AgentRunResult } from './language-model.js'
 import { baseAgentEnv, messageOf, sdkLoader, withTempDir, type WorkingDirectoryHook } from './shared.js'
@@ -96,6 +97,8 @@ function classifyText(text: string): AgentErrorKind {
 
 interface RunState {
   resetAt?: number
+  structuredToolUsed?: boolean
+  assistantTruncated?: boolean
 }
 
 function planLimitError(state: RunState, detail: string): AgentError {
@@ -119,11 +122,13 @@ function inspectMessage(message: SDKMessage, state: RunState): void {
     return
   }
   if (message.type !== 'assistant') return
+  if (message.parent_tool_use_id === null) state.assistantTruncated = message.aborted === true || message.error === 'max_output_tokens'
   for (const block of message.message.content) {
     if (block.type.endsWith('tool_use') && !('name' in block && block.name === STRUCTURED_OUTPUT_TOOL)) {
       const name = 'name' in block ? block.name : block.type
       throw new AgentError('tool-use', `AI_AGENT_TOOL_USE: Claude Code attempted to use the tool "${name}"`)
     }
+    if (block.type === 'tool_use' && block.name === STRUCTURED_OUTPUT_TOOL) state.structuredToolUsed = true
   }
   const error = message.error
   if (error === undefined) return
@@ -134,7 +139,41 @@ function inspectMessage(message: SDKMessage, state: RunState): void {
   throw new AgentError('transient', `Claude Code request failed: ${error}`)
 }
 
+function finishOf(result: SDKResultMessage, state: RunState): Pick<AgentRunResult, 'finishReason' | 'rawFinishReason'> {
+  const terminal = result.terminal_reason
+  if (state.assistantTruncated || terminal === 'aborted_streaming' || terminal === 'aborted_tools') {
+    return { finishReason: 'interrupted', rawFinishReason: terminal ?? result.stop_reason ?? undefined }
+  }
+  if (terminal !== undefined && terminal !== 'completed') {
+    return { finishReason: 'other', rawFinishReason: terminal }
+  }
+  if (result.stop_reason == null) {
+    return terminal === 'completed' ? { finishReason: 'stop', rawFinishReason: terminal } : { finishReason: 'interrupted' }
+  }
+  const raw = result.stop_reason
+  switch (raw) {
+    case 'end_turn':
+    case 'stop_sequence':
+      return { finishReason: 'stop', rawFinishReason: raw }
+    case 'tool_use':
+      return { finishReason: state.structuredToolUsed || terminal === 'completed' ? 'stop' : 'tool-calls', rawFinishReason: raw }
+    case 'max_tokens':
+    case 'model_context_window_exceeded':
+      return { finishReason: 'length', rawFinishReason: raw }
+    case 'refusal':
+      return { finishReason: 'content-filter', rawFinishReason: raw }
+    default:
+      return { finishReason: 'other', rawFinishReason: raw }
+  }
+}
+
 function toRunResult(result: SDKResultMessage, state: RunState): AgentRunResult {
+  if (result.subtype === 'error_max_budget_usd' || result.terminal_reason === 'budget_exhausted') {
+    throw new BudgetExhaustedError('Claude Code reached its request budget')
+  }
+  if (result.terminal_reason === 'blocking_limit' || result.terminal_reason === 'rapid_refill_breaker') {
+    throw planLimitError(state, 'Claude Code reached its plan limit')
+  }
   if (result.subtype === 'error_max_structured_output_retries') {
     throw new AgentError('invalid-output', 'Claude Code did not return output matching the schema')
   }
@@ -161,6 +200,7 @@ function toRunResult(result: SDKResultMessage, state: RunState): AgentRunResult 
   const modelId = entries[0]?.[0]
   return {
     text: JSON.stringify(result.structured_output),
+    ...finishOf(result, state),
     usage: { inputTokens, outputTokens, cacheReadTokens },
     ...(modelId === undefined ? {} : { modelId, listPriceUsd }),
   }
@@ -177,8 +217,8 @@ async function consume(query: Query): Promise<AgentRunResult> {
   return toRunResult(result, state)
 }
 
-function mapThrown(error: unknown): AgentError {
-  if (error instanceof AgentError) return error
+function mapThrown(error: unknown): Error {
+  if (error instanceof AgentError || error instanceof BudgetExhaustedError || error instanceof QuotaExhaustedError || isExecutionStopped(error)) return error
   const text = messageOf(error)
   return errorOfKind(classifyText(text), {}, text)
 }

@@ -94,6 +94,19 @@ async function run(
 }
 
 describe('echo rejection in the engine', () => {
+  it('withholds a duplicated response ID without discarding unrelated valid batch members', async () => {
+    const { result, model, dir } = await run(items => {
+      const rows = translate(items)
+      const first = rows[0]
+      return first ? [...rows, { ...first, text: 'Ambiguous answer' }] : rows
+    }, { retries: 0, count: 10 })
+    expect(result).toMatchObject({ translated: 9, failed: 1, pending: 1 })
+    expect(requestSizes(model)).toEqual([10])
+    const output: unknown = JSON.parse(readFileSync(join(dir, 'output/es.json'), 'utf8'))
+    expect(output).not.toHaveProperty('key000')
+    expect(Object.keys(output ?? {})).toHaveLength(9)
+  })
+
   it('re-requests echoed items in halves until the provider translates them', async () => {
     const { result, model, dir } = await run(items => items.length > 1 ? echoSource(items) : translate(items))
 

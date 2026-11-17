@@ -9,7 +9,7 @@ const runners = vi.hoisted(() => {
   function fake() {
     return {
       preflight: vi.fn(async () => {}),
-      run: vi.fn(async () => ({ text: '{"items":[]}', usage: { inputTokens: 1, outputTokens: 1 } })),
+      run: vi.fn(async () => ({ text: '{"items":[]}', finishReason: 'stop' as const, usage: { inputTokens: 1, outputTokens: 1 } })),
     }
   }
   return { claude: fake(), codex: fake() }

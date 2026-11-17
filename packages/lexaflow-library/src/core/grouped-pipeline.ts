@@ -23,7 +23,7 @@ import { createLogger } from '../utils/logger.js'
 import { RunStoppedError } from './errors.js'
 import { createExecutionControl, isExecutionStopped, type ExecutionControl, type ExecutionControlOptions } from './execution-control.js'
 import { readInspectionSnapshot } from './inspection-snapshot.js'
-import { validateCandidateGroup } from './message-gate.js'
+import { pluralProfileForGroup, validateCandidateGroup } from './message-gate.js'
 import { buildRuntimeGroups, buildSourceRuntimeGroups, groupInputHash } from './runtime-groups.js'
 import { planSourceArtifacts } from './source-artifacts.js'
 import { collapseEqualPipeForms, detokenize, splitPipePluralForms, tokenize } from './tokenizer.js'
@@ -80,6 +80,10 @@ function requestFor(groups: readonly RuntimeGroup[], config: GroupConfig, skipRe
     const value = tokenize(entry.value, config.interpolation, { protectVueI18nSyntax: group.render.format !== 'i18next' }).tokenized
     texts.set(member.id, {
       id: member.id, key: entry.key, value,
+      ...(group.render.format === 'i18next' ? {} : {
+        pluralProfile: pluralProfileForGroup(group), countVariables: group.render.countVariables,
+        ...(entry.pluralForm === undefined ? {} : { pluralFormIndex: group.members.indexOf(member) }),
+      }),
       ...(entry.context === undefined ? {} : { context: entry.context }),
       ...(entry.example === undefined ? {} : { example: entry.example }),
       ...(entry.note === undefined ? {} : { note: entry.note }),

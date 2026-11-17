@@ -31,6 +31,12 @@ function dedupeKey(text: AiRequestText): string {
     text.maxLength,
     text.pluralForm,
     text.contextVariant,
+    text.pipePluralForms,
+    text.pipePluralCategories,
+    text.countMessage,
+    text.pluralProfile,
+    text.pluralFormIndex,
+    text.countVariables,
   ])
 }
 
@@ -49,6 +55,9 @@ function itemForBatch(text: AiRequestText, id: string): AiBatchItem {
     ...(text.pipePluralForms !== undefined && { pipePluralForms: text.pipePluralForms }),
     ...(text.pipePluralCategories !== undefined && { pipePluralCategories: text.pipePluralCategories }),
     ...(text.countMessage === true && { countMessage: true }),
+    ...(text.pluralProfile === undefined ? {} : { pluralProfile: text.pluralProfile }),
+    ...(text.pluralFormIndex === undefined ? {} : { pluralFormIndex: text.pluralFormIndex }),
+    ...(text.countVariables === undefined ? {} : { countVariables: text.countVariables }),
   }
 }
 

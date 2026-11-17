@@ -23,6 +23,8 @@ export interface AgentRunRequest {
 
 export interface AgentRunResult {
   text: string
+  finishReason: LanguageModelV4GenerateResult['finishReason']['unified']
+  rawFinishReason?: string
   usage: { inputTokens: number; outputTokens: number; cacheReadTokens?: number }
   modelId?: string
   listPriceUsd?: number
@@ -70,7 +72,7 @@ function toResult(result: AgentRunResult, fallbackModelId: string): LanguageMode
   const { inputTokens, outputTokens, cacheReadTokens = 0 } = result.usage
   return {
     content: [{ type: 'text', text: result.text }],
-    finishReason: { unified: 'stop', raw: 'stop' },
+    finishReason: { unified: result.finishReason ?? 'interrupted', raw: result.rawFinishReason },
     usage: {
       inputTokens: {
         total: inputTokens,
@@ -104,9 +106,8 @@ export function createAgentLanguageModel(
       try {
         return toResult(await runner.run(request), reportedModelId)
       } catch (error) {
-        // Empty text makes generateText raise NoObjectGeneratedError (retry, then split batch).
         if (error instanceof AgentError && error.kind === 'invalid-output') {
-          return toResult({ text: '', usage: { inputTokens: 0, outputTokens: 0 } }, reportedModelId)
+          return toResult({ text: '', finishReason: 'error', rawFinishReason: 'invalid-output', usage: { inputTokens: 0, outputTokens: 0 } }, reportedModelId)
         }
         throw error
       }

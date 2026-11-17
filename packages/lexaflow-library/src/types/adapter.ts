@@ -2,6 +2,7 @@ import type { ConsistencyIndex } from '../core/consistency.js'
 import type { LeftoverIndex } from '../core/leftover.js'
 import type { ContextVariant, PluralForm } from './entry.js'
 import type { ExecutionControlOptions } from '../core/execution-control.js'
+import type { ResolvedPluralProfile } from '../core/plural-profile.js'
 
 export type UsageBilling = 'free' | 'paid' | 'subscription'
 
@@ -65,6 +66,9 @@ export interface TranslateBatchRequest extends ExecutionControlOptions {
     pipePluralCategories?: PluralForm[]
     /** Count message with a one-form source: equal forms collapse to one; a review correction may have one form */
     countMessage?: boolean
+    pluralProfile?: ResolvedPluralProfile
+    pluralFormIndex?: number
+    countVariables?: readonly string[]
   }>
   sourceLocale: string
   targetLocale: string
