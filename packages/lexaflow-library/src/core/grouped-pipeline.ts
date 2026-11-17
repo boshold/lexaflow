@@ -158,8 +158,11 @@ export async function runGroupedPipeline(context: GroupedPipelineContext, option
     }
     if (lease === undefined) throw new Error('Mutating pipeline requires a write lease')
     const values = new Map<string, string>()
+    const attemptedGroups = new Set<string>()
+    const committedGroups = new Set<string>()
     const failedGroups = new Set<string>()
     const fail = (group: RuntimeGroup, message: string) => {
+      if (!attemptedGroups.has(pair(group))) return
       if (failedGroups.has(pair(group))) return
       failedGroups.add(pair(group))
       result.errors.push({ key: group.runtimeKey.map(String).join('.'), locale: group.locale, error: message })
@@ -173,13 +176,16 @@ export async function runGroupedPipeline(context: GroupedPipelineContext, option
       const generated: RuntimeGroup[] = []
       for (const action of work) {
         if (action.kind === 'raw' || authoredBlank(action.group)) {
+          attemptedGroups.add(pair(action.group))
           const candidate = renderSourceGroupedMessage(action.group)
           const gate = validateCandidateGroup(action.group, candidate, { producer: 'raw', htmlMessages: config.validation.htmlMessages })
           result.diagnostics.push(...gate.diagnostics)
           if (gate.accepted) values.set(pair(action.group), gate.value)
           else fail(action.group, 'Candidate refused by structural gate')
-        } else if (invalidSources.has(pair(action.group))) fail(action.group, 'Source message is structurally invalid')
-        else generated.push(action.group)
+        } else if (invalidSources.has(pair(action.group))) {
+          attemptedGroups.add(pair(action.group))
+          fail(action.group, 'Source message is structurally invalid')
+        } else generated.push(action.group)
       }
       if (generated.length === 0) continue
       if (adapter === undefined) {
@@ -192,6 +198,7 @@ export async function runGroupedPipeline(context: GroupedPipelineContext, option
       const request = requestFor(generated, config, config.handWrittenLocales.includes(locale))
       const maxCostUsd = options.maxCost ?? config.translation.maxCost
       if (maxCostUsd !== undefined) request.budget = { maxCostUsd, spentUsd: result.usage?.total.costUsd ?? 0 }
+      for (const group of generated) attemptedGroups.add(pair(group))
       try {
         const response = await adapter.translateBatch(request)
         if (response.usage) {
@@ -214,6 +221,10 @@ export async function runGroupedPipeline(context: GroupedPipelineContext, option
         }
         const translations = new Map(checked.translations.filter(item => !duplicates.has(item.id)).map(item => [item.id, item.translatedValue]))
         for (const group of generated) {
+          if (response.aborted && !unknown && group.memberIds.every(id => !seen.has(id))) {
+            attemptedGroups.delete(pair(group))
+            continue
+          }
           if (unknown || group.memberIds.some(id => !translations.has(id))) { fail(group, 'Invalid, duplicate or missing response member ID'); continue }
           const restored = new Map<string, string>()
           for (const member of group.members) {
@@ -304,20 +315,13 @@ export async function runGroupedPipeline(context: GroupedPipelineContext, option
         const snapshot = outputsBefore.get(action.group.outputPath)
         return snapshot === undefined || files.has(action.group.outputPath) ? [] : [snapshot]
       })
-      try {
-        const committed = await commitGroupTransaction({ locale, sources: [...dependencies(actions.map(action => action.group)), ...acceptanceSnapshots,
-          ...(prunes.length ? sourcesBefore : [])], outputs,
-          project: { snapshot: lockSnapshot, expectedRevision: revision, patches }, lease,
-          barrier: async (point, journal) => {
-            await context.transactionBarrier?.(point, journal)
-            if (point !== 'committed') return
-            for (const resource of journal.resources) {
-              if (resource.path === lockFile) lockSnapshot = { file: lockFile, hash: resource.afterHash }
-              else outputsBefore.set(resource.path, { file: resource.path, hash: resource.afterHash })
-            }
-          } })
-        if (committed.revision !== null) revision = committed.revision
+      let durableCommit = false
+      let accounted = false
+      const accountCommit = () => {
+        if (accounted) return
+        accounted = true
         result.translated += completed.length
+        for (const group of completed) committedGroups.add(pair(group))
         const acceptedMembers = echoMembers.get(locale)
         if (acceptedMembers !== undefined) {
           const ids = completed.filter(group => group.memberIds.some(id => acceptedMembers.has(id))).map(group => group.id)
@@ -333,12 +337,32 @@ export async function runGroupedPipeline(context: GroupedPipelineContext, option
         }
         const satisfied = new Set([...completed.map(pair), ...actions.filter(action => action.kind === 'accept').map(action => pair(action.group))])
         result.pending -= plan.pending.filter(group => satisfied.has(pair(group))).length
+      }
+      try {
+        const committed = await commitGroupTransaction({ locale, sources: [...dependencies(actions.map(action => action.group)), ...acceptanceSnapshots,
+          ...(prunes.length ? sourcesBefore : [])], outputs,
+          project: { snapshot: lockSnapshot, expectedRevision: revision, patches }, lease,
+          barrier: async (point, journal) => {
+            if (point === 'committed') {
+              // P2 has persisted the final lock and committed journal at this boundary.
+              durableCommit = true
+              if (journal.afterRevision !== null) revision = journal.afterRevision
+              for (const resource of journal.resources) {
+                if (resource.path === lockFile) lockSnapshot = { file: lockFile, hash: resource.afterHash }
+                else outputsBefore.set(resource.path, { file: resource.path, hash: resource.afterHash })
+              }
+            }
+            await context.transactionBarrier?.(point, journal)
+          } })
+        if (committed.revision !== null) revision = committed.revision
+        accountCommit()
       } catch (error) {
         const conflict = error instanceof TransactionError && ['SOURCE_CHANGED', 'OUTPUT_CHANGED', 'LOCK_CHANGED'].includes(error.code)
-        recoveryRequired = await bytesAt(transactionJournalPath(lockFile)) !== null
+        recoveryRequired = durableCommit || await bytesAt(transactionJournalPath(lockFile)) !== null
         if (!conflict && !recoveryRequired) throw error
         const code = recoveryRequired ? 'RECOVERY_REQUIRED' : error instanceof TransactionError ? error.code : 'TRANSACTION_FAILED'
-        for (const group of completed) fail(group, code)
+        if (durableCommit) accountCommit()
+        else for (const group of completed) fail(group, code)
         result.diagnostics.push({ code, file: error instanceof TransactionError ? error.file : lockFile, severity: 'error', message: code })
         if (recoveryRequired) break
       }
@@ -348,27 +372,32 @@ export async function runGroupedPipeline(context: GroupedPipelineContext, option
       const artifactGroups = sourceGroups.filter(group => group.outputPath === artifact.file)
       const inputs = artifactDependencies.get(artifact.file) ?? []
       if (globalChange || changedOutputs.has(artifact.file) || artifactGroups.some(affected) || inputs.some(input => changedSources.has(input.file))) continue
+      let durableCommit = false
       try {
         const committed = await commitGroupTransaction({ locale: null, sources: inputs,
           outputs: [{ kind: 'authoring', snapshot: snapshotOf(artifact.file, artifact.originalBytes), bytes: artifact.desiredBytes }],
           project: { snapshot: lockSnapshot, expectedRevision: revision }, lease,
           barrier: async (point, journal) => {
+            if (point === 'committed') {
+              durableCommit = true
+              if (journal.afterRevision !== null) revision = journal.afterRevision
+              const lock = journal.resources.find(resource => resource.path === lockFile)
+              if (lock) lockSnapshot = { file: lockFile, hash: lock.afterHash }
+            }
             await context.transactionBarrier?.(point, journal)
-            if (point !== 'committed') return
-            const lock = journal.resources.find(resource => resource.path === lockFile)
-            if (lock) lockSnapshot = { file: lockFile, hash: lock.afterHash }
           } })
         if (committed.revision !== null) revision = committed.revision
         result.sourceFilesWritten += Number(committed.changed)
       } catch (error) {
-        recoveryRequired = await bytesAt(transactionJournalPath(lockFile)) !== null
+        if (durableCommit) result.sourceFilesWritten++
+        recoveryRequired = durableCommit || await bytesAt(transactionJournalPath(lockFile)) !== null
         if (recoveryRequired) result.diagnostics.push({ code: 'RECOVERY_REQUIRED', file: lockFile, severity: 'error', message: 'Source artifact transaction requires recovery' })
         else if (error instanceof TransactionError && ['SOURCE_CHANGED', 'OUTPUT_CHANGED', 'LOCK_CHANGED'].includes(error.code)) result.diagnostics.push({ code: error.code, file: error.file, severity: 'error', message: error.message })
         else throw error
       }
     }
-    result.failed = plan.actions.filter(action => (action.kind === 'translate' || action.kind === 'raw') && !values.has(pair(action.group))).length
-    result.failed = Math.max(result.failed, result.errors.length)
+    result.toTranslate = plan.actions.filter(action => action.kind === 'translate' && !committedGroups.has(pair(action.group))).length
+    result.failed = failedGroups.size
     if (result.stopped) result.stopped.pending = result.pending
     return { ...result, duration: Date.now() - started }
   }

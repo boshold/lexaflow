@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { promises as fs } from 'node:fs'
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -17,7 +18,10 @@ import { estimateAiRequest } from '../../src/adapters/ai/estimate.js'
 import { scriptedModel } from '../unit/adapters/ai/mock-model.js'
 
 const directories: string[] = []
-afterEach(async () => { for (const dir of directories.splice(0)) await rm(dir, { recursive: true, force: true }) })
+afterEach(async () => {
+  vi.restoreAllMocks()
+  for (const dir of directories.splice(0)) await rm(dir, { recursive: true, force: true })
+})
 async function fixture(source: unknown, overrides: Record<string, unknown> = {}) {
   const cwd = await mkdtemp(resolve('.grouped-pipeline-'))
   directories.push(cwd)
@@ -50,7 +54,7 @@ describe('internal grouped translation pipeline', () => {
     const engine = composeGroupEngine(services)
     expect(f.createAdapter).not.toHaveBeenCalled()
     const first = await engine.translate()
-    expect(first).toMatchObject({ translated: 1, pending: 0, failed: 0, sourceFilesWritten: 1 })
+    expect(first).toMatchObject({ translated: 1, pending: 0, failed: 0, sourceFilesWritten: 1, toTranslate: 0 })
     expect(await f.read()).toEqual({ hello: 'DE Hello {name}' })
     expect(await f.read('out/en.json')).toEqual({ hello: 'Hello {name}' })
     const before = await readFile(join(f.cwd, 'out/de.json'))
@@ -89,7 +93,7 @@ describe('internal grouped translation pipeline', () => {
     const before = await f.read()
     const old = await f.lock()
     f.respond(request => ({ translations: request.texts.filter(text => text.pluralForm !== 'other').map(text => ({ id: text.id, translatedValue: `NEW ${text.value}` })) }))
-    expect(await runGroupedPipeline(f.context, { force: true })).toMatchObject({ translated: 1, failed: 1, pending: 0 })
+    expect(await runGroupedPipeline(f.context, { force: true })).toMatchObject({ translated: 1, failed: 1, pending: 0, toTranslate: 1 })
     expect((await f.read()).count).toBe(before.count)
     expect((await f.read()).hello).toBe('NEW Hello')
     expect((await f.lock()).groups['["",["count"]]']).toEqual(old.groups['["",["count"]]'])
@@ -412,12 +416,55 @@ describe('internal grouped translation pipeline', () => {
     const result = await runGroupedPipeline({ ...f.context, transactionBarrier: (point, journal) => {
       if (point === 'prepared' && journal.locale === 'fr') throw new Error('Injected write failure')
     } })
-    expect(result).toMatchObject({ translated: 1, pending: 1, failed: 1, sourceFilesWritten: 0 })
+    expect(result).toMatchObject({ translated: 1, pending: 1, failed: 1, sourceFilesWritten: 0, toTranslate: 1 })
     expect(result.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'RECOVERY_REQUIRED' })]))
     expect(await f.read()).toEqual({ hello: 'DE Hello' })
     await expect(runGroupedPipeline(f.context, { check: true })).rejects.toMatchObject({ code: 'RECOVERY_REQUIRED' })
     expect(await runGroupedPipeline(f.context)).toMatchObject({ translated: 0, pending: 0, sourceFilesWritten: 1 })
     expect(await f.read('out/fr.json')).toEqual({ hello: 'DE Hello' })
+  })
+
+  it.each(['target', 'source'] as const)('accounts durable %s writes when the committed barrier throws', async kind => {
+    const f = await fixture({ hello: 'Hello' }, { targetLocales: ['de', 'fr'] })
+    const result = await runGroupedPipeline({ ...f.context, transactionBarrier: (point, journal) => {
+      if (point === 'committed' && journal.locale === (kind === 'target' ? 'de' : null)) throw new Error('Committed boundary failure')
+    } })
+    expect(result).toMatchObject({ translated: kind === 'target' ? 1 : 2, pending: kind === 'target' ? 1 : 0,
+      failed: 0, toTranslate: kind === 'target' ? 1 : 0, sourceFilesWritten: kind === 'target' ? 0 : 1 })
+    expect(result.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'RECOVERY_REQUIRED' })]))
+    expect(result.errors).toEqual([])
+    expect(await f.read()).toEqual({ hello: 'DE Hello' })
+    if (kind === 'target') await expect(readFile(join(f.cwd, 'out/fr.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+    else expect(await f.read('out/en.json')).toEqual({ hello: 'Hello' })
+    expect((await f.lock()).groups['["",["hello"]]']?.targets.de).toBeDefined()
+    await expect(runGroupedPipeline(f.context, { check: true })).rejects.toMatchObject({ code: 'RECOVERY_REQUIRED' })
+    expect(await runGroupedPipeline(f.context)).toMatchObject({ translated: kind === 'target' ? 1 : 0, pending: 0, failed: 0, toTranslate: 0 })
+  })
+
+  it.each(['target', 'source'] as const)('accounts durable %s writes when transaction cleanup fails', async kind => {
+    const f = await fixture({ hello: 'Hello' }, { targetLocales: ['de', 'fr'] })
+    let failCleanup = false
+    let injected = false
+    const originalRm = fs.rm
+    vi.spyOn(fs, 'rm').mockImplementation(async (file, options) => {
+      if (failCleanup && !injected && typeof file === 'string' && file.endsWith('.stage')) {
+        injected = true
+        throw new Error('Cleanup failure')
+      }
+      return originalRm(file, options)
+    })
+    const result = await runGroupedPipeline({ ...f.context, transactionBarrier: (point, journal) => {
+      if (point === 'committed' && journal.locale === (kind === 'target' ? 'de' : null)) failCleanup = true
+    } })
+    expect(injected).toBe(true)
+    expect(result).toMatchObject({ translated: kind === 'target' ? 1 : 2, pending: kind === 'target' ? 1 : 0,
+      failed: 0, toTranslate: kind === 'target' ? 1 : 0, sourceFilesWritten: kind === 'target' ? 0 : 1 })
+    expect(result.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'RECOVERY_REQUIRED' })]))
+    expect(result.errors).toEqual([])
+    expect(await f.read()).toEqual({ hello: 'DE Hello' })
+    if (kind === 'source') expect(await f.read('out/en.json')).toEqual({ hello: 'Hello' })
+    await expect(runGroupedPipeline(f.context, { dry: true })).rejects.toMatchObject({ code: 'RECOVERY_REQUIRED' })
+    expect(await runGroupedPipeline(f.context)).toMatchObject({ translated: kind === 'target' ? 1 : 0, pending: 0, failed: 0, toTranslate: 0 })
   })
 
   it('returns safe partial errors when a custom adapter throws secret-bearing details', async () => {
@@ -475,10 +522,33 @@ describe('internal grouped translation pipeline', () => {
     f.respond(request => ({ translations: request.texts.map(text => ({ id: text.id, translatedValue: 'Hallo' })),
       aborted: { reason: 'budget', message: 'SECRET_SENTINEL_vendor_detail' } }))
     const result = await runGroupedPipeline(f.context)
-    expect(result).toMatchObject({ translated: 1, pending: 1, stopped: { reason: 'budget', message: 'Translation stopped by budget', pending: 1 } })
+    expect(result).toMatchObject({ translated: 1, pending: 1, failed: 0, toTranslate: 1, stopped: { reason: 'budget', message: 'Translation stopped by budget', pending: 1 } })
     expect(JSON.stringify(result)).not.toContain('SECRET_SENTINEL')
     expect(f.calls).toHaveLength(1)
     await expect(readFile(join(f.cwd, 'out/fr.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('keeps a wholly unsent budget-aborted batch pending without failures', async () => {
+    const f = await fixture({ hello: 'Hello' }, { targetLocales: ['de', 'fr'] })
+    f.respond(() => ({ translations: [], aborted: { reason: 'budget', message: 'No request admitted' } }))
+    expect(await runGroupedPipeline(f.context)).toMatchObject({ translated: 0, pending: 2, failed: 0, toTranslate: 2, errors: [] })
+    expect(f.calls.map(call => call.targetLocale)).toEqual(['de'])
+  })
+
+  it.each(['failure-mode', 'cancel'] as const)('keeps unscheduled locales pending after %s stops scheduling', async reason => {
+    const f = await fixture({ hello: 'Hello' }, { targetLocales: ['de', 'fr'], translation: { failureMode: 'abort' } })
+    const controller = new AbortController()
+    f.respond(request => {
+      if (reason === 'failure-mode') return { translations: [] }
+      controller.abort()
+      return { translations: request.texts.map(text => ({ id: text.id, translatedValue: 'Hallo' })) }
+    })
+    const result = await runGroupedPipeline(f.context, { signal: controller.signal })
+    expect(result).toMatchObject({ translated: reason === 'cancel' ? 1 : 0, pending: reason === 'cancel' ? 1 : 2,
+      failed: reason === 'cancel' ? 0 : 1, toTranslate: reason === 'cancel' ? 1 : 2 })
+    expect(f.calls.map(call => call.targetLocale)).toEqual(['de'])
+    if (reason === 'cancel') expect(result.cancelled).toBe(true)
+    else expect(result.errors.map(error => error.locale)).toEqual(['de'])
   })
 
   it('keeps shared batch term notes scoped through real adapter generation, retry and review', async () => {
