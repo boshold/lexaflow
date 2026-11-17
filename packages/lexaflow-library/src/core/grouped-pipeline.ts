@@ -290,6 +290,7 @@ export async function runGroupedPipeline(context: GroupedPipelineContext, option
     }
     let recoveryRequired = false
     for (const locale of config.targetLocales) {
+      if (options.locales !== undefined && !options.locales.includes(locale)) continue
       const actions = plan.actions.filter(action => action.group.locale === locale && !affected(action.group))
       const patches: { id: string; target?: TargetState }[] = []
       const outputs: TransactionOutput[] = []

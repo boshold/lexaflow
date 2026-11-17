@@ -143,6 +143,27 @@ describe('internal grouped translation pipeline', () => {
     await expect(runGroupedPipeline(f.context, { force: true, includeAdopted: true, humanEdits: 'preserve' })).rejects.toMatchObject({ code: 'INVALID_OPTIONS' })
   })
 
+  it('keeps scoped reset atomic with second-locale acceptance on an output conflict', async () => {
+    const f = await fixture({ hello: 'Hello' }, { targetLocales: ['de', 'fr'], handWrittenLocales: ['fr'] })
+    await runGroupedPipeline(f.context)
+    const lockFile = join(f.cwd, '.lexaflow-lock.json')
+    const lockBefore = await readFile(lockFile)
+    const germanBefore = await readFile(join(f.cwd, 'out/de.json'))
+    const edited = '{"hello":"Concurrent French edit"}\n'
+    const stagedLocales: (string | null)[] = []
+    f.context.transactionBarrier = async (point, journal) => {
+      if (point !== 'staged') return
+      stagedLocales.push(journal.locale)
+      if (journal.locale === 'fr') await writeFile(join(f.cwd, 'out/fr.json'), edited)
+    }
+    const result = await runGroupedPipeline(f.context, { resetLock: true, locales: ['fr'] })
+    expect(result.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'SOURCE_CHANGED' })]))
+    expect(stagedLocales).toEqual(['fr'])
+    expect(await readFile(lockFile)).toEqual(lockBefore)
+    expect(await readFile(join(f.cwd, 'out/de.json'))).toEqual(germanBefore)
+    expect(await readFile(join(f.cwd, 'out/fr.json'), 'utf8')).toBe(edited)
+  })
+
   it('handwritten acceptance preserves exact output bytes and invalid present values without state', async () => {
     const f = await fixture({ good: 'Hello', bad: 'Hello {{name}}', absent: 'Missing' }, { handWrittenLocales: ['de'] })
     await runGroupedPipeline(f.context, { keys: 'absent' })
