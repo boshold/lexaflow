@@ -251,7 +251,7 @@ export function createGroupedCommandHandlers(dependencies: GroupedCommandDepende
     import: (input: unknown) => run(async () => {
       const options = parse(ImportSchema, input)
       const result = await dependencies.importCatalog({ format: options.format, input: options.input, output: options.output, locale: options.locale, cwd })
-      return { result, code: 0, terminal: `${result.imported} imported${result.written ? '' : ', unchanged'}` }
+      return { result, code: result.diagnostics.some(diagnostic => diagnostic.severity === 'error') ? 3 : 0, terminal: `${result.imported} imported${result.written ? '' : ', unchanged'}` }
     }),
   }
 }
