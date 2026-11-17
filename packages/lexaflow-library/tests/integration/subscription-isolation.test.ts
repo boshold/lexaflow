@@ -40,7 +40,7 @@ async function readPid(root: string): Promise<number> {
   return pidRecord.parse(JSON.parse(await readFile(join(root, 'native.json'), 'utf8'))).pid
 }
 
-async function fixture(mode: 'hold' | 'tool' | 'parse' | 'success' | 'close' | 'api-auth' | 'preflight' = 'hold', vendor: 'codex' | 'claude' = 'codex') {
+async function fixture(mode: 'hold' | 'tool' | 'parse' | 'success' | 'close' | 'api-auth' | 'preflight' | 'startup-missing' = 'hold', vendor: 'codex' | 'claude' = 'codex') {
   const fixtureSource = fileURLToPath(new URL(vendor === 'codex' ? '../fixtures/subscription-native.mjs' : '../fixtures/subscription-claude.mjs', import.meta.url))
   await mkdir(fixtureParent, { recursive: true })
   const root = await mkdtemp(join(fixtureParent, 'case-'))
@@ -176,6 +176,30 @@ describe.skipIf(!posix)('subscription process isolation on supported POSIX hosts
       expect(native.env).not.toHaveProperty('OPENAI_API_KEY')
       expect(pidExists(native.pid)).toBe(false)
       expect(await readFile(join(owned.root, 'canary.txt'), 'utf8')).toBe('unchanged\n')
+    } finally { await owned.cleanup() }
+  })
+
+  it.each(['run', 'preflight'] as const)('classifies pinned Codex launcher missing-native startup during %s', async operation => {
+    const owned = await fixture('startup-missing')
+    const children: OwnedPid[] = []
+    try {
+      const runner = createCodexRunner({ executable: owned.executable, resolveBinary: () => owned.executable, env: owned.env, onProcess: (pid, kind) => children.push({ pid, kind }) })
+      const error: unknown = await (operation === 'run' ? runner.run(request()) : runner.preflight()).catch((caught: unknown) => caught)
+      expect(error).toMatchObject({ kind: 'cli-missing' })
+      expect(String(error)).not.toContain(owned.root)
+      expect(String(error)).not.toContain('@openai/codex-linux-x64')
+      expect(pidExists(await readPid(owned.root))).toBe(false)
+      for (const child of children) expect(pidExists(child.pid)).toBe(false)
+    } finally { await cleanupPids(children); await owned.cleanup() }
+  })
+
+  it('classifies a missing Codex Node entry as setup failure without echoing its path', async () => {
+    const owned = await fixture()
+    try {
+      const error: unknown = await createCodexRunner({ resolveBinary: () => join(owned.root, secret, 'missing.mjs'), env: owned.env }).preflight().catch((caught: unknown) => caught)
+      expect(error).toMatchObject({ kind: 'cli-missing' })
+      expect(String(error)).not.toContain(secret)
+      expect(await hasFile(join(owned.root, 'native.json'))).toBe(false)
     } finally { await owned.cleanup() }
   })
 

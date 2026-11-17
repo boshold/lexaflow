@@ -272,7 +272,8 @@ async function consume(query: Query, state: RunState): Promise<AgentRunResult> {
 function mapThrown(error: unknown): Error {
   if (error instanceof AgentError || error instanceof BudgetExhaustedError || error instanceof QuotaExhaustedError || isExecutionStopped(error)) return error
   const text = messageOf(error)
-  if (z.object({ code: z.literal('ENOENT') }).safeParse(error).success || /Claude Code executable not found|ENOENT/i.test(text)) {
+  const missingPinnedNative = /^Native CLI binary for [a-z0-9]+-[a-z0-9]+ not found\. Reinstall @anthropic-ai\/claude-agent-sdk without --omit=optional, or set options\.pathToClaudeCodeExecutable\.$/.test(text)
+  if (z.object({ code: z.literal('ENOENT') }).safeParse(error).success || /Claude Code executable not found|ENOENT/i.test(text) || missingPinnedNative) {
     return new AgentError('cli-missing', 'AI_CLI_MISSING: Claude Code executable is unavailable')
   }
   return errorOfKind(classifyText(text), { assistantUsage: new Map() })

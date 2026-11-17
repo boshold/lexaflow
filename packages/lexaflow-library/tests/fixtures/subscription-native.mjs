@@ -10,6 +10,9 @@ const emit = value => process.stdout.write(`${JSON.stringify(value)}\n`)
 process.on('SIGTERM', () => record('term.json', { pid: process.pid, at: Date.now() }))
 process.stdin.resume()
 record('native.json', { pid: process.pid, parentPid: process.ppid, cwd: process.cwd(), argv: process.argv.slice(2), env: process.env })
+if (config.mode === 'startup-missing') {
+  throw new Error('Missing optional dependency @openai/codex-linux-x64. Reinstall Codex: pnpm add -g @openai/codex@latest')
+}
 
 for (const location of [
   process.env.HOME && join(process.env.HOME, '.codex', 'config.toml'),

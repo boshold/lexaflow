@@ -477,6 +477,11 @@ describe('codex runner run()', () => {
     expect(error instanceof Error && error.message).toContain('pnpm add -D @openai/codex-sdk')
     await expect(runner.preflight()).rejects.toMatchObject({ kind: 'sdk-missing' })
   })
+
+  it('does not classify unrelated missing dependencies as missing Codex native startup', async () => {
+    sdk.results = [new Error('Missing optional dependency @other/tool-linux-x64. Reinstall Codex: pnpm add -g @openai/codex@latest')]
+    await expect(createCodexRunner().run(request())).rejects.toMatchObject({ kind: 'transient' })
+  })
 })
 
 describe('codex runner preflight()', () => {

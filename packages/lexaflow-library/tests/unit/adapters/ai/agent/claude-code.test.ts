@@ -686,6 +686,19 @@ describe('claude-code runner preflight()', () => {
     sdk.beforeAccount.mockRejectedValueOnce(Object.assign(new Error('spawn failed'), { code: 'ENOENT' }))
     await expect(createClaudeCodeRunner().preflight()).rejects.toMatchObject({ kind: 'cli-missing' })
   })
+
+  it.each(['run', 'preflight'] as const)('classifies the pinned SDK missing-native error during %s', async operation => {
+    sdk.beforeAccount.mockRejectedValueOnce(new Error('Native CLI binary for linux-x64 not found. Reinstall @anthropic-ai/claude-agent-sdk without --omit=optional, or set options.pathToClaudeCodeExecutable.'))
+    const runner = createClaudeCodeRunner()
+    const error: unknown = await (operation === 'run' ? runner.run(request()) : runner.preflight()).catch((caught: unknown) => caught)
+    expect(error).toMatchObject({ kind: 'cli-missing', message: 'AI_CLI_MISSING: Claude Code executable is unavailable' })
+    expect(sdk.prompts).toEqual([])
+  })
+
+  it('does not classify unrelated native diagnostics as a missing Claude executable', async () => {
+    sdk.beforeAccount.mockRejectedValueOnce(new Error('Native CLI binary for linux-x64 not found in a model response'))
+    await expect(createClaudeCodeRunner().preflight()).rejects.toMatchObject({ kind: 'transient' })
+  })
 })
 
 describe('buildClaudeEnv', () => {

@@ -137,6 +137,7 @@ const AUTH_TEXT =
 const MODEL_TEXT = /model.{0,80}(not found|does not exist|not supported)|model_not_found/i
 const UNSUPPORTED_MINIMAL_TEXT = /minimal/i
 const REASONING_TEXT = /reasoning|effort/i
+const MISSING_NATIVE_TEXT = /(?:^|\n|: )(?:Error: )?Missing optional dependency @openai\/codex-(?:linux|darwin|win32)-(?:x64|arm64)\. Reinstall Codex: (?:bun install -g|pnpm add -g|vp install -g|npm install -g) @openai\/codex@latest(?:\s|$)/
 const RETRY_AT_TEXT = /try again at ([^\n]+?)\.?\s*$/im
 const CLOCK_TEXT = /^(\d{1,2}):(\d{2})\s*([ap]m)?$/i
 
@@ -173,6 +174,7 @@ function classify(text: string): AgentErrorKind {
 export function mapCodexError(error: unknown): Error {
   if (error instanceof AgentError || error instanceof BudgetExhaustedError || error instanceof QuotaExhaustedError || isExecutionStopped(error)) return error
   const text = messageOf(error)
+  if (MISSING_NATIVE_TEXT.test(text)) return missingCliError()
   const kind = classify(text)
   if (kind === 'plan-limit') {
     const resetAt = parseResetAt(text)
@@ -287,8 +289,13 @@ export interface CommandOutcome {
   output: string
 }
 
+function missingCliError(): AgentError {
+  return new AgentError('cli-missing', 'AI_CLI_MISSING: Codex executable is unavailable. Reinstall @openai/codex-sdk with optional dependencies.')
+}
+
 async function runLoginStatus(binary: string, cwd: string, control: ExecutionControl, source: NodeJS.ProcessEnv): Promise<CommandOutcome> {
   control.throwIfStopped()
+  if (!existsSync(binary)) throw missingCliError()
   const env = await createCodexEnvironment(cwd, source)
   const owner = createOwnedProcesses(control)
   try {
@@ -312,6 +319,7 @@ async function runLoginStatus(binary: string, cwd: string, control: ExecutionCon
 export function checkLoginStatus(outcome: CommandOutcome): void {
   if (outcome.exitCode === null) throw new AgentError('transient', 'codex login status did not finish')
   if (outcome.exitCode === 0 && /chatgpt/i.test(outcome.output) && !/api key/i.test(outcome.output)) return
+  if (outcome.exitCode !== 0 && MISSING_NATIVE_TEXT.test(outcome.output)) throw missingCliError()
   const reason = /api key/i.test(outcome.output)
     ? 'Codex is configured with an API key, not a ChatGPT subscription'
     : 'Codex is not logged in with ChatGPT'
