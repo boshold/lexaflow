@@ -1,8 +1,8 @@
-import { spawn } from 'node:child_process'
-import { createExecutionControl, executionShutdownDeadline, isExecutionStopped, waitForExecution, type ExecutionControl, type ExecutionControlOptions } from '../../../core/execution-control.js'
+import { createExecutionControl, executionShutdownDeadline, isExecutionStopped, resumeExecutionAfterCleanup, waitForExecution, type ExecutionControl, type ExecutionControlOptions } from '../../../core/execution-control.js'
 import { existsSync, realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
+import { mkdtemp } from 'node:fs/promises'
 import type {
   CodexOptions,
   ModelReasoningEffort,
@@ -15,6 +15,8 @@ import { BudgetExhaustedError, QuotaExhaustedError } from '../errors.js'
 import { agentUsageOf, measuredAgentNumber, unknownAgentUsage, type AgentReasoning, type AgentRunner, type AgentRunRequest, type AgentRunResult } from './language-model.js'
 import { observeUsageError, type UsageObservation } from '../usage.js'
 import { baseAgentEnv, messageOf, sdkLoader, sdkMissingError, withTempDir, type WorkingDirectoryHook } from './shared.js'
+import { createCodexEnvironment, createCodexProcess } from './codex-process.js'
+import { createOwnedProcesses } from './owned-process.js'
 
 type CodexSdk = typeof import('@openai/codex-sdk')
 type SdkImporter = () => Promise<CodexSdk>
@@ -27,6 +29,7 @@ const TOOL_ITEM_TYPES: ReadonlySet<ThreadItem['type']> = new Set([
   'mcp_tool_call',
   'web_search',
 ])
+const PASSIVE_ITEM_TYPES: ReadonlySet<string> = new Set(['agent_message', 'reasoning', 'error', 'todo_list'])
 
 // Tied to Codex 0.167: re-check with the lockdown contract test on every SDK bump.
 export const CODEX_DISABLED_FEATURES: readonly string[] = Object.freeze([
@@ -103,6 +106,7 @@ export function buildCodexOptions(instructions: string): CodexOptions {
       features: Object.fromEntries(CODEX_DISABLED_FEATURES.map(name => [name, false])),
       agents: { enabled: false },
       allow_login_shell: false,
+      forced_login_method: 'chatgpt',
       notify: [],
       web_search: 'disabled',
       ...(instructions === '' ? {} : { developer_instructions: instructions }),
@@ -172,19 +176,17 @@ export function mapCodexError(error: unknown): Error {
   const kind = classify(text)
   if (kind === 'plan-limit') {
     const resetAt = parseResetAt(text)
-    return new AgentError('plan-limit', text, {
-      cause: error,
+    return new AgentError('plan-limit', 'Codex subscription usage limit reached', {
       ...(resetAt === undefined ? {} : { resetAt }),
     })
   }
   if (kind === 'model') {
     return new AgentError(
       'model',
-      `Codex rejected the model. Set a different one in ai.providers.codex.model: ${text}`,
-      { cause: error },
+      'Codex rejected the model. Set a different one in ai.providers.codex.model.',
     )
   }
-  return new AgentError(kind, `Codex request failed: ${text}`, { cause: error })
+  return new AgentError(kind, kind === 'auth' ? 'Codex subscription authentication failed. Run "codex login".' : 'Codex request failed')
 }
 
 function isUnsupportedMinimal(error: unknown): boolean {
@@ -199,8 +201,8 @@ interface CollectedTurn {
   completed: boolean
 }
 
-function toolUseError(item: ThreadItem): AgentError {
-  return new AgentError('tool-use', `AI_AGENT_TOOL_USE: Codex attempted tool activity "${item.type}"`)
+function toolUseError(): AgentError {
+  return new AgentError('tool-use', 'AI_AGENT_TOOL_USE: Codex attempted unsupported tool activity')
 }
 
 // Error items (e.g. "Code Mode is unavailable") are expected with the lockdown flags and ignored.
@@ -210,9 +212,9 @@ async function collectTurn(events: AsyncGenerator<ThreadEvent>, abort: () => voi
       case 'item.started':
       case 'item.updated':
       case 'item.completed':
-        if (TOOL_ITEM_TYPES.has(event.item.type)) {
+        if (TOOL_ITEM_TYPES.has(event.item.type) || !PASSIVE_ITEM_TYPES.has(event.item.type)) {
           abort()
-          throw toolUseError(event.item)
+          throw toolUseError()
         }
         if (event.item.type === 'agent_message') {
           if (turn.completed) {
@@ -285,41 +287,26 @@ export interface CommandOutcome {
   output: string
 }
 
-function runLoginStatus(binary: string, cwd: string, control: ExecutionControl): Promise<CommandOutcome> {
+async function runLoginStatus(binary: string, cwd: string, control: ExecutionControl, source: NodeJS.ProcessEnv): Promise<CommandOutcome> {
   control.throwIfStopped()
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [binary, 'login', 'status'], {
-      cwd, env: buildCodexEnv(), stdio: ['ignore', 'pipe', 'pipe'],
-    })
+  const env = await createCodexEnvironment(cwd, source)
+  const owner = createOwnedProcesses(control)
+  try {
+    const child = owner.spawn(process.execPath, [binary, 'login', 'status'], { cwd, env })
     const chunks: Buffer[] = []
-    let stopped: Error | undefined
-    let killTimer: ReturnType<typeof setTimeout> | undefined
-    const terminate = (reason: Error) => {
-      stopped ??= reason
-      child.kill('SIGTERM')
-      killTimer ??= setTimeout(() => child.kill('SIGKILL'), Math.max(0, executionShutdownDeadline(control) - Date.now()))
-    }
-    const onAbort = () => {
-      try { control.throwIfStopped() }
-      catch (error) { if (error instanceof Error) terminate(error) }
-    }
-    const timeout = setTimeout(() => terminate(new AgentError('transient', 'Codex login status did not finish in time')), PREFLIGHT_TIMEOUT_MS)
-    const cleanup = () => {
-      clearTimeout(timeout)
-      if (killTimer !== undefined) clearTimeout(killTimer)
-      control.signal.removeEventListener('abort', onAbort)
-    }
-    control.signal.addEventListener('abort', onAbort, { once: true })
-    if (control.signal.aborted) onAbort()
     child.stdout.on('data', (chunk: Buffer) => chunks.push(chunk))
     child.stderr.on('data', (chunk: Buffer) => chunks.push(chunk))
-    child.once('error', error => { cleanup(); reject(stopped ?? error) })
-    child.once('close', exitCode => {
-      cleanup()
-      if (stopped) reject(stopped)
-      else resolve({ exitCode, output: Buffer.concat(chunks).toString('utf8') })
+    return await new Promise<CommandOutcome>((resolve, reject) => {
+      child.once('error', () => reject(new AgentError('cli-missing', 'Codex login status executable could not start')))
+      child.once('close', exitCode => {
+        try { control.throwIfStopped() }
+        catch (error) { reject(error); return }
+        resolve({ exitCode, output: Buffer.concat(chunks).toString('utf8') })
+      })
     })
-  })
+  } finally {
+    await owner.close()
+  }
 }
 
 export function checkLoginStatus(outcome: CommandOutcome): void {
@@ -335,12 +322,21 @@ export interface CodexRunnerOptions {
   importSdk?: SdkImporter
   loginStatus?: () => Promise<CommandOutcome>
   resolveBinary?: () => string
+  executable?: string
+  env?: NodeJS.ProcessEnv
+  onProcess?: (pid: number, kind: 'native' | 'bridge') => void
   // Test seam: inspect the temp working directory after a run, before it is removed.
   beforeCleanup?: WorkingDirectoryHook
 }
 
 export function createCodexRunner(options: CodexRunnerOptions = {}): AgentRunner {
   const loadSdk = sdkLoader(SDK_PACKAGE, 'codex', options.importSdk ?? importSdk)
+  const environment = buildCodexEnv(options.env)
+  const executable = options.executable
+  const onProcess = options.onProcess
+  const resolveBinary = options.resolveBinary ?? resolveCodexBinary
+  const loginStatus = options.loginStatus
+  const beforeCleanup = options.beforeCleanup
 
   async function runTurn(
     sdk: CodexSdk,
@@ -354,23 +350,34 @@ export function createCodexRunner(options: CodexRunnerOptions = {}): AgentRunner
     const controller = new AbortController()
     let events: AsyncGenerator<ThreadEvent> | undefined
     const onAbort = (): void => controller.abort(request.abortSignal?.reason)
+    const processRoot = await mkdtemp(join(cwd, 'turn-'))
+    const owned = await createCodexProcess(processRoot, control, {
+      executable: executable ?? resolveCodexBinary(), nodeScript: executable === undefined,
+      env: environment, ...(onProcess === undefined ? {} : { onProcess }),
+    })
     request.abortSignal?.addEventListener('abort', onAbort, { once: true })
     if (request.abortSignal?.aborted) onAbort()
     try {
-      const codex = new sdk.Codex(buildCodexOptions(request.instructions))
-      const thread = codex.startThread(buildThreadOptions(request, cwd, effort))
+      const codex = new sdk.Codex({ ...buildCodexOptions(request.instructions), env: owned.env, codexPathOverride: owned.path })
+      const thread = codex.startThread(buildThreadOptions(request, processRoot, effort))
       const streamed = await control.wait(thread.runStreamed(request.prompt, {
         outputSchema: request.jsonSchema, signal: controller.signal,
       }))
       events = streamed.events
       return await control.wait(collectTurn(events, () => controller.abort(), turn))
+    } catch (error) {
+      throw owned.error() ?? error
     } finally {
       request.abortSignal?.removeEventListener('abort', onAbort)
       if (control.signal.aborted) controller.abort(control.signal.reason)
-      if (events !== undefined) {
-        await waitForExecution(events.return(undefined), { deadlineAt: executionShutdownDeadline(control) }).catch(error => {
-          if (!control.signal.aborted) throw error
-        })
+      try {
+        await owned.close()
+      } finally {
+        if (events !== undefined) {
+          await waitForExecution(events.return(undefined), { deadlineAt: executionShutdownDeadline(control) }).catch(error => {
+            if (!control.signal.aborted) throw error
+          })
+        }
       }
     }
   }
@@ -381,10 +388,11 @@ export function createCodexRunner(options: CodexRunnerOptions = {}): AgentRunner
       const state: CollectedTurn = { finalResponse: '', completed: false, observations: [] }
       try {
         control.throwIfStopped()
+        const input = { ...request, jsonSchema: structuredClone(request.jsonSchema) }
         const sdk = await control.wait(loadSdk())
-        const controlled = { ...request, abortSignal: control.signal }
+        const controlled = { ...input, abortSignal: control.signal }
         return await withTempDir('lexaflow-codex-', async cwd => {
-          const effort = codexReasoningEffort(request.reasoning)
+          const effort = codexReasoningEffort(input.reasoning)
           try {
             let turn: CollectedTurn
             try {
@@ -392,6 +400,7 @@ export function createCodexRunner(options: CodexRunnerOptions = {}): AgentRunner
             } catch (error) {
               control.throwIfStopped()
               if (effort !== 'minimal' || !isUnsupportedMinimal(error)) throw error
+              resumeExecutionAfterCleanup(control)
               if (turnObservations(state).length === 0) state.observations.push(unknownAgentUsage())
               turn = await runTurn(sdk, controlled, cwd, 'low', control, state)
             }
@@ -400,7 +409,7 @@ export function createCodexRunner(options: CodexRunnerOptions = {}): AgentRunner
             control.throwIfStopped()
             throw mapCodexError(error)
           }
-        }, options.beforeCleanup, control)
+        }, beforeCleanup, control)
       } catch (error) {
         const observations = turnObservations(state)
         throw observations.length === 0 ? error : observeUsageError(error, observations)
@@ -410,13 +419,16 @@ export function createCodexRunner(options: CodexRunnerOptions = {}): AgentRunner
     },
 
     async preflight(optionsControl: ExecutionControlOptions = {}) {
-      const control = createExecutionControl(optionsControl)
+      const control = createExecutionControl({
+        ...optionsControl,
+        deadlineAt: Math.min(optionsControl.deadlineAt ?? Number.POSITIVE_INFINITY, Date.now() + PREFLIGHT_TIMEOUT_MS),
+      })
       try {
         control.throwIfStopped()
         await control.wait(loadSdk())
-        const outcome = await (options.loginStatus
-          ? control.wait(options.loginStatus())
-          : withTempDir('lexaflow-codex-', cwd => runLoginStatus(options.resolveBinary?.() ?? resolveCodexBinary(), cwd, control), undefined, control))
+        const outcome = await (loginStatus
+          ? control.wait(loginStatus())
+          : withTempDir('lexaflow-codex-', cwd => runLoginStatus(resolveBinary(), cwd, control, environment), undefined, control))
         control.throwIfStopped()
         checkLoginStatus(outcome)
       } finally {

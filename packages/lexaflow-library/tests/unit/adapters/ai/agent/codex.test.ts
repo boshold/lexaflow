@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   buildCodexEnv,
@@ -120,6 +120,7 @@ function lastThread(): CodexCall['threads'][number] {
 }
 
 beforeEach(() => {
+  vi.stubEnv('HOME', '/synthetic-codex-unit-home')
   sdk.calls.length = 0
   sdk.results = []
   sdk.cwdExistedDuringRun = false
@@ -240,11 +241,12 @@ describe('codex runner run()', () => {
       features: Object.fromEntries(CODEX_DISABLED_FEATURES.map(name => [name, false])),
       agents: { enabled: false },
       allow_login_shell: false,
+      forced_login_method: 'chatgpt',
       notify: [],
       web_search: 'disabled',
       developer_instructions: 'Translate.',
     })
-    expect(Object.keys(options).sort()).toEqual(['config', 'env'])
+    expect(Object.keys(options).sort()).toEqual(['codexPathOverride', 'config', 'env'])
     const thread = lastThread()
     const { workingDirectory, ...rest } = thread.options
     expect(rest).toEqual({
@@ -272,18 +274,19 @@ describe('codex runner run()', () => {
     await createCodexRunner({ beforeCleanup: cwd => void seen.push({ cwd, existed: existsSync(cwd) }) })
       .run(request())
       .catch(() => undefined)
-    expect(seen).toEqual([{ cwd: lastThread().options.workingDirectory, existed: true }])
+    expect(seen).toEqual([{ cwd: dirname(lastThread().options.workingDirectory), existed: true }])
     expect(existsSync(seen[0]?.cwd ?? '')).toBe(false)
   })
 
-  it('builds the env from scratch and forwards CODEX_HOME', async () => {
+  it('isolates startup homes and excludes API credentials', async () => {
     vi.stubEnv('OPENAI_API_KEY', 'sk-secret')
     vi.stubEnv('CODEX_API_KEY', 'sk-secret')
     vi.stubEnv('CODEX_HOME', '/elsewhere')
     sdk.results = [turn()]
     await createCodexRunner().run(request())
     const env = lastCall().options.env
-    expect(env).toMatchObject({ CODEX_HOME: '/elsewhere' })
+    expect(env.CODEX_HOME).toContain(lastThread().options.workingDirectory)
+    expect(env.CODEX_HOME).not.toBe('/elsewhere')
     expect(env).not.toHaveProperty('OPENAI_API_KEY')
     expect(env).not.toHaveProperty('CODEX_API_KEY')
   })
@@ -362,6 +365,13 @@ describe('codex runner run()', () => {
       ],
     ]
     await expect(createCodexRunner().run(request())).rejects.toMatchObject({ kind: 'tool-use' })
+  })
+
+  it('refuses unknown native item types without echoing native data', async () => {
+    sdk.results = [[{ type: 'item.started', item: { id: 'x', type: 'secret-future-tool-type' } }]]
+    const error: unknown = await createCodexRunner().run(request()).catch((caught: unknown) => caught)
+    expect(error).toMatchObject({ kind: 'tool-use' })
+    expect(String(error)).not.toContain('secret-future-tool-type')
   })
 
   it('maps a failed turn to a classified error', async () => {
@@ -539,22 +549,18 @@ describe('codex runner preflight()', () => {
 })
 
 describe('buildCodexEnv', () => {
-  it('copies the login location and network settings, never API keys', () => {
+  it('copies only login locations and basic process settings', () => {
     expect(buildCodexEnv({
       PATH: '/bin',
       HOME: '/h',
       OPENAI_API_KEY: 'x',
       CODEX_API_KEY: 'y',
       CODEX_HOME: '/c',
-      HTTPS_PROXY: 'http://proxy:3128',
-      NODE_EXTRA_CA_CERTS: '/ca.pem',
       LANG: 'de_DE.UTF-8',
     })).toEqual({
       PATH: '/bin',
       HOME: '/h',
       CODEX_HOME: '/c',
-      HTTPS_PROXY: 'http://proxy:3128',
-      NODE_EXTRA_CA_CERTS: '/ca.pem',
       LANG: 'de_DE.UTF-8',
     })
   })

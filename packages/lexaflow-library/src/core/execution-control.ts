@@ -23,10 +23,20 @@ export class ExecutionStoppedError extends Error {
   }
 }
 
+const shutdownDeadlines = new WeakMap<ExecutionControlOptions, number>()
+
 export function executionShutdownDeadline(options: ExecutionControlOptions = {}): number {
   const reason: unknown = options.signal?.reason
   const started = options.signal?.aborted && isExecutionStopped(reason) ? reason.stoppedAt : Date.now()
-  return started + (options.shutdownTimeoutMs ?? 10_000)
+  const stoppedDeadline = started + (options.shutdownTimeoutMs ?? 10_000)
+  const deadline = Math.min(shutdownDeadlines.get(options) ?? Number.POSITIVE_INFINITY, stoppedDeadline)
+  shutdownDeadlines.set(options, deadline)
+  return deadline
+}
+
+export function resumeExecutionAfterCleanup(options: ExecutionControlOptions): void {
+  throwIfExecutionStopped(options)
+  shutdownDeadlines.delete(options)
 }
 
 export function isExecutionStopped(error: unknown): error is ExecutionStoppedError {

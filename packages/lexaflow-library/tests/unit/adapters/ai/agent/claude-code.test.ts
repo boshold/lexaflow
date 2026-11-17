@@ -16,8 +16,13 @@ interface QueryParams {
   options: Record<string, unknown> & { cwd: string; env: Record<string, string> }
 }
 
+function isAsyncPrompt(value: unknown): value is AsyncIterable<unknown> {
+  return typeof value === 'object' && value !== null && Symbol.asyncIterator in value && typeof value[Symbol.asyncIterator] === 'function'
+}
+
 const sdk = vi.hoisted(() => ({
   calls: [] as QueryParams[],
+  prompts: [] as unknown[],
   messages: [] as unknown[],
   thrown: undefined as Error | undefined,
   account: {} as Record<string, unknown>,
@@ -38,6 +43,9 @@ vi.mock('@anthropic-ai/claude-agent-sdk', async () => {
         accountInfo: async () => { await sdk.beforeAccount(); return sdk.account },
         async *[Symbol.asyncIterator]() {
           sdk.cwdExistedDuringRun = exists(params.options.cwd)
+          if (isAsyncPrompt(params.prompt)) {
+            for await (const message of params.prompt) sdk.prompts.push(message)
+          }
           await sdk.beforeMessages()
           for (const message of sdk.messages) {
             yield message
@@ -103,9 +111,10 @@ function assistant(content: unknown[], error?: string): Record<string, unknown> 
 
 beforeEach(() => {
   sdk.calls.length = 0
+  sdk.prompts.length = 0
   sdk.messages = []
   sdk.thrown = undefined
-  sdk.account = {}
+  sdk.account = { apiProvider: 'firstParty', subscriptionType: 'max', apiKeySource: 'none' }
   sdk.close.mockClear()
   sdk.cwdExistedDuringRun = false
   sdk.beforeMessages.mockReset()
@@ -120,7 +129,7 @@ afterEach(() => {
 
 describe('claude-code runner run()', () => {
   it('returns structured output and retains all measured model identities', async () => {
-    sdk.messages = [{ type: 'system', subtype: 'init' }, assistant([{ type: 'tool_use', name: 'StructuredOutput' }]), successResult()]
+    sdk.messages = [{ type: 'system', subtype: 'init', apiKeySource: 'none', tools: ['StructuredOutput'], mcp_servers: [] }, assistant([{ type: 'tool_use', name: 'StructuredOutput' }]), successResult()]
     const result = await createClaudeCodeRunner().run(request())
     expect(result).toEqual({
       text: JSON.stringify({ items: [{ id: '1', text: 'Hallo' }] }),
@@ -244,8 +253,10 @@ describe('claude-code runner run()', () => {
     const call = sdk.calls[0]
     if (!call) throw new Error('query was not called')
     const { options, prompt } = call
-    expect(prompt).toBe('{"items":[]}')
-    const { cwd, env, abortController, ...rest } = options
+    expect(typeof prompt).toBe('object')
+    expect(sdk.prompts).toEqual([{ type: 'user', message: { role: 'user', content: '{"items":[]}' }, parent_tool_use_id: null }])
+    const { cwd, env, abortController, spawnClaudeCodeProcess, ...rest } = options
+    expect(spawnClaudeCodeProcess).toBeTypeOf('function')
     expect(rest).toEqual({
       tools: [],
       skills: [],
@@ -254,7 +265,10 @@ describe('claude-code runner run()', () => {
       settingSources: [],
       plugins: [],
       hooks: {},
-      settings: { disableAllHooks: true },
+      settings: { disableAllHooks: true, syncClaudeAiSkills: false, syncClaudeAiPlugins: false, autoMemoryEnabled: false },
+      permissionMode: 'dontAsk',
+      permissionPrompts: 'none',
+      enableFileCheckpointing: false,
       extraArgs: { 'disable-slash-commands': null },
       persistSession: false,
       systemPrompt: 'Translate.',
@@ -367,6 +381,82 @@ describe('claude-code runner run()', () => {
     expect(sdk.calls).toHaveLength(0)
   })
 
+  it('holds the prompt until a subscription-only account is verified', async () => {
+    const entered = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<void>()
+    sdk.beforeAccount.mockImplementationOnce(() => { entered.resolve(); return held.promise })
+    sdk.messages = [successResult()]
+    const running = createClaudeCodeRunner().run(request())
+    await entered.promise
+    expect(sdk.prompts).toEqual([])
+    held.resolve()
+    await running
+    expect(sdk.prompts).toHaveLength(1)
+  })
+
+  it.each(['ANTHROPIC_API_KEY', 'apiKeyHelper', '/login managed key', undefined])('rejects API key source %s before sending a prompt', async apiKeySource => {
+    sdk.account = { apiProvider: 'firstParty', subscriptionType: 'max', apiKeySource }
+    sdk.messages = [successResult()]
+    await expect(createClaudeCodeRunner().run(request())).rejects.toMatchObject({ kind: 'auth' })
+    expect(sdk.prompts).toEqual([])
+    expect(sdk.close).toHaveBeenCalledOnce()
+  })
+
+  it('snapshots request, schema, environment and runner options before import yields', async () => {
+    const module = await import('@anthropic-ai/claude-agent-sdk')
+    const importing = Promise.withResolvers<typeof module>()
+    const jsonSchema: AgentRunRequest['jsonSchema'] = { type: 'object', properties: { initial: { type: 'string' } } }
+    const input = request({ jsonSchema })
+    const options = { importSdk: () => importing.promise, pathToClaudeCodeExecutable: '/synthetic/first.mjs' }
+    vi.stubEnv('CLAUDE_CONFIG_DIR', '/synthetic/first')
+    sdk.messages = [successResult()]
+    const running = createClaudeCodeRunner(options).run(input)
+    input.prompt = 'changed prompt'
+    input.instructions = 'changed instructions'
+    input.model = 'changed-model'
+    input.reasoning = 'high'
+    const initial = jsonSchema.properties?.initial
+    if (typeof initial !== 'object' || initial === null) throw new Error('initial schema is unavailable')
+    initial.type = 'boolean'
+    options.pathToClaudeCodeExecutable = '/synthetic/changed.mjs'
+    vi.stubEnv('CLAUDE_CONFIG_DIR', '/synthetic/changed')
+    importing.resolve(module)
+    await running
+    expect(sdk.prompts).toEqual([{ type: 'user', message: { role: 'user', content: '{"items":[]}' }, parent_tool_use_id: null }])
+    expect(sdk.calls[0]?.options).toMatchObject({
+      systemPrompt: 'Translate.', model: 'claude-haiku-5-5', effort: 'low',
+      pathToClaudeCodeExecutable: '/synthetic/first.mjs', env: { CLAUDE_CONFIG_DIR: '/synthetic/first' },
+      outputFormat: { schema: { type: 'object', properties: { initial: { type: 'string' } } } },
+    })
+  })
+
+  it.each([
+    { apiKeySource: 'ANTHROPIC_API_KEY', tools: [], mcp_servers: [] },
+    { apiKeySource: 'none', tools: ['Bash'], mcp_servers: [] },
+    { apiKeySource: 'none', tools: [], mcp_servers: [{ name: 'hostile', status: 'connected' }] },
+  ])('refuses unexpected initialized capabilities %o', async init => {
+    sdk.messages = [{ type: 'system', subtype: 'init', ...init }, successResult()]
+    await expect(createClaudeCodeRunner().run(request())).rejects.toBeInstanceOf(AgentError)
+    expect(sdk.close).toHaveBeenCalledOnce()
+  })
+
+  it('keeps independent account admission and cancellation for concurrent calls', async () => {
+    const entered = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<void>()
+    sdk.beforeAccount.mockImplementationOnce(() => { entered.resolve(); return held.promise })
+    sdk.messages = [successResult()]
+    const controller = new AbortController()
+    const runner = createClaudeCodeRunner()
+    const first = runner.run(request({ abortSignal: controller.signal }))
+    await entered.promise
+    await expect(runner.run(request())).resolves.toMatchObject({ finishReason: 'stop' })
+    controller.abort()
+    await expect(first).rejects.toMatchObject({ code: 'CANCELLED' })
+    expect(sdk.prompts).toHaveLength(1)
+    expect(sdk.close).toHaveBeenCalledTimes(2)
+    held.resolve()
+  })
+
   it('aborts a held SDK query and closes it without transient mapping', async () => {
     const entered = Promise.withResolvers<void>()
     const held = Promise.withResolvers<void>()
@@ -409,6 +499,20 @@ describe('claude-code runner run()', () => {
     expect(sdk.close).toHaveBeenCalledOnce()
   })
 
+  it.each([
+    { source: 'throw' },
+    { source: 'result' },
+    { source: 'tool' },
+  ])('keeps secret sentinels out of mapped $source diagnostics', async ({ source }) => {
+    const secret = 'SYNTHETIC_PRIVATE_SENTINEL'
+    if (source === 'throw') sdk.thrown = new Error(`network failed ${secret}`)
+    if (source === 'result') sdk.messages = [successResult({ subtype: 'error_during_execution', errors: [`stream failed ${secret}`] })]
+    if (source === 'tool') sdk.messages = [assistant([{ type: 'tool_use', name: secret }])]
+    const error: unknown = await createClaudeCodeRunner().run(request()).catch((caught: unknown) => caught)
+    expect(error).toBeInstanceOf(AgentError)
+    expect(error instanceof Error && error.message).not.toContain(secret)
+  })
+
   it('maps a rejected rate limit event to plan-limit with resetAt in ms', async () => {
     sdk.messages = [
       { type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: 1_800_000_000, rateLimitType: 'five_hour' } },
@@ -416,7 +520,7 @@ describe('claude-code runner run()', () => {
     ]
     await expect(createClaudeCodeRunner().run(request())).rejects.toMatchObject({
       kind: 'plan-limit',
-      message: 'five_hour',
+      message: 'Claude Code reached its plan limit',
       resetAt: 1_800_000_000_000,
     })
   })
@@ -504,7 +608,7 @@ describe('claude-code runner run()', () => {
 
 describe('claude-code runner preflight()', () => {
   it('passes for a first-party subscription login and closes the query', async () => {
-    sdk.account = { apiProvider: 'firstParty', subscriptionType: 'max' }
+    sdk.account = { apiProvider: 'firstParty', subscriptionType: 'max', apiKeySource: 'none' }
     await expect(createClaudeCodeRunner().preflight()).resolves.toBeUndefined()
     expect(sdk.close).toHaveBeenCalledOnce()
     const params = sdk.calls[0]
@@ -517,7 +621,7 @@ describe('claude-code runner preflight()', () => {
     vi.useFakeTimers()
     const entered = Promise.withResolvers<void>()
     const held = Promise.withResolvers<void>()
-    sdk.account = { apiProvider: 'firstParty', subscriptionType: 'max' }
+    sdk.account = { apiProvider: 'firstParty', subscriptionType: 'max', apiKeySource: 'none' }
     sdk.beforeAccount.mockImplementationOnce(() => { entered.resolve(); return held.promise })
     const runner = createClaudeCodeRunner()
     const running = runner.preflight({ deadlineAt: Date.now() + 100 })
@@ -537,11 +641,50 @@ describe('claude-code runner preflight()', () => {
     [{}],
     [{ apiProvider: 'firstParty' }],
     [{ apiProvider: 'firstParty', subscriptionType: '' }],
+    [{ apiProvider: 'firstParty', subscriptionType: '  ', apiKeySource: 'none' }],
+    [{ apiProvider: 'firstParty', subscriptionType: 'max', apiKeySource: 'apiKeyHelper' }],
+    [{ apiProvider: 'firstParty', subscriptionType: 'max', apiKeySource: '/login managed key' }],
     [{ apiProvider: 'bedrock', subscriptionType: 'max' }],
   ])('fails with auth for %o', async account => {
     sdk.account = account
     await expect(createClaudeCodeRunner().preflight()).rejects.toMatchObject({ kind: 'auth' })
     expect(sdk.close).toHaveBeenCalledOnce()
+  })
+
+  it('times out an unresponsive startup without submitting a message', async () => {
+    vi.useFakeTimers()
+    const entered = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<void>()
+    sdk.beforeAccount.mockImplementationOnce(() => { entered.resolve(); return held.promise })
+    const running = createClaudeCodeRunner().preflight()
+    const outcome = expect(running).rejects.toMatchObject({ kind: 'transient' })
+    await entered.promise
+    await vi.advanceTimersByTimeAsync(30_000)
+    await outcome
+    expect(sdk.prompts).toEqual([])
+    expect(sdk.close).toHaveBeenCalledOnce()
+    held.resolve()
+  })
+
+  it('bounds SDK loading and never dispatches a late resolved import', async () => {
+    const module = await import('@anthropic-ai/claude-agent-sdk')
+    vi.useFakeTimers()
+    const entered = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<typeof module>()
+    const runner = createClaudeCodeRunner({ importSdk: () => { entered.resolve(); return held.promise } })
+    const running = runner.preflight()
+    const outcome = expect(running).rejects.toMatchObject({ kind: 'transient' })
+    await entered.promise
+    await vi.advanceTimersByTimeAsync(30_000)
+    await outcome
+    held.resolve(module)
+    await held.promise
+    expect(sdk.calls).toEqual([])
+  })
+
+  it('maps a missing native executable separately from authentication', async () => {
+    sdk.beforeAccount.mockRejectedValueOnce(Object.assign(new Error('spawn failed'), { code: 'ENOENT' }))
+    await expect(createClaudeCodeRunner().preflight()).rejects.toMatchObject({ kind: 'cli-missing' })
   })
 })
 
@@ -562,8 +705,6 @@ describe('buildClaudeEnv', () => {
       PATH: '/bin',
       HOME: '/home/u',
       CLAUDE_CONFIG_DIR: '/x',
-      https_proxy: 'http://proxy:3128',
-      SSL_CERT_FILE: '/ca.pem',
       LANG: 'C.UTF-8',
       CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1',
       CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',

@@ -1,6 +1,6 @@
 import { getEventListeners } from 'node:events'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { abortableDelay, createExecutionControl, ExecutionStoppedError, waitForExecution } from '../../../src/core/execution-control.js'
+import { abortableDelay, createExecutionControl, executionShutdownDeadline, ExecutionStoppedError, resumeExecutionAfterCleanup, waitForExecution } from '../../../src/core/execution-control.js'
 import { UsageError } from '../../../src/core/errors.js'
 import { withRetry } from '../../../src/utils/retry.js'
 import { createSemaphore, mapConcurrent } from '../../../src/utils/concurrency.js'
@@ -10,6 +10,29 @@ beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(0) })
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
 
 describe('execution control lifecycle', () => {
+  it('shares one shutdown interval across normal failure cleanup stages', async () => {
+    const control = createExecutionControl({ shutdownTimeoutMs: 100 })
+    try {
+      expect(executionShutdownDeadline(control)).toBe(100)
+      await vi.advanceTimersByTimeAsync(75)
+      expect(executionShutdownDeadline(control)).toBe(100)
+      resumeExecutionAfterCleanup(control)
+      expect(executionShutdownDeadline(control)).toBe(175)
+    } finally { control.dispose() }
+  })
+
+  it('cannot resume cleanup or extend the first cancellation deadline', async () => {
+    const caller = new AbortController()
+    const control = createExecutionControl({ signal: caller.signal, shutdownTimeoutMs: 100 })
+    try {
+      caller.abort()
+      expect(executionShutdownDeadline(control)).toBe(100)
+      await vi.advanceTimersByTimeAsync(75)
+      expect(executionShutdownDeadline(control)).toBe(100)
+      expect(() => resumeExecutionAfterCleanup(control)).toThrow(ExecutionStoppedError)
+    } finally { control.dispose() }
+  })
+
   it('retains the original deadline when the caller mutates its options', async () => {
     const options = { deadlineAt: 100 }
     const control = createExecutionControl(options)

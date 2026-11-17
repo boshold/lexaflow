@@ -5,21 +5,10 @@ import { executionShutdownDeadline, waitForExecution, type ExecutionControlOptio
 import { installHint } from '../../../utils/package-manager.js'
 import { AgentError, isModuleNotFound } from './errors.js'
 
-const NETWORK_ENV = [
-  'HTTPS_PROXY',
-  'HTTP_PROXY',
-  'NO_PROXY',
-  'https_proxy',
-  'http_proxy',
-  'no_proxy',
-  'NODE_EXTRA_CA_CERTS',
-  'SSL_CERT_FILE',
-] as const
-
-/** Base child env: PATH, HOME, LANG, proxy/CA settings and the given non-secret names. Never API keys. */
+/** Explicit subscription environment. No ambient keys, startup code or network overrides. */
 export function baseAgentEnv(source: NodeJS.ProcessEnv, names: readonly string[]): Record<string, string> {
   const env: Record<string, string> = {}
-  for (const name of ['PATH', 'HOME', ...names, ...NETWORK_ENV]) {
+  for (const name of ['PATH', 'HOME', ...names]) {
     const value = source[name]
     if (value !== undefined) env[name] = value
   }

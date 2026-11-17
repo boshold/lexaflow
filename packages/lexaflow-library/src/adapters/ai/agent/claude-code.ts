@@ -1,4 +1,4 @@
-import type { EffortLevel, Options, Query, SDKMessage, SDKResultMessage } from '@anthropic-ai/claude-agent-sdk'
+import type { AccountInfo, EffortLevel, Options, Query, SDKMessage, SDKResultMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
 import { createExecutionControl, isExecutionStopped, type ExecutionControl, type ExecutionControlOptions } from '../../../core/execution-control.js'
 import { BudgetExhaustedError, QuotaExhaustedError } from '../errors.js'
@@ -7,6 +7,7 @@ import { agentUsageOf, measuredAgentNumber, unknownAgentUsage, type AgentReasoni
 import { observeUsageError, type UsageObservation } from '../usage.js'
 import { sumNullable } from '../../../core/usage.js'
 import { baseAgentEnv, messageOf, sdkLoader, withTempDir, type WorkingDirectoryHook } from './shared.js'
+import { createOwnedProcesses } from './owned-process.js'
 
 type ClaudeSdk = typeof import('@anthropic-ai/claude-agent-sdk')
 
@@ -44,7 +45,7 @@ export function claudeEffort(reasoning: AgentReasoning): EffortLevel | undefined
   }
 }
 
-function lockdownOptions(cwd: string): Options {
+function lockdownOptions(cwd: string, env: Record<string, string>): Options {
   return {
     tools: [],
     skills: [],
@@ -53,11 +54,19 @@ function lockdownOptions(cwd: string): Options {
     settingSources: [],
     plugins: [],
     hooks: {},
-    settings: { disableAllHooks: true },
+    settings: {
+      disableAllHooks: true,
+      syncClaudeAiSkills: false,
+      syncClaudeAiPlugins: false,
+      autoMemoryEnabled: false,
+    },
+    permissionMode: 'dontAsk',
+    permissionPrompts: 'none',
+    enableFileCheckpointing: false,
     extraArgs: { 'disable-slash-commands': null },
     persistSession: false,
     cwd,
-    env: buildClaudeEnv(),
+    env,
   }
 }
 
@@ -65,10 +74,11 @@ export function buildClaudeOptions(
   request: AgentRunRequest,
   cwd: string,
   abortController: AbortController,
+  env: Record<string, string> = buildClaudeEnv(),
 ): Options {
   const effort = claudeEffort(request.reasoning)
   return {
-    ...lockdownOptions(cwd),
+    ...lockdownOptions(cwd, env),
     ...(request.instructions === '' ? {} : { systemPrompt: request.instructions }),
     ...(request.model === undefined ? {} : { model: request.model }),
     ...(effort === undefined ? {} : { effort }),
@@ -114,9 +124,11 @@ function planLimitError(state: RunState, detail: string): AgentError {
   )
 }
 
-function errorOfKind(kind: AgentErrorKind, state: RunState, text: string): AgentError {
-  if (kind === 'plan-limit') return planLimitError(state, text)
-  return new AgentError(kind, `Claude Code request failed: ${text}`)
+function errorOfKind(kind: AgentErrorKind, state: RunState): AgentError {
+  if (kind === 'plan-limit') return planLimitError(state, 'Claude Code reached its plan limit')
+  if (kind === 'auth') return subscriptionAuthError()
+  if (kind === 'model') return new AgentError(kind, 'Claude Code rejected the configured model')
+  return new AgentError(kind, 'Claude Code request failed')
 }
 
 function observeMessage(message: SDKMessage, state: RunState): void {
@@ -158,18 +170,24 @@ function observationsOf(state: RunState): UsageObservation[] | undefined {
 }
 
 function inspectMessage(message: SDKMessage, state: RunState): void {
+  if (message.type === 'system' && message.subtype === 'init') {
+    if (message.apiKeySource !== undefined && message.apiKeySource !== 'none') throw subscriptionAuthError()
+    if (message.tools.some(name => name !== STRUCTURED_OUTPUT_TOOL) || message.mcp_servers.length > 0) {
+      throw new AgentError('tool-use', 'AI_AGENT_TOOL_USE: Claude Code enabled tools outside structured output')
+    }
+    return
+  }
   if (message.type === 'rate_limit_event') {
     const info = message.rate_limit_info
     if (info.resetsAt !== undefined) state.resetAt = info.resetsAt * 1000
-    if (info.status === 'rejected') throw planLimitError(state, info.rateLimitType ?? 'rejected')
+    if (info.status === 'rejected') throw planLimitError(state, 'Claude Code reached its plan limit')
     return
   }
   if (message.type !== 'assistant') return
   if (message.parent_tool_use_id === null) state.assistantTruncated = message.aborted === true || message.error === 'max_output_tokens'
   for (const block of message.message.content) {
     if (block.type.endsWith('tool_use') && !('name' in block && block.name === STRUCTURED_OUTPUT_TOOL)) {
-      const name = 'name' in block ? block.name : block.type
-      throw new AgentError('tool-use', `AI_AGENT_TOOL_USE: Claude Code attempted to use the tool "${name}"`)
+      throw new AgentError('tool-use', 'AI_AGENT_TOOL_USE: Claude Code attempted to use an unexpected tool')
     }
     if (block.type === 'tool_use' && block.name === STRUCTURED_OUTPUT_TOOL) state.structuredToolUsed = true
   }
@@ -179,7 +197,7 @@ function inspectMessage(message: SDKMessage, state: RunState): void {
   if (AUTH_ERRORS.has(error)) throw new AgentError('auth', `Claude Code is not usable with this login: ${error}`)
   if (error === 'model_not_found') throw new AgentError('model', 'Claude Code rejected the configured model')
   if (error === 'max_output_tokens') return
-  throw new AgentError('transient', `Claude Code request failed: ${error}`)
+  throw new AgentError('transient', 'Claude Code request failed')
 }
 
 function finishOf(result: SDKResultMessage, state: RunState): Pick<AgentRunResult, 'finishReason' | 'rawFinishReason'> {
@@ -221,10 +239,9 @@ function toRunResult(result: SDKResultMessage, state: RunState): AgentRunResult 
     throw new AgentError('invalid-output', 'Claude Code did not return output matching the schema')
   }
   if (result.subtype !== 'success') {
-    const text = `${result.subtype}: ${result.errors.join('; ')}`
-    throw errorOfKind(classifyText(result.errors.join('\n')), state, text)
+    throw errorOfKind(classifyText(result.errors.join('\n')), state)
   }
-  if (result.is_error) throw errorOfKind(classifyText(result.result), state, result.result)
+  if (result.is_error) throw errorOfKind(classifyText(result.result), state)
   if (result.structured_output === undefined) {
     throw new AgentError('invalid-output', 'Claude Code returned no structured output')
   }
@@ -238,7 +255,12 @@ function toRunResult(result: SDKResultMessage, state: RunState): AgentRunResult 
 
 async function consume(query: Query, state: RunState): Promise<AgentRunResult> {
   let result: SDKResultMessage | undefined
-  for await (const message of query) {
+  // The owner closes native processes before the SDK's iterator-return grace period.
+  const iterator = query[Symbol.asyncIterator]()
+  while (true) {
+    const next = await iterator.next()
+    if (next.done) break
+    const message = next.value
     observeMessage(message, state)
     inspectMessage(message, state)
     if (message.type === 'result') result = message
@@ -250,7 +272,28 @@ async function consume(query: Query, state: RunState): Promise<AgentRunResult> {
 function mapThrown(error: unknown): Error {
   if (error instanceof AgentError || error instanceof BudgetExhaustedError || error instanceof QuotaExhaustedError || isExecutionStopped(error)) return error
   const text = messageOf(error)
-  return errorOfKind(classifyText(text), { assistantUsage: new Map() }, text)
+  if (z.object({ code: z.literal('ENOENT') }).safeParse(error).success || /Claude Code executable not found|ENOENT/i.test(text)) {
+    return new AgentError('cli-missing', 'AI_CLI_MISSING: Claude Code executable is unavailable')
+  }
+  return errorOfKind(classifyText(text), { assistantUsage: new Map() })
+}
+
+function subscriptionAuthError(): AgentError {
+  return new AgentError(
+    'auth',
+    'AI_NOT_LOGGED_IN: Claude Code requires a Claude subscription login without an API key. Run "claude" and log in.',
+  )
+}
+
+function checkSubscription(account: AccountInfo): void {
+  if (account.apiProvider !== 'firstParty' || !account.subscriptionType?.trim() || account.apiKeySource !== 'none') {
+    throw subscriptionAuthError()
+  }
+}
+
+async function* admittedPrompt(prompt: string, admitted: Promise<boolean>, signal: AbortSignal): AsyncGenerator<SDKUserMessage> {
+  if (!await admitted || signal.aborted) return
+  yield { type: 'user', message: { role: 'user', content: prompt }, parent_tool_use_id: null }
 }
 
 async function* idlePrompt(signal: AbortSignal): AsyncGenerator<never> {
@@ -272,36 +315,63 @@ async function withTimeout<T>(promise: Promise<T>, ms: number, message: string, 
 
 export interface ClaudeCodeRunnerOptions {
   importSdk?: SdkImporter
+  pathToClaudeCodeExecutable?: string
+  env?: NodeJS.ProcessEnv
+  onProcess?: (pid: number, kind: 'native' | 'bridge') => void
   // Test seam: inspect the temp working directory after a run, before it is removed.
   beforeCleanup?: WorkingDirectoryHook
 }
 
 export function createClaudeCodeRunner(options: ClaudeCodeRunnerOptions = {}): AgentRunner {
   const loadSdk = sdkLoader(SDK_PACKAGE, 'claude-code', options.importSdk ?? importSdk)
+  const { beforeCleanup, pathToClaudeCodeExecutable, onProcess } = options
+  const sourceEnv = options.env === undefined ? undefined : { ...options.env }
   return {
     async run(request) {
       const control = createExecutionControl({ ...request, signal: request.abortSignal })
       const state: RunState = { assistantUsage: new Map() }
       try {
         control.throwIfStopped()
-        const sdk = await control.wait(loadSdk())
+        const startupDeadline = Date.now() + PREFLIGHT_TIMEOUT_MS
+        const input = { ...request, jsonSchema: structuredClone(request.jsonSchema) }
+        const env = buildClaudeEnv(sourceEnv)
+        const sdk = await withTimeout(loadSdk(), startupDeadline - Date.now(), 'Claude Code SDK did not load in time', control)
         return await withTempDir('lexaflow-claude-', async cwd => {
           control.throwIfStopped()
+          const owned = createOwnedProcesses(control)
           const abortController = new AbortController()
+          const admitted = Promise.withResolvers<boolean>()
           const onAbort = (): void => abortController.abort(control.signal.reason)
           control.signal.addEventListener('abort', onAbort, { once: true })
           let query: Query | undefined
           try {
-            query = sdk.query({ prompt: request.prompt, options: buildClaudeOptions(request, cwd, abortController) })
+            query = sdk.query({
+              prompt: admittedPrompt(input.prompt, admitted.promise, abortController.signal),
+              options: {
+                ...buildClaudeOptions(input, cwd, abortController, env),
+                ...(pathToClaudeCodeExecutable === undefined ? {} : { pathToClaudeCodeExecutable }),
+                spawnClaudeCodeProcess: child => {
+                  const process = owned.spawn(child.command, child.args, { cwd: child.cwd, env: child.env })
+                  if (process.pid !== undefined) onProcess?.(process.pid, 'native')
+                  return process
+                },
+              },
+            })
+            checkSubscription(await withTimeout(query.accountInfo(), startupDeadline - Date.now(), 'Claude Code did not report account information in time', control))
+            control.throwIfStopped()
+            admitted.resolve(true)
             return await control.wait(consume(query, state))
           } catch (error) {
             control.throwIfStopped()
             throw mapThrown(error)
           } finally {
             control.signal.removeEventListener('abort', onAbort)
-            query?.close()
+            admitted.resolve(false)
+            abortController.abort()
+            try { query?.close() }
+            finally { await owned.close() }
           }
-        }, options.beforeCleanup, control)
+        }, beforeCleanup, control)
       } catch (error) {
         const observations = observationsOf(state)
         throw observations === undefined ? error : observeUsageError(error, observations)
@@ -314,32 +384,40 @@ export function createClaudeCodeRunner(options: ClaudeCodeRunnerOptions = {}): A
       const control = createExecutionControl(options)
       try {
         control.throwIfStopped()
-        const sdk = await control.wait(loadSdk())
+        const startupDeadline = Date.now() + PREFLIGHT_TIMEOUT_MS
+        const env = buildClaudeEnv(sourceEnv)
+        const sdk = await withTimeout(loadSdk(), startupDeadline - Date.now(), 'Claude Code SDK did not load in time', control)
         await withTempDir('lexaflow-claude-', async cwd => {
           control.throwIfStopped()
+          const owned = createOwnedProcesses(control)
           const idle = new AbortController()
           const onAbort = (): void => idle.abort(control.signal.reason)
           control.signal.addEventListener('abort', onAbort, { once: true })
           let query: Query | undefined
           try {
-            query = sdk.query({ prompt: idlePrompt(idle.signal), options: { ...lockdownOptions(cwd), abortController: idle } })
+            query = sdk.query({ prompt: idlePrompt(idle.signal), options: {
+              ...lockdownOptions(cwd, env),
+              abortController: idle,
+              ...(pathToClaudeCodeExecutable === undefined ? {} : { pathToClaudeCodeExecutable }),
+              spawnClaudeCodeProcess: child => {
+                const process = owned.spawn(child.command, child.args, { cwd: child.cwd, env: child.env })
+                if (process.pid !== undefined) onProcess?.(process.pid, 'native')
+                return process
+              },
+            } })
             const account = await withTimeout(
-              query.accountInfo(), PREFLIGHT_TIMEOUT_MS,
+              query.accountInfo(), startupDeadline - Date.now(),
               'Claude Code did not report account information in time', control,
             )
-            if (account.apiProvider !== 'firstParty' || !account.subscriptionType) {
-              throw new AgentError(
-                'auth',
-                'AI_NOT_LOGGED_IN: Claude Code is not logged in with a Claude subscription. Run "claude" and log in.',
-              )
-            }
+            checkSubscription(account)
           } catch (error) {
             control.throwIfStopped()
             throw mapThrown(error)
           } finally {
             control.signal.removeEventListener('abort', onAbort)
             idle.abort()
-            query?.close()
+            try { query?.close() }
+            finally { await owned.close() }
           }
         }, undefined, control)
       } finally {
