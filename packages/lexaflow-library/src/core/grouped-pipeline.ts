@@ -35,7 +35,14 @@ export interface GroupedPipelineContext {
 
 const hash = (bytes: Uint8Array | string) => createHash('sha256').update(bytes).digest('hex')
 const pair = (group: { id: string; locale: string }) => JSON.stringify([group.id, group.locale])
-const ResponseSchema = z.object({ translations: z.array(z.object({ id: z.string(), translatedValue: z.string() })), errors: z.array(z.object({ id: z.string(), error: z.string() })).optional() })
+const ResponseSchema = z.object({
+  translations: z.array(z.object({ id: z.string(), translatedValue: z.string() })),
+  errors: z.array(z.object({ id: z.string(), error: z.string() })).optional(),
+  acceptedEchoes: z.number().int().nonnegative().optional(),
+  acceptedEchoIds: z.array(z.string()).optional(),
+  reviewFlagged: z.object({ flagged: z.number().int().nonnegative(), total: z.number().int().nonnegative() }).optional(),
+  batchSizeChanges: z.array(z.object({ afterBatch: z.number().int().nonnegative(), from: z.number().positive(), to: z.number().positive() })).optional(),
+})
 const snapshotOf = (file: string, bytes: Uint8Array | null): TransactionSnapshot => ({ file, hash: bytes === null ? null : hash(bytes) })
 async function bytesAt(file: string): Promise<Uint8Array | null> {
   try { return await readFile(file) }
@@ -158,6 +165,8 @@ export async function runGroupedPipeline(context: GroupedPipelineContext, option
       result.errors.push({ key: group.runtimeKey.map(String).join('.'), locale: group.locale, error: message })
     }
     let adapter: TranslationAdapter | undefined
+    const echoMembers = new Map<string, ReadonlySet<string>>()
+    const unidentifiedEchoCounts = new Map<string, number>()
     for (const locale of config.targetLocales) {
       if (stop()) break
       const work = plan.actions.filter(action => (action.kind === 'translate' || action.kind === 'raw') && action.group.locale === locale)
@@ -191,6 +200,10 @@ export async function runGroupedPipeline(context: GroupedPipelineContext, option
         }
         const checked = ResponseSchema.parse(response)
         const expected = new Set(request.texts.map(text => text.id))
+        if (checked.acceptedEchoIds !== undefined) echoMembers.set(locale, new Set(checked.acceptedEchoIds.filter(id => expected.has(id))))
+        else if (checked.acceptedEchoes !== undefined) unidentifiedEchoCounts.set(locale, checked.acceptedEchoes)
+        if (checked.reviewFlagged !== undefined) result.reviewFlagged = { ...result.reviewFlagged, [locale]: checked.reviewFlagged }
+        if (checked.batchSizeChanges !== undefined) result.batchSizeChanges = { ...result.batchSizeChanges, [locale]: checked.batchSizeChanges }
         const seen = new Set<string>()
         const duplicates = new Set<string>()
         let unknown = false
@@ -238,12 +251,13 @@ export async function runGroupedPipeline(context: GroupedPipelineContext, option
       changedOutputs.add(snapshot.file)
       result.diagnostics.push({ code: 'OUTPUT_CHANGED', file: snapshot.file, severity: 'error', message: 'Output changed during translation' })
     }
-    const globalChange = configSnapshots.some(snapshot => changedSources.has(snapshot.file)) || await changed(lockSnapshot)
-    if (globalChange) result.diagnostics.push({ code: 'LOCK_CHANGED', file: lockFile, severity: 'error', message: 'Project state or configuration changed during translation' })
+    const lockChanged = await changed(lockSnapshot)
+    const globalChange = configSnapshots.some(snapshot => changedSources.has(snapshot.file)) || lockChanged
+    if (lockChanged) result.diagnostics.push({ code: 'LOCK_CHANGED', file: lockFile, severity: 'error', message: 'Project state changed during translation' })
     const affected = (group: RuntimeGroup) => globalChange || changedOutputs.has(group.outputPath) || group.sourceMembers.some(member => changedSources.has(member.entry.file))
     for (const action of plan.actions) if (affected(action.group)) {
       values.delete(pair(action.group))
-      if (action.kind === 'translate' || action.kind === 'raw') fail(action.group, changedOutputs.has(action.group.outputPath) ? 'OUTPUT_CHANGED' : 'SOURCE_CHANGED')
+      if (action.kind === 'translate' || action.kind === 'raw') fail(action.group, lockChanged ? 'LOCK_CHANGED' : changedOutputs.has(action.group.outputPath) ? 'OUTPUT_CHANGED' : 'SOURCE_CHANGED')
     }
     const beforeArrays = new Set(values.keys())
     withholdIncompleteArrays(plan, values)
@@ -304,6 +318,19 @@ export async function runGroupedPipeline(context: GroupedPipelineContext, option
           } })
         if (committed.revision !== null) revision = committed.revision
         result.translated += completed.length
+        const acceptedMembers = echoMembers.get(locale)
+        if (acceptedMembers !== undefined) {
+          const ids = completed.filter(group => group.memberIds.some(id => acceptedMembers.has(id))).map(group => group.id)
+          result.acceptedEchoIds = { ...result.acceptedEchoIds, [locale]: [...new Set(ids)] }
+          result.acceptedEchoes = { ...result.acceptedEchoes, [locale]: new Set(ids).size }
+        } else {
+          const count = unidentifiedEchoCounts.get(locale)
+          const generated = actions.filter(action => action.kind === 'translate' && !authoredBlank(action.group))
+          const requested = plan.actions.filter(action => action.kind === 'translate' && action.group.locale === locale && !authoredBlank(action.group))
+          if (count !== undefined && generated.length === requested.length && generated.every(action => action.group.members.length === 1 && completed.some(group => group.id === action.group.id))) {
+            result.acceptedEchoes = { ...result.acceptedEchoes, [locale]: Math.min(count, generated.length) }
+          }
+        }
         const satisfied = new Set([...completed.map(pair), ...actions.filter(action => action.kind === 'accept').map(action => pair(action.group))])
         result.pending -= plan.pending.filter(group => satisfied.has(pair(group))).length
       } catch (error) {

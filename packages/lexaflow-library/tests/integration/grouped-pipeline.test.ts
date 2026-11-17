@@ -190,6 +190,19 @@ describe('internal grouped translation pipeline', () => {
     expect(await readFile(join(f.cwd, '.lexaflow-lock.json'))).toEqual(oldLock)
   })
 
+  it('preserves concurrent project lock changes and reports the lock conflict accurately', async () => {
+    const f = await fixture({ hello: 'Hello' })
+    const external = '{"version":8,"revision":7,"groups":{}}'
+    f.respond(async request => {
+      await writeFile(join(f.cwd, '.lexaflow-lock.json'), external)
+      return { translations: request.texts.map(text => ({ id: text.id, translatedValue: 'Hallo' })) }
+    })
+    const result = await runGroupedPipeline(f.context)
+    expect(result).toMatchObject({ translated: 0, failed: 1, sourceFilesWritten: 0, errors: [{ error: 'LOCK_CHANGED' }] })
+    expect(result.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'LOCK_CHANGED' })]))
+    expect(await readFile(join(f.cwd, '.lexaflow-lock.json'), 'utf8')).toBe(external)
+  })
+
   it('withholds stale source work and never overwrites source-artifact edits', async () => {
     const f = await fixture({ hello: 'Hello' })
     f.respond(async request => {
@@ -423,6 +436,49 @@ describe('internal grouped translation pipeline', () => {
     } }))
     const result = await runGroupedPipeline(f.context)
     expect(result).toMatchObject({ translated: 0, failed: 1, usage: { total: { requests: 1, inputTokens: 8, outputTokens: 3 } } })
+  })
+
+  it('maps/deduplicates committed echo member IDs to runtime group IDs and preserves adapter metadata', async () => {
+    const f = await fixture({ count: { $one: 'One', $other: 'Many' }, failed: { $one: 'First', $other: 'Others' }, hello: 'Hello' })
+    f.respond(request => ({
+      translations: request.texts.filter(text => text.key !== 'failed' || text.pluralForm !== 'other').map(text => ({ id: text.id, translatedValue: `DE ${text.value}` })),
+      acceptedEchoes: request.texts.length + 1,
+      acceptedEchoIds: [...request.texts.map(text => text.id), ...request.texts.filter(text => text.key === 'hello').map(text => text.id), 'unknown'],
+      reviewFlagged: { flagged: 3, total: 5 }, batchSizeChanges: [{ afterBatch: 1, from: 20, to: 10 }],
+      usage: { requests: 2, inputTokens: 12, outputTokens: 7, model: 'fake', costUsd: 0, paidEquivalentUsd: null },
+    }))
+    expect(await runGroupedPipeline(f.context)).toMatchObject({
+      translated: 2, failed: 1, pending: 1,
+      acceptedEchoes: { de: 2 }, acceptedEchoIds: { de: ['["",["count"]]', '["",["hello"]]'] },
+      reviewFlagged: { de: { flagged: 3, total: 5 } }, batchSizeChanges: { de: [{ afterBatch: 1, from: 20, to: 10 }] },
+      usage: { perLocale: { de: { requests: 2 } }, total: { inputTokens: 12, outputTokens: 7 } },
+    })
+  })
+
+  it('preserves count-only echo metadata for fully committed standalone requests', async () => {
+    const f = await fixture({ hello: 'Hello' })
+    f.respond(request => ({ translations: request.texts.map(text => ({ id: text.id, translatedValue: 'Hallo' })), acceptedEchoes: 1 }))
+    expect(await runGroupedPipeline(f.context)).toMatchObject({ translated: 1, acceptedEchoes: { de: 1 } })
+  })
+
+  it('omits uncertain count-only echo telemetry when member rows compose plural groups', async () => {
+    const f = await fixture({ count: { $one: 'One', $other: 'Many' } })
+    f.respond(request => ({ translations: request.texts.map(text => ({ id: text.id, translatedValue: `DE ${text.value}` })), acceptedEchoes: 2 }))
+    const result = await runGroupedPipeline(f.context)
+    expect(result.translated).toBe(1)
+    expect(result.acceptedEchoes).toBeUndefined()
+    expect(result.acceptedEchoIds).toBeUndefined()
+  })
+
+  it('preserves safe stop metadata and final pending counts after committing finished work', async () => {
+    const f = await fixture({ hello: 'Hello' }, { targetLocales: ['de', 'fr'] })
+    f.respond(request => ({ translations: request.texts.map(text => ({ id: text.id, translatedValue: 'Hallo' })),
+      aborted: { reason: 'budget', message: 'SECRET_SENTINEL_vendor_detail' } }))
+    const result = await runGroupedPipeline(f.context)
+    expect(result).toMatchObject({ translated: 1, pending: 1, stopped: { reason: 'budget', message: 'Translation stopped by budget', pending: 1 } })
+    expect(JSON.stringify(result)).not.toContain('SECRET_SENTINEL')
+    expect(f.calls).toHaveLength(1)
+    await expect(readFile(join(f.cwd, 'out/fr.json'))).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
   it('keeps shared batch term notes scoped through real adapter generation, retry and review', async () => {
