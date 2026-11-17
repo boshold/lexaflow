@@ -605,6 +605,7 @@ export class AiAdapter implements TranslationAdapter {
       try {
         const response = await this.requestBatch(batch, request, { previousAttempt, problem })
         const rows = reconcileRows([item.id], response.items)
+        if (rows.unknown.length) logger.warn('Ignored model output with an unknown id')
         const candidate = rows.accepted.get(item.id)
         if (!candidate) {
           problem = rows.refused.get(item.id) ?? 'id missing from model output'

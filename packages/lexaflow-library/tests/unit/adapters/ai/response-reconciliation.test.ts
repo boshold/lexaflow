@@ -1,11 +1,13 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AiAdapter } from '../../../../src/adapters/ai/adapter.js'
 import { AiConfigSchema } from '../../../../src/adapters/ai/schema.js'
 import { reconcileRows } from '../../../../src/adapters/ai/response.js'
 import type { ReviewRequest, TranslateBatchRequest } from '../../../../src/types/adapter.js'
 import { scriptedModel, type ScriptedResponse } from './mock-model.js'
 
-vi.mock('../../../../src/utils/logger.js', () => ({ createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn() }) }))
+const log = vi.hoisted(() => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn() }))
+vi.mock('../../../../src/utils/logger.js', () => ({ createLogger: () => log }))
+afterEach(() => vi.clearAllMocks())
 
 const texts = [{ id: 'first', key: 'first', value: 'Open settings' }, { id: 'second', key: 'second', value: 'Close settings' }]
 const request: TranslateBatchRequest = { sourceLocale: 'en', targetLocale: 'de', texts }
@@ -62,6 +64,19 @@ describe('provider response identities', () => {
     expect(result.translations).toEqual([{ id: 'second', translatedValue: 'Einstellungen schließen' }])
     expect(result.errors?.[0]).toMatchObject({ id: 'first', error: 'response: duplicate id in model output after 1 attempts' })
     expect(model.doGenerateCalls).toHaveLength(2)
+  })
+
+  it('reports unknown IDs in repairs before accepting the valid row without logging response data', async () => {
+    const { adapter, model } = fixture([
+      { json: { items: [] } },
+      { json: { items: [{ id: '1', text: 'Einstellungen öffnen' }, { id: 'SECRET_ROW_ID', text: 'SECRET_RESPONSE_TEXT' }] } },
+    ], 1)
+    const result = await adapter.translateBatch({ ...request, texts: [texts[0]!] })
+    expect(result.translations).toEqual([{ id: 'first', translatedValue: 'Einstellungen öffnen' }])
+    expect(result.errors ?? []).toEqual([])
+    expect(model.doGenerateCalls).toHaveLength(2)
+    expect(log.warn.mock.calls).toEqual([['Ignored model output with an unknown id']])
+    expect(JSON.stringify(log.warn.mock.calls)).not.toContain('SECRET_')
   })
 
   it.each(['length', 'content-filter', 'error', 'tool-calls', 'interrupted'] as const)('refuses complete-looking JSON with finish reason %s', async finishReason => {
