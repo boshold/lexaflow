@@ -95,7 +95,7 @@ program
   .option('--quiet', 'Minimal output')
   .option('--locales <locales>', 'Comma-separated locale filter')
   .option('--keys <pattern>', 'Key glob filter')
-  .option('--force', 'Re-translate everything except hand edits accepted with adopt')
+  .option('--force', 'Refresh eligible values; preserve human/baseline values and drift by default')
   .option('--include-adopted', 'With --force: also re-translate hand edits accepted with adopt')
   .option('--reset-lock', 'Ignore the existing lock file and start from an empty lock')
   .option('--prune', 'Remove orphaned keys')

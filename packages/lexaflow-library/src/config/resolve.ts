@@ -35,6 +35,7 @@ function parseConfig(
   input: unknown,
   formatPath: IssuePathFormatter = defaultPathFormatter,
   aiProviderSelected = hasMarker(input, AI_PROVIDER_SELECTED),
+  deeplKeyDeferred = hasMarker(input, DEEPL_KEY_DEFERRED),
 ): LexaflowConfig {
   const result = LexaflowConfigSchema.safeParse(input)
 
@@ -47,6 +48,7 @@ function parseConfig(
 
   Object.defineProperty(result.data, RESOLVED_CONFIG, { value: true, enumerable: true })
   if (aiProviderSelected) Object.defineProperty(result.data, AI_PROVIDER_SELECTED, { value: true, enumerable: true })
+  if (deeplKeyDeferred) Object.defineProperty(result.data, DEEPL_KEY_DEFERRED, { value: true, enumerable: true })
   return result.data
 }
 
@@ -61,6 +63,10 @@ export function deferDeeplKey(adapter: unknown, deepl: unknown): unknown {
   if (!parsed.success) return deepl
   const { apiKey, ...settings } = parsed.data
   return { ...resolveEnvVars(settings, ['deepl']), ...(apiKey === undefined ? {} : { apiKey }) }
+}
+
+export function resolveDeferredDeeplKey(deepl: NonNullable<LexaflowConfig['deepl']>): NonNullable<LexaflowConfig['deepl']> {
+  return { ...deepl, ...resolveEnvVars({ apiKey: deepl.apiKey }, ['deepl']) }
 }
 
 /** Resolves `$ENV` references in `ai`, except for the keys listed, which provider selection resolves later. */
@@ -94,9 +100,7 @@ export function isDeeplKeyDeferred(config: LexaflowConfig): boolean {
 
 export function resolveEngineConfig(input: unknown): LexaflowConfig {
   if (isResolvedConfig(input)) {
-    const config = parseConfig(input)
-    if (hasMarker(input, DEEPL_KEY_DEFERRED)) Object.defineProperty(config, DEEPL_KEY_DEFERRED, { value: true, enumerable: true })
-    return config
+    return parseConfig(input)
   }
   const config = parseConfig(resolveInputEnv(input, true))
   Object.defineProperty(config, DEEPL_KEY_DEFERRED, { value: true, enumerable: true })
@@ -111,7 +115,7 @@ export function resolveConfig(input: unknown): LexaflowConfig {
 export function parseEnvResolvedConfig(
   input: unknown,
   formatPath?: IssuePathFormatter,
-  options: { aiProviderSelected?: boolean } = {},
+  options: { aiProviderSelected?: boolean; deeplKeyDeferred?: boolean } = {},
 ): LexaflowConfig {
-  return parseConfig(input, formatPath, options.aiProviderSelected ?? false)
+  return parseConfig(input, formatPath, options.aiProviderSelected ?? false, options.deeplKeyDeferred)
 }

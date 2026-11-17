@@ -113,6 +113,13 @@ export default {
       expect(result.code).toBe(2)
       expect(result.json).toMatchObject({ error: { code: 'CONFIG_INVALID' } })
     }
+    await writeFile(join(f.cwd, 'broken.json'), '{')
+    const broken = await f.run(['status', '--json', '--config', 'broken.json'], true)
+    expect(broken.code).toBe(2)
+    expect(broken.json).toEqual({ error: { code: 'CONFIG_INVALID', message: 'Configuration is invalid.', file: join(f.cwd, 'broken.json') } })
+    expect(broken.stderr).not.toMatch(/SyntaxError|Unexpected|ParseError|JSONError/)
+    expect(f.adapter.translateBatch).not.toHaveBeenCalled()
+    expect(f.adapter.checkStatus).not.toHaveBeenCalled()
     expect((await f.run(['translate', '--json', '--watch'])).code).toBe(2)
     expect((await f.run(['translate', '--json', '--unknown'])).code).toBe(2)
   })

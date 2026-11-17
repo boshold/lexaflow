@@ -118,7 +118,7 @@ export function normalizeGroupedCommandError(error: unknown): unknown {
   const parsed = DomainErrorSchema.safeParse(error)
   if (!parsed.success) return error
   const { name, code } = parsed.data
-  if (name === 'ConfigError') return commandError('CONFIG_INVALID', 'Configuration is invalid.')
+  if (name === 'ConfigError') return { ...commandError('CONFIG_INVALID', 'Configuration is invalid.'), ...(parsed.data.file === undefined ? {} : { file: parsed.data.file }) }
   if (name === 'UsageError') return commandError('INVALID_OPTIONS', 'Command options are invalid.')
   if (name === 'LockFileError') return commandError('LOCK_INVALID', 'Lock data is invalid.')
   if (domainNames.has(name) && code !== undefined && Object.hasOwn(domainCodes, code)) {
@@ -211,19 +211,25 @@ export function createGroupedCommandHandlers(dependencies: GroupedCommandDepende
     validate: (input: unknown) => run(async () => {
       const { engine } = await context(parse(ValidateSchema, input), false)
       const result = await engine.validate()
+      for (const [severity, issues] of [['error', result.errors], ['warning', result.warnings]] as const) {
+        for (const issue of issues) await reporter.log(`[${severity}] [${issue.rule}] ${issue.file ? `${issue.file}:` : ''}${issue.key || '<root>'}: ${issue.message}`)
+      }
       return { result, code: result.isValid ? 0 : 2, terminal: `${result.errors.length} errors, ${result.warnings.length} warnings` }
     }),
     status: (input: unknown) => run(async () => {
       const options = parse(StatusSchema, input)
       const { engine } = await context(options, false)
       const result = await engine.status({ locales: options.locales })
-      return { result, code: 0, terminal: result.locales.map(locale => `${locale.locale}: ${locale.translated} present, ${locale.missing} missing, ${locale.outdated} outdated`).join('\n') || 'No target locales' }
+      return { result, code: 0, terminal: result.locales.map(locale => `${locale.locale}: ${locale.translated} present, ${locale.missing} missing, ${locale.outdated} outdated, ${locale.drifted} drifted, ${locale.coverage}% coverage${locale.handWritten ? ' (hand-written)' : ''}`).join('\n') || 'No target locales' }
     }),
     adopt: (input: unknown) => run(async () => {
       const options = parse(AdoptSchema, input)
       const { engine } = await context(options, false)
       const result = await engine.adopt({ locales: options.locales, dry: options.dry, resetLock: options.resetLock })
-      return { result, code: result.invalid > 0 || result.diagnostics.some(diagnostic => diagnostic.severity === 'error') ? 3 : 0, terminal: `${result.locales.reduce((sum, locale) => sum + locale.adopted, 0)} adopted, ${result.invalid} invalid` }
+      const lines = result.locales.map(locale => `${locale.locale}: ${locale.adopted} adopted${locale.handEdited > 0 ? ` (${locale.handEdited} hand edit(s), kept by translate --force)` : ''}, ${locale.unchanged} unchanged, ${locale.missing} missing`)
+      if (result.invalid > 0) lines.push(`${result.invalid} invalid`)
+      if (options.dry) lines.push('Dry run: lock not written')
+      return { result, code: result.invalid > 0 || result.diagnostics.some(diagnostic => diagnostic.severity === 'error') ? 3 : 0, terminal: lines.join('\n') || 'No adoption work' }
     }),
     qa: (input: unknown) => run(async () => {
       const options = parse(QaSchema, input)

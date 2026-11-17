@@ -1,6 +1,7 @@
 import { SUPPORTED_EXTENSIONS, loadConfig } from 'c12'
 import { createDefu } from 'defu'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
+import { isDeepStrictEqual } from 'node:util'
 import { dirname, resolve } from 'node:path'
 import { z } from 'zod'
 import { ConfigError } from '../core/errors.js'
@@ -18,7 +19,7 @@ import { normalizeAiFileConfig } from './ai-normalize.js'
 import { resolveAiProvider, resolveAiEstimateConfig, selectAiProvider } from './ai-provider.js'
 import type { AiProviderSelectionInput } from './ai-provider.js'
 import { buildDefaultConfig, defaultAdapter } from './defaults.js'
-import { DEFERRED_AI_KEYS, parseEnvResolvedConfig, resolveAiEnv, resolveDeeplEnv, deferDeeplKey } from './resolve.js'
+import { DEFERRED_AI_KEYS, parseEnvResolvedConfig, resolveAiEnv, resolveDeeplEnv, deferDeeplKey, isDeeplKeyDeferred, resolveDeferredDeeplKey } from './resolve.js'
 
 const logger = createLogger('config')
 
@@ -26,6 +27,62 @@ const LOCAL_CONFIG_NAME = 'lexaflow.config.local'
 /** Extensions c12 tries for `lexaflow.config.local.*`, in lookup order. */
 export const LOCAL_CONFIG_EXTENSIONS: readonly string[] = SUPPORTED_EXTENSIONS
 const RecordSchema = z.record(z.string(), z.unknown())
+const loadedConfigs = new WeakMap<object, LoadedLexaflowConfig>()
+
+const provenanceFields = ['ai', 'deepl', 'output', 'translation', 'validation', 'watch', 'interpolation', 'sourceFiles', 'targetLocales']
+
+export function loadedConfigFor(input: unknown): LoadedLexaflowConfig | undefined {
+  if (typeof input !== 'object' || input === null) return undefined
+  const direct = loadedConfigs.get(input)
+  let loaded = direct
+  let replacedDeepl = false
+  for (const field of ['ai', 'deepl']) {
+    const value: unknown = Reflect.get(input, field)
+    if (typeof value !== 'object' || value === null) continue
+    const related = loadedConfigs.get(value)
+    if (related === undefined && field === 'deepl' && Reflect.get(input, 'adapter') === 'deepl') {
+      replacedDeepl = true
+      continue
+    }
+    if (related === undefined || loaded !== undefined && loaded !== related) return undefined
+    loaded = related
+  }
+  if (loaded === undefined && replacedDeepl) {
+    const candidates = provenanceFields.flatMap(field => {
+      const value: unknown = Reflect.get(input, field)
+      const related = typeof value === 'object' && value !== null ? loadedConfigs.get(value) : undefined
+      return related === undefined ? [] : [related]
+    })
+    if (candidates.length < 2 || candidates.some(candidate => candidate !== candidates[0])) return undefined
+    loaded = candidates[0]
+  }
+  if (loaded === undefined) return undefined
+  for (const field of provenanceFields) {
+    const value: unknown = Reflect.get(input, field)
+    if (typeof value !== 'object' || value === null) continue
+    const related = loadedConfigs.get(value)
+    if (related !== undefined && related !== loaded) return undefined
+  }
+  return loaded
+}
+
+function applyConfigEdits(original: unknown, baseline: unknown, current: unknown): unknown {
+  if (isDeepStrictEqual(baseline, current)) return original
+  const before = RecordSchema.safeParse(baseline)
+  const after = RecordSchema.safeParse(current)
+  if (!before.success || !after.success) return current
+  const source = RecordSchema.safeParse(original)
+  const values = new Map(Object.entries(source.success ? source.data : {}))
+  for (const key of new Set([...Object.keys(before.data), ...Object.keys(after.data)])) {
+    if (!Object.hasOwn(after.data, key)) values.delete(key)
+    else if (!isDeepStrictEqual(before.data[key], after.data[key])) values.set(key, applyConfigEdits(values.get(key), before.data[key], after.data[key]))
+  }
+  return Object.fromEntries(values)
+}
+
+class ConfigLoadError extends ConfigError {
+  constructor(readonly file: string) { super(`Invalid shared configuration: ${file}`) }
+}
 
 // Arrays replace instead of concatenating.
 const mergeReplacingArrays = createDefu((target, key, value) => {
@@ -137,6 +194,10 @@ async function loadConfigSources(options: Pick<LoadConfigOptions, 'configFile' |
     cwd,
     configFile: options.configFile,
     dotenv: true,
+  }).catch(() => {
+    const requested = resolve(cwd, options.configFile ?? 'lexaflow.config')
+    const file = existsSync(requested) ? requested : SUPPORTED_EXTENSIONS.map(extension => requested + extension).find(existsSync) ?? requested
+    throw new ConfigLoadError(file)
   })
 
   const sharedDir = sharedFile !== undefined
@@ -180,8 +241,8 @@ export interface LoadedLexaflowConfig {
   config: LexaflowConfig
   cwd: string
   configFiles: string[]
-  createAdapter?: () => Promise<import('../types/adapter.js').TranslationAdapter>
-  estimateConfig?: () => ReturnType<typeof resolveAiEstimateConfig>
+  createAdapter?: (config?: LexaflowConfig) => Promise<import('../types/adapter.js').TranslationAdapter>
+  estimateConfig?: (config?: LexaflowConfig) => ReturnType<typeof resolveAiEstimateConfig>
 }
 
 export async function loadLexaflowConfig(options: LoadConfigOptions = {}): Promise<LexaflowConfig> {
@@ -221,18 +282,30 @@ export async function loadLexaflowConfigWithSources(options: LoadConfigOptions =
 
   const config = parseEnvResolvedConfig({ ...resolvedRest, ...(ai !== undefined && { ai }) }, formatPath, {
     aiProviderSelected: resolvedRest.adapter === 'ai' && options.requireAiProvider !== false,
+    deeplKeyDeferred: options.requireAiProvider === false,
   })
-  return {
+  const initialAi = structuredClone(config.ai)
+  const initialDeeplKey = config.deepl?.apiKey
+  const currentAi = (current: LexaflowConfig) => normalizeAiFileConfig(applyConfigEdits(mergedAi, initialAi, current.ai))
+  const loaded: LoadedLexaflowConfig = {
     config, cwd,
     configFiles: [sharedFile, local.file].filter((file): file is string => file !== undefined).map(file => resolve(cwd, file)),
-    estimateConfig: () => resolveAiEstimateConfig(mergedAi ?? {}, { provider: options.aiProvider, model: options.aiModel, sources: { local: localAi, shared: sharedAi } }),
-    createAdapter: async () => {
+    estimateConfig: (current = config) => resolveAiEstimateConfig(currentAi(current) ?? {}, { provider: options.aiProvider, model: options.aiModel, sources: { local: localAi, shared: sharedAi } }),
+    createAdapter: async (current = config) => {
       const { resolveAdapter } = await import('../adapters/registry.js')
-      const selectedAi = await resolveLoadedAi(config.adapter, mergedAi, { ...options, requireAiProvider: true }, { local: localAi, shared: sharedAi }, sharedDir)
-      const selected = parseEnvResolvedConfig({ ...config, ...(options.requireAiProvider === false && config.deepl !== undefined ? { deepl: resolveDeeplEnv(config.adapter, config.deepl) } : {}), ...(selectedAi === undefined ? {} : { ai: selectedAi }) }, formatPath, { aiProviderSelected: config.adapter === 'ai' })
+      const selectedAi = await resolveLoadedAi(current.adapter, currentAi(current), { ...options, requireAiProvider: true }, { local: localAi, shared: sharedAi }, sharedDir)
+      const deepl = current.deepl !== undefined && current.adapter === 'deepl'
+        && (isDeeplKeyDeferred(current) || current.deepl.apiKey !== initialDeeplKey) ? resolveDeferredDeeplKey(current.deepl) : current.deepl
+      const selected = parseEnvResolvedConfig({ ...current, ...(deepl === undefined ? {} : { deepl }), ...(selectedAi === undefined ? {} : { ai: selectedAi }) }, formatPath, { aiProviderSelected: current.adapter === 'ai', deeplKeyDeferred: false })
       return resolveAdapter(selected.adapter, selected)
     },
   }
+  loadedConfigs.set(config, loaded)
+  for (const field of provenanceFields) {
+    const value: unknown = Reflect.get(config, field)
+    if (typeof value === 'object' && value !== null) loadedConfigs.set(value, loaded)
+  }
+  return loaded
 }
 
 /**

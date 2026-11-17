@@ -220,12 +220,15 @@ export async function runGroupedPipeline(context: GroupedPipelineContext, option
     }
     const maxCostUsd = options.maxCost ?? config.translation.maxCost
     if (!options.check && (options.dry || maxCostUsd !== undefined)) {
-      if (context.estimateOffline !== undefined) {
+      const suppliedEstimate = context.estimateOffline === undefined ? context.adapter?.estimate?.bind(context.adapter) : undefined
+      const estimateOffline: GroupedPipelineContext['estimateOffline'] = context.estimateOffline
+        ?? (suppliedEstimate === undefined ? undefined : request => suppliedEstimate(request))
+      if (estimateOffline !== undefined) {
         const estimates: Record<string, AdapterEstimate> = {}
         for (const locale of config.targetLocales) {
           const work = plan.actions.filter(action => action.kind === 'translate' && action.group.locale === locale && !authoredBlank(action.group)).map(action => action.group)
           if (work.length) {
-            try { estimates[locale] = EstimateSchema.parse(await context.estimateOffline(requestFor(work, config, config.handWrittenLocales.includes(locale)), config)) }
+            try { estimates[locale] = EstimateSchema.parse(await estimateOffline(requestFor(work, config, config.handWrittenLocales.includes(locale)), config)) }
             catch { throw new Error('Offline translation estimate failed') }
           }
         }

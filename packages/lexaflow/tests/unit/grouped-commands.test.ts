@@ -395,3 +395,53 @@ describe('grouped terminal compatibility reports', () => {
     expect(test.stdout().trim().split('\n')).toHaveLength(1)
   })
 })
+
+describe('actionable terminal inspection reports', () => {
+  it.each([false, true])('prints validation issue locations on stderr and preserves the result with json=%s', async json => {
+    const result = {
+      errors: [{ rule: 'message-syntax', file: 'source/settings.json', key: 'welcome', message: 'Unterminated interpolation' }],
+      warnings: [{ rule: 'orphaned-keys', file: 'source/settings.json', key: 'old.title', message: 'Key no longer used' }],
+      isValid: false,
+    }
+    const test = harness({ validate: vi.fn(async () => result) }, { json })
+    expect(await test.handlers.validate({ json })).toBe(2)
+    expect(test.stderr()).toBe('[error] [message-syntax] source/settings.json:welcome: Unterminated interpolation\n[warning] [orphaned-keys] source/settings.json:old.title: Key no longer used\n')
+    if (json) {
+      expect(test.json()).toEqual(result)
+      expect(test.stdout().trim().split('\n')).toHaveLength(1)
+    } else expect(test.stdout()).toBe('1 errors, 1 warnings\n')
+  })
+  it.each([false, true])('retains hand-written status, drift and coverage with json=%s', async json => {
+    const result = statusResult({ totalKeys: 4, locales: [
+      { locale: 'de', translated: 2, missing: 1, outdated: 1, drifted: 0, coverage: 50, handWritten: true, invalid: 0, protected: 2, untracked: 0, countPending: 0 },
+      { locale: 'fr', translated: 3, missing: 0, outdated: 0, drifted: 1, coverage: 75, invalid: 0, protected: 0, untracked: 0, countPending: 0 },
+    ] })
+    const test = harness({ status: vi.fn(async () => result) }, { json })
+    expect(await test.handlers.status({ json })).toBe(0)
+    if (json) expect(test.json()).toEqual(result)
+    else {
+      expect(test.stdout()).toContain('de: 2 present, 1 missing, 1 outdated, 0 drifted, 50% coverage (hand-written)')
+      expect(test.stdout()).toContain('fr: 3 present, 0 missing, 0 outdated, 1 drifted, 75% coverage\n')
+    }
+    expect(test.stderr()).toBe('')
+  })
+  it.each([false, true])('retains locale adoption counts and the dry notice with json=%s', async json => {
+    const result = adoptResult({ locales: [{ locale: 'de', adopted: 2, handEdited: 1, unchanged: 3, missing: 1 }], invalid: 1 })
+    const test = harness({ adopt: vi.fn(async () => result) }, { json })
+    expect(await test.handlers.adopt({ locales: 'de', dry: true, json })).toBe(3)
+    if (json) expect(test.json()).toEqual(result)
+    else {
+      expect(test.stdout()).toContain('de: 2 adopted (1 hand edit(s), kept by translate --force), 3 unchanged, 1 missing')
+      expect(test.stdout()).toContain('1 invalid\nDry run: lock not written\n')
+    }
+  })
+})
+
+it('retains only the safe config filename when reporting loader syntax errors', async () => {
+  const error = Object.assign(new ConfigError('Parser snippet with private text'), { file: '/project/broken.json', cause: new Error('Private parser details') })
+  const test = harness({ validate: vi.fn(async () => { throw error }) })
+  expect(await test.handlers.validate({ json: true })).toBe(2)
+  expect(test.json()).toEqual({ error: { code: 'CONFIG_INVALID', message: 'Configuration is invalid.', file: '/project/broken.json' } })
+  expect(test.stdout()).not.toMatch(/private|Parser|cause/i)
+  expect(test.stdout().trim().split('\n')).toHaveLength(1)
+})

@@ -197,7 +197,8 @@ describe('AI adapter engine integration', () => {
     it('stops at list price when a price is known', async () => {
       const { runner, run } = setup({ steps: [echo('Übersetzt'), echo('Übersetzt')], priceLookup: () => 10 })
       const result = await run(5)
-      expect(result.stopped).toMatchObject({ reason: 'budget', message: 'Translation stopped by budget' })
+      expect(result.stopped).toMatchObject({ reason: 'budget', message: 'Estimate $20.00 exceeds budget $5.00; nothing sent' })
+      expect(result.estimate?.total).toMatchObject({ costUsd: 0, paidEquivalentUsd: 20 })
       expect(runner.run).not.toHaveBeenCalled()
     })
 

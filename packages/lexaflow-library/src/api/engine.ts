@@ -5,7 +5,7 @@ import { PROVIDER_INFO } from '../adapters/ai/provider-info.js'
 import { resolveAiEstimateConfig } from '../config/ai-provider.js'
 import { resolveAdapter } from '../adapters/registry.js'
 import { buildDefaultConfig, defaultAdapter } from '../config/defaults.js'
-import type { LoadedLexaflowConfig } from '../config/loader.js'
+import { loadedConfigFor, type LoadedLexaflowConfig } from '../config/loader.js'
 import { DEFERRED_AI_KEYS, isAiProviderSelected, resolveAiEnv, resolveEngineConfig } from '../config/resolve.js'
 import { normalizeAiFileConfig } from '../config/ai-normalize.js'
 import { ConfigError, UsageError } from '../core/errors.js'
@@ -26,9 +26,11 @@ import type { LexaflowConfigInput } from './define-config.js'
 import { composeGroupEngine } from './group-engine.js'
 
 export function createEngine(configOverrides?: LexaflowConfigInput, options: GroupEngineOptions = {}): GroupEngine {
-  const cwd = resolve(options.cwd ?? process.cwd())
+  const loaded = loadedConfigFor(configOverrides)
+  const cwd = resolve(options.cwd ?? loaded?.cwd ?? process.cwd())
   const adapter = defaultAdapter(configOverrides ?? {})
   const config = resolveEngineConfig({ ...buildDefaultConfig(), ...configOverrides, ...(adapter === undefined ? {} : { adapter }) })
+  if (loaded !== undefined) return createLoadedEngine({ ...loaded, config, cwd })
   const ai = isAiProviderSelected(config) ? config.ai : normalizeAiFileConfig(resolveAiEnv(configOverrides?.ai, DEFERRED_AI_KEYS))
   const adapterConfig = { ...config, ...(ai === undefined ? {} : { ai }) }
   return createLoadedEngine({
@@ -56,9 +58,9 @@ export function createLoadedEngine(loaded: LoadedLexaflowConfig): GroupEngine {
   }
   const adapterFactory = () => {
     let pending: Promise<TranslationAdapter> | undefined
-    return () => pending ??= loaded.createAdapter?.() ?? Promise.resolve(resolveAdapter(loaded.config.adapter, loaded.config))
+    return () => pending ??= loaded.createAdapter?.(loaded.config) ?? Promise.resolve(resolveAdapter(loaded.config.adapter, loaded.config))
   }
-  const estimateConfig = config.adapter === 'ai' ? (loaded.estimateConfig?.() ?? resolveAiEstimateConfig(config.ai ?? {})) : undefined
+  const estimateConfig = config.adapter === 'ai' ? (loaded.estimateConfig?.(loaded.config) ?? resolveAiEstimateConfig(config.ai ?? {})) : undefined
   const ai = estimateConfig?.resolved ? estimateConfig.config : undefined
   const estimateOptions = ai === undefined ? undefined : { config: ai, model: ai.model ?? PROVIDER_INFO[ai.provider].defaultModel, reviewModel: ai.reviewModel }
   const custom = typeof config.adapter === 'string' ? undefined : config.adapter
