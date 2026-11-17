@@ -575,7 +575,10 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: G
     return { ...result, duration: Date.now() - started }
   }
   let result: GroupTranslateResult
-  try { result = await (options.check || options.dry ? execute() : withWriteResources(resources, execute, { signal: control.signal })) }
+  try {
+    result = await (options.check || options.dry ? execute() : withWriteResources(resources, execute, { signal: control.signal }))
+    control.throwIfStopped()
+  }
   catch (error) {
     let stopped = isExecutionStopped(error) ? error : undefined
     if (stopped === undefined) {

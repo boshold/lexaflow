@@ -1,4 +1,5 @@
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { promises as fs } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createEngine, ExecutionStoppedError, runPipeline, runReview } from '../../src/index.js'
@@ -217,6 +218,40 @@ describe('public execution control', () => {
     const result = await runReview({ ...f.context, transactionBarrier: async point => {
       if (point === 'committed') controller.abort()
     } }, { signal: controller.signal, checks: ['unchanged'] })
+    expect(result.cancelled).toBe(true)
+    expect(result.locales[0]).toMatchObject({ unchanged: 1, reviewed: 1, failed: 0 })
+    expect((await f.lock()).groups['["source",["hello"]]']?.targets.de?.reviewed).toBeDefined()
+    await f.assertClean()
+  })
+
+  it('reports cancellation during final writer guard cleanup without losing durable translation counts', async () => {
+    const f = await fixture(['de'])
+    const controller = new AbortController()
+    const unlink = fs.unlink
+    vi.spyOn(fs, 'unlink').mockImplementation(async path => {
+      if (typeof path === 'string' && path.endsWith('.owner')) controller.abort()
+      await unlink(path)
+    })
+    const result = await f.engine.translate({ signal: controller.signal })
+    expect(controller.signal.aborted).toBe(true)
+    expect(result).toMatchObject({ cancelled: true, translated: 1, pending: 0, failed: 0, sourceFilesWritten: 1 })
+    expect((await f.lock()).groups['["source",["hello"]]']?.targets.de).toBeDefined()
+    await f.assertClean()
+  })
+
+  it('reports cancellation during final writer guard cleanup without losing durable review acceptance', async () => {
+    const f = await fixture(['de'])
+    f.adapter.translateBatch = async request => ({ translations: request.texts.map(text => ({ id: text.id, translatedValue: text.value })) })
+    await f.engine.translate()
+    f.adapter.review = async request => ({ corrections: [], confirmedIds: request.texts.map(text => text.id), failed: 0, dropped: 0, notSent: 0 })
+    const controller = new AbortController()
+    const unlink = fs.unlink
+    vi.spyOn(fs, 'unlink').mockImplementation(async path => {
+      if (typeof path === 'string' && path.endsWith('.owner')) controller.abort()
+      await unlink(path)
+    })
+    const result = await f.engine.review({ signal: controller.signal, checks: ['unchanged'] })
+    expect(controller.signal.aborted).toBe(true)
     expect(result.cancelled).toBe(true)
     expect(result.locales[0]).toMatchObject({ unchanged: 1, reviewed: 1, failed: 0 })
     expect((await f.lock()).groups['["source",["hello"]]']?.targets.de?.reviewed).toBeDefined()

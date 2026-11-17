@@ -10,6 +10,33 @@ beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(0) })
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
 
 describe('execution control lifecycle', () => {
+  it('retains the original deadline when the caller mutates its options', async () => {
+    const options = { deadlineAt: 100 }
+    const control = createExecutionControl(options)
+    const held = Promise.withResolvers<void>()
+    const result = control.wait(held.promise).then(() => 'completed', (error: unknown) => error instanceof ExecutionStoppedError ? error.code : 'unexpected')
+    try {
+      options.deadlineAt = 1000
+      await vi.advanceTimersByTimeAsync(100)
+      expect(control.signal.aborted).toBe(true)
+      await expect(result).resolves.toBe('DEADLINE_EXCEEDED')
+      expect(control.deadlineAt).toBe(100)
+    } finally { control.dispose(); held.resolve() }
+  })
+
+  it('removes the original signal listener when the caller replaces its option field', () => {
+    const original = new AbortController()
+    const replacement = new AbortController()
+    const options = { signal: original.signal }
+    const control = createExecutionControl(options)
+    options.signal = replacement.signal
+    control.dispose()
+    expect(getEventListeners(original.signal, 'abort')).toHaveLength(0)
+    original.abort()
+    expect(control.signal.aborted).toBe(false)
+    expect(getEventListeners(replacement.signal, 'abort')).toHaveLength(0)
+  })
+
   it('refuses pre-aborted control without exposing the caller reason', () => {
     const caller = new AbortController()
     caller.abort(new Error('private caller context'))

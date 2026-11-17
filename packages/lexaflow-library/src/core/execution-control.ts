@@ -42,29 +42,30 @@ export function throwIfExecutionStopped(options: ExecutionControlOptions = {}): 
 }
 
 export function createExecutionControl(options: ExecutionControlOptions = {}): ExecutionControl {
-  if (options.signal !== undefined && !(options.signal instanceof AbortSignal)) throw new UsageError('signal must be an AbortSignal')
-  if (options.deadlineAt !== undefined && !Number.isFinite(options.deadlineAt)) throw new UsageError('deadlineAt must be finite')
-  const shutdownTimeoutMs = options.shutdownTimeoutMs ?? 10_000
+  const { signal, deadlineAt, shutdownTimeoutMs: requestedShutdownTimeoutMs } = options
+  if (signal !== undefined && !(signal instanceof AbortSignal)) throw new UsageError('signal must be an AbortSignal')
+  if (deadlineAt !== undefined && !Number.isFinite(deadlineAt)) throw new UsageError('deadlineAt must be finite')
+  const shutdownTimeoutMs = requestedShutdownTimeoutMs ?? 10_000
   if (!Number.isSafeInteger(shutdownTimeoutMs) || shutdownTimeoutMs <= 0) throw new UsageError('shutdownTimeoutMs must be a positive integer')
   const controller = new AbortController()
   const onAbort = () => {
-    const reason: unknown = options.signal?.reason
+    const reason: unknown = signal?.reason
     controller.abort(isExecutionStopped(reason) ? reason : new ExecutionStoppedError('CANCELLED'))
   }
   let timer: ReturnType<typeof setTimeout> | undefined
   let disposed = false
   const scheduleDeadline = () => {
-    if (disposed || controller.signal.aborted || options.deadlineAt === undefined) return
-    const remaining = options.deadlineAt - Date.now()
+    if (disposed || controller.signal.aborted || deadlineAt === undefined) return
+    const remaining = deadlineAt - Date.now()
     if (remaining <= 0) controller.abort(new ExecutionStoppedError('DEADLINE_EXCEEDED'))
     else timer = setTimeout(scheduleDeadline, Math.min(remaining, 2_147_483_647))
   }
-  if (options.signal?.aborted) onAbort()
-  else options.signal?.addEventListener('abort', onAbort, { once: true })
+  if (signal?.aborted) onAbort()
+  else signal?.addEventListener('abort', onAbort, { once: true })
   scheduleDeadline()
   const control: ExecutionControl = {
     signal: controller.signal,
-    ...(options.deadlineAt === undefined ? {} : { deadlineAt: options.deadlineAt }),
+    ...(deadlineAt === undefined ? {} : { deadlineAt }),
     shutdownTimeoutMs,
     throwIfStopped() { throwIfExecutionStopped(control) },
     async wait<T>(promise: Promise<T>): Promise<T> {
@@ -82,7 +83,7 @@ export function createExecutionControl(options: ExecutionControlOptions = {}): E
     dispose() {
       disposed = true
       if (timer !== undefined) clearTimeout(timer)
-      options.signal?.removeEventListener('abort', onAbort)
+      signal?.removeEventListener('abort', onAbort)
     },
   }
   return control

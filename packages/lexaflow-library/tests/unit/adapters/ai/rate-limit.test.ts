@@ -5,6 +5,47 @@ import { createRateLimiter } from '../../../../src/adapters/ai/rate-limit.js'
 afterEach(() => vi.useRealTimers())
 
 describe('createRateLimiter', () => {
+  it.each(['acquire', 'acquireTracked'] as const)('refunds a reservation when cancellation wins %s delivery', async method => {
+    const limiter = createRateLimiter({ rpm: 1, tpm: 100, rpd: 1 })
+    const controller = new AbortController()
+    const cancelled = expect(limiter[method](10, { signal: controller.signal })).rejects.toMatchObject({ code: 'CANCELLED' })
+    queueMicrotask(() => controller.abort())
+    await cancelled
+    expect(limiter.requestsToday).toBe(0)
+    const next = await limiter.acquireTracked(100)
+    expect(limiter.requestsToday).toBe(1)
+    limiter.record(100, next)
+    controller.abort()
+    expect(limiter.requestsToday).toBe(1)
+  })
+
+  it('keeps later requests behind an earlier active wait when a queued request is cancelled', async () => {
+    let now = 0
+    const waiting = Promise.withResolvers<void>()
+    const entered = Promise.withResolvers<void>()
+    const sleep = vi.fn(async () => { entered.resolve(); await waiting.promise })
+    const limiter = createRateLimiter({ rpm: 10, tpm: 100 }, { now: () => now, sleep })
+    limiter.onRateLimited(100)
+    const first = limiter.acquireTracked(10)
+    await entered.promise
+    const controller = new AbortController()
+    const cancelled = expect(limiter.acquireTracked(10, { signal: controller.signal })).rejects.toMatchObject({ code: 'CANCELLED' })
+    controller.abort()
+    await cancelled
+    const later = limiter.acquireTracked(10)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(sleep).toHaveBeenCalledOnce()
+    now = 100
+    waiting.resolve()
+    const [firstTicket, laterTicket] = await Promise.all([first, later])
+    expect(firstTicket.id).toBeLessThan(laterTicket.id)
+    expect(limiter.requestsToday).toBe(2)
+    limiter.release(firstTicket)
+    limiter.release(laterTicket)
+    expect(limiter.requestsToday).toBe(0)
+  })
+
   it('releases an unsent reservation once without refunding a dispatched request', async () => {
     const limiter = createRateLimiter({ rpm: 1, tpm: 1, rpd: 1 })
     const first = await limiter.acquireTracked(1)

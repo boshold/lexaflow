@@ -66,7 +66,7 @@ export function createRateLimiter(
     while (entries[0] && entries[0].at <= now - WINDOW_MS) entries.shift()
   }
 
-  async function acquireSlot(estimatedTokens: number, control: ExecutionControl): Promise<RateLimitReservation> {
+  async function acquireSlot(estimatedTokens: number, control: ExecutionControl, onReserved: (reservation: RateLimitReservation) => void): Promise<RateLimitReservation> {
     const tokens = Math.min(limits.tpm, Math.max(0, Math.ceil(estimatedTokens)))
     while (true) {
       control.throwIfStopped()
@@ -103,16 +103,41 @@ export function createRateLimiter(
       entries.push(entry)
       reservations.set(reservation, entry)
       requestCount++
+      onReserved(reservation)
       return reservation
     }
   }
 
-  async function enqueue(estimatedTokens: number, options: ExecutionControlOptions = {}): Promise<RateLimitReservation> {
+  function release(reservation: RateLimitReservation): void {
+    const entry = reservations.get(reservation) ?? entries.find(candidate => candidate.id === reservation.id)
+    if (!entry?.pending) return
+    entry.pending = false
+    reservations.delete(reservation)
+    const index = entries.indexOf(entry)
+    if (index >= 0) entries.splice(index, 1)
+    refreshDay()
+    if (dayKey(entry.at) === day) requestCount = Math.max(0, requestCount - 1)
+  }
+
+  function enqueue(estimatedTokens: number, options: ExecutionControlOptions = {}): Promise<RateLimitReservation> {
     const control = createExecutionControl(options)
-    const acquired = serial.then(() => acquireSlot(estimatedTokens, control))
-    serial = acquired.then(() => undefined, () => undefined)
-    try { return await control.wait(acquired) }
-    finally { control.dispose() }
+    const previous = serial
+    let owned: RateLimitReservation | undefined
+    const acquired = previous.then(() => acquireSlot(estimatedTokens, control, reservation => { owned = reservation }))
+    const delivered = (async () => {
+      try {
+        const reservation = await control.wait(acquired)
+        control.throwIfStopped()
+        owned = undefined
+        return reservation
+      } catch (error) {
+        if (owned !== undefined) release(owned)
+        throw error
+      } finally { control.dispose() }
+    })()
+    const settled = delivered.then(() => undefined, () => undefined)
+    serial = previous.then(() => settled)
+    return delivered
   }
 
   return {
@@ -122,16 +147,7 @@ export function createRateLimiter(
     acquireTracked(estimatedTokens, control) {
       return enqueue(estimatedTokens, control)
     },
-    release(reservation) {
-      const entry = reservations.get(reservation) ?? entries.find(candidate => candidate.id === reservation.id)
-      if (!entry?.pending) return
-      entry.pending = false
-      reservations.delete(reservation)
-      const index = entries.indexOf(entry)
-      if (index >= 0) entries.splice(index, 1)
-      refreshDay()
-      if (dayKey(entry.at) === day) requestCount = Math.max(0, requestCount - 1)
-    },
+    release,
     record(actualTokens, reservation) {
       const entry = reservation === undefined
         ? entries.find(candidate => candidate.pending)

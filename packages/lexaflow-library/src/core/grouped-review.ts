@@ -342,7 +342,11 @@ async function reviewControlledMessages(context: GroupedReviewContext, options: 
     }
     return finish()
   }
-  try { return await (options.dry ? execute() : withWriteResources(resources, execute, { signal: control.signal })) }
+  try {
+    const result = await (options.dry ? execute() : withWriteResources(resources, execute, { signal: control.signal }))
+    control.throwIfStopped()
+    return result
+  }
   catch (error) {
     let stopped = isExecutionStopped(error) ? error : undefined
     if (stopped === undefined) {
