@@ -115,6 +115,14 @@ describe('injected grouped routes', () => {
     expect(test.stdout()).not.toContain('"error":')
   })
 
+  it.each([false, true])('reports merge persistence diagnostics once with exit3, written=%s', async written => {
+    const result = { added: 1, unchanged: 0, conflicts: [], written, diagnostics: [{ code: 'RECOVERY_REQUIRED', severity: 'error' as const, message: 'Local recovery required' }] }
+    const test = harness({ mergeLocks: async () => result })
+    expect(await test.handlers.merge({ sources: ['input.lock=shop'] })).toBe(3)
+    expect(test.json()).toEqual(result)
+    expect(test.stdout().trim().split('\n')).toHaveLength(1)
+  })
+
   it('merges lock paths containing equals and keeps explicit conflicts successful', async () => {
     const test = harness({ mergeLocks: vi.fn(async () => ({ added: 1, unchanged: 0, conflicts: ['pair'], written: false })) })
     expect(await test.handlers.merge({ sources: ['file=old.json=namespace', 'root.json='], dry: true })).toBe(0)

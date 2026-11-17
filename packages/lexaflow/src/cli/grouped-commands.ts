@@ -246,7 +246,7 @@ export function createGroupedCommandHandlers(dependencies: GroupedCommandDepende
       })
       const { engine } = await context(options, false)
       const result = await engine.mergeLocks({ sources, dry: options.dry })
-      return { result, code: 0, terminal: `${result.added} added, ${result.unchanged} unchanged, ${result.conflicts.length} conflicts` }
+      return { result, code: result.diagnostics?.some(diagnostic => diagnostic.severity === 'error') ? 3 : 0, terminal: [`${result.added} added, ${result.unchanged} unchanged, ${result.conflicts.length} conflicts`, ...(result.diagnostics ?? []).map(diagnostic => `${diagnostic.code}: ${diagnostic.message}`)].join('\n') }
     }),
     import: (input: unknown) => run(async () => {
       const options = parse(ImportSchema, input)

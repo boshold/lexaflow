@@ -57,7 +57,7 @@ export type {
   GroupGatePolicy, GroupCommandError, GroupExecutionControl, GroupEngineOptions,
   GroupTranslateOptions, GroupTranslateResult, GroupStatusResult, GroupQaResult,
   GroupQaReport, GroupReviewOptions, GroupReviewResult, GroupAdoptResult,
-  GroupImportOptions, GroupImportResult, GroupImportCatalog, GroupEngineServices, GroupEngine,
+  GroupImportOptions, GroupImportResult, GroupImportCatalog, GroupMergeLocksResult, GroupEngineServices, GroupEngine,
 } from './types/group-engine.js'
 
 // Schemas

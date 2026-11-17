@@ -731,3 +731,189 @@ describe('explicit project lock rebuild', () => {
     expect(TransactionJournalSchema.safeParse({ ...journal, afterRevision: 900 }).success).toBe(false)
   })
 })
+
+describe('whole-lock merge transactions', () => {
+  async function mergeFixture(options: { absent?: boolean; noncanonical?: boolean } = {}) {
+    const lock = path.join(root, 'lexaflow.lock.json')
+    const target = { valueHash: hash('Bonjour'), inputHash: hash('historical'), origin: 'human' as const }
+    const previous = { ...withGroupTarget(emptyGroupLock(), JSON.stringify(['old', ['greeting']]), 'fr', target), revision: 4 }
+    const merged = { ...withGroupTarget(withGroupTarget(previous, JSON.stringify(['new', ['greeting']]), 'de', target), JSON.stringify(['new', ['greeting']]), 'es', target), revision: 901 }
+    const originalBytes = options.noncanonical ? JSON.stringify(previous, null, 4) + '\n\n' : serializeGroupLock(previous)
+    if (!options.absent) await fs.writeFile(lock, originalBytes)
+    const plan: GroupTransactionPlan = { locale: null, sources: [], outputs: [], project: {
+      snapshot: await snapshot(lock), expectedRevision: options.absent ? 0 : 4, mergeLock: merged,
+    } }
+    return { lock, previous, merged, originalBytes, plan, request: { anchor: lock, projectLockPath: lock, resources: [lock] } }
+  }
+
+  it.each([false, true])('persists all locales and the pure merge revision with absent=%s', async absent => {
+    const fixture = await mergeFixture({ absent })
+    expect(await commitGroupTransaction(fixture.plan)).toMatchObject({ changed: true, revision: 901 })
+    expect(parseGroupLock(await fs.readFile(fixture.lock, 'utf8'), fixture.lock)).toEqual(fixture.merged)
+    expect(await fs.readdir(root)).toEqual(['lexaflow.lock.json'])
+  })
+
+  it('preserves exact no-op bytes and revision despite a higher supplied revision', async () => {
+    const fixture = await mergeFixture({ noncanonical: true })
+    expect(await commitGroupTransaction({ ...fixture.plan, project: { ...fixture.plan.project!, mergeLock: {
+      ...fixture.previous, revision: 900,
+    } } })).toEqual({ changed: false, revision: 4, journalPath: null })
+    expect(await fs.readFile(fixture.lock, 'utf8')).toBe(fixture.originalBytes)
+    expect(await fs.readdir(root)).toEqual(['lexaflow.lock.json'])
+  })
+
+  it.each(['prepared', 'after-replace', 'committed'] satisfies TransactionBarrier[])('recovers a killed merge at %s without repeating its revision', async point => {
+    const fixture = await mergeFixture()
+    await killAtBarrier(crashWriter(fixture.plan, point, point === 'after-replace' ? 1 : 0))
+    expect(await readJournal(fixture.lock)).toMatchObject({ merge: true, beforeRevision: 4, afterRevision: 901, locale: null })
+    expect(await recoverPendingTransaction(fixture.request)).toMatchObject({ outcome: 'after', revision: 901 })
+    expect(parseGroupLock(await fs.readFile(fixture.lock, 'utf8'), fixture.lock)).toEqual(fixture.merged)
+    expect(await recoverPendingTransaction(fixture.request)).toMatchObject({ recovered: false, outcome: 'none' })
+  })
+
+  it.each([false, true])('recovers an originally absent merge destination with rollback=%s', async rollback => {
+    const fixture = await mergeFixture({ absent: true })
+    await interrupt(fixture.plan, 'prepared')
+    const journal = await readJournal(fixture.lock)
+    expect(journal).toMatchObject({ merge: true, beforeRevision: 0, afterRevision: 901 })
+    expect(journal.resources[0]).toMatchObject({ beforeHash: null, backupPath: null })
+    if (rollback) await fs.unlink(journal.resources[0]!.stagedPath)
+    expect(await recoverPendingTransaction(fixture.request)).toMatchObject({
+      outcome: rollback ? 'before' : 'after', revision: rollback ? 0 : 901,
+    })
+    if (rollback) await expect(fs.stat(fixture.lock)).rejects.toMatchObject({ code: 'ENOENT' })
+    else expect(parseGroupLock(await fs.readFile(fixture.lock, 'utf8'), fixture.lock)).toEqual(fixture.merged)
+    expect(await recoverPendingTransaction(fixture.request)).toMatchObject({ recovered: false })
+  })
+
+  it('restores exact original bytes when forward recovery is unavailable and recovery restarts', async () => {
+    const fixture = await mergeFixture({ noncanonical: true })
+    await interrupt(fixture.plan, 'prepared')
+    const journal = await readJournal(fixture.lock)
+    await fs.unlink(journal.resources[0]!.stagedPath)
+    const sentinel = new Error('interrupt recovery')
+    await expect(recoverPendingTransaction({ ...fixture.request, barrier: point => {
+      if (point === 'before-cleanup') throw sentinel
+    } })).rejects.toBe(sentinel)
+    expect(await recoverPendingTransaction(fixture.request)).toMatchObject({ outcome: 'before', revision: 4 })
+    expect(await fs.readFile(fixture.lock, 'utf8')).toBe(fixture.originalBytes)
+    expect(await recoverPendingTransaction(fixture.request)).toMatchObject({ recovered: false })
+  })
+
+  it('retains unknown user bytes and evidence on both recovery attempts', async () => {
+    const fixture = await mergeFixture()
+    await interrupt(fixture.plan, 'after-replace', 1)
+    await fs.writeFile(fixture.lock, 'user edit')
+    const evidence = await captureEvidence(fixture.lock)
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await expect(recoverPendingTransaction(fixture.request)).rejects.toMatchObject({ code: 'RECOVERY_CONFLICT' })
+      expect(await captureEvidence(fixture.lock)).toEqual(evidence)
+    }
+  })
+
+  it.each(['source', 'destination'] as const)('compares original %s bytes before publishing a merge', async kind => {
+    const fixture = await mergeFixture()
+    const source = path.join(root, 'incoming.lock.json')
+    await fs.writeFile(source, serializeGroupLock(fixture.merged))
+    const sourceSnapshot = await snapshot(source)
+    const changedFile = kind === 'source' ? source : fixture.lock
+    await expect(commitGroupTransaction({ ...fixture.plan, sources: [sourceSnapshot], barrier: async point => {
+      if (point === 'staged') await fs.writeFile(changedFile, 'external edit')
+    } })).rejects.toMatchObject({ code: kind === 'source' ? 'SOURCE_CHANGED' : 'LOCK_CHANGED' })
+    expect(await fs.readFile(changedFile, 'utf8')).toBe('external edit')
+    await expectNoJournal(fixture.lock)
+  })
+
+  it.each(['source', 'destination'] as const)('preserves published evidence after original %s bytes change', async kind => {
+    const fixture = await mergeFixture()
+    const source = path.join(root, 'incoming.lock.json')
+    await fs.writeFile(source, serializeGroupLock(fixture.merged))
+    const changedFile = kind === 'source' ? source : fixture.lock
+    await expect(commitGroupTransaction({ ...fixture.plan, sources: [await snapshot(source)], barrier: async point => {
+      if (point === 'before-replace') await fs.writeFile(changedFile, 'external edit')
+    } })).rejects.toMatchObject({ code: kind === 'source' ? 'SOURCE_CHANGED' : 'LOCK_CHANGED' })
+    expect(await fs.readFile(changedFile, 'utf8')).toBe('external edit')
+    expect(await readJournal(fixture.lock)).toMatchObject({ state: 'committing', merge: true })
+    if (kind === 'destination') {
+      const evidence = await captureEvidence(fixture.lock)
+      await expect(recoverPendingTransaction(fixture.request)).rejects.toMatchObject({ code: 'RECOVERY_CONFLICT' })
+      expect(await captureEvidence(fixture.lock)).toEqual(evidence)
+    }
+  })
+
+  it('reports a durable receipt before committed cleanup fails', async () => {
+    const fixture = await mergeFixture()
+    const receipts: unknown[] = []
+    const sentinel = new Error('cleanup failure')
+    await expect(commitGroupTransaction({ ...fixture.plan, onCommitted: result => { receipts.push(result) }, barrier: point => {
+      if (point === 'committed') throw sentinel
+    } })).rejects.toBe(sentinel)
+    expect(receipts).toEqual([{ changed: true, revision: 901, journalPath: transactionJournalPath(fixture.lock) }])
+    expect(await readJournal(fixture.lock)).toMatchObject({ state: 'committed', merge: true })
+    expect(await recoverPendingTransaction(fixture.request)).toMatchObject({ outcome: 'after', revision: 901 })
+  })
+
+  it('does not report a durable receipt at the final lock barrier', async () => {
+    const fixture = await mergeFixture()
+    const receipt = vi.fn()
+    await interrupt({ ...fixture.plan, onCommitted: receipt }, 'after-replace', 1)
+    expect(receipt).not.toHaveBeenCalled()
+    expect(await recoverPendingTransaction(fixture.request)).toMatchObject({ outcome: 'after', revision: 901 })
+  })
+
+  it('rejects non-advancing and unsafe revisions before journal or payload writes', async () => {
+    const fixture = await mergeFixture()
+    for (const revision of [4, 0, Number.MAX_SAFE_INTEGER + 1]) {
+      await expect(commitGroupTransaction({ ...fixture.plan, project: { ...fixture.plan.project!, mergeLock: {
+        ...fixture.merged, revision,
+      } } })).rejects.toBeInstanceOf(Error)
+      expect(await fs.readFile(fixture.lock, 'utf8')).toBe(fixture.originalBytes)
+      expect(await fs.readdir(root)).toEqual(['lexaflow.lock.json'])
+    }
+  })
+
+  it('rejects unsupported before locks without permitting a mixed reset', async () => {
+    const fixture = await mergeFixture()
+    await fs.writeFile(fixture.lock, '{"version":7}')
+    const project = { ...fixture.plan.project!, snapshot: await snapshot(fixture.lock), expectedRevision: null }
+    await expect(commitGroupTransaction({ ...fixture.plan, project })).rejects.toMatchObject({ code: 'LOCK_UNSUPPORTED_VERSION' })
+    await expect(commitGroupTransaction({ ...fixture.plan, project: { ...project, resetLock: true } })).rejects.toMatchObject({ code: 'TRANSACTION_INVALID' })
+    expect(await fs.readFile(fixture.lock, 'utf8')).toBe('{"version":7}')
+  })
+
+  it('rejects locale/output/patch writes under the whole-lock plan', async () => {
+    const fixture = await mergeFixture()
+    const output = path.join(root, 'fr.json')
+    const outputPlan = { kind: 'authoring' as const, snapshot: { file: output, hash: null }, bytes: '{}' }
+    for (const plan of [
+      { ...fixture.plan, locale: 'fr' },
+      { ...fixture.plan, outputs: [outputPlan] },
+      { ...fixture.plan, project: { ...fixture.plan.project!, patches: [] } },
+    ]) await expect(commitGroupTransaction(plan)).rejects.toMatchObject({ code: 'TRANSACTION_INVALID' })
+    expect(await fs.readdir(root)).toEqual(['lexaflow.lock.json'])
+  })
+
+  it('strictly isolates merge journal revision jumps from ordinary/reset/import transitions', async () => {
+    const fixture = await mergeFixture()
+    await interrupt(fixture.plan, 'prepared')
+    const journal = await readJournal(fixture.lock)
+    const { merge: _, ...ordinary } = journal
+    for (const invalid of [
+      ordinary, { ...journal, merge: false }, { ...journal, beforeRevision: null },
+      { ...journal, afterRevision: 4 }, { ...journal, lockRebuild: true },
+      { ...journal, locale: 'fr' }, { ...journal, projectLockPath: null },
+      { ...journal, resources: [...journal.resources, { ...journal.resources[0], path: path.join(root, 'fr.json') }] },
+      { ...journal, resources: [{ ...journal.resources[0], beforeHash: null, backupPath: null }] },
+    ]) expect(TransactionJournalSchema.safeParse(invalid).success).toBe(false)
+  })
+
+  it('rejects a recorded after revision that does not match the merged payload', async () => {
+    const fixture = await mergeFixture()
+    await interrupt(fixture.plan, 'prepared')
+    const journal = await readJournal(fixture.lock)
+    await fs.writeFile(transactionJournalPath(fixture.lock), JSON.stringify({ ...journal, afterRevision: 902 }))
+    const evidence = await captureEvidence(fixture.lock)
+    await expect(recoverPendingTransaction(fixture.request)).rejects.toMatchObject({ code: 'RECOVERY_CONFLICT' })
+    expect(await captureEvidence(fixture.lock)).toEqual(evidence)
+  })
+})

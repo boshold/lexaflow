@@ -4,7 +4,7 @@ import { AiConfigSchema } from '../adapters/ai/schema.js'
 import { ReviewTermNotesSchema } from '../lock/review-policy.js'
 import { MessageDiagnosticSchema, MessagePolicySchema } from './message-gate.js'
 import type { SuggestGlossaryOptions, SuggestGlossaryResult } from '../core/glossary.js'
-import type { AdoptOptions, AdoptResult, MergeLocksOptions, MergeLocksResult, ReviewOptions, ReviewRunResult, StatusOptions, StatusResult, TranslateOptions, TranslateResult } from './engine.js'
+import type { AdoptOptions, AdoptResult, MergeLocksOptions, ReviewOptions, ReviewRunResult, StatusOptions, StatusResult, TranslateOptions, TranslateResult } from './engine.js'
 import type { LeftoverWordCount, QaOptions, QaResult } from './qa.js'
 import type { ValidationResult } from './validation.js'
 
@@ -86,6 +86,14 @@ export interface GroupReviewResult extends ReviewRunResult {
   deadlineExceeded?: true
 }
 export interface GroupAdoptResult extends AdoptResult { invalid: number; diagnostics: GroupDiagnostic[] }
+export const GroupMergeLocksResultSchema = z.strictObject({
+  added: z.number().int().nonnegative(),
+  unchanged: z.number().int().nonnegative(),
+  conflicts: z.array(z.string()),
+  written: z.boolean(),
+  diagnostics: z.array(GroupDiagnosticSchema).optional(),
+})
+export type GroupMergeLocksResult = z.infer<typeof GroupMergeLocksResultSchema>
 
 const CatalogPathSchema = z.string().min(1).refine(value => value.trim().length > 0)
 export const GroupImportOptionsSchema = z.strictObject({
@@ -107,7 +115,7 @@ export interface GroupEngineServices {
   review(options?: GroupReviewOptions): Promise<GroupReviewResult>
   adopt(options: AdoptOptions): Promise<GroupAdoptResult>
   suggestGlossary(options: SuggestGlossaryOptions): Promise<SuggestGlossaryResult>
-  mergeLocks(options: MergeLocksOptions): Promise<MergeLocksResult>
+  mergeLocks(options: MergeLocksOptions): Promise<GroupMergeLocksResult>
   watch(options?: GroupTranslateOptions): Promise<void>
   stopWatch(): void
 }

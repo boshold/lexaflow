@@ -9,7 +9,7 @@ import { SourcePathSchema, type SourcePath } from '../types/source-tree.js'
 import { assertWriteLease, canonicalWriteResource, withWriteResources, writeResourceGuardPath, type WriteLease } from './coordinator.js'
 import { emptyGroupLock, parseGroupLock, serializeGroupLock, withGroupTarget } from './v8-codec.js'
 import { GroupLockError } from './v8-errors.js'
-import { GroupHashSchema, type TargetState } from './v8-schema.js'
+import { GroupHashSchema, GroupLockSchema, type GroupLock, type TargetState } from './v8-schema.js'
 
 const AbsolutePathSchema = z.string().min(1).refine(value => path.isAbsolute(value) && path.resolve(value) === value)
 const RevisionSchema = z.number().int().nonnegative()
@@ -28,6 +28,7 @@ export const TransactionJournalSchema = z.strictObject({
   locale: z.string().min(1).nullable(),
   projectLockPath: AbsolutePathSchema.nullable(),
   lockRebuild: z.literal(true).optional(),
+  merge: z.literal(true).optional(),
   beforeRevision: RevisionSchema.nullable(),
   afterRevision: RevisionSchema.nullable(),
   state: z.enum(['prepared', 'committing', 'committed']),
@@ -38,7 +39,11 @@ export const TransactionJournalSchema = z.strictObject({
   const untrustedRebuild = journal.lockRebuild === true && journal.projectLockPath !== null
     && journal.beforeRevision === null && journal.afterRevision === 1
     && journal.resources.at(-1)?.beforeHash !== null
-  if (journal.projectLockPath === null
+  const mergeTransition = journal.merge === true && journal.projectLockPath !== null
+    && journal.lockRebuild === undefined && journal.locale === null && journal.resources.length === 1
+    && journal.beforeRevision !== null && journal.afterRevision !== null && journal.afterRevision > journal.beforeRevision
+    && (journal.resources[0]?.beforeHash !== null || journal.beforeRevision === 0)
+  if (journal.merge === true ? !mergeTransition : journal.projectLockPath === null
     ? journal.lockRebuild !== undefined || journal.beforeRevision !== null || journal.afterRevision !== null
     : !untrustedRebuild && (journal.beforeRevision === null || journal.afterRevision !== journal.beforeRevision + 1)) {
     ctx.addIssue({ code: 'custom', message: 'Invalid project revision transition' })
@@ -90,9 +95,11 @@ export interface GroupTransactionPlan {
     readonly snapshot: TransactionSnapshot
     readonly expectedRevision: number | null
     readonly resetLock?: true
+    readonly mergeLock?: GroupLock
     readonly patches?: readonly { readonly id: string; readonly target?: TargetState }[]
   } | null
   readonly lease?: WriteLease
+  readonly onCommitted?: (result: GroupTransactionResult) => void
   readonly barrier?: (point: TransactionBarrier, journal: TransactionJournal) => void | Promise<void>
 }
 export interface GroupTransactionResult {
@@ -211,6 +218,10 @@ export async function commitGroupTransaction(plan: GroupTransactionPlan): Promis
   if (plan.project === null && (plan.locale !== null || plan.outputs.length !== 1 || plan.outputs[0]?.kind !== 'authoring')) {
     throw new TransactionError('TRANSACTION_INVALID', '', 'Standalone import requires exactly one authoring destination')
   }
+  if (plan.project?.mergeLock !== undefined && (plan.locale !== null || plan.outputs.length !== 0
+    || plan.project.resetLock !== undefined || plan.project.patches !== undefined)) {
+    throw new TransactionError('TRANSACTION_INVALID', plan.project.snapshot.file, 'Whole-lock merges require a state-only project transaction')
+  }
   z.string().min(1).nullable().parse(plan.locale)
   const outputPaths = await Promise.all(plan.outputs.map(output => canonicalWriteResource(output.snapshot.file)))
   const lockPath = plan.project === null ? null : await canonicalWriteResource(plan.project.snapshot.file)
@@ -286,7 +297,9 @@ export async function commitGroupTransaction(plan: GroupTransactionPlan): Promis
         throw new TransactionError('LOCK_CHANGED', lockPath, 'Original project revision no longer matches')
       }
       beforeRevision = trusted ? lock.revision : null
-      let next = plan.project.resetLock === true ? { ...emptyGroupLock(), revision: lock.revision } : lock
+      let next = plan.project.mergeLock === undefined
+        ? plan.project.resetLock === true ? { ...emptyGroupLock(), revision: lock.revision } : lock
+        : GroupLockSchema.parse(plan.project.mergeLock)
       const ids = new Set<string>()
       for (const patch of plan.project.patches ?? []) {
         if (plan.locale === null || ids.has(patch.id)) {
@@ -295,8 +308,12 @@ export async function commitGroupTransaction(plan: GroupTransactionPlan): Promis
         ids.add(patch.id)
         next = withGroupTarget(next, patch.id, plan.locale, patch.target)
       }
-      if (!trusted || writes.length > 0 || serializeGroupLock(next) !== serializeGroupLock(lock)) {
-        afterRevision = RevisionSchema.parse(lock.revision + 1)
+      const payloadChanged = serializeGroupLock({ ...next, revision: lock.revision }) !== serializeGroupLock(lock)
+      if (!trusted || writes.length > 0 || payloadChanged) {
+        if (plan.project.mergeLock !== undefined && next.revision <= lock.revision) {
+          throw new TransactionError('TRANSACTION_INVALID', lockPath, 'Merged revision must advance the current project revision')
+        }
+        afterRevision = RevisionSchema.parse(plan.project.mergeLock === undefined ? lock.revision + 1 : next.revision)
         const after = serializeGroupLock({ ...next, revision: afterRevision })
         writes.push({ file: lockPath, before, after })
       }
@@ -307,6 +324,7 @@ export async function commitGroupTransaction(plan: GroupTransactionPlan): Promis
       version: 1, id, locale: plan.locale, projectLockPath: lockPath, beforeRevision,
       afterRevision,
       ...(plan.project?.resetLock === true ? { lockRebuild: true } : {}),
+      ...(plan.project?.mergeLock === undefined ? {} : { merge: true }),
       state: 'prepared', owner: { ...lease.owner },
       resources: writes.map(write => ({
         path: write.file, beforeHash: write.before === null ? null : fingerprint(write.before), afterHash: fingerprint(write.after),
@@ -357,6 +375,7 @@ export async function commitGroupTransaction(plan: GroupTransactionPlan): Promis
       }
       journal.state = 'committed'
       await persistTransactionJournal(journalPath, journal)
+      plan.onCommitted?.({ changed: true, revision: journal.afterRevision, journalPath })
       await barrier('committed')
       for (const artifact of cleanupPaths) await fs.rm(artifact, { force: true })
       await fs.rm(journalPath)
