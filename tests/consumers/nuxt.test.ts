@@ -106,6 +106,19 @@ describe('pinned installed Nuxt consumer', () => {
     for (const [index, row] of rows.entries()) {
       for (const [selector, key] of Object.entries({ 'count-sheets': 'sheets', 'count-amount': 'amount', 'count-female': 'female', 'count-slotplural': 'slotPlural' })) expect(text(row, selector)).toBe(z.array(z.string()).parse(expected[key])[index])
     }
+    const componentCounts = [0, 1, 2, 5, 22, 0.5, 1.5]
+    const componentExpected = z.array(z.string()).length(componentCounts.length).parse(expected.slotPlural)
+    for (const [index, count] of componentCounts.entries()) {
+      const componentResponse = await fetch(`${url}/?locale=${locale}&count=${count}`)
+      expect(componentResponse.status).toBe(200)
+      const componentHtml = await componentResponse.text()
+      expect(text(componentHtml, 'message-slotplural')).toBe(componentExpected[index])
+      expect(text(componentHtml, 'slotplural-name')).toBe('Ada')
+      expect(text(componentHtml, 'message-slot')).toBe(expected.slot)
+      expect(text(componentHtml, 'slot-name')).toBe('Ada')
+      expect(text(componentHtml, 'slot-link')).toBe(expected.workshopTitle)
+      await writeFile(join(nuxtWorkspace, `ssr-${locale}-component-${count}.html`), componentHtml)
+    }
     await writeFile(join(nuxtWorkspace, `ssr-${locale}.html`), html)
   })
 

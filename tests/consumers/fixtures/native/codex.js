@@ -1,11 +1,16 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const control = JSON.parse(readFileSync(`${fileURLToPath(import.meta.url)}.control.json`, 'utf8'))
-const record = (file, value) => writeFileSync(join(control.root, file), JSON.stringify(value))
+const record = (file, value) => {
+  const destination = join(control.root, file)
+  const temporary = `${destination}.${process.pid}.tmp`
+  writeFileSync(temporary, JSON.stringify(value))
+  renameSync(temporary, destination)
+}
 const emit = value => process.stdout.write(`${JSON.stringify(value)}\n`)
 if (process.argv[2] === 'login' && process.argv[3] === 'status') {
   record('login-pid.json', { pid: process.pid })
