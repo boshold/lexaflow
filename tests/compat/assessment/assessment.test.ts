@@ -2,7 +2,8 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { BudgetStore } from '../budget/ledger.ts'
-import type { InvocationPlan } from '../live-policy.ts'
+import { budgetSummary, type BudgetCell } from '../budget/schema.ts'
+import { InvocationPlanSchema, type InvocationPlan } from '../live-policy.ts'
 import { BenchmarkResultSchema } from '../schemas.ts'
 import { withLinguisticAssessments } from '../runner.ts'
 import { runProcess, repositoryRoot } from '../../consumers/helpers/process.ts'
@@ -101,6 +102,29 @@ describe('frozen sample and blinded judge protocol', () => {
       return { ...response, value }
     })).rejects.toThrow()
     expect((await store.read()).entries).toMatchObject([{ state: 'settled' }])
+  })
+  const mismatchedCells: Array<Pick<BudgetCell, 'tool' | 'provider' | 'model'>> = [
+    { tool: 'fixture', provider: 'anthropic', model: 'claude-haiku-5-5' },
+    { tool: 'lexaflow', provider: 'other-provider', model: 'claude-haiku-5-5' },
+    { tool: 'lexaflow', provider: 'anthropic', model: 'gpt-6-luna' },
+  ]
+  it.each(mismatchedCells)('rejects persisted cell identity $tool/$provider/$model mismatches without a request or debit', async identity => {
+    const store = await budget()
+    await store.openCell({ cellId: 'mismatched-cell', ...identity })
+    let calls = 0
+    await expect(judgeCandidates(store, { ...plan, cellId: 'mismatched-cell', billing: 'paid', maxInputTokens: 200000, pricing: { version: 'fake-v1', inputUsdPerMillion: 1, outputUsdPerMillion: 1 } }, corpus, [first(candidates())], async (input, control) => { calls++; return fakeJudge(input, control) })).rejects.toThrow('LINGUISTIC_JUDGE_CELL_MISMATCH')
+    expect(calls).toBe(0)
+    expect((await store.read()).entries).toEqual([])
+    expect(budgetSummary(await store.read()).committedUsd).toBe(0)
+  })
+  it('attributes an independently priced judge to the matching generator cell without requiring identical judge provenance', async () => {
+    const store = await budget()
+    const independentPlan = { ...plan, provider: 'independent-provider', model: 'independent-model', billing: 'paid', maxInputTokens: 200000, pricing: { version: 'fake-v1', inputUsdPerMillion: 1, outputUsdPerMillion: 1 } }
+    const records = await judgeCandidates(store, InvocationPlanSchema.parse(independentPlan), corpus, [first(candidates())], async (input, control) => ({ ...await fakeJudge(input, control), chargedUsd: 0.01, knownChargedUsd: 0.01 }))
+    expect(records[0]?.assessment).toMatchObject({ independent: true, judgeProvider: 'independent-provider', judgeModel: 'independent-model' })
+    expect(await store.readCell(plan.cellId)).toMatchObject({ tool: 'lexaflow', provider: 'anthropic', model: 'claude-haiku-5-5' })
+    expect((await store.read()).entries).toMatchObject([{ cellId: plan.cellId, purpose: 'judge', provider: 'independent-provider', model: 'independent-model', state: 'settled', chargedUsd: 0.01 }])
+    expect(budgetSummary(await store.read()).committedUsd).toBe(0.01)
   })
   it('marks same-author judging non-independent and excludes it from acceptance', async () => {
     const value = first(candidates())

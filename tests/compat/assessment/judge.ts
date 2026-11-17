@@ -19,6 +19,8 @@ export async function judgeCandidates(store: BudgetStore, planInput: InvocationP
   const generatorPaths = new Set(candidates.map(candidate => JSON.stringify([candidate.tool, candidate.generator])))
   if (generatorPaths.size !== 1) throw new Error('LINGUISTIC_JUDGE_CELL_MISMATCH')
   const batch = blindCandidates(corpus, candidates)
+  const cell = await store.readCell(plan.cellId)
+  if (candidates.some(candidate => candidate.tool !== cell.tool || candidate.generator.provider !== cell.provider || candidate.generator.model !== cell.model)) throw new Error('LINGUISTIC_JUDGE_CELL_MISMATCH')
   const prompt = await readFile(new URL('./prompts/lexaflow-judge-v1.md', import.meta.url), 'utf8')
   const rubric = await readFile(new URL('./prompts/lexaflow-linguistic-v1.md', import.meta.url), 'utf8')
   const system = `${prompt}\n\n${rubric}`.replaceAll('lexaflow-judge-v1', 'blinded-judge-v1').replaceAll('lexaflow-linguistic-v1', 'linguistic-v1')
