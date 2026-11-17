@@ -284,9 +284,11 @@ describe('claude-code runner run()', () => {
     expect(Object.keys(env).sort()).toEqual([
       'CLAUDE_CODE_DISABLE_AUTO_MEMORY',
       'CLAUDE_CODE_DISABLE_CLAUDE_MDS',
+      'CLAUDE_CODE_MAX_RETRIES',
       'DISABLE_UPDATES',
       'HOME',
       'LANG',
+      'MAX_STRUCTURED_OUTPUT_RETRIES',
       'PATH',
     ])
   })
@@ -721,6 +723,8 @@ describe('buildClaudeEnv', () => {
       LANG: 'C.UTF-8',
       CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1',
       CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
+      CLAUDE_CODE_MAX_RETRIES: '0',
+      MAX_STRUCTURED_OUTPUT_RETRIES: '1',
       DISABLE_UPDATES: '1',
     })
   })
@@ -733,6 +737,18 @@ describe('buildClaudeEnv', () => {
     const env = sdk.calls[0]?.options.env ?? {}
     expect(Object.keys(env).filter(key => key.startsWith('ANTHROPIC_'))).toEqual([])
     expect(env).not.toHaveProperty('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC')
+  })
+
+  it.each(['run', 'preflight'] as const)('disables nested native retries during %s despite inherited overrides', async operation => {
+    vi.stubEnv('CLAUDE_CODE_MAX_RETRIES', '15')
+    vi.stubEnv('MAX_STRUCTURED_OUTPUT_RETRIES', '20')
+    vi.stubEnv('CLAUDE_CODE_RETRY_WATCHDOG', '1')
+    sdk.messages = [successResult()]
+    const runner = createClaudeCodeRunner()
+    await (operation === 'run' ? runner.run(request()) : runner.preflight())
+    const env = sdk.calls[0]?.options.env
+    expect(env).toMatchObject({ CLAUDE_CODE_MAX_RETRIES: '0', MAX_STRUCTURED_OUTPUT_RETRIES: '1' })
+    expect(env).not.toHaveProperty('CLAUDE_CODE_RETRY_WATCHDOG')
   })
 })
 

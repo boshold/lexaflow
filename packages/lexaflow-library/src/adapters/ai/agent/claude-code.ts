@@ -28,6 +28,9 @@ export function buildClaudeEnv(source: NodeJS.ProcessEnv = process.env): Record<
     ...baseAgentEnv(source, ['CLAUDE_CONFIG_DIR', 'XDG_CONFIG_HOME']),
     CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1',
     CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
+    CLAUDE_CODE_MAX_RETRIES: '0',
+    // This native limit counts total attempts, including the initial output.
+    MAX_STRUCTURED_OUTPUT_RETRIES: '1',
     DISABLE_UPDATES: '1',
   }
 }
