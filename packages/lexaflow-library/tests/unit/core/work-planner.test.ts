@@ -329,3 +329,95 @@ describe('canonical destinations and provider-free source synchronization', () =
     expect(() => planMessageWork(snapshot, groups)).toThrow(expect.objectContaining({ code: 'OUTPUT_COLLISION' }))
   })
 })
+
+describe('prune dependencies and canonical scope', () => {
+  async function aliasSnapshot(snapshot: MessageWorkSnapshot, alias = '/project/alias.json'): Promise<string> {
+    const output = snapshot.outputs[0]
+    if (!output) throw new Error('Missing output fixture')
+    snapshot.outputs = [...snapshot.outputs, { ...output, file: alias, groups: [], observations: new Map() }]
+    const identity = snapshot.canonicalResources.get(output.file)
+    if (!identity) throw new Error('Missing canonical fixture identity')
+    snapshot.canonicalResources = new Map([...snapshot.canonicalResources, [alias, identity]])
+    return alias
+  }
+
+  it('withholds tail prune until every generated retained descendant succeeds', async () => {
+    const groups = definitions({ list: ['One', 'Two'] })
+    const snapshot = await fixture(groups, { list: ['Eins', 'Zwei', 'Old'] }, group => state(group, group.runtimeKey[1] === 0 ? 'Eins' : 'Zwei', { inputHash: hash('old') }))
+    const file = first(groups).outputPath
+    snapshot.orphans = [{ file, locale: 'de', id: '["",["list",2]]', path: ['list', 2] }]
+    const plan = planMessageWork(snapshot, groups, { prune: true })
+    expect(plan.prunes).toHaveLength(1)
+    const prune = plan.prunes[0]
+    expect(prune?.required).toEqual(groups.map(group => ({ id: group.id, locale: group.locale })))
+    const successful = new Set([first(groups).id])
+    expect(plan.prunes.filter(action => action.required.every(group => successful.has(group.id)))).toEqual([])
+    for (const group of groups) successful.add(group.id)
+    expect(plan.prunes.filter(action => action.required.every(group => successful.has(group.id)))).toEqual([prune])
+  })
+
+  it('permits validated existing descendants and withholds invalid retained containers', async () => {
+    const groups = definitions({ list: ['One'] })
+    for (const value of ['Eins', 'Broken {name']) {
+      const snapshot = await fixture(groups, { list: [value, 'Old'] }, group => state(group, value))
+      snapshot.orphans = [{ file: first(groups).outputPath, locale: 'de', id: '["",["list",1]]', path: ['list', 1] }]
+      const plan = planMessageWork(snapshot, groups, { prune: true, keys: 'list.1' })
+      if (value === 'Eins') {
+        expect(plan.prunes).toHaveLength(1)
+        expect(plan.prunes[0]?.required).toEqual([])
+      } else expect(plan.prunes).toEqual([])
+    }
+  })
+
+  it.each([{ path: ['person'] }, { path: ['person', 'name'] }, { path: ['person', 'name', 'child'] }])('preserves canonical active and unselected typed overlap $path', async ({ path }) => {
+    const groups = definitions({ person: { name: 'Name' } })
+    const snapshot = await fixture(groups, { person: { name: 'Name' } })
+    const alias = await aliasSnapshot(snapshot)
+    snapshot.orphans = [{ file: alias, locale: 'fr', id: JSON.stringify(['', path]), path }]
+    for (const keys of [undefined, '*']) expect(planMessageWork(snapshot, groups, { prune: true, keys, locales: ['fr'] }).prunes).toEqual([])
+    expect(planMessageWork(snapshot, groups, { prune: true }).prunes).toEqual([])
+  })
+
+  it('permits distinct canonical leaves and keeps numeric object keys distinct', async () => {
+    const groups = definitions({ list: { '0': 'Object key' } })
+    const snapshot = await fixture(groups, { list: { '0': 'Object key' }, orphan: 'Old' })
+    const alias = await aliasSnapshot(snapshot)
+    snapshot.orphans = [{ file: alias, locale: 'de', id: '["",["orphan"]]', path: ['orphan'] }]
+    expect(planMessageWork(snapshot, groups, { prune: true }).prunes.map(action => action.prune)).toEqual([{ kind: 'property', path: ['orphan'] }])
+    snapshot.orphans = [{ file: alias, locale: 'de', id: '["",["list",0]]', path: ['list', 0] }]
+    expect(planMessageWork(snapshot, groups, { prune: true }).prunes).toEqual([])
+  })
+
+  it('canonical tail scope includes generation and active descendants through other aliases', async () => {
+    const groups = definitions({ list: ['One'] })
+    const snapshot = await fixture(groups, { list: ['Eins', 'Old'] }, group => state(group, 'Eins', { inputHash: hash('old') }))
+    const alias = await aliasSnapshot(snapshot)
+    snapshot.orphans = [{ file: alias, locale: 'de', id: '["",["list",1]]', path: ['list', 1] }]
+    const plan = planMessageWork(snapshot, groups, { prune: true })
+    expect(plan.prunes[0]?.required).toEqual([{ id: first(groups).id, locale: 'de' }])
+    snapshot.orphans = [{ file: alias, locale: 'de', id: '["",["list",0]]', path: ['list', 0] }]
+    expect(planMessageWork(snapshot, groups, { prune: true }).prunes).toEqual([])
+  })
+
+  it('combines alias tail scope and refuses partly selected canonical tails', async () => {
+    const groups = definitions({ list: ['One'] })
+    const snapshot = await fixture(groups, { list: ['Eins', 'Old', 'Unselected'] })
+    const alias = await aliasSnapshot(snapshot)
+    snapshot.orphans = [
+      { file: alias, locale: 'de', id: '["",["list",1]]', path: ['list', 1] },
+      { file: first(groups).outputPath, locale: 'fr', id: '["",["list",2]]', path: ['list', 2] },
+    ]
+    expect(planMessageWork(snapshot, groups, { prune: true, locales: ['de'] }).prunes).toEqual([])
+    expect(planMessageWork(snapshot, groups, { prune: true }).prunes).toHaveLength(1)
+  })
+
+  it('combines complete append dependencies across canonical aliases', async () => {
+    const groups = definitions({ list: ['One', 'Two'] }).map((group, index) => ({ ...group, outputPath: `/project/output/alias-${index}.json` }))
+    const snapshot = await fixture(groups, {})
+    snapshot.canonicalResources = new Map([...snapshot.canonicalResources, ...groups.map(group => [group.outputPath, '/physical/shared.json'] as const)])
+    const plan = planMessageWork(snapshot, groups, { mode: 'missing' })
+    expect(plan.arrays).toHaveLength(1)
+    expect(plan.arrays[0]?.required).toHaveLength(2)
+    expect(planMessageWork(snapshot, groups, { mode: 'missing', keys: 'list.1' }).metrics.toTranslate).toBe(0)
+  })
+})

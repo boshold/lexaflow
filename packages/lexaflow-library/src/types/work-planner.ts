@@ -60,7 +60,13 @@ export interface ArrayWorkDependency {
   path: SourcePath
   required: Array<{ id: string; locale: string }>
 }
-export interface PlannedPrune { file: string; prune: TransactionPrune; groups: OrphanGroup[] }
+export interface PlannedPrune {
+  file: string
+  prune: TransactionPrune
+  groups: OrphanGroup[]
+  /** Generation actions that must succeed before committing this container prune. */
+  required: Array<{ id: string; locale: string }>
+}
 export interface GroupPlanMetrics {
   selected: number
   present: number

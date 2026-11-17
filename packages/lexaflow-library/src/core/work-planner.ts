@@ -31,7 +31,7 @@ function preflight(snapshot: MessageWorkSnapshot, groups: readonly RuntimeGroup[
   const outputs = new Map<string, string>()
   interface AddressNode { leaf: boolean; children: Map<string | number, AddressNode> }
   const addresses = new Map<string, AddressNode>()
-  const destinations = [snapshot.lockFile, ...groups.map(group => group.outputPath), ...snapshot.outputs.map(output => output.file), ...(snapshot.sourceArtifacts ?? []).map(artifact => artifact.file)]
+  const destinations = [snapshot.lockFile, ...groups.map(group => group.outputPath), ...snapshot.outputs.map(output => output.file), ...(snapshot.sourceArtifacts ?? []).map(artifact => artifact.file), ...(snapshot.orphans ?? []).map(orphan => orphan.file)]
   for (const file of destinations) {
     const identity = canonical(snapshot, file)
     if (isReservedTransactionResource(file) || isReservedTransactionResource(identity)) {
@@ -72,15 +72,15 @@ function preflight(snapshot: MessageWorkSnapshot, groups: readonly RuntimeGroup[
 }
 function observedArrays(snapshot: MessageWorkSnapshot, groups: readonly RuntimeGroup[]): ObservedArrayWork[] {
   const arrays = new Map<string, ObservedArrayWork>()
-  const outputs = new Map(snapshot.outputs.map(output => [output.file, output]))
+  const outputs = new Map(snapshot.outputs.map(output => [canonical(snapshot, output.file), output]))
   for (const group of groups) {
     for (const [index, segment] of group.runtimeKey.entries()) {
       if (typeof segment !== 'number') continue
       const path = group.runtimeKey.slice(0, index)
-      const key = JSON.stringify([group.outputPath, path])
+      const key = JSON.stringify([canonical(snapshot, group.outputPath), path])
       let array = arrays.get(key)
       if (!array) {
-        const document = outputs.get(group.outputPath)?.document
+        const document = outputs.get(canonical(snapshot, group.outputPath))?.document
         array = { file: group.outputPath, path, existing: document === undefined ? undefined : readGroupedValue(document, path).value, descendants: [] }
         arrays.set(key, array)
       }
@@ -99,6 +99,7 @@ export function planMessageWork(snapshot: MessageWorkSnapshot, inputGroups: read
   const lock = GroupLockSchema.parse(snapshot.lock)
   preflight(snapshot, groups)
   const outputs = new Map(snapshot.outputs.map(output => [output.file, output]))
+  const outputsByResource = new Map(snapshot.outputs.map(output => [canonical(snapshot, output.file), output]))
   const observations = new Map(snapshot.outputs.flatMap(output => output.groups.map(group => [pair(group), group] as const)))
   const selectedKeys = options.keys === undefined ? undefined : new Set(matchKeys(groups.flatMap(group => group.members.map(member => member.entry.key)), options.keys))
   const selected = (group: RuntimeGroup) => (options.locales === undefined || options.locales.includes(group.locale))
@@ -216,14 +217,15 @@ export function planMessageWork(snapshot: MessageWorkSnapshot, inputGroups: read
       && (options.keys === undefined || matchKeys([orphan.path.map(String).join('.')], options.keys).length > 0))
     const tails = new Map<string, OrphanGroup[]>()
     for (const orphan of scopedOrphans) {
-      const output = outputs.get(orphan.file)
+      const resource = canonical(snapshot, orphan.file)
+      const output = outputsByResource.get(resource)
       if (!output) throw new WorkPlanError('OUTPUT_INVALID', `Missing orphan snapshot: ${orphan.file}`)
-      if (groups.some(group => group.outputPath === orphan.file && (prefix(group.runtimeKey, orphan.path) || prefix(orphan.path, group.runtimeKey)))) continue
+      if (groups.some(group => canonical(snapshot, group.outputPath) === resource && (prefix(group.runtimeKey, orphan.path) || prefix(orphan.path, group.runtimeKey)))) continue
       const numeric = orphan.path.findIndex(segment => typeof segment === 'number')
-      if (numeric < 0) plan.prunes.push({ file: orphan.file, prune: { kind: 'property', path: orphan.path }, groups: [orphan] })
+      if (numeric < 0) plan.prunes.push({ file: orphan.file, prune: { kind: 'property', path: orphan.path }, groups: [orphan], required: [] })
       else {
         const path = orphan.path.slice(0, numeric)
-        const key = JSON.stringify([orphan.file, path])
+        const key = JSON.stringify([resource, path])
         const list = tails.get(key) ?? []
         list.push(orphan)
         tails.set(key, list)
@@ -234,16 +236,27 @@ export function planMessageWork(snapshot: MessageWorkSnapshot, inputGroups: read
       if (!first) continue
       const numeric = first.path.findIndex(segment => typeof segment === 'number')
       const path = first.path.slice(0, numeric)
-      const document = outputs.get(first.file)?.document
+      const resource = canonical(snapshot, first.file)
+      const document = outputsByResource.get(resource)?.document
       const value = document === undefined ? undefined : readGroupedValue(document, path).value
       const start = Math.min(...orphans.map(orphan => Number(orphan.path[numeric])))
-      const all = (snapshot.orphans ?? []).filter(orphan => orphan.file === first.file && prefix(path, orphan.path) && Number(orphan.path[numeric]) >= start)
+      const all = (snapshot.orphans ?? []).filter(orphan => canonical(snapshot, orphan.file) === resource && prefix(path, orphan.path) && Number(orphan.path[numeric]) >= start)
       const selectedPairs = new Set(orphans.map(orphan => pair(orphan)))
-      const expected = groups.filter(group => group.outputPath === first.file && prefix(path, group.runtimeKey))
+      const expected = groups.filter(group => canonical(snapshot, group.outputPath) === resource && prefix(path, group.runtimeKey))
       const indices = new Set(orphans.map(orphan => Number(orphan.path[numeric])))
       if (Array.isArray(value) && indices.size === value.length - start && all.every(orphan => selectedPairs.has(pair(orphan)))
         && expected.every(group => Number(group.runtimeKey[numeric]) < start)) {
-        plan.prunes.push({ file: first.file, prune: { kind: 'array-tail', path, length: start }, groups: orphans })
+        const required: Array<{ id: string; locale: string }> = []
+        const complete = expected.every(group => {
+          const index = actionIndex.get(pair(group))
+          const action = index === undefined ? undefined : plan.actions[index]
+          if (action?.kind === 'translate' || action?.kind === 'raw') {
+            required.push({ id: group.id, locale: group.locale })
+            return true
+          }
+          return action?.kind !== 'blocked' && observations.get(pair(group))?.valid === true
+        })
+        if (complete) plan.prunes.push({ file: first.file, prune: { kind: 'array-tail', path, length: start }, groups: orphans, required })
       }
     }
   }
