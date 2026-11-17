@@ -10,8 +10,10 @@ const Sessions = z.array(z.object({ id: z.string().min(1), backend: z.literal('s
 const Daemon = z.object({ running: z.literal(true), pid: z.number().int().positive() })
 const Services = z.array(z.object({ name: z.string(), state: z.string(), pid: z.number().int().positive().optional() }))
 export const ssrService = 'consumer-nuxt-ssr'
+export const devService = 'consumer-nuxt-dev'
+export const devUrl = 'http://127.0.0.1:49171'
 export const ssrUrl = 'http://127.0.0.1:49172'
-let activePid: number | undefined
+const activePids = new Map<string, number>()
 const toolsFile = join(workRoot, 'TestRunner-tools.json')
 const toolsBin = join(workRoot, 'TestRunner-bin')
 const Tools = z.object({ executable: z.string(), executableHash: z.string(), packageFile: z.string(), packageHash: z.string(), version: z.literal('12.18.0') }).strict()
@@ -112,7 +114,7 @@ export async function serviceEnvironment(runtime = process.env.LEXAFLOW_OWNED_Te
     LEXAFLOW_PNPM_LAUNCHER: tools.executable,
     XDG_RUNTIME_DIR: runtime,
     LEXAFLOW_OWNED_TestRunner_RUNTIME: runtime,
-    LEXAFLOW_TEST_LOOPBACK_PORTS: '49172',
+    LEXAFLOW_TEST_LOOPBACK_PORTS: '49171,49172,24678',
     NODE_OPTIONS: `--import=${join(repositoryRoot, 'tests/setup/offline.mjs')}`,
   }
 }
@@ -150,48 +152,62 @@ export async function daemonPid(env: NodeJS.ProcessEnv): Promise<number | undefi
   return pid
 }
 
-async function serviceStatus(env: NodeJS.ProcessEnv, id: string) {
+async function serviceStatus(env: NodeJS.ProcessEnv, id: string, name: string) {
   const result = await TestRunner(['-s', id, 'ps', '--json'], env)
   assert.equal(result.code, 0, result.stderr)
-  const status = Services.parse(JSON.parse(result.stdout)).find(service => service.name === ssrService)
-  assert.ok(status, 'SSR service is not registered')
+  const status = Services.parse(JSON.parse(result.stdout)).find(service => service.name === name)
+  assert.ok(status, `${name} service is not registered`)
   return status
 }
 
-export async function startNuxtSSR(): Promise<{ url: string; pid: number }> {
+async function startNuxtService(name: string, url: string): Promise<{ url: string; pid: number }> {
   const env = await serviceEnvironment()
   const id = await ownedSession(env)
   assert.ok(id, 'No owned hosted TestRunner session')
-  const before = await serviceStatus(env, id)
-  assert.equal(before.state, 'stopped', 'SSR fixture service must start stopped')
-  const result = await TestRunner(['-s', id, 'start', ssrService], env)
+  const before = await serviceStatus(env, id, name)
+  assert.equal(before.state, 'stopped', `${name} fixture service must start stopped`)
+  const result = await TestRunner(['-s', id, 'start', name], env)
   assert.equal(result.code, 0, result.stderr)
   const pid = await poll(async () => {
-    const status = await serviceStatus(env, id)
-    assert.notEqual(status.state, 'error', 'SSR service failed to start')
+    const status = await serviceStatus(env, id, name)
+    assert.notEqual(status.state, 'error', `${name} service failed to start`)
     return status.state === 'ready' ? status.pid : undefined
-  }, 'SSR service readiness')
-  activePid = pid
+  }, `${name} service readiness`, 90_000)
+  activePids.set(name, pid)
   await poll(async () => {
-    try { const response = await fetch(ssrUrl, { signal: AbortSignal.timeout(1000) }); await response.arrayBuffer(); return response.ok ? true : undefined }
+    try { const response = await fetch(url, { signal: AbortSignal.timeout(1000) }); await response.arrayBuffer(); return response.ok ? true : undefined }
     catch { return undefined }
-  }, 'SSR HTTP readiness')
-  return { url: ssrUrl, pid }
+  }, `${name} HTTP readiness`)
+  return { url, pid }
 }
 
-export async function stopNuxtSSR(): Promise<void> {
+async function stopNuxtService(name: string, url: string): Promise<void> {
   const env = await serviceEnvironment()
   const id = await ownedSession(env)
   assert.ok(id, 'Owned session vanished before service cleanup')
-  const status = await serviceStatus(env, id)
-  const pid = activePid ?? status.pid
-  const result = await TestRunner(['-s', id, 'stop', ssrService], env)
+  const status = await serviceStatus(env, id, name)
+  const pid = activePids.get(name) ?? status.pid
+  const result = await TestRunner(['-s', id, 'stop', name], env)
   assert.equal(result.code, 0, result.stderr)
-  await poll(async () => (await serviceStatus(env, id)).state === 'stopped' ? true : undefined, 'SSR stopped state')
-  if (pid !== undefined) await poll(async () => !alive(pid) ? true : undefined, 'SSR process exit')
+  await poll(async () => (await serviceStatus(env, id, name)).state === 'stopped' ? true : undefined, `${name} stopped state`)
+  if (pid !== undefined) await poll(async () => !alive(pid) ? true : undefined, `${name} process exit`)
   await poll(async () => {
-    try { const response = await fetch(ssrUrl, { signal: AbortSignal.timeout(500) }); await response.arrayBuffer(); return undefined }
+    try { const response = await fetch(url, { signal: AbortSignal.timeout(500) }); await response.arrayBuffer(); return undefined }
     catch { return true }
-  }, 'SSR port closure')
-  activePid = undefined
+  }, `${name} port closure`)
+  activePids.delete(name)
+}
+
+export async function startNuxtSSR() { return await startNuxtService(ssrService, ssrUrl) }
+export async function stopNuxtSSR() { await stopNuxtService(ssrService, ssrUrl) }
+export async function startNuxtDev() { return await startNuxtService(devService, devUrl) }
+export async function stopNuxtDev() { await stopNuxtService(devService, devUrl) }
+
+export async function nuxtDevLogs(): Promise<string> {
+  const env = await serviceEnvironment()
+  const id = await ownedSession(env)
+  assert.ok(id, 'No owned hosted TestRunner session')
+  const result = await TestRunner(['-s', id, 'logs', devService, '--tail', '200'], env)
+  assert.equal(result.code, 0, result.stderr)
+  return result.stdout + result.stderr
 }

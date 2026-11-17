@@ -992,7 +992,9 @@ export default defineNuxtConfig({
 
 Both options default to false. Normal development starts no translation watcher. Production builds validate config, source and present-output structure offline; missing, stale or protected messages alone do not fail the build. Run a separate scoped `lexaflow translate --check` when CI must enforce completeness or freshness.
 
-Set `watchOnDev: true` to watch source edits during development, or `translateOnBuild: true` to translate before production builds. Successful translation permits the build; unresolved selected messages, provider failures, cancellation, deadlines and quota or budget stops fail it. Completed translations remain saved. Watch startup waits for readiness, and Nuxt close awaits cleanup of queued and active work. Background failures produce one safe diagnostic per session.
+Set `watchOnDev: true` to watch source edits during development, or `translateOnBuild: true` to translate before production builds. Successful translation permits the build; unresolved selected messages, provider failures, cancellation, deadlines and quota or budget stops fail it. Completed translations remain saved. Watch startup waits for readiness, and `nuxt.close()` awaits cleanup of queued and active work. Background failures produce one safe diagnostic per session.
+
+The tested Nuxt 4.5.1 CLI uses `@nuxt/cli` 3.37.0 and Listhen 1.10.1, whose SIGINT/SIGTERM handlers exit without awaiting Nuxt close hooks. An OS stop of stock `nuxt dev` can therefore interrupt active watch work. When managing Nuxt programmatically, await `nuxt.close()` before terminating the process.
 
 Relative source, output and lock paths resolve from the Nuxt project root, even when the caller runs elsewhere. The module does not discover `lexaflow.config.ts`; import a shared configuration object into both that file and the Nuxt `lexaflow` options to keep CLI and module settings aligned.
 
