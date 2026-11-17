@@ -1,7 +1,7 @@
 import { NoObjectGeneratedError } from 'ai'
 import type { LanguageModelUsage } from 'ai'
 import { describe, expect, it, vi } from 'vitest'
-import { priceLookup, UsageMeter } from '../../../../src/adapters/ai/usage.js'
+import { observeUsageError, priceLookup, UsageMeter } from '../../../../src/adapters/ai/usage.js'
 import type { PriceLookup } from '../../../../src/adapters/ai/usage.js'
 
 function usage(inputTokens: number, outputTokens: number, cacheReadTokens = 0): LanguageModelUsage {
@@ -25,6 +25,41 @@ const fixturePrice: PriceLookup = (tokens) => (
 ) / 1_000_000
 
 describe('UsageMeter', () => {
+  it('keeps unknown contributors null while retaining later measured zero and model evidence', () => {
+    const meter = new UsageMeter('anthropic', 'requested', 'paid', fixturePrice)
+    meter.add(new Error('No measurements'))
+    meter.add({ usage: usage(0, 0), response: { modelId: 'actual' } })
+    expect(meter.snapshot()).toMatchObject({ requests: 2, inputTokens: null, outputTokens: null, cacheReadTokens: null, costUsd: null, model: 'multiple' })
+    expect(meter.snapshot().attempts?.[0]?.observations[0]).toEqual({ inputTokens: null, outputTokens: null, cacheReadTokens: null, pricingModel: 'anthropic/requested', costUsd: null, paidEquivalentUsd: null })
+    expect(meter.snapshot().attempts?.[1]?.observations[0]).toMatchObject({ inputTokens: 0, outputTokens: 0, model: 'anthropic/actual', costUsd: 0 })
+  })
+
+  it('keeps explicit prices independently known with unknown token components', () => {
+    const meter = new UsageMeter('anthropic', 'requested', 'paid', fixturePrice)
+    meter.add(observeUsageError(new Error('Failed'), [{ inputTokens: null, outputTokens: 5, listPriceUsd: 0.2 }]))
+    expect(meter.snapshot()).toMatchObject({ requests: 1, inputTokens: null, outputTokens: 5, cacheReadTokens: null, costUsd: 0.2, paidEquivalentUsd: 0.2 })
+  })
+
+  it('counts a multi-model observation once and retains every observed model', () => {
+    const meter = new UsageMeter('claude-code', 'requested', 'subscription', fixturePrice)
+    meter.add(observeUsageError(new Error('Failed'), [
+      { inputTokens: 10, outputTokens: 2, cacheReadTokens: 0, modelId: 'first', listPriceUsd: 0.1 },
+      { inputTokens: 20, outputTokens: null, cacheReadTokens: 0, modelId: 'second' },
+    ]))
+    expect(meter.snapshot()).toMatchObject({ requests: 1, inputTokens: 30, outputTokens: null, costUsd: 0, paidEquivalentUsd: null, model: 'multiple' })
+    expect(meter.snapshot().attempts?.[0]?.observations.map(row => row.model)).toEqual(['claude-code/first', 'claude-code/second'])
+  })
+
+  it('replaces a pending unknown attempt once without blocking reserved admission', () => {
+    const meter = new UsageMeter('anthropic', 'requested', 'paid', fixturePrice)
+    const index = meter.begin()
+    expect(meter.snapshot()).toMatchObject({ requests: 1, inputTokens: null })
+    expect(meter.canAfford(0.1, { maxCostUsd: 1, spentUsd: 0.1 })).toBe(true)
+    meter.add({ usage: usage(10, 5) }, undefined, undefined, index)
+    expect(meter.snapshot()).toMatchObject({ requests: 1, inputTokens: 10, outputTokens: 5 })
+    expect(meter.snapshot().attempts).toHaveLength(1)
+  })
+
   it('aggregates responses and prices cache reads with the dated response model', () => {
     const lookup = vi.fn(fixturePrice)
     const meter = new UsageMeter('mistral', 'mistral-small-latest', 'paid', lookup)

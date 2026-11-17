@@ -6,6 +6,7 @@ import {
   createClaudeCodeRunner,
 } from '../../../../../src/adapters/ai/agent/claude-code.js'
 import { AgentError } from '../../../../../src/adapters/ai/agent/errors.js'
+import { getUsageObservations } from '../../../../../src/adapters/ai/usage.js'
 import { BudgetExhaustedError, QuotaExhaustedError } from '../../../../../src/adapters/ai/errors.js'
 import { ExecutionStoppedError } from '../../../../../src/core/execution-control.js'
 import type { AgentRunRequest } from '../../../../../src/adapters/ai/agent/language-model.js'
@@ -24,6 +25,7 @@ const sdk = vi.hoisted(() => ({
   cwdExistedDuringRun: false,
   beforeMessages: vi.fn<() => Promise<void>>(),
   beforeAccount: vi.fn<() => Promise<void>>(),
+  afterMessage: vi.fn<(message: unknown) => Promise<void>>(),
 }))
 
 vi.mock('@anthropic-ai/claude-agent-sdk', async () => {
@@ -37,7 +39,10 @@ vi.mock('@anthropic-ai/claude-agent-sdk', async () => {
         async *[Symbol.asyncIterator]() {
           sdk.cwdExistedDuringRun = exists(params.options.cwd)
           await sdk.beforeMessages()
-          for (const message of sdk.messages) yield message
+          for (const message of sdk.messages) {
+            yield message
+            await sdk.afterMessage(message)
+          }
           if (sdk.thrown) throw sdk.thrown
         },
       }
@@ -105,6 +110,7 @@ beforeEach(() => {
   sdk.cwdExistedDuringRun = false
   sdk.beforeMessages.mockReset()
   sdk.beforeAccount.mockReset()
+  sdk.afterMessage.mockReset()
 })
 
 afterEach(() => {
@@ -113,18 +119,123 @@ afterEach(() => {
 })
 
 describe('claude-code runner run()', () => {
-  it('returns structured output, usage, model id and list price', async () => {
+  it('returns structured output and retains all measured model identities', async () => {
     sdk.messages = [{ type: 'system', subtype: 'init' }, assistant([{ type: 'tool_use', name: 'StructuredOutput' }]), successResult()]
     const result = await createClaudeCodeRunner().run(request())
     expect(result).toEqual({
       text: JSON.stringify({ items: [{ id: '1', text: 'Hallo' }] }),
       usage: { inputTokens: 1360, outputTokens: 45, cacheReadTokens: 1200 },
-      modelId: 'claude-haiku-5-5',
+      observations: [
+        { modelId: 'claude-haiku-5-5', inputTokens: 1350, outputTokens: 40, cacheReadTokens: 1200, noCacheTokens: 100, cacheWriteTokens: 50, listPriceUsd: 0.002 },
+        { modelId: 'claude-sonnet-5-5', inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, noCacheTokens: 10, cacheWriteTokens: 0, listPriceUsd: 0.001 },
+      ],
       listPriceUsd: 0.003,
       finishReason: 'stop',
       rawFinishReason: 'end_turn',
     })
     expect(sdk.close).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    { subtype: 'error_max_budget_usd' },
+    { terminal_reason: 'blocking_limit' },
+    { subtype: 'error_max_structured_output_retries' },
+    { subtype: 'error_during_execution', errors: ['stream failed'] },
+    { is_error: true, result: 'Not logged in' },
+  ])('preserves every measured model before classifying %o', async failure => {
+    sdk.messages = [successResult(failure)]
+    const error: unknown = await createClaudeCodeRunner().run(request()).catch((caught: unknown) => caught)
+    expect({ observations: getUsageObservations(error) }).toMatchObject({ observations: [
+      { modelId: 'claude-haiku-5-5', inputTokens: 1350, outputTokens: 40, cacheReadTokens: 1200, noCacheTokens: 100, cacheWriteTokens: 50, listPriceUsd: 0.002 },
+      { modelId: 'claude-sonnet-5-5', inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, noCacheTokens: 10, cacheWriteTokens: 0, listPriceUsd: 0.001 },
+    ] })
+  })
+
+  it('keeps absent measurements unknown and explicit zero measurements zero', async () => {
+    sdk.messages = [successResult({ modelUsage: {} })]
+    await expect(createClaudeCodeRunner().run(request())).resolves.toMatchObject({
+      usage: { inputTokens: null, outputTokens: null, cacheReadTokens: null },
+      observations: [{ inputTokens: null, outputTokens: null, cacheReadTokens: null }],
+    })
+    sdk.messages = [successResult({ modelUsage: { actual: { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, costUSD: 0 } } })]
+    await expect(createClaudeCodeRunner().run(request())).resolves.toMatchObject({
+      modelId: 'actual', listPriceUsd: 0,
+      usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 },
+    })
+  })
+
+  it('retains known fields and independent price when another field is absent', async () => {
+    sdk.messages = [successResult({ modelUsage: { actual: { inputTokens: 3, outputTokens: 7, cacheReadInputTokens: 0, costUSD: 0.002 } } })]
+    await expect(createClaudeCodeRunner().run(request())).resolves.toMatchObject({
+      modelId: 'actual', listPriceUsd: 0.002,
+      usage: { inputTokens: null, outputTokens: 7, cacheReadTokens: 0 },
+      observations: [{ modelId: 'actual', inputTokens: null, outputTokens: 7, cacheReadTokens: 0, noCacheTokens: 3, cacheWriteTokens: null, listPriceUsd: 0.002 }],
+    })
+  })
+
+  it('uses the latest cumulative result once rather than summing repeated frames', async () => {
+    sdk.messages = [successResult(), successResult()]
+    await expect(createClaudeCodeRunner().run(request())).resolves.toMatchObject({
+      usage: { inputTokens: 1360, outputTokens: 45, cacheReadTokens: 1200 },
+      observations: [expect.objectContaining({ modelId: 'claude-haiku-5-5' }), expect.objectContaining({ modelId: 'claude-sonnet-5-5' })],
+    })
+  })
+
+  it('preserves observed usage on a later stream failure without changing typed identity', async () => {
+    const original = new QuotaExhaustedError('quota', 'daily')
+    sdk.messages = [successResult()]
+    sdk.thrown = original
+    const error: unknown = await createClaudeCodeRunner().run(request()).catch((caught: unknown) => caught)
+    expect(error).toBeInstanceOf(QuotaExhaustedError)
+    expect({ error, observations: getUsageObservations(error) }).toMatchObject({ error: { kind: 'daily' }, observations: [expect.objectContaining({ inputTokens: 1350 }), expect.objectContaining({ inputTokens: 10 })] })
+    expect(original).not.toHaveProperty('observations')
+  })
+
+  it('preserves cancellation observations without mutating the shared stop reason', async () => {
+    const controller = new AbortController()
+    const original = new ExecutionStoppedError('CANCELLED')
+    sdk.messages = [successResult()]
+    sdk.afterMessage.mockImplementation(async () => { controller.abort(original) })
+    const error: unknown = await createClaudeCodeRunner().run(request({ abortSignal: controller.signal })).catch((caught: unknown) => caught)
+    expect(error).toBeInstanceOf(ExecutionStoppedError)
+    expect({ error, observations: getUsageObservations(error) }).toMatchObject({ error: { code: 'CANCELLED', stoppedAt: original.stoppedAt }, observations: [expect.objectContaining({ inputTokens: 1350 }), expect.objectContaining({ inputTokens: 10 })] })
+    expect(original).not.toHaveProperty('observations')
+  })
+
+  it('retains partial assistant evidence before refusing tool activity', async () => {
+    const message = {
+      ...assistant([{ type: 'tool_use', name: 'Bash' }]),
+      message: { id: 'a', model: 'actual', stop_reason: null, content: [{ type: 'tool_use', name: 'Bash' }], usage: { input_tokens: 5, output_tokens: 2, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } },
+    }
+    sdk.messages = [message]
+    const error: unknown = await createClaudeCodeRunner().run(request()).catch((caught: unknown) => caught)
+    expect(error).toMatchObject({ kind: 'tool-use' })
+    expect({ observations: getUsageObservations(error) }).toMatchObject({ observations: [
+        { modelId: 'actual', inputTokens: 5, outputTokens: 2, cacheReadTokens: 0, noCacheTokens: 5, cacheWriteTokens: 0 },
+        { inputTokens: null, outputTokens: null, cacheReadTokens: null },
+      ],
+    })
+  })
+
+  it('deduplicates repeated partial assistant frames by message id', async () => {
+    const frame = { type: 'assistant', parent_tool_use_id: null, message: { id: 'a', model: 'actual', stop_reason: null, content: [], usage: { input_tokens: 5, output_tokens: 2, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } }
+    sdk.messages = [frame, frame, { type: 'rate_limit_event', rate_limit_info: { status: 'rejected' } }]
+    const error: unknown = await createClaudeCodeRunner().run(request()).catch((caught: unknown) => caught)
+    expect(error).toMatchObject({ kind: 'plan-limit' })
+    expect(getUsageObservations(error)).toEqual([{ modelId: 'actual', inputTokens: 5, outputTokens: 2, cacheReadTokens: 0, noCacheTokens: 5, cacheWriteTokens: 0 }, { inputTokens: null, outputTokens: null, cacheReadTokens: null }])
+  })
+
+  it('keeps later partial evidence after an earlier cumulative result', async () => {
+    const frame = { type: 'assistant', parent_tool_use_id: null, message: { id: 'a', model: 'actual', stop_reason: null, content: [], usage: { input_tokens: 5, output_tokens: 2, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } }
+    sdk.messages = [successResult(), frame]
+    sdk.thrown = new Error('disconnected')
+    const error: unknown = await createClaudeCodeRunner().run(request()).catch((caught: unknown) => caught)
+    expect(getUsageObservations(error)).toEqual([
+      { modelId: 'claude-haiku-5-5', inputTokens: 1350, outputTokens: 40, cacheReadTokens: 1200, noCacheTokens: 100, cacheWriteTokens: 50, listPriceUsd: 0.002 },
+      { modelId: 'claude-sonnet-5-5', inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, noCacheTokens: 10, cacheWriteTokens: 0, listPriceUsd: 0.001 },
+      { modelId: 'actual', inputTokens: 5, outputTokens: 2, cacheReadTokens: 0, noCacheTokens: 5, cacheWriteTokens: 0 },
+      { inputTokens: null, outputTokens: null, cacheReadTokens: null },
+    ])
   })
 
   it('passes the lockdown options', async () => {

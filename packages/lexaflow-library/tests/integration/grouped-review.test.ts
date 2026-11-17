@@ -3,6 +3,7 @@ import { mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/prom
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
+import { withUsage } from '../../src/core/usage.js'
 import { AiAdapter } from '../../src/adapters/ai/adapter.js'
 import { AiConfigSchema } from '../../src/adapters/ai/schema.js'
 import { estimateAiReview } from '../../src/adapters/ai/estimate.js'
@@ -56,6 +57,16 @@ const unchangedOptions = () => ({ checks: [...options.checks] })
 const estimate = { requests: 1, inputTokens: 20, outputTokens: 10, costUsd: 0.01, paidEquivalentUsd: 0.01, model: 'offline', billing: 'paid' as const }
 
 describe('grouped standalone flagged review', () => {
+  it.each(['paid', 'subscription'] as const)('retains thrown review usage and handles unknown prior %s spend', async billing => {
+    const f = await fixture(undefined, { targetLocales: ['de', 'fr'] })
+    f.context.estimateOffline = async () => estimate
+    f.respond(() => { throw withUsage(new Error('Failed review'), { ...estimate, inputTokens: null, paidEquivalentUsd: null, costUsd: billing === 'subscription' ? 0 : null, billing }) })
+    const result = await reviewGroupedMessages(f.context, { ...unchangedOptions(), maxCost: 1 })
+    expect(f.calls).toHaveLength(billing === 'paid' ? 1 : 2)
+    expect(result.usage?.total).toMatchObject({ requests: billing === 'paid' ? 1 : 2, inputTokens: null, paidEquivalentUsd: null })
+    expect(result.stopped?.reason).toBe(billing === 'paid' ? 'budget' : undefined)
+  })
+
   it('injects the facade and records unchanged acceptance without rewriting output', async () => {
     const f = await fixture()
     const unavailable = async (): Promise<never> => { throw new Error('Unimplemented') }

@@ -1,6 +1,6 @@
 import { expectTypeOf } from 'vitest'
 import { composeGroupEngine } from '../../src/api/group-engine.js'
-import type { GroupConfig, GroupEngine, GroupEngineServices, GroupGatePolicy, GroupImportCatalog, GroupTranslateOptions, ReviewLocaleResult, TranslateBatchRequest } from '../../src/index.js'
+import type { AdapterUsage, AdapterEstimate, GroupConfig, GroupEngine, GroupEngineServices, GroupGatePolicy, GroupImportCatalog, GroupTranslateOptions, ReviewLocaleResult, TranslateBatchRequest } from '../../src/index.js'
 
 declare const services: GroupEngineServices
 declare const config: GroupConfig
@@ -24,3 +24,14 @@ services.import({ format: 'vue-i18n', input: 'old.json', output: 'source.json' }
 // @ts-expect-error Resolved notes cannot retain shorthand strings.
 const invalidNote: NonNullable<GroupConfig['ai']>['termNotes'] = { job: 'visit' }
 void invalidNote
+
+expectTypeOf<AdapterUsage['inputTokens']>().toEqualTypeOf<number | null>()
+expectTypeOf<AdapterUsage['outputTokens']>().toEqualTypeOf<number | null>()
+expectTypeOf<AdapterUsage['cacheReadTokens']>().toEqualTypeOf<number | null | undefined>()
+expectTypeOf<AdapterEstimate['inputTokens']>().toEqualTypeOf<number | null>()
+expectTypeOf<AdapterEstimate['outputTokens']>().toEqualTypeOf<number | null>()
+const unknownUsage = { requests: 1, inputTokens: null, outputTokens: null, cacheReadTokens: null,
+  costUsd: 0, paidEquivalentUsd: null, model: 'codex/default', billing: 'subscription',
+  attempts: [{ observations: [{ inputTokens: null, outputTokens: null, pricingModel: 'codex/default', costUsd: 0, paidEquivalentUsd: null }] }],
+} satisfies AdapterUsage
+void unknownUsage

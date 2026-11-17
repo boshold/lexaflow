@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, extname, resolve } from 'node:path'
-import { createLoadedEngine, loadLexaflowConfigWithSources, createLogger, GLOSSARY_REFERENCE_MODES, parseSourceFile, serializeSourceFile } from '@bosdev/lexaflow-library'
-import type { Glossary } from '@bosdev/lexaflow-library'
+import { createLoadedEngine, loadLexaflowConfigWithSources, createLogger, getAdapterErrorUsage, GLOSSARY_REFERENCE_MODES, parseSourceFile, serializeSourceFile } from '@bosdev/lexaflow-library'
+import type { Glossary, LexaflowConfig } from '@bosdev/lexaflow-library'
 import { z } from 'zod'
 import type { GlobalOptions } from '../../options.js'
 import { renderEstimate, renderUsage, reportContext } from '../report.js'
@@ -52,6 +52,7 @@ function positiveNumber(value: string | undefined, name: string): number | undef
 }
 
 export async function glossarySuggestHandler(opts: GlossarySuggestCliOptions): Promise<number> {
+  let config: LexaflowConfig | undefined
   try {
     const locales = (opts.locales ?? '').split(',').map(locale => locale.trim()).filter(Boolean)
     if (locales.length === 0 || !opts.out) {
@@ -79,7 +80,7 @@ export async function glossarySuggestHandler(opts: GlossarySuggestCliOptions): P
     }
 
     const loaded = await loadLexaflowConfigWithSources({ configFile: opts.config, requireAiProvider: false })
-    const config = loaded.config
+    config = loaded.config
     const file = readGlossaryFile(out, locales)
     const existing = file.glossary
     const result = await createLoadedEngine(loaded).suggestGlossary({
@@ -129,6 +130,8 @@ export async function glossarySuggestHandler(opts: GlossarySuggestCliOptions): P
     return result.errors.length > 0 ? 3 : 0
   }
   catch (error) {
+    const usage = getAdapterErrorUsage(error)
+    if (usage) logger.log(renderUsage({ perLocale: {}, total: usage }, reportContext(config, usage.model, usage.billing)))
     if (isUserError(error)) {
       logger.error(error.message)
       return 2

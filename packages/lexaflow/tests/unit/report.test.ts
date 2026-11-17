@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { AdapterEstimate, AdapterUsage, TranslateResult } from '@bosdev/lexaflow-library'
 import { formatEntryId, renderAcceptedEchoes, renderBatchSizeChanges, renderReviewFlagged, renderBudgetLine, renderEstimate, renderStop, renderUsage } from '../../src/cli/report.js'
+import { translationResult } from '../helpers/group-engine.js'
 
 const usage = (overrides: Partial<AdapterUsage> = {}): AdapterUsage => ({
   requests: 9,
@@ -50,15 +51,15 @@ describe('CLI reports', () => {
       tier: 'paid',
     })).toMatchInlineSnapshot(`
       "Estimate (google/gemini-2.5-flash, tier: paid)
-      Cost unknown: no price data for google/gemini-2.5-flash
+      Cost and list price unknown: token measurements or price data unavailable for google/gemini-2.5-flash
       Locale      Requests  Input tok  Output tok  Cost
-      de                 9     14,204       5,131  n/a
-      Total              9     14,204       5,131  n/a"
+      de                 9     14,204       5,131  unknown (list unknown)
+      Total              9     14,204       5,131  unknown (list unknown)"
     `)
   })
 
   it('renders accepted echoes per locale', () => {
-    const result: TranslateResult = { translated: 3, pending: 0, skipped: 0, failed: 0, errors: [], duration: 1, acceptedEchoes: { es: 2, fr: 1 } }
+    const result = translationResult({ translated: 3, duration: 1, acceptedEchoes: { es: 2, fr: 1 } })
     expect(renderAcceptedEchoes(result)).toBe([
       'Accepted echoes es: 2 (same as the source after a single-item request; check with lexaflow qa)',
       'Accepted echoes fr: 1 (same as the source after a single-item request; check with lexaflow qa)',
@@ -67,10 +68,10 @@ describe('CLI reports', () => {
   })
 
   it('renders lowered batch sizes per locale', () => {
-    const result: TranslateResult = {
+    const result = translationResult({
       translated: 1, pending: 0, skipped: 0, failed: 0, errors: [], duration: 1,
       batchSizeChanges: { es: [{ afterBatch: 2, from: 40, to: 20 }, { afterBatch: 4, from: 20, to: 10 }], fr: [{ afterBatch: 3, from: 40, to: 20 }] },
-    }
+    })
     expect(renderBatchSizeChanges(result)).toBe(
       'Batch size es: 40 -> 20 after batch 2, 20 -> 10 after batch 4\nBatch size fr: 40 -> 20 after batch 3',
     )
@@ -80,11 +81,11 @@ describe('CLI reports', () => {
   it('lists the keys of accepted echoes, at most 20 per locale', () => {
     const ids = Array.from({ length: 22 }, (_, index) => JSON.stringify(['common', [`label${String(index).padStart(2, '0')}`]]))
     ids[0] = '["common",["items_one"]]'
-    const result: TranslateResult = {
+    const result = translationResult({
       translated: 22, pending: 0, skipped: 0, failed: 0, errors: [], duration: 1,
       acceptedEchoes: { es: 22 },
       acceptedEchoIds: { es: ids },
-    }
+    })
     const lines = renderAcceptedEchoes(result)?.split('\n') ?? []
     expect(lines[0]).toBe('Accepted echoes es: 22 (same as the source after a single-item request; check with lexaflow qa)')
     expect(lines[1]).toMatch(/^ {2}common::items_one, common::label01, .*common::label19, \.\.\. 2 more$/)
@@ -94,10 +95,10 @@ describe('CLI reports', () => {
   })
 
   it('renders the flagged review share per locale', () => {
-    const result: TranslateResult = {
+    const result = translationResult({
       translated: 1, pending: 0, skipped: 0, failed: 0, errors: [], duration: 1,
       reviewFlagged: { es: { flagged: 12, total: 340 } },
-    }
+    })
     expect(renderReviewFlagged(result)).toBe('Review flagged es: 12 of 340 item(s)')
     expect(renderReviewFlagged({ ...result, reviewFlagged: undefined })).toBeUndefined()
   })
@@ -122,16 +123,47 @@ describe('CLI reports', () => {
       `)
   })
 
-  it('renders a subscription run without price data with the cost unknown line', () => {
+  it('retains known subscription zero when the list price is unknown', () => {
     const row = usage({ costUsd: 0, paidEquivalentUsd: null, model: 'claude-future', billing: 'subscription' })
     expect(renderUsage({ perLocale: { de: row }, total: row }, { provider: 'claude-code', tier: 'subscription' }))
       .toMatchInlineSnapshot(`
         "Usage (claude-code/claude-future, tier: subscription)
-        Cost unknown: no price data for claude-code/claude-future
+        List price unknown: token measurements or price data unavailable for claude-code/claude-future
         Locale      Requests  Input tok  Output tok  Cost
-        de                 9     14,204       5,131  n/a
-        Total              9     14,204       5,131  n/a"
+        de                 9     14,204       5,131  $0.0000 (list unknown)
+        Total              9     14,204       5,131  $0.0000 (list unknown)"
       `)
+  })
+
+  it('renders missing token measurements independently from measured zero and explicit cost', () => {
+    const unknown = usage({ inputTokens: null, outputTokens: 0, cacheReadTokens: null, costUsd: 0.03, paidEquivalentUsd: 0.03 })
+    const measured = usage({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd: 0, paidEquivalentUsd: 0 })
+    const text = renderUsage({ perLocale: { de: unknown, fr: measured }, total: unknown }, { provider: 'google', tier: 'paid' })
+    expect(text).toContain('Output tok  Cache read  Cost')
+    expect(text).toMatch(/de\s+9\s+unknown\s+0\s+unknown\s+\$0\.0300 \(list \$0\.0300\)/)
+    expect(text).toMatch(/fr\s+9\s+0\s+0\s+0\s+\$0\.0000 \(list \$0\.0000\)/)
+    expect(text).not.toContain('Cost unknown:')
+  })
+
+  it('does not treat an absent cache observation as measured zero in a mixed report', () => {
+    const unknown = usage({ inputTokens: 0, outputTokens: null, cacheReadTokens: null, costUsd: null, paidEquivalentUsd: 0.02 })
+    const text = renderUsage({ perLocale: { de: unknown, fr: usage() }, total: unknown }, { provider: 'google', tier: 'paid' })
+    expect(text).toMatch(/de\s+9\s+0\s+unknown\s+unknown\s+unknown \(list \$0\.0200\)/)
+    expect(text).toMatch(/fr\s+9\s+14,204\s+5,131\s+unknown\s+\$0\.0000 \(list \$0\.0171\)/)
+    expect(text).toContain('Cost unknown: token measurements or price data unavailable')
+  })
+
+  it('renders nullable custom estimates without substituting zero', () => {
+    const row = estimate({ inputTokens: null, outputTokens: null, costUsd: null, paidEquivalentUsd: null })
+    const text = renderEstimate({ perLocale: { de: row }, total: row }, { provider: 'google', tier: 'paid' })
+    expect(text).toMatch(/de\s+9\s+unknown\s+unknown\s+unknown \(list unknown\)/)
+    expect(text).not.toContain('Cache read')
+  })
+
+  it('labels mixed model totals without inventing one provider model', () => {
+    const row = usage({ model: 'multiple', inputTokens: null, outputTokens: null, costUsd: null, paidEquivalentUsd: null })
+    expect(renderUsage({ perLocale: { de: row }, total: row }, { provider: 'google', tier: 'paid' }))
+      .toMatch(/^Usage \(multiple models, tier: paid\)/)
   })
 
   it('leaves the unapplied-cap notice of an unpriced subscription run to the engine', () => {
@@ -142,7 +174,7 @@ describe('CLI reports', () => {
   })
 
   it('renders quota, runtime budget, pre-run, and unknown-price stops', () => {
-    const result = (stopped: NonNullable<TranslateResult['stopped']>): TranslateResult => ({
+    const result = (stopped: NonNullable<TranslateResult['stopped']>): TranslateResult => translationResult({
       translated: 312,
       pending: 188,
       skipped: 0,

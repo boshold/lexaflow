@@ -234,7 +234,7 @@ Run `pnpm exec lexaflow translate --dry` to inspect the request, token, and list
 
 `adapter` defaults to `'ai'` when the config has an `ai` section and no `deepl` section; otherwise it defaults to `'deepl'`.
 
-The estimate counts tokens offline with the `o200k_base` encoding, adds the JSON the model returns around each item, and prices every request on its own, so a long-prompt price tier only applies when a single request exceeds it. For Anthropic it also multiplies the counts by a calibrated factor (1.08) and adds a fixed 1,300 input tokens per request. It is an approximation; the usage summary after the run shows the measured numbers.
+The estimate counts tokens offline with the `o200k_base` encoding, adds the JSON the model returns around each item, and prices every request on its own, so a long-prompt price tier only applies when a single request exceeds it. For Anthropic it also multiplies the counts by a calibrated factor (1.08) and adds a fixed 1,300 input tokens per request. It is an approximation. The usage summary after a run shows available measurements and marks missing measurements as unknown.
 
 The other API providers work the same way. Set the provider's variable from the table and change `provider` and `apiKey`, for example `provider: 'openai'` with `apiKey: '$OPENAI_API_KEY'`. If you leave `apiKey` out, lexaflow reads the provider's variable from the environment.
 
@@ -329,7 +329,7 @@ Your translation content goes to Anthropic or OpenAI under your own account's te
 
 The runner requests disabled tools and uses a new, empty temporary directory. Claude Code loads no project settings, hooks, MCP servers or memory files. Codex runs with a read-only sandbox and no network or web search. Both runners construct a restricted environment from `PATH`, `HOME`, `LANG` and fixed vendor switches. Cancellation reaches supported SDK abort controls and bounds runner waits. Pinned-SDK isolation hardening remains pending; configuration restrictions and mocked cancellation tests do not prove that every native SDK child terminates. If a response still contains tool activity, the run aborts with `AI_AGENT_TOOL_USE` and nothing from that batch is used.
 
-Subscription runs send at most two requests at a time. The usage report shows `tier: subscription` and a cost of $0, with the list price of the same tokens next to it when lexaflow has a price for the model (otherwise `n/a`). `--max-cost` and `translation.maxCost` still apply to that list price when lexaflow has a price for the model. Without a price, lexaflow warns once and runs without the cap. Codex adds a fixed overhead of about 12,000 input tokens to every request, so `codex` uses batches of 80 items by default. When the plan's usage limit is reached, the run stops like a quota stop: completed translations are saved and the command exits with code 4.
+Subscription runs send at most two requests at a time. The usage report shows `tier: subscription` and incremental cost of $0 independently from the API list-price equivalent. The equivalent needs token measurements and a model price; otherwise it is unknown. `--max-cost` and `translation.maxCost` still apply to the estimated list price when lexaflow has a price for the model. Without a price, lexaflow warns once and runs without the cap. Codex adds a fixed overhead of about 12,000 input tokens to every estimated request, so `codex` uses batches of 80 items by default. When the plan's usage limit is reached, the run stops like a quota stop: completed translations are saved and the command exits with code 4.
 
 ### AI settings
 
@@ -531,7 +531,13 @@ The built-in limits are approximate. Current free-tier defaults are 5 RPM and 25
 
 When a daily quota, persistent rate limit, or budget stops a run, lexaflow writes completed translations and its lock file. It leaves unfinished items pending. Run the same command later to continue. A stopped run exits with code 4. In `--ci` mode it still exits with code 4.
 
-Set `translation.maxCost` or pass `--max-cost <usd>` to cap a run. The CLI flag overrides the config value. The cap always uses provider list price, including on the free tier. If price data is missing, lexaflow stops instead of running without a cap. Subscription runs are the exception, see [Subscription providers](#subscription-providers-experimental). `--dry` compares its offline estimate with the same cap.
+Set `translation.maxCost` or pass `--max-cost <usd>` for estimated request admission at provider list price, including on the free tier. The CLI flag overrides the config value. Estimates, reservations and measured list-price totals guide admission; this is not a guaranteed final invoice ceiling. If price data is missing, lexaflow stops instead of running without the threshold. Subscription runs are the exception, see [Subscription providers](#subscription-providers-experimental). `--dry` compares its offline estimate with the same threshold.
+
+Usage counts dispatched attempts, including failed requests, retries and requests stopped after dispatch. Setup checks and unsent requests do not count. Available measurements survive invalid output, truncation and partial stops. `inputTokens`, `outputTokens` and `cacheReadTokens` can be unknown independently, so an unknown contribution makes that aggregate component unknown while per-attempt evidence retains known values. Measured zero stays zero. CLI tables print `unknown`; JSON and library results retain `null`.
+
+`AdapterUsage` and `AdapterEstimate` input/output token fields now allow `null`; usage also has optional nullable `cacheReadTokens`. Numeric consumers must check each field before formatting or adding it. Do not use `value ?? 0` when totaling attempted usage. Built-in usage can include `attempts` with individual observations, preserving actual model identity where the provider reports it. A configured model used for pricing does not prove which model ran, and mixed-model totals display `multiple models`.
+
+With `maxCost` set, unknown prior paid-equivalent spend stops further paid-provider admission rather than resetting the spent amount to zero. The subscription exception for unavailable model prices still applies.
 
 ### Source hints
 

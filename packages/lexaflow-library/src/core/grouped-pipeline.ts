@@ -31,7 +31,7 @@ import { consistencyIndexForLocale, leftoverIndexForLocale, unchangedInOtherLoca
 import { localeLanguage } from './locale-language.js'
 import { REVIEW_CHECKS } from './review-memory.js'
 import { planMessageWork } from './work-planner.js'
-import { sumEstimate, sumUsage } from './usage.js'
+import { getOperationUsage, getErrorUsage, priorSpend, sumEstimate, sumUsage } from './usage.js'
 
 export interface GroupedPipelineContext {
   config: unknown
@@ -48,7 +48,7 @@ const hash = (bytes: Uint8Array | string) => createHash('sha256').update(bytes).
 const logger = createLogger('engine')
 const pair = (group: { id: string; locale: string }) => JSON.stringify([group.id, group.locale])
 const EstimateSchema = z.object({
-  requests: z.number().int().nonnegative(), inputTokens: z.number().nonnegative(), outputTokens: z.number().nonnegative(),
+  requests: z.number().int().nonnegative(), inputTokens: z.number().nonnegative().nullable(), outputTokens: z.number().nonnegative().nullable(),
   costUsd: z.number().nonnegative().nullable(), paidEquivalentUsd: z.number().nonnegative().nullable(), model: z.string(),
   billing: z.enum(['free', 'paid', 'subscription']).optional(),
 })
@@ -316,6 +316,8 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: G
       }
       if (generated.length === 0) continue
       let dispatched = false
+      let operation: Promise<Awaited<ReturnType<TranslationAdapter['translateBatch']>>> | undefined
+      let usageConsumed = false
       try {
         control.throwIfStopped()
         if (adapter === undefined) {
@@ -329,15 +331,23 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: G
         const request = requestFor(generated, config, config.handWrittenLocales.includes(locale), control)
         if (reviewCatalogs !== undefined) addInlineReviewEvidence(request, config, reviewCatalogs,
           group => options.resetLock ? undefined : planningLock.groups[group.id]?.targets[group.locale])
-        if (maxCostUsd !== undefined) request.budget = { maxCostUsd, spentUsd: result.usage?.total.paidEquivalentUsd ?? 0 }
+        const previousSpend = priorSpend(result.usage?.total)
+        if (maxCostUsd !== undefined && previousSpend === null && result.usage?.total.billing !== 'subscription') {
+          result.stopped = { reason: 'budget', message: 'Cannot enforce maxCost: previous usage is unknown', pending: result.pending }
+          break
+        }
+        if (maxCostUsd !== undefined && previousSpend === null) logger.warn('Cannot enforce maxCost: previous usage is unknown; continuing (subscription run)')
+        if (maxCostUsd !== undefined) request.budget = { maxCostUsd, spentUsd: previousSpend ?? 0 }
         dispatched = true
         for (const group of generated) attemptedGroups.add(pair(group))
         control.throwIfStopped()
-        const response = await control.wait(adapter.translateBatch(request))
+        operation = adapter.translateBatch(request)
+        const response = await control.wait(operation)
         if (response.usage) {
           const previous = result.usage?.total
           result.usage = { perLocale: { ...result.usage?.perLocale, [locale]: response.usage }, total: previous === undefined ? response.usage : sumUsage(previous, response.usage) }
         }
+        usageConsumed = true
         const checked = ResponseSchema.parse(response)
         const expected = new Set(request.texts.map(text => text.id))
         if (checked.acceptedEchoIds !== undefined) echoMembers.set(locale, new Set(checked.acceptedEchoIds.filter(id => expected.has(id))))
@@ -388,6 +398,8 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: G
         }
         if (response.aborted) { result.stopped = { reason: response.aborted.reason, message: `Translation stopped by ${response.aborted.reason}`, pending: result.pending }; break }
       } catch (error) {
+        const usage = usageConsumed ? undefined : getErrorUsage(error) ?? getOperationUsage(operation)
+        if (usage) result.usage = { perLocale: { ...result.usage?.perLocale, [locale]: usage }, total: result.usage ? sumUsage(result.usage.total, usage) : usage }
         if (isExecutionStopped(error) || stop()) {
           if (isExecutionStopped(error)) {
             if (error.code === 'CANCELLED') result.cancelled = true

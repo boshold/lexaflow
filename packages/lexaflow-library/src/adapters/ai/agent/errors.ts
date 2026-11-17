@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { UsageObservation } from '../usage.js'
 
 export type AgentErrorKind =
   | 'sdk-missing'
@@ -12,15 +13,17 @@ export type AgentErrorKind =
 
 export class AgentError extends Error {
   readonly resetAt?: number
+  readonly observations?: readonly UsageObservation[]
 
   constructor(
     readonly kind: AgentErrorKind,
     message: string,
-    options: { resetAt?: number; cause?: unknown } = {},
+    options: { resetAt?: number; cause?: unknown; observations?: readonly UsageObservation[] } = {},
   ) {
     super(message, options.cause === undefined ? undefined : { cause: options.cause })
     this.name = 'AgentError'
     if (options.resetAt !== undefined) this.resetAt = options.resetAt
+    if (options.observations !== undefined) this.observations = options.observations
   }
 }
 

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { z } from 'zod'
+import { createLogger } from '../utils/logger.js'
 import { resolveGroupReviewPolicy } from '../api/group-engine.js'
 import { projectSourceGroupedMessage } from '../emitters/grouped.js'
 import { escapeVueI18nLiteral } from '../emitters/utils.js'
@@ -25,7 +26,9 @@ import { newQaFindings } from './qa-baseline.js'
 import { REVIEW_CHECKS, selects } from './review-memory.js'
 import { groupInputHash } from './runtime-groups.js'
 import { collapseEqualPipeForms, detokenize, tokenize, tokenizeWithSourceIds } from './tokenizer.js'
-import { sumEstimate, sumUsage } from './usage.js'
+import { getOperationUsage, getErrorUsage, priorSpend, sumEstimate, sumUsage } from './usage.js'
+
+const logger = createLogger('review')
 
 export interface GroupedReviewContext {
   config: unknown
@@ -214,13 +217,24 @@ async function reviewControlledMessages(context: GroupedReviewContext, options: 
       const { locale } = item.result
       let response: Awaited<ReturnType<NonNullable<TranslationAdapter['review']>>>
       let dispatched = false
+      let operation: Promise<Awaited<ReturnType<NonNullable<TranslationAdapter['review']>>>> | undefined
       try {
         const provider = await getAdapter()
         if (stop()) { notReached(index); break }
         if (!provider.review) throw new Error('Review unavailable')
+        const previousSpend = priorSpend(result.usage?.total)
+        if (maxCost !== undefined && previousSpend === null && result.usage?.total.billing !== 'subscription') {
+          result.stopped = { reason: 'budget', message: 'Cannot enforce maxCost: previous usage is unknown' }
+          notReached(index)
+          break
+        }
+        if (maxCost !== undefined && previousSpend === null) logger.warn('Cannot enforce maxCost: previous usage is unknown; continuing (subscription run)')
         dispatched = true
-        response = await control.wait(provider.review({ ...item.request, ...(maxCost === undefined ? {} : { budget: { maxCostUsd: maxCost, spentUsd: result.usage?.total.paidEquivalentUsd ?? 0 } }) }))
+        operation = provider.review({ ...item.request, ...(maxCost === undefined ? {} : { budget: { maxCostUsd: maxCost, spentUsd: previousSpend ?? 0 } }) })
+        response = await control.wait(operation)
       } catch (error) {
+        const usage = getErrorUsage(error) ?? getOperationUsage(operation)
+        if (usage) result.usage = { perLocale: { ...result.usage?.perLocale, [locale]: usage }, total: result.usage ? sumUsage(result.usage.total, usage) : usage }
         if (isExecutionStopped(error) || stop()) {
           if (isExecutionStopped(error)) {
             if (error.code === 'CANCELLED') result.cancelled = true

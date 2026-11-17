@@ -2,6 +2,7 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { runGroupedPipeline, type GroupedPipelineContext } from '../../src/core/grouped-pipeline.js'
+import { withUsage } from '../../src/core/usage.js'
 import { RunStoppedError } from '../../src/core/errors.js'
 import type { AdapterEstimate, TranslationAdapter, TranslateBatchRequest } from '../../src/types/adapter.js'
 import { runPipeline } from '../../src/index.js'
@@ -47,6 +48,29 @@ async function filesBelow(directory: string, prefix = ''): Promise<string[]> {
 }
 
 describe('grouped pipeline budget and retained engine contracts', () => {
+  it('accepts nullable custom estimates and propagates unknown token totals offline', async () => {
+    const f = await fixture()
+    f.estimateOffline.mockResolvedValue(estimate({ inputTokens: null, outputTokens: null }))
+    const result = await runPipeline(f.context, { dry: true })
+    expect(result.estimate?.total).toMatchObject({ requests: 2, inputTokens: null, outputTokens: null })
+    expect(f.createAdapter).not.toHaveBeenCalled()
+  })
+
+  it.each(['paid', 'subscription'] as const)('handles unknown prior %s spend without losing thrown usage', async billing => {
+    const f = await fixture(undefined, { translation: { failureMode: 'continue' } })
+    f.adapter.translateBatch = vi.fn(async request => {
+      if (request.targetLocale === 'de') throw withUsage(new Error('Failed after dispatch'), {
+        requests: 1, inputTokens: null, outputTokens: 2, costUsd: billing === 'subscription' ? 0 : null, paidEquivalentUsd: null, model: 'test-model', billing,
+      })
+      return { translations: request.texts.map(text => ({ id: text.id, translatedValue: 'Bonjour' })), usage: { requests: 1, inputTokens: 5, outputTokens: 2, costUsd: billing === 'subscription' ? 0 : 0.1, paidEquivalentUsd: 0.1, model: 'test-model', billing } }
+    })
+    const result = await runPipeline(f.context, { maxCost: 3 })
+    expect(result.usage?.perLocale.de).toMatchObject({ requests: 1, inputTokens: null, outputTokens: 2 })
+    expect(result.usage?.total).toMatchObject({ requests: billing === 'paid' ? 1 : 2, inputTokens: null, paidEquivalentUsd: null })
+    expect(f.adapter.translateBatch).toHaveBeenCalledTimes(billing === 'paid' ? 1 : 2)
+    expect(result.stopped?.reason).toBe(billing === 'paid' ? 'budget' : undefined)
+  })
+
   it.each([
     { dry: false, priced: true }, { dry: true, priced: true }, { dry: false, priced: false }, { dry: true, priced: false },
   ])('public runPipeline refuses an already supplied adapter estimate before requests: %j', async ({ dry, priced }) => {
@@ -248,7 +272,7 @@ describe('grouped pipeline budget and retained engine contracts', () => {
     const result = await runGroupedPipeline(f.context)
     expect(result.usage?.perLocale.de).toMatchObject({ requests: 2, inputTokens: 10, cacheReadTokens: 3, costUsd: 0.1, paidEquivalentUsd: 0.2 })
     expect(result.usage?.perLocale.fr).toMatchObject({ requests: 2, inputTokens: 10, costUsd: null, paidEquivalentUsd: null })
-    expect(result.usage?.total).toEqual({ requests: 4, inputTokens: 20, outputTokens: 8, cacheReadTokens: 3, costUsd: null, paidEquivalentUsd: null, model: 'test-model' })
+    expect(result.usage?.total).toEqual({ requests: 4, inputTokens: 20, outputTokens: 8, cacheReadTokens: null, costUsd: null, paidEquivalentUsd: null, model: 'test-model' })
   })
 
   it('throws RunStoppedError with a safe complete partial result for CI adapter stops', async () => {

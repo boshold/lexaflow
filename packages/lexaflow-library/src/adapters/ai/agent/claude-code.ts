@@ -3,7 +3,9 @@ import { z } from 'zod'
 import { createExecutionControl, isExecutionStopped, type ExecutionControl, type ExecutionControlOptions } from '../../../core/execution-control.js'
 import { BudgetExhaustedError, QuotaExhaustedError } from '../errors.js'
 import { AgentError, type AgentErrorKind } from './errors.js'
-import type { AgentReasoning, AgentRunner, AgentRunRequest, AgentRunResult } from './language-model.js'
+import { agentUsageOf, measuredAgentNumber, unknownAgentUsage, type AgentReasoning, type AgentRunner, type AgentRunRequest, type AgentRunResult } from './language-model.js'
+import { observeUsageError, type UsageObservation } from '../usage.js'
+import { sumNullable } from '../../../core/usage.js'
 import { baseAgentEnv, messageOf, sdkLoader, withTempDir, type WorkingDirectoryHook } from './shared.js'
 
 type ClaudeSdk = typeof import('@anthropic-ai/claude-agent-sdk')
@@ -99,6 +101,9 @@ interface RunState {
   resetAt?: number
   structuredToolUsed?: boolean
   assistantTruncated?: boolean
+  observations?: UsageObservation[]
+  resultIncomplete?: boolean
+  assistantUsage: Map<string, UsageObservation>
 }
 
 function planLimitError(state: RunState, detail: string): AgentError {
@@ -112,6 +117,44 @@ function planLimitError(state: RunState, detail: string): AgentError {
 function errorOfKind(kind: AgentErrorKind, state: RunState, text: string): AgentError {
   if (kind === 'plan-limit') return planLimitError(state, text)
   return new AgentError(kind, `Claude Code request failed: ${text}`)
+}
+
+function observeMessage(message: SDKMessage, state: RunState): void {
+  if (message.type === 'result') {
+    const entries = Object.entries(message.modelUsage ?? {})
+    if (entries.length === 0) {
+      state.resultIncomplete = true
+      return
+    }
+    state.observations = entries.map(([modelId, usage]) => ({
+      modelId,
+      inputTokens: sumNullable(sumNullable(measuredAgentNumber(usage?.inputTokens), measuredAgentNumber(usage?.cacheReadInputTokens)), measuredAgentNumber(usage?.cacheCreationInputTokens)),
+      outputTokens: measuredAgentNumber(usage?.outputTokens),
+      noCacheTokens: measuredAgentNumber(usage?.inputTokens),
+      cacheWriteTokens: measuredAgentNumber(usage?.cacheCreationInputTokens),
+      cacheReadTokens: measuredAgentNumber(usage?.cacheReadInputTokens),
+      ...(measuredAgentNumber(usage?.costUSD) === null ? {} : { listPriceUsd: measuredAgentNumber(usage?.costUSD) }),
+    }))
+    state.assistantUsage.clear()
+    state.resultIncomplete = false
+    return
+  }
+  if (message.type !== 'assistant' || message.message.usage === undefined || !message.message.id) return
+  const { usage, model } = message.message
+  state.assistantUsage.set(message.message.id, {
+    ...(model === undefined ? {} : { modelId: model }),
+    inputTokens: sumNullable(sumNullable(measuredAgentNumber(usage?.input_tokens), measuredAgentNumber(usage?.cache_read_input_tokens)), measuredAgentNumber(usage?.cache_creation_input_tokens)),
+    outputTokens: measuredAgentNumber(usage?.output_tokens),
+    noCacheTokens: measuredAgentNumber(usage?.input_tokens),
+    cacheWriteTokens: measuredAgentNumber(usage?.cache_creation_input_tokens),
+    cacheReadTokens: measuredAgentNumber(usage?.cache_read_input_tokens),
+  })
+}
+
+function observationsOf(state: RunState): UsageObservation[] | undefined {
+  if (state.assistantUsage.size === 0 && !state.resultIncomplete) return state.observations
+  // Assistant frames are partial and can repeat; only a result establishes complete totals.
+  return [...(state.observations ?? []), ...state.assistantUsage.values(), unknownAgentUsage()]
 }
 
 function inspectMessage(message: SDKMessage, state: RunState): void {
@@ -186,30 +229,17 @@ function toRunResult(result: SDKResultMessage, state: RunState): AgentRunResult 
     throw new AgentError('invalid-output', 'Claude Code returned no structured output')
   }
 
-  const entries = Object.entries(result.modelUsage)
-  let inputTokens = 0
-  let outputTokens = 0
-  let cacheReadTokens = 0
-  let listPriceUsd = 0
-  for (const [, usage] of entries) {
-    inputTokens += usage.inputTokens + usage.cacheReadInputTokens + usage.cacheCreationInputTokens
-    outputTokens += usage.outputTokens
-    cacheReadTokens += usage.cacheReadInputTokens
-    listPriceUsd += usage.costUSD
-  }
-  const modelId = entries[0]?.[0]
   return {
     text: JSON.stringify(result.structured_output),
     ...finishOf(result, state),
-    usage: { inputTokens, outputTokens, cacheReadTokens },
-    ...(modelId === undefined ? {} : { modelId, listPriceUsd }),
+    ...agentUsageOf(observationsOf(state) ?? [unknownAgentUsage()]),
   }
 }
 
-async function consume(query: Query): Promise<AgentRunResult> {
-  const state: RunState = {}
+async function consume(query: Query, state: RunState): Promise<AgentRunResult> {
   let result: SDKResultMessage | undefined
   for await (const message of query) {
+    observeMessage(message, state)
     inspectMessage(message, state)
     if (message.type === 'result') result = message
   }
@@ -220,7 +250,7 @@ async function consume(query: Query): Promise<AgentRunResult> {
 function mapThrown(error: unknown): Error {
   if (error instanceof AgentError || error instanceof BudgetExhaustedError || error instanceof QuotaExhaustedError || isExecutionStopped(error)) return error
   const text = messageOf(error)
-  return errorOfKind(classifyText(text), {}, text)
+  return errorOfKind(classifyText(text), { assistantUsage: new Map() }, text)
 }
 
 async function* idlePrompt(signal: AbortSignal): AsyncGenerator<never> {
@@ -251,6 +281,7 @@ export function createClaudeCodeRunner(options: ClaudeCodeRunnerOptions = {}): A
   return {
     async run(request) {
       const control = createExecutionControl({ ...request, signal: request.abortSignal })
+      const state: RunState = { assistantUsage: new Map() }
       try {
         control.throwIfStopped()
         const sdk = await control.wait(loadSdk())
@@ -262,7 +293,7 @@ export function createClaudeCodeRunner(options: ClaudeCodeRunnerOptions = {}): A
           let query: Query | undefined
           try {
             query = sdk.query({ prompt: request.prompt, options: buildClaudeOptions(request, cwd, abortController) })
-            return await control.wait(consume(query))
+            return await control.wait(consume(query, state))
           } catch (error) {
             control.throwIfStopped()
             throw mapThrown(error)
@@ -271,6 +302,9 @@ export function createClaudeCodeRunner(options: ClaudeCodeRunnerOptions = {}): A
             query?.close()
           }
         }, options.beforeCleanup, control)
+      } catch (error) {
+        const observations = observationsOf(state)
+        throw observations === undefined ? error : observeUsageError(error, observations)
       } finally {
         control.dispose()
       }

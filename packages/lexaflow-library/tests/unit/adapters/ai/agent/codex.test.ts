@@ -13,6 +13,7 @@ import {
   type CommandOutcome,
 } from '../../../../../src/adapters/ai/agent/codex.js'
 import { AgentError } from '../../../../../src/adapters/ai/agent/errors.js'
+import { getUsageObservations } from '../../../../../src/adapters/ai/usage.js'
 import { BudgetExhaustedError, QuotaExhaustedError } from '../../../../../src/adapters/ai/errors.js'
 import { ExecutionStoppedError } from '../../../../../src/core/execution-control.js'
 import type { AgentRunRequest } from '../../../../../src/adapters/ai/agent/language-model.js'
@@ -28,6 +29,7 @@ const sdk = vi.hoisted(() => ({
   cwdExistedDuringRun: false,
   eventsAfterAbort: 0,
   beforeEvents: vi.fn<(signal?: AbortSignal) => Promise<void>>(),
+  afterEvent: vi.fn<(event: unknown) => Promise<void>>(),
 }))
 
 vi.mock('@openai/codex-sdk', async () => {
@@ -54,6 +56,7 @@ vi.mock('@openai/codex-sdk', async () => {
             for (const event of scripted) {
               if (turn.signal?.aborted) sdk.eventsAfterAbort++
               yield event
+              await sdk.afterEvent(event)
             }
           }
           return { events: events() }
@@ -122,6 +125,7 @@ beforeEach(() => {
   sdk.cwdExistedDuringRun = false
   sdk.eventsAfterAbort = 0
   sdk.beforeEvents.mockReset()
+  sdk.afterEvent.mockReset()
 })
 
 afterEach(() => {
@@ -147,10 +151,84 @@ describe('codex runner run()', () => {
     expect(result).toEqual({
       text: FINAL,
       usage: { inputTokens: 12_000, outputTokens: 50, cacheReadTokens: 11_000 },
-      modelId: 'gpt-6-luna',
+      observations: [{ inputTokens: 12000, outputTokens: 50, cacheReadTokens: 11000 }],
       finishReason: 'stop',
       rawFinishReason: 'turn.completed',
     })
+  })
+
+  it('keeps missing turn measurements unknown and requested model unobserved', async () => {
+    sdk.results = [turn({ usage: null })]
+    const result = await createCodexRunner().run(request())
+    expect(result.usage).toEqual({ inputTokens: null, outputTokens: null, cacheReadTokens: null })
+    expect(result).not.toHaveProperty('modelId')
+    expect(result.observations).toEqual([{ inputTokens: null, outputTokens: null, cacheReadTokens: null }])
+  })
+
+  it('keeps known zero and partial turn measurements distinct', async () => {
+    sdk.results = [turn({ usage: { input_tokens: 0, output_tokens: 0, cached_input_tokens: 0 } })]
+    await expect(createCodexRunner().run(request())).resolves.toMatchObject({ usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 } })
+    sdk.results = [turn({ usage: { input_tokens: 9 } })]
+    await expect(createCodexRunner().run(request())).resolves.toMatchObject({ usage: { inputTokens: 9, outputTokens: null, cacheReadTokens: null } })
+  })
+
+  it('retains prior turn measurements on later error and marks the unmeasured turn unknown', async () => {
+    sdk.results = [[...turn(), { type: 'turn.started' }, { type: 'turn.failed', error: { message: 'stream disconnected' } }]]
+    const error: unknown = await createCodexRunner().run(request()).catch((caught: unknown) => caught)
+    expect(error).toMatchObject({ kind: 'transient' })
+    expect({ observations: getUsageObservations(error) }).toMatchObject({ observations: [
+      { inputTokens: 12000, outputTokens: 50, cacheReadTokens: 11000 },
+      { inputTokens: null, outputTokens: null, cacheReadTokens: null },
+    ] })
+  })
+
+  it('retains completion usage when empty output is rejected', async () => {
+    sdk.results = [turn({ finalResponse: '' })]
+    const error: unknown = await createCodexRunner().run(request()).catch((caught: unknown) => caught)
+    expect(error).toMatchObject({ kind: 'invalid-output' })
+    expect(getUsageObservations(error)).toEqual([{ inputTokens: 12000, outputTokens: 50, cacheReadTokens: 11000 }])
+  })
+
+  it('does not count duplicate completion frames twice', async () => {
+    sdk.results = [[...turn(), { type: 'turn.completed', usage: USAGE }]]
+    const result = await createCodexRunner().run(request())
+    expect(result.usage).toEqual({ inputTokens: 12000, outputTokens: 50, cacheReadTokens: 11000 })
+    expect(result.observations).toHaveLength(1)
+  })
+
+  it('retains usage on cancellation without mutating the shared stop reason', async () => {
+    const controller = new AbortController()
+    const original = new ExecutionStoppedError('CANCELLED')
+    sdk.results = [turn()]
+    sdk.afterEvent.mockImplementation(async event => {
+      if (typeof event === 'object' && event !== null && 'type' in event && event.type === 'turn.completed') controller.abort(original)
+    })
+    const error: unknown = await createCodexRunner().run(request({ abortSignal: controller.signal })).catch((caught: unknown) => caught)
+    expect(error).toBeInstanceOf(ExecutionStoppedError)
+    expect({ error, observations: getUsageObservations(error) }).toMatchObject({ error: { code: 'CANCELLED', stoppedAt: original.stoppedAt }, observations: [{ inputTokens: 12000, outputTokens: 50, cacheReadTokens: 11000 }] })
+    expect(original).not.toHaveProperty('observations')
+  })
+
+  it('retains both completed turns while aggregating one runner call', async () => {
+    sdk.results = [[...turn(), ...turn({ usage: { input_tokens: 3, output_tokens: 2, cached_input_tokens: 0 } })]]
+    const result = await createCodexRunner().run(request())
+    expect(result.usage).toEqual({ inputTokens: 12003, outputTokens: 52, cacheReadTokens: 11000 })
+    expect(result.observations).toHaveLength(2)
+  })
+
+  it('retains unknown usage from a failed minimal-effort dispatch before fallback succeeds', async () => {
+    sdk.results = [new Error("Unsupported value: 'minimal' is not supported for reasoning.effort with this model."), turn()]
+    const result = await createCodexRunner().run(request({ reasoning: 'none' }))
+    expect(result.usage).toEqual({ inputTokens: null, outputTokens: null, cacheReadTokens: null })
+    expect(result.observations).toEqual([{ inputTokens: null, outputTokens: null, cacheReadTokens: null }, { inputTokens: 12000, outputTokens: 50, cacheReadTokens: 11000 }])
+  })
+
+  it('keeps prior completed usage but marks uncompleted late output unknown', async () => {
+    sdk.results = [[...turn(), completed({ id: 'late', type: 'agent_message', text: FINAL })]]
+    const result = await createCodexRunner().run(request())
+    expect(result.finishReason).toBe('interrupted')
+    expect(result.usage).toEqual({ inputTokens: null, outputTokens: null, cacheReadTokens: null })
+    expect(result.observations).toEqual([{ inputTokens: 12000, outputTokens: 50, cacheReadTokens: 11000 }, { inputTokens: null, outputTokens: null, cacheReadTokens: null }])
   })
 
   it('passes the exact lockdown config and thread options', async () => {
@@ -221,7 +299,7 @@ describe('codex runner run()', () => {
   it('retains interrupted completion when the terminal event is absent', async () => {
     sdk.results = [turn({ usage: null })]
     const result = await createCodexRunner().run(request({ model: undefined }))
-    expect(result).toEqual({ text: FINAL, usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 }, finishReason: 'interrupted' })
+    expect(result).toEqual({ text: FINAL, usage: { inputTokens: null, outputTokens: null, cacheReadTokens: null }, observations: [{ inputTokens: null, outputTokens: null, cacheReadTokens: null }], finishReason: 'interrupted' })
   })
 
   it.each(['item.started', 'item.updated', 'item.completed'])('does not accept a late %s response after completion', async type => {

@@ -43,7 +43,8 @@ import { attemptText, reconcileRows, PluralReviewResponseSchema, PluralTranslati
 import type { ModelText, ReviewOutput, TranslationOutput } from './response.js'
 import { AiConfigSchema } from './schema.js'
 import { countTokens } from './tokens.js'
-import { UsageMeter } from './usage.js'
+import { UsageMeter, withUsageEvidence, usageObservationsOf, observeUsageError, type UsageObservation } from './usage.js'
+import { trackOperationUsage, withUsage } from '../../core/usage.js'
 import type { PriceLookup } from './usage.js'
 import { verifyItem } from './verify.js'
 import type { TextChecks } from './verify.js'
@@ -74,6 +75,14 @@ interface AiAdapterModels {
   qa?: QaConfig
   clock?: RateLimitClock
   priceLookup?: PriceLookup
+}
+
+interface CallState {
+  usage: UsageMeter
+  reservedBudgetUsd: number
+  translationPricingModelId: string
+  reviewPricingModelId: string
+  fatalError?: Error
 }
 
 interface BatchResult {
@@ -203,7 +212,6 @@ export class AiAdapter implements TranslationAdapter {
   private preflightReady = false
   private readonly requestSlots?: Semaphore
   private budgetNoticeLogged = false
-  private fatalError?: Error
   private readonly translationConfig: TranslationConfig
   private readonly model: LanguageModel
   private readonly reviewModel: LanguageModel
@@ -222,10 +230,7 @@ export class AiAdapter implements TranslationAdapter {
   private readonly reviewLimiter: TrackedRateLimiter
   private readonly priceLookup?: PriceLookup
   private quotaPause?: { until: number; message: string }
-  private usage: UsageMeter
-  private reservedBudgetUsd = 0
-  private translationPricingModelId: string
-  private reviewPricingModelId: string
+  private readonly calls = new WeakMap<AbortSignal, CallState>()
 
   constructor(config: AiConfig, translationConfig: TranslationConfig, models?: AiAdapterModels) {
     const parsed = AiConfigSchema.safeParse(config)
@@ -238,8 +243,8 @@ export class AiAdapter implements TranslationAdapter {
 
     this.translationConfig = translationConfig
     const resolved = resolveProvider(this.config)
-    this.model = models?.model ?? resolved.model
-    this.reviewModel = models?.reviewModel ?? resolved.reviewModel
+    this.model = withUsageEvidence(models?.model ?? resolved.model)
+    this.reviewModel = withUsageEvidence(models?.reviewModel ?? resolved.reviewModel)
     this.meta = models?.meta ?? resolved.meta
     this.modelName = this.config.model ?? PROVIDER_INFO[this.config.provider].defaultModel
     if (this.info.kind === 'subscription') {
@@ -265,8 +270,6 @@ export class AiAdapter implements TranslationAdapter {
     this.priceLookup = models?.priceLookup
     const translationLimits = this.resolveLimits(this.modelName)
     const reviewModelName = this.config.reviewModel ?? this.modelName
-    this.translationPricingModelId = this.modelName
-    this.reviewPricingModelId = reviewModelName
     const reviewLimits = this.resolveLimits(reviewModelName)
     const logLimiterWait = (waitMs: number): void => {
       logger.debug(`Rate limiter waiting ${formatWait(waitMs)}`)
@@ -276,45 +279,60 @@ export class AiAdapter implements TranslationAdapter {
       && JSON.stringify(reviewLimits) === JSON.stringify(translationLimits)
       ? this.translationLimiter
       : createRateLimiter(reviewLimits, this.clock, logLimiterWait)
-    this.usage = new UsageMeter(this.usageProvider(), this.modelName, this.billing, this.priceLookup)
   }
 
-  /** New usage meter and budget reservation for one call; the message of an active quota pause */
-  private startCall(): string | undefined {
-    this.usage = new UsageMeter(this.usageProvider(), this.modelName, this.billing, this.priceLookup)
-    this.reservedBudgetUsd = 0
-    this.translationPricingModelId = this.modelName
-    this.reviewPricingModelId = this.config.reviewModel ?? this.modelName
+  private state(control: ExecutionControlOptions): CallState {
+    const state = control.signal === undefined ? undefined : this.calls.get(control.signal)
+    if (!state) throw new Error('Missing adapter operation state')
+    return state
+  }
+
+  private startCall(control: ExecutionControlOptions): string | undefined {
+    if (control.signal === undefined) throw new Error('Missing adapter operation signal')
+    this.calls.set(control.signal, {
+      usage: new UsageMeter(this.usageProvider(), this.modelName, this.billing, this.priceLookup),
+      reservedBudgetUsd: 0,
+      translationPricingModelId: this.modelName,
+      reviewPricingModelId: this.config.reviewModel ?? this.modelName,
+    })
     if (this.quotaPause !== undefined && this.clock.now() < this.quotaPause.until) return this.quotaPause.message
     this.quotaPause = undefined
     return undefined
   }
 
-  async translateBatch(request: TranslateBatchRequest): Promise<TranslateBatchResult> {
+  translateBatch(request: TranslateBatchRequest): Promise<TranslateBatchResult> {
     const control = createExecutionControl(request)
-    try {
-      control.throwIfStopped()
-      return await this.translateControlled({ ...request, signal: control.signal })
-    } catch (error) {
-      control.throwIfStopped()
-      throw error
-    } finally {
-      control.dispose()
-    }
+    let finalUsage: ReturnType<UsageMeter['snapshot']> | undefined
+    const operation = (async () => {
+      try {
+        control.throwIfStopped()
+        return await this.translateControlled({ ...request, signal: control.signal })
+      } catch (error) {
+        let failure = error
+        try { control.throwIfStopped() } catch (stopped) { failure = stopped }
+        const state = this.calls.get(control.signal)
+        throw state === undefined || state.usage.snapshot().requests === 0 ? failure : withUsage(failure, state.usage.snapshot())
+      } finally {
+        finalUsage = this.calls.get(control.signal)?.usage.snapshot()
+        this.calls.delete(control.signal)
+        control.dispose()
+      }
+    })()
+    return trackOperationUsage(operation, () => this.calls.get(control.signal)?.usage.snapshot() ?? finalUsage)
   }
 
   private async translateControlled(request: TranslateBatchRequest): Promise<TranslateBatchResult> {
     requireUniqueRequestIds(request.texts)
-    const paused = this.startCall()
+    const paused = this.startCall(request)
     if (paused !== undefined) {
       return {
         translations: [],
-        usage: this.usage.snapshot(),
+        usage: this.state(request).usage.snapshot(),
         aborted: { reason: 'quota', message: paused },
       }
     }
     await this.runPreflight(request)
-    this.fatalError = undefined
+    this.state(request).fatalError = undefined
     const batches = await buildBatches(request.texts, {
       batchSize: this.config.batchSize,
       maxTokens: Number.MAX_SAFE_INTEGER,
@@ -329,7 +347,7 @@ export class AiAdapter implements TranslationAdapter {
       Math.min(this.translationConfig.concurrency, this.info.maxConcurrency ?? Infinity),
       async (batch, index) => {
         started = Math.max(started, index + 1)
-        if (this.fatalError) throw this.fatalError
+        if (this.state(request).fatalError) throw this.state(request).fatalError
         if (abortError) throw abortError
         try {
           const stats: BatchStats = { troubled: 0 }
@@ -345,7 +363,7 @@ export class AiAdapter implements TranslationAdapter {
           return result
         } catch (error) {
           if (error instanceof QuotaExhaustedError || error instanceof BudgetExhaustedError) abortError = error
-          if (error instanceof FatalAiError || error instanceof ConfigError) this.fatalError ??= error
+          if (error instanceof FatalAiError || error instanceof ConfigError) this.state(request).fatalError ??= error
           throw error
         }
       },
@@ -367,7 +385,7 @@ export class AiAdapter implements TranslationAdapter {
       if (isExecutionStopped(result.reason)) throw result.reason
       if (result.reason instanceof QuotaExhaustedError || result.reason instanceof BudgetExhaustedError) continue
       if (result.reason instanceof FatalAiError || result.reason instanceof ConfigError) {
-        throw this.fatalError ?? result.reason
+        throw this.state(request).fatalError ?? result.reason
       }
       if (this.translationConfig.failureMode === 'abort') throw result.reason
       for (const requestIds of batches[index]!.idMap.values()) {
@@ -391,7 +409,7 @@ export class AiAdapter implements TranslationAdapter {
       ...(acceptedEchoIds.length > 0 && { acceptedEchoes: acceptedEchoIds.length, acceptedEchoIds }),
       ...(reviewFlagged && { reviewFlagged }),
       ...(reviewAccepted && reviewAccepted.length > 0 && { reviewAccepted }),
-      usage: this.usage.snapshot(),
+      usage: this.state(request).usage.snapshot(),
       ...(adaptive && adaptive.changes.length > 0 && { batchSizeChanges: adaptive.changes }),
       ...(abortError && {
         aborted: {
@@ -420,27 +438,35 @@ export class AiAdapter implements TranslationAdapter {
    * returns only corrections that pass verification. Items with the same source, context and existing
    * translation share one review item.
    */
-  async review(request: ReviewRequest): Promise<ReviewResult> {
+  review(request: ReviewRequest): Promise<ReviewResult> {
     const control = createExecutionControl(request)
-    try {
-      control.throwIfStopped()
-      return await this.reviewControlled({ ...request, signal: control.signal })
-    } catch (error) {
-      control.throwIfStopped()
-      throw error
-    } finally {
-      control.dispose()
-    }
+    let finalUsage: ReturnType<UsageMeter['snapshot']> | undefined
+    const operation = (async () => {
+      try {
+        control.throwIfStopped()
+        return await this.reviewControlled({ ...request, signal: control.signal })
+      } catch (error) {
+        let failure = error
+        try { control.throwIfStopped() } catch (stopped) { failure = stopped }
+        const state = this.calls.get(control.signal)
+        throw state === undefined || state.usage.snapshot().requests === 0 ? failure : withUsage(failure, state.usage.snapshot())
+      } finally {
+        finalUsage = this.calls.get(control.signal)?.usage.snapshot()
+        this.calls.delete(control.signal)
+        control.dispose()
+      }
+    })()
+    return trackOperationUsage(operation, () => this.calls.get(control.signal)?.usage.snapshot() ?? finalUsage)
   }
 
   private async reviewControlled(request: ReviewRequest): Promise<ReviewResult> {
     requireUniqueRequestIds(request.texts)
-    const paused = this.startCall()
+    const paused = this.startCall(request)
     if (paused !== undefined) {
-      return { corrections: [], confirmedIds: [], failed: 0, dropped: 0, notSent: request.texts.length, usage: this.usage.snapshot(), aborted: { reason: 'quota', message: paused } }
+      return { corrections: [], confirmedIds: [], failed: 0, dropped: 0, notSent: request.texts.length, usage: this.state(request).usage.snapshot(), aborted: { reason: 'quota', message: paused } }
     }
     await this.runPreflight(request)
-    this.fatalError = undefined
+    this.state(request).fatalError = undefined
     const translationById = new Map(request.texts.map(text => [text.id, text.translation]))
     const flagsById = new Map(request.texts.map(text => [text.id, text.flags]))
     const texts = request.texts.map(({ translation: _translation, flags: _flags, ...text }) => text)
@@ -453,7 +479,7 @@ export class AiAdapter implements TranslationAdapter {
       failed: run.failed,
       dropped: run.dropped,
       notSent: run.notSent,
-      usage: this.usage.snapshot(),
+      usage: this.state(request).usage.snapshot(),
       ...(run.aborted && {
         aborted: {
           reason: run.aborted instanceof BudgetExhaustedError ? 'budget' as const : 'quota' as const,
@@ -549,7 +575,8 @@ export class AiAdapter implements TranslationAdapter {
           Math.ceil(itemTokens.reduce((total, tokens) => total + tokens, 0) * 1.3),
           request.budget,
           request,
-          () => generateText({
+          observe => generateText({
+            onStepEnd: observe,
             model: this.model,
             abortSignal: request.signal,
             instructions,
@@ -1095,7 +1122,8 @@ export class AiAdapter implements TranslationAdapter {
           estimatedOutputTokens,
           request.budget,
           request,
-          () => generateText({
+          observe => generateText({
+            onStepEnd: observe,
             model: this.reviewModel,
             abortSignal: request.signal,
             instructions: reviewInstructions,
@@ -1189,27 +1217,28 @@ export class AiAdapter implements TranslationAdapter {
     estimatedOutputTokens: number,
     budget: TranslateBatchRequest['budget'],
     control: ExecutionControlOptions,
-    request: () => Promise<T>,
+    request: (observe: (source: unknown) => void) => Promise<T>,
   ): Promise<T> {
     throwIfExecutionStopped(control)
+    const state = this.state(control)
     estimatedInputTokens += this.info.requestOverheadTokens ?? 0
-    const pricingModelId = kind === 'review' ? this.reviewPricingModelId : this.translationPricingModelId
-    const estimatedPrice = this.usage.priceOf({
+    const pricingModelId = kind === 'review' ? state.reviewPricingModelId : state.translationPricingModelId
+    const estimatedPrice = state.usage.priceOf({
       inputTokens: estimatedInputTokens,
       outputTokens: estimatedOutputTokens,
     }, pricingModelId)
-    const usage = this.usage.snapshot()
+    const usage = state.usage.admissionSnapshot()
     const priceUnknown = estimatedPrice === null || (usage.requests > 0 && usage.paidEquivalentUsd === null)
     const noPriceMessage = `Cannot enforce maxCost: no price data for ${usage.model}`
     if (budget && priceUnknown && !this.missingPrice(noPriceMessage)) {
       throw new BudgetExhaustedError(noPriceMessage)
     }
     const projected = budget && estimatedPrice !== null
-      ? budget.spentUsd + (usage.paidEquivalentUsd ?? 0) + this.reservedBudgetUsd + estimatedPrice
+      ? budget.spentUsd + (usage.paidEquivalentUsd ?? 0) + state.reservedBudgetUsd + estimatedPrice
       : 0
-    if (budget && !priceUnknown && estimatedPrice !== null && !this.usage.canAfford(estimatedPrice, {
+    if (budget && !priceUnknown && estimatedPrice !== null && !state.usage.canAfford(estimatedPrice, {
       ...budget,
-      spentUsd: budget.spentUsd + this.reservedBudgetUsd,
+      spentUsd: budget.spentUsd + state.reservedBudgetUsd,
     })) {
       const billed = this.billing === 'paid' ? projected : 0
       const plan = this.billing === 'subscription' ? 'subscription' : `${this.billing} tier`
@@ -1217,42 +1246,51 @@ export class AiAdapter implements TranslationAdapter {
         `budget $${budget.maxCostUsd.toFixed(2)} reached at list price ($${projected.toFixed(2)}; billed $${billed.toFixed(2)} on ${plan})`,
       )
     }
-    this.reservedBudgetUsd += estimatedPrice ?? 0
+    state.reservedBudgetUsd += estimatedPrice ?? 0
     const limiter = kind === 'review' ? this.reviewLimiter : this.translationLimiter
     const estimatedTokens = estimatedInputTokens + estimatedOutputTokens
     let reservation: Awaited<ReturnType<TrackedRateLimiter['acquireTracked']>> | undefined
     let dispatched = false
+    let attemptIndex: number | undefined
+    const observations: UsageObservation[] = []
+    const observe = (source: unknown) => {
+      observations.push(...usageObservationsOf(source))
+      if (attemptIndex !== undefined) state.usage.observe(attemptIndex, observeUsageError(source, observations), modelName)
+    }
+    const observedSource = (source: unknown) => observations.length ? observeUsageError(source, observations) : source
     const dispatch = () => {
       throwIfExecutionStopped(control)
       dispatched = true
-      return waitForExecution(request(), control)
+      attemptIndex = state.usage.begin()
+      return waitForExecution(request(observe), control)
     }
     try {
       reservation = await limiter.acquireTracked(estimatedTokens, control)
       throwIfExecutionStopped(control)
       const result = await (this.requestSlots ? this.requestSlots.run(dispatch, control) : dispatch())
-      limiter.record(result.usage === undefined
+      limiter.record(result.usage?.inputTokens === undefined || result.usage.outputTokens === undefined
         ? estimatedTokens
-        : (result.usage.inputTokens ?? 0) + (result.usage.outputTokens ?? 0), reservation)
-      this.usage.add(result, modelName, listPriceOf(result.providerMetadata))
-      const responseModelId = result.response?.modelId
+        : result.usage.inputTokens + result.usage.outputTokens, reservation)
+      state.usage.add(observedSource(result), modelName, listPriceOf(result.providerMetadata), attemptIndex)
+      const measured = usageObservationsOf(result)
+      const responseModelId = measured.length === 1 ? measured[0]?.modelId : undefined
       if (responseModelId !== undefined) {
-        if (kind === 'review') this.reviewPricingModelId = responseModelId
-        else this.translationPricingModelId = responseModelId
+        if (kind === 'review') state.reviewPricingModelId = responseModelId
+        else state.translationPricingModelId = responseModelId
       }
       return result
     } catch (error) {
       const usage = NoObjectGeneratedError.isInstance(error) ? error.usage : undefined
       if (reservation !== undefined) {
         if (!dispatched) limiter.release(reservation)
-        else limiter.record(usage === undefined
+        else limiter.record(usage?.inputTokens === undefined || usage.outputTokens === undefined
           ? estimatedTokens
-          : (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0), reservation)
+          : usage.inputTokens + usage.outputTokens, reservation)
       }
-      if (NoObjectGeneratedError.isInstance(error)) this.usage.add(error, modelName)
+      if (dispatched) state.usage.add(observedSource(error), modelName, undefined, attemptIndex)
       throw error
     } finally {
-      this.reservedBudgetUsd -= estimatedPrice ?? 0
+      state.reservedBudgetUsd -= estimatedPrice ?? 0
     }
   }
 

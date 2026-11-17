@@ -389,7 +389,7 @@ describe('AiAdapter', () => {
 
     await expect(adapter.translateBatch(request())).resolves.toMatchObject({
       translations: [{ id: 'app::key0', translatedValue: 'Speichern' }],
-      usage: { requests: 2, inputTokens: 20, outputTokens: 10, model: 'google/review-dated' },
+      usage: { requests: 2, inputTokens: 20, outputTokens: 10, model: 'multiple' },
     })
     expect(reviewModel.doGenerateCalls[0]).toMatchObject({
       reasoning: 'low',
@@ -503,7 +503,7 @@ describe('AiAdapter', () => {
 
     await expect(pending).resolves.toMatchObject({
       translations: [{ translatedValue: 'Hallo' }],
-      usage: { requests: 1 },
+      usage: { requests: 4, inputTokens: null, outputTokens: null },
     })
     expect(reviewModel.doGenerateCalls).toHaveLength(3)
     expect(loggerMocks.warn).toHaveBeenCalledWith('de: review skipped for batch 1/1 (unavailable)')
@@ -881,7 +881,7 @@ describe('AiAdapter', () => {
       budget: { maxCostUsd: 1, spentUsd: 0 },
     })).resolves.toMatchObject({
       translations: [],
-      usage: { requests: 0, paidEquivalentUsd: null },
+      usage: { requests: 0, paidEquivalentUsd: 0 },
       aborted: {
         reason: 'budget',
         message: 'Cannot enforce maxCost: no price data for google/unknown',

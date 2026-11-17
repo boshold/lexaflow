@@ -11,21 +11,23 @@ export interface ReportContext {
 
 interface ReportRow {
   requests: number
-  inputTokens: number
-  outputTokens: number
+  inputTokens: number | null
+  outputTokens: number | null
+  cacheReadTokens?: number | null
   costUsd: number | null
   paidEquivalentUsd: number | null
   model: string
   billing?: UsageBilling
 }
 
-function formatNumber(value: number): string {
-  return value.toLocaleString('en-US')
+function formatNumber(value: number | null | undefined): string {
+  return value == null ? 'unknown' : value.toLocaleString('en-US')
 }
 
 function formatCost(row: ReportRow): string {
-  if (row.costUsd === null || row.paidEquivalentUsd === null) return 'n/a'
-  return `$${row.costUsd.toFixed(4)} (list $${row.paidEquivalentUsd.toFixed(4)})`
+  const cost = row.costUsd === null ? 'unknown' : `$${row.costUsd.toFixed(4)}`
+  const equivalent = row.paidEquivalentUsd === null ? 'unknown' : `$${row.paidEquivalentUsd.toFixed(4)}`
+  return `${cost} (list ${equivalent})`
 }
 
 function renderTable(
@@ -34,25 +36,31 @@ function renderTable(
   total: ReportRow,
   context: ReportContext,
 ): string {
-  const model = total.model.includes('/') ? total.model : `${context.provider}/${total.model}`
+  const model = total.model === 'multiple' ? 'multiple models'
+    : total.model.includes('/') ? total.model : `${context.provider}/${total.model}`
   const lines = [`${label} (${model}, tier: ${context.tier})`]
   if (total.costUsd === null || total.paidEquivalentUsd === null) {
-    lines.push(`Cost unknown: no price data for ${model}`)
+    const missing = total.costUsd === null
+      ? total.paidEquivalentUsd === null ? 'Cost and list price' : 'Cost'
+      : 'List price'
+    lines.push(`${missing} unknown: token measurements or price data unavailable for ${model}`)
   }
-  lines.push('Locale      Requests  Input tok  Output tok  Cost')
+  const showCache = [total, ...Object.values(perLocale)].some(row => row.cacheReadTokens !== undefined)
+  lines.push(`Locale      Requests  Input tok  Output tok  ${showCache ? 'Cache read  ' : ''}Cost`)
   for (const [locale, row] of Object.entries(perLocale)) {
-    lines.push(renderRow(locale, row))
+    lines.push(renderRow(locale, row, showCache))
   }
-  lines.push(renderRow('Total', total))
+  lines.push(renderRow('Total', total, showCache))
   return lines.join('\n')
 }
 
-function renderRow(label: string, row: ReportRow): string {
+function renderRow(label: string, row: ReportRow, showCache: boolean): string {
   return [
     label.padEnd(10),
     String(row.requests).padStart(8),
     formatNumber(row.inputTokens).padStart(9),
     formatNumber(row.outputTokens).padStart(10),
+    ...(showCache ? [formatNumber(row.cacheReadTokens).padStart(10)] : []),
     formatCost(row),
   ].join('  ')
 }

@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 import { Command } from 'commander'
 import { describe, expect, it, vi } from 'vitest'
 import { ConfigError, LockFileError, RunStoppedError, newQaFindings, qaFindingFingerprint } from '@bosdev/lexaflow-library'
-import type { GroupCommandError, GroupEngine, GroupExecutionControl, QaFinding } from '@bosdev/lexaflow-library'
+import type { AdapterUsage, GroupCommandError, GroupEngine, GroupExecutionControl, QaFinding } from '@bosdev/lexaflow-library'
 import { createGroupedCommandHandlers } from '../../src/cli/grouped-commands.js'
 import { createJsonReporter, rawArgumentsRequestJson, runReportedCommand } from '../../src/cli/json-reporter.js'
 import { adoptResult, createFakeGroupEngine, qaResult, reviewResult, statusResult, translationResult } from '../helpers/group-engine.js'
@@ -358,7 +358,7 @@ describe('QA and review report contracts', () => {
     expect(test.stdout().trim().split('\n')).toHaveLength(1)
     expect(test.stdout()).not.toContain('"error":')
     expect(test.stderr()).toBe('TOKEN_MISMATCH: Missing linked token\n')
-    if ('writeBaseline' in options) {
+    if (typeof options.writeBaseline === 'string') {
       expect(test.baseline.write).toHaveBeenCalledWith(resolve('/project', options.writeBaseline), result.findings)
     } else expect(test.baseline.write).not.toHaveBeenCalled()
   })
@@ -474,6 +474,36 @@ describe('grouped terminal compatibility reports', () => {
     expect(await test.handlers.translate({})).toBe(3)
     expect(test.json()).toMatchObject({ diagnostics: [{ code: 'OUTPUT_CHANGED' }] })
     expect(test.stdout().trim().split('\n')).toHaveLength(1)
+  })
+
+  it.each([
+    [{ cancelled: true }, 130],
+    [{ deadlineExceeded: true }, 3],
+    [{ stopped: { reason: 'quota', message: 'Plan limit reached', pending: 2 } }, 4],
+    [{ diagnostics: [{ code: 'PROVIDER_ERROR', message: 'Provider request failed', severity: 'error' }] }, 3],
+  ] satisfies Array<[Parameters<typeof translationResult>[0] & Parameters<typeof reviewResult>[0], number]>)('retains nullable failed-attempt usage in partial JSON and terminal reports: %j', async (patch, exit) => {
+    const row: AdapterUsage = { requests: 2, inputTokens: null, outputTokens: 0, cacheReadTokens: null, costUsd: 0, paidEquivalentUsd: null, model: 'claude-future', billing: 'subscription' }
+    const partialUsage = { perLocale: { fr: row }, total: row }
+    for (const json of [false, true]) {
+      const translation = translationResult({ translated: 1, pending: 2, usage: partialUsage, ...patch })
+      const translated = harness({ translate: async () => translation }, { json })
+      expect(await translated.handlers.translate({})).toBe(exit)
+      const reviewedResult = reviewResult({ usage: partialUsage, ...patch })
+      const reviewed = harness({ review: async () => reviewedResult }, { json })
+      expect(await reviewed.handlers.review({})).toBe(exit)
+      for (const [test, result] of [[translated, translation], [reviewed, reviewedResult]] as const) {
+        if (json) {
+          expect(test.json()).toEqual(result)
+          expect(test.stdout().trim().split('\n')).toHaveLength(1)
+          expect(test.stderr()).toBe(result.diagnostics?.some(diagnostic => diagnostic.code === 'PROVIDER_ERROR')
+            ? 'PROVIDER_ERROR: Provider request failed\n' : '')
+        } else {
+          expect(test.stdout()).toContain('Output tok  Cache read  Cost')
+          expect(test.stdout()).toMatch(/fr\s+2\s+unknown\s+0\s+unknown\s+\$0\.0000 \(list unknown\)/)
+          expect(test.stdout()).not.toContain('no price data')
+        }
+      }
+    }
   })
 })
 

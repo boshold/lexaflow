@@ -32,6 +32,8 @@ export type {
   AdapterEstimate,
   AdapterStatus,
   AdapterUsage,
+  AdapterUsageAttempt,
+  UsageObservationEvidence,
   BatchSizeChange,
   UsageBilling,
   OutputEmitter,
@@ -181,3 +183,5 @@ export { parseGroupLock, serializeGroupLock, emptyGroupLock } from './lock/v8-co
 export { createEntryId, parseEntryId, createGroupId, parseGroupId } from './utils/identity.js'
 export { reviewPolicyHash, acceptedGroupChecks, withAcceptedGroupChecks } from './lock/review-policy.js'
 export { GroupLockError } from './lock/v8-errors.js'
+
+export { getErrorUsage as getAdapterErrorUsage, withUsage as withAdapterUsage } from './core/usage.js'

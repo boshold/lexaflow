@@ -9,11 +9,11 @@ import type {
   ThreadEvent,
   ThreadItem,
   ThreadOptions,
-  Usage,
 } from '@openai/codex-sdk'
 import { AgentError, type AgentErrorKind } from './errors.js'
 import { BudgetExhaustedError, QuotaExhaustedError } from '../errors.js'
-import type { AgentReasoning, AgentRunner, AgentRunRequest, AgentRunResult } from './language-model.js'
+import { agentUsageOf, measuredAgentNumber, unknownAgentUsage, type AgentReasoning, type AgentRunner, type AgentRunRequest, type AgentRunResult } from './language-model.js'
+import { observeUsageError, type UsageObservation } from '../usage.js'
 import { baseAgentEnv, messageOf, sdkLoader, sdkMissingError, withTempDir, type WorkingDirectoryHook } from './shared.js'
 
 type CodexSdk = typeof import('@openai/codex-sdk')
@@ -194,7 +194,8 @@ function isUnsupportedMinimal(error: unknown): boolean {
 
 interface CollectedTurn {
   finalResponse: string
-  usage: Usage | null
+  observations: UsageObservation[]
+  currentObservation?: UsageObservation
   completed: boolean
 }
 
@@ -203,10 +204,7 @@ function toolUseError(item: ThreadItem): AgentError {
 }
 
 // Error items (e.g. "Code Mode is unavailable") are expected with the lockdown flags and ignored.
-async function collectTurn(events: AsyncGenerator<ThreadEvent>, abort: () => void): Promise<CollectedTurn> {
-  let finalResponse = ''
-  let usage: Usage | null = null
-  let completed = false
+async function collectTurn(events: AsyncGenerator<ThreadEvent>, abort: () => void, turn: CollectedTurn): Promise<CollectedTurn> {
   for await (const event of events) {
     switch (event.type) {
       case 'item.started':
@@ -217,18 +215,27 @@ async function collectTurn(events: AsyncGenerator<ThreadEvent>, abort: () => voi
           throw toolUseError(event.item)
         }
         if (event.item.type === 'agent_message') {
-          if (event.type === 'item.completed') finalResponse = event.item.text
-          completed = false
+          if (turn.completed) {
+            if (turn.currentObservation !== undefined) turn.observations.push(turn.currentObservation)
+            turn.currentObservation = unknownAgentUsage()
+          }
+          if (event.type === 'item.completed') turn.finalResponse = event.item.text
+          turn.completed = false
         }
         break
       case 'turn.started':
-        finalResponse = ''
-        usage = null
-        completed = false
+        if (turn.currentObservation !== undefined) turn.observations.push(turn.currentObservation)
+        turn.currentObservation = unknownAgentUsage()
+        turn.finalResponse = ''
+        turn.completed = false
         break
       case 'turn.completed':
-        usage = event.usage
-        completed = true
+        turn.currentObservation = {
+          inputTokens: measuredAgentNumber(event.usage?.input_tokens),
+          outputTokens: measuredAgentNumber(event.usage?.output_tokens),
+          cacheReadTokens: measuredAgentNumber(event.usage?.cached_input_tokens),
+        }
+        turn.completed = true
         break
       case 'turn.failed':
         throw new Error(event.error.message)
@@ -238,24 +245,23 @@ async function collectTurn(events: AsyncGenerator<ThreadEvent>, abort: () => voi
         break
     }
   }
-  return { finalResponse, usage, completed }
+  return turn
 }
 
-function toRunResult(turn: CollectedTurn, modelId: string | undefined): AgentRunResult {
+function turnObservations(turn: CollectedTurn): UsageObservation[] {
+  return [...turn.observations, ...(turn.currentObservation === undefined ? [] : [turn.currentObservation])]
+}
+
+function toRunResult(turn: CollectedTurn): AgentRunResult {
   if (turn.finalResponse.trim() === '') {
     throw new AgentError('invalid-output', 'Codex returned an empty response')
   }
-  const usage = turn.usage
+  const observations = turnObservations(turn)
   return {
     text: turn.finalResponse,
     finishReason: turn.completed ? 'stop' : 'interrupted',
     ...(turn.completed ? { rawFinishReason: 'turn.completed' } : {}),
-    usage: {
-      inputTokens: usage?.input_tokens ?? 0,
-      outputTokens: usage?.output_tokens ?? 0,
-      cacheReadTokens: usage?.cached_input_tokens ?? 0,
-    },
-    ...(modelId === undefined ? {} : { modelId }),
+    ...agentUsageOf(observations.length === 0 ? [unknownAgentUsage()] : observations),
   }
 }
 
@@ -342,6 +348,7 @@ export function createCodexRunner(options: CodexRunnerOptions = {}): AgentRunner
     cwd: string,
     effort: ModelReasoningEffort | undefined,
     control: ExecutionControl,
+    turn: CollectedTurn,
   ): Promise<CollectedTurn> {
     control.throwIfStopped()
     const controller = new AbortController()
@@ -356,7 +363,7 @@ export function createCodexRunner(options: CodexRunnerOptions = {}): AgentRunner
         outputSchema: request.jsonSchema, signal: controller.signal,
       }))
       events = streamed.events
-      return await control.wait(collectTurn(events, () => controller.abort()))
+      return await control.wait(collectTurn(events, () => controller.abort(), turn))
     } finally {
       request.abortSignal?.removeEventListener('abort', onAbort)
       if (control.signal.aborted) controller.abort(control.signal.reason)
@@ -371,6 +378,7 @@ export function createCodexRunner(options: CodexRunnerOptions = {}): AgentRunner
   return {
     async run(request) {
       const control = createExecutionControl({ ...request, signal: request.abortSignal })
+      const state: CollectedTurn = { finalResponse: '', completed: false, observations: [] }
       try {
         control.throwIfStopped()
         const sdk = await control.wait(loadSdk())
@@ -380,18 +388,22 @@ export function createCodexRunner(options: CodexRunnerOptions = {}): AgentRunner
           try {
             let turn: CollectedTurn
             try {
-              turn = await runTurn(sdk, controlled, cwd, effort, control)
+              turn = await runTurn(sdk, controlled, cwd, effort, control, state)
             } catch (error) {
               control.throwIfStopped()
               if (effort !== 'minimal' || !isUnsupportedMinimal(error)) throw error
-              turn = await runTurn(sdk, controlled, cwd, 'low', control)
+              if (turnObservations(state).length === 0) state.observations.push(unknownAgentUsage())
+              turn = await runTurn(sdk, controlled, cwd, 'low', control, state)
             }
-            return toRunResult(turn, request.model)
+            return toRunResult(turn)
           } catch (error) {
             control.throwIfStopped()
             throw mapCodexError(error)
           }
         }, options.beforeCleanup, control)
+      } catch (error) {
+        const observations = turnObservations(state)
+        throw observations.length === 0 ? error : observeUsageError(error, observations)
       } finally {
         control.dispose()
       }

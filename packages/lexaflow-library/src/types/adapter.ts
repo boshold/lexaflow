@@ -6,11 +6,28 @@ import type { ResolvedPluralProfile } from '../core/plural-profile.js'
 
 export type UsageBilling = 'free' | 'paid' | 'subscription'
 
+export interface UsageObservationEvidence {
+  noCacheTokens?: number | null
+  cacheWriteTokens?: number | null
+  inputTokens: number | null
+  outputTokens: number | null
+  cacheReadTokens?: number | null
+  model?: string
+  pricingModel: string
+  costUsd: number | null
+  paidEquivalentUsd: number | null
+}
+
+export interface AdapterUsageAttempt {
+  observations: UsageObservationEvidence[]
+}
+
 export interface AdapterUsage {
+  attempts?: AdapterUsageAttempt[]
   requests: number
-  inputTokens: number
-  outputTokens: number
-  cacheReadTokens?: number
+  inputTokens: number | null
+  outputTokens: number | null
+  cacheReadTokens?: number | null
   costUsd: number | null
   paidEquivalentUsd: number | null
   model: string
@@ -19,8 +36,8 @@ export interface AdapterUsage {
 
 export interface AdapterEstimate {
   requests: number
-  inputTokens: number
-  outputTokens: number
+  inputTokens: number | null
+  outputTokens: number | null
   costUsd: number | null
   paidEquivalentUsd: number | null
   model: string
