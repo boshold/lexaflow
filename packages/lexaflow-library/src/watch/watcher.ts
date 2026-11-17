@@ -63,7 +63,6 @@ export function createWatcher(options: WatcherOptions): { start(): Promise<Watch
         try {
           report(await translate({ ...snapshot, signal: control?.signal }))
         } catch (error) {
-          if (stopping !== undefined) return
           if (isExecutionStopped(error)) {
             if (error.code === 'DEADLINE_EXCEEDED') fail(error)
             else void stop().catch(() => {})

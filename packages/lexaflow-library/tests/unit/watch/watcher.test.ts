@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { LexaflowConfig } from '../../../src/types/config.js'
 import type { GroupTranslateResult } from '../../../src/types/group-engine.js'
+import { RunStoppedError } from '../../../src/core/errors.js'
 import {
   DEFAULT_SOURCE_LOCALE,
   DEFAULT_OUTPUT_DIR,
@@ -519,6 +520,56 @@ describe('watch session ownership', () => {
     const watcher = createWatcher({ config: mockConfig(), translate: mockRunPipeline, cwd: '/tmp/test', translateOptions: { signal: controller.signal, deadlineAt: Date.now() + 1000 } })
     await expect(watcher.start()).rejects.toBe(error)
     expect(remove).toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('rejects active cleanup failures after stop starts and reports the failure once', async () => {
+    const before = process.listenerCount('SIGINT')
+    const held = deferred<GroupTranslateResult>()
+    mockRunPipeline.mockReturnValueOnce(held.promise)
+    const watcher = makeWatcher()
+    const pending = watcher.start()
+    emitChokidar('ready')
+    const session = await pending
+    emitChokidar('change', 'src/test.json')
+    await vi.advanceTimersByTimeAsync(600)
+    mockLogger.info.mockClear()
+    const error = new Error('custom callback cleanup failed')
+    const stop = session.stop()
+    const rejected = expect(stop).rejects.toBe(error)
+    const closed = expect(session.closed).rejects.toBe(error)
+    await Promise.resolve()
+    held.reject(error)
+    await Promise.all([rejected, closed])
+    await expect(session.stop()).rejects.toBe(error)
+    expect(chokidarClose).toHaveBeenCalledOnce()
+    expect(mockLogger.info).toHaveBeenCalledExactlyOnceWith('Watcher stopped')
+    expect(process.listenerCount('SIGINT')).toBe(before)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('reports retained CI partial counters and usage when cancellation starts shutdown', async () => {
+    const held = deferred<GroupTranslateResult>()
+    mockRunPipeline.mockReturnValueOnce(held.promise)
+    const watcher = createWatcher({ config: mockConfig(), translate: mockRunPipeline, cwd: '/tmp/test', translateOptions: { ci: true } })
+    const pending = watcher.start()
+    emitChokidar('ready')
+    const session = await pending
+    emitChokidar('change', 'src/test.json')
+    await vi.advanceTimersByTimeAsync(600)
+    mockLogger.info.mockClear()
+    const stop = session.stop()
+    await Promise.resolve()
+    held.reject(new RunStoppedError({
+      ...emptyResult(), translated: 2, pending: 1, cancelled: true,
+      usage: { perLocale: {}, total: { requests: 3, inputTokens: 12, outputTokens: null, costUsd: 0, paidEquivalentUsd: null, model: 'fixture' } },
+    }, 'CI mode: 2 translations needed, 0 failed'))
+    await stop
+    await session.closed
+    expect(mockLogger.info.mock.calls.filter(([message]) => message !== 'Watcher stopped')).toEqual([
+      ['Translated 2, skipped 0, failed 0, usage 3 requests, 12 input / null output tokens'],
+    ])
+    expect(chokidarClose).toHaveBeenCalledOnce()
     expect(vi.getTimerCount()).toBe(0)
   })
 
