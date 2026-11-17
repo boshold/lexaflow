@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import {
   createEngine, createGroupId, createLoadedEngine, emptyLock, importRuntimeCatalog, runPipeline, runReview,
-  loadLexaflowConfigWithSources, LOCK_VERSION, LexaflowConfigSchema, parseLock, serializeLock, getProviderDefinition, mergeGroupedGitArtifacts,
+  loadLexaflowConfigWithSources, LOCK_VERSION, LexaflowConfigSchema, parseGroupId, parseLock, serializeLock, getProviderDefinition, mergeGroupedGitArtifacts,
   type LexaflowConfig, type TranslationAdapter,
 } from '../../src/index.js'
 
@@ -53,6 +53,31 @@ describe('grouped public engine activation', () => {
     expect(await f.engine.review({ locales: ['de'], checks: ['unchanged'] })).toMatchObject({ locales: [{ reviewed: 1, unchanged: 1 }] })
     expect(f.adapter.review).toHaveBeenCalledTimes(1)
     expect(await f.engine.review({ locales: ['de'], checks: ['unchanged'] })).toMatchObject({ locales: [{ reviewed: 0 }] })
+    expect(f.adapter.review).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['confirmation', 'correction'] as const)('exposes canonical typed group IDs for standalone review %s', async response => {
+    const f = await fixture()
+    vi.mocked(f.adapter.translateBatch).mockImplementation(async request => ({ translations: request.texts.map(text => ({ id: text.id, translatedValue: text.value })) }))
+    await f.engine.translate({ locales: ['de'] })
+    const correctedId = createGroupId('source', ['hello'])
+    const ids = [correctedId, createGroupId('source', ['menu', 0]), createGroupId('source', ['menu', 1])]
+    vi.mocked(f.adapter.review).mockImplementation(async () => ({
+      corrections: response === 'correction' ? [{ id: correctedId, translatedValue: 'Hallo' }] : [],
+      confirmedIds: response === 'correction' ? ids.slice(1) : ids,
+      failed: 0, dropped: 0, notSent: 0,
+    }))
+    const result = await f.engine.review({ locales: ['de'], checks: ['unchanged'] })
+    expect(f.adapter.review).toHaveBeenCalledTimes(1)
+    const request = vi.mocked(f.adapter.review).mock.calls[0]?.[0]
+    expect(request?.texts.map(text => parseGroupId(text.id))).toEqual([['source', ['hello']], ['source', ['menu', 0]], ['source', ['menu', 1]]])
+    expect(request?.texts.map(text => text.id)).toEqual(ids)
+    expect(result.locales).toMatchObject([{ reviewed: 3, corrected: response === 'correction' ? 1 : 0, unchanged: response === 'correction' ? 2 : 3, failed: 0 }])
+    expect(result.correctedIds).toEqual(response === 'correction' ? { de: [correctedId] } : {})
+    expect(await f.read('out/de.json')).toEqual({ hello: response === 'correction' ? 'Hallo' : 'Hello', menu: ['First', 'Second'] })
+    const lock = await f.lock()
+    for (const id of ids) expect(lock.groups[id]?.targets.de?.reviewed?.checks).toContain('unchanged')
+    await f.engine.review({ locales: ['de'], checks: ['unchanged'] })
     expect(f.adapter.review).toHaveBeenCalledTimes(1)
   })
 

@@ -139,7 +139,7 @@ export async function reviewGroupedMessages(context: GroupedReviewContext, optio
           literalText: raw => raw.startsWith("{'") && raw.endsWith("'}") && escapeVueI18nLiteral(raw.slice(2, -2)) === raw ? raw.slice(2, -2) : undefined,
         })
         if (translation === undefined) { report.skipped.structural++; continue }
-        const id = JSON.stringify(['review', group.id])
+        const id = group.id
         const contexts = [...new Set(group.members.flatMap(member => member.entry.context === undefined ? [] : [member.entry.context]))]
         candidates.push({ group, target, checks: [...new Set(open.map(finding => finding.check))], item: { id, source, existing: group.observedValue } })
         request.texts.push({ id, key: entry.key, value: source.tokenized, translation, flags: open.map(finding => `${finding.check}: ${finding.message}`),
