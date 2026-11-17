@@ -42,6 +42,10 @@ const MIN_LENGTH_FOR_RATIO = 10
 const VUE_LITERAL = /^\{'(?:[^'\\]|\\.)*'\}$/
 const MARKUP = /<\/?[A-Za-z][^<>]*>/g
 export interface QaValueContext {
+  entryIdentity?: (entry: TranslationEntry) => string
+  authoredBlankIds?: ReadonlySet<string>
+  sourceCategories?: (id: string) => readonly PluralForm[] | undefined
+  targetCategories?: (id: string) => readonly PluralForm[] | undefined
   sourceLocale: string
   targetLocale: string
   /** Source file interpolation (`config.interpolation`) */
@@ -291,7 +295,7 @@ export function checkValue(
   const output = parsed?.output ?? parts(target, ctx.output, protect)
 
   if (target.trim().length === 0) {
-    findings.push({ check: 'empty', message: 'value is empty' })
+    if (!ctx.authoredBlankIds?.has((ctx.entryIdentity ?? entryId)(entry))) findings.push({ check: 'empty', message: 'value is empty' })
     return findings
   }
 
@@ -321,7 +325,7 @@ export function checkValue(
   }
 
   if (ctx.output.pipePlurals && entry.pluralForm === undefined) {
-    const countMessage = source.pipeForms === 1 && ctx.countMessages?.has(entryId(entry)) === true
+    const countMessage = source.pipeForms === 1 && ctx.countMessages?.has((ctx.entryIdentity ?? entryId)(entry)) === true
     const expected = pipePluralTarget(source.pipeForms, {
       mode: ctx.pipePlurals,
       sourceLocale: ctx.sourceLocale,
@@ -348,7 +352,7 @@ export function checkValue(
     findings.push({ check: 'max-length', message: `${target.length} characters, limit is ${entry.maxLength}` })
   }
 
-  const id = entryId(entry)
+  const id = (ctx.entryIdentity ?? entryId)(entry)
   const consistency = ctx.consistency
   const otherTargets = ctx.otherTargets
   findings.push(...textWarnings(entry.value, entry.value, target, source, output, ctx, {
@@ -357,7 +361,7 @@ export function checkValue(
   }))
 
   if (ctx.leftover && !isExactEcho(source.plain, output.plain)) {
-    const words = ctx.leftover.find(source.plain, output.plain, ctx.otherTargets?.(entryId(entry)))
+    const words = ctx.leftover.find(source.plain, output.plain, ctx.otherTargets?.((ctx.entryIdentity ?? entryId)(entry)))
     if (words.length > 0) findings.push({ check: 'leftover', message: `source-language words: ${words.join(', ')}`, words })
   }
 
@@ -376,11 +380,11 @@ export function checkValue(
 export function leftoverIndexForLocale(
   entries: readonly TranslationEntry[],
   outputs: ReadonlyMap<string, string>,
-  ctx: Pick<QaValueContext, 'sourceLocale' | 'targetLocale' | 'sourceInterpolation' | 'output' | 'glossary' | 'qa'>,
+  ctx: Pick<QaValueContext, 'sourceLocale' | 'targetLocale' | 'sourceInterpolation' | 'output' | 'glossary' | 'qa' | 'entryIdentity'>,
 ): LeftoverIndex {
   const protect = ctx.output.protectVueI18nSyntax === true
   const values = entries.filter(entry => !entry.isRaw).map((entry) => {
-    const target = outputs.get(entryId(entry))
+    const target = outputs.get((ctx.entryIdentity ?? entryId)(entry))
     return {
       source: parts(entry.value, ctx.sourceInterpolation, protect).plain,
       ...(target !== undefined && { target: parts(target, ctx.output, protect).plain }),
@@ -410,12 +414,12 @@ export function unchangedInOtherLocales(
 export function consistencyIndexForLocale(
   entries: readonly TranslationEntry[],
   outputs: ReadonlyMap<string, string>,
-  ctx: Pick<QaValueContext, 'sourceInterpolation' | 'output' | 'qa'>,
+  ctx: Pick<QaValueContext, 'sourceInterpolation' | 'output' | 'qa' | 'entryIdentity'>,
 ): ConsistencyIndex {
   const protect = ctx.output.protectVueI18nSyntax === true
   return buildConsistencyIndex(entries.filter(entry => !entry.isRaw).map((entry) => {
-    const target = outputs.get(entryId(entry))
-    return { entry, id: entryId(entry), source: parts(entry.value, ctx.sourceInterpolation, protect), output: target === undefined ? undefined : parts(target, ctx.output, protect), target }
+    const target = outputs.get((ctx.entryIdentity ?? entryId)(entry))
+    return { entry, id: (ctx.entryIdentity ?? entryId)(entry), source: parts(entry.value, ctx.sourceInterpolation, protect), output: target === undefined ? undefined : parts(target, ctx.output, protect), target }
   }), ctx)
 }
 
@@ -461,7 +465,7 @@ export function checkLocale(
   let missing = 0
   const protect = ctx.output.protectVueI18nSyntax === true
   const values = entries.filter(entry => !entry.isRaw).map((entry) => {
-    const id = entryId(entry)
+    const id = (ctx.entryIdentity ?? entryId)(entry)
     const target = outputs.get(id)
     return {
       entry,
@@ -631,11 +635,18 @@ interface FormProblems {
 }
 
 /** Problems of each form of a pipe plural value in `locale`, before the source is taken into account. */
-function formProblems(value: string, interpolation: InterpolationConfig, locale: string, ctx: QaValueContext): FormProblems[] | undefined {
+function formProblems(value: string, interpolation: InterpolationConfig, locale: string, ctx: QaValueContext, labels?: readonly PluralForm[]): FormProblems[] | undefined {
   const { tokenized, tokens } = tokenize(value, interpolation, { protectVueI18nSyntax: ctx.output.protectVueI18nSyntax === true })
   const texts = splitPipePluralForms(tokenized)
   if (texts.length < 2) return undefined
-  const categories = pipeFormCategories(texts.length, locale, ctx)
+  let categories = pipeFormCategories(texts.length, locale, ctx)
+  if (labels?.length === texts.length) {
+    const regular = localeCategories(locale, ctx, false)
+    const afterZero = labels.includes('zero') ? localeCategories(locale, ctx, true) : regular
+    categories = labels.map(label => ({ label,
+      single: (label === 'zero' ? regular : afterZero).find(category => category.label === label)?.single ?? label === 'zero',
+    }))
+  }
   if (categories === undefined) return undefined
   const forms = texts.map((text, index) => {
     const plain = tokenizedParts(text, tokens, text).plain.replace(/\s+/g, ' ').trim()
@@ -675,10 +686,10 @@ function formProblems(value: string, interpolation: InterpolationConfig, locale:
  * "1 Datei") does not excuse a target form without the count.
  */
 function pluralFormIssues(entry: TranslationEntry, target: string, ctx: QaValueContext): string[] {
-  const forms = formProblems(target, ctx.output, ctx.targetLocale, ctx)
+  const forms = formProblems(target, ctx.output, ctx.targetLocale, ctx, ctx.targetCategories?.((ctx.entryIdentity ?? entryId)(entry)))
   if (forms === undefined) return []
   // Sentences and length of the source as written; its placeholders with the count exemption of the source locale
-  const source = formProblems(entry.value, ctx.sourceInterpolation, ctx.sourceLocale, ctx) ?? []
+  const source = formProblems(entry.value, ctx.sourceInterpolation, ctx.sourceLocale, ctx, ctx.sourceCategories?.((ctx.entryIdentity ?? entryId)(entry))) ?? []
   // A category the source has no form for (added for the target) compares with every source form except zero
   const counterparts = (label: string): FormProblems[] => {
     const same = source.find(form => form.label === label)

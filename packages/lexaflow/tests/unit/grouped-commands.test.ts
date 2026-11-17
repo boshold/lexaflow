@@ -253,6 +253,39 @@ describe('QA and review report contracts', () => {
     expect(test.engine.translate).not.toHaveBeenCalled()
   })
 
+  it.each([
+    {}, { baseline: 'known.baseline' }, { since: 'main' }, { includeReviewed: true },
+    { writeBaseline: 'new.baseline' }, { baseline: 'known.baseline', writeBaseline: 'new.baseline', includeReviewed: true },
+  ])('keeps structural failures actionable despite QA filters: %j', async options => {
+    const accepted = finding({ severity: 'error', reviewed: true })
+    const result = qaResult({
+      findings: [accepted], newFindings: [], reviewed: 1, errors: 1,
+      diagnostics: [{ code: 'TOKEN_MISMATCH', severity: 'error', message: 'Missing linked token', locale: 'en', key: 'job' }],
+    })
+    const test = harness({ qa: vi.fn(async () => result) })
+    test.baseline.read.mockResolvedValue(new Set([qaFindingFingerprint(accepted)]))
+    expect(await test.handlers.qa(options)).toBe(1)
+    expect(test.json()).toMatchObject({ diagnostics: result.diagnostics, errors: 1 })
+    expect(test.stdout().trim().split('\n')).toHaveLength(1)
+    expect(test.stdout()).not.toContain('"error":')
+    expect(test.stderr()).toBe('')
+    if ('writeBaseline' in options) {
+      expect(test.baseline.write).toHaveBeenCalledWith(resolve('/project', options.writeBaseline), result.findings)
+    } else expect(test.baseline.write).not.toHaveBeenCalled()
+  })
+
+  it.each([{ baseline: 'known.baseline' }, { since: 'main' }, { writeBaseline: 'new.baseline' }])('keeps advisory links and filtered linguistic errors nonfatal: %j', async options => {
+    const known = finding({ severity: 'error' })
+    const result = qaResult({
+      findings: [known], newFindings: [], errors: 1, warnings: 1,
+      diagnostics: [{ code: 'LINK_UNAVAILABLE', severity: 'warning', message: 'Linked target is not in this snapshot' }],
+    })
+    const test = harness({ qa: vi.fn(async () => result) })
+    test.baseline.read.mockResolvedValue(new Set([qaFindingFingerprint(known)]))
+    expect(await test.handlers.qa(options)).toBe(0)
+    expect(test.json()).toMatchObject({ diagnostics: result.diagnostics, errors: 1 })
+  })
+
   it('refuses missing baselines before factory construction and reports write failures honestly', async () => {
     const missing = harness()
     missing.baseline.read.mockRejectedValue(new Error('private file contents'))

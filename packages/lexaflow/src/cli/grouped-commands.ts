@@ -223,11 +223,12 @@ export function createGroupedCommandHandlers(dependencies: GroupedCommandDepende
       const open = findings.filter(finding => !finding.reviewed)
       const filtered = baseline !== undefined || result.newFindings !== undefined
       const shown = options.includeReviewed ? findings : open
-      const failed = filtered ? open.some(finding => finding.severity !== 'info') : result.errors > 0
+      const structuralFailure = result.diagnostics.some(diagnostic => diagnostic.severity === 'error')
+      const failed = structuralFailure || options.writeBaseline === undefined && (filtered ? open.some(finding => finding.severity !== 'info') : result.errors > 0)
       const report = { ...result, ...(filtered ? { newFindings: findings } : {}), leftoverWords: leftoverWordCounts(shown, sourceLocale) }
       const limit = options.all ? shown.length : options.limit ?? 20
       const lines = shown.slice(0, limit).map(finding => `[${finding.locale}] ${finding.key}: ${finding.message}`)
-      return { result: report, code: options.writeBaseline !== undefined || !failed ? 0 : 1, terminal: [...lines, `${result.errors} errors, ${result.warnings} warnings, ${result.infos} info`].join('\n') }
+      return { result: report, code: failed ? 1 : 0, terminal: [...lines, `${result.errors} errors, ${result.warnings} warnings, ${result.infos} info`].join('\n') }
     }),
     review: (input: unknown) => run(async () => {
       const options = parse(ReviewSchema, input)
