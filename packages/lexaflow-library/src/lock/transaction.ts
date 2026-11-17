@@ -8,6 +8,7 @@ import type { RuntimeGroup } from '../types/runtime-group.js'
 import { SourcePathSchema, type SourcePath } from '../types/source-tree.js'
 import { assertWriteLease, canonicalWriteResource, withWriteResources, writeResourceGuardPath, type WriteLease } from './coordinator.js'
 import { emptyGroupLock, parseGroupLock, serializeGroupLock, withGroupTarget } from './v8-codec.js'
+import { GroupLockError } from './v8-errors.js'
 import { GroupHashSchema, type TargetState } from './v8-schema.js'
 
 const AbsolutePathSchema = z.string().min(1).refine(value => path.isAbsolute(value) && path.resolve(value) === value)
@@ -26,6 +27,7 @@ export const TransactionJournalSchema = z.strictObject({
   id: z.uuid(),
   locale: z.string().min(1).nullable(),
   projectLockPath: AbsolutePathSchema.nullable(),
+  lockRebuild: z.literal(true).optional(),
   beforeRevision: RevisionSchema.nullable(),
   afterRevision: RevisionSchema.nullable(),
   state: z.enum(['prepared', 'committing', 'committed']),
@@ -33,9 +35,12 @@ export const TransactionJournalSchema = z.strictObject({
   resources: z.array(TransactionResourceSchema).min(1),
   owner: TransactionOwnerSchema,
 }).superRefine((journal, ctx) => {
+  const untrustedRebuild = journal.lockRebuild === true && journal.projectLockPath !== null
+    && journal.beforeRevision === null && journal.afterRevision === 1
+    && journal.resources.at(-1)?.beforeHash !== null
   if (journal.projectLockPath === null
-    ? journal.beforeRevision !== null || journal.afterRevision !== null
-    : journal.beforeRevision === null || journal.afterRevision !== journal.beforeRevision + 1) {
+    ? journal.lockRebuild !== undefined || journal.beforeRevision !== null || journal.afterRevision !== null
+    : !untrustedRebuild && (journal.beforeRevision === null || journal.afterRevision !== journal.beforeRevision + 1)) {
     ctx.addIssue({ code: 'custom', message: 'Invalid project revision transition' })
   }
   const paths = new Set<string>()
@@ -83,7 +88,8 @@ export interface GroupTransactionPlan {
   readonly outputs: readonly TransactionOutput[]
   readonly project: {
     readonly snapshot: TransactionSnapshot
-    readonly expectedRevision: number
+    readonly expectedRevision: number | null
+    readonly resetLock?: true
     readonly patches?: readonly { readonly id: string; readonly target?: TargetState }[]
   } | null
   readonly lease?: WriteLease
@@ -263,14 +269,24 @@ export async function commitGroupTransaction(plan: GroupTransactionPlan): Promis
       if (before === null || fingerprint(before) !== fingerprint(after)) writes.push({ file, before, after })
     }
     let beforeRevision: number | null = null
+    let afterRevision: number | null = null
     if (plan.project !== null && lockPath !== null) {
       const before = await compareSnapshot(plan.project.snapshot, 'LOCK_CHANGED')
-      const lock = before === null ? emptyGroupLock() : parseGroupLock(Buffer.from(before).toString('utf8'), lockPath)
-      if (lock.revision !== plan.project.expectedRevision) {
+      z.literal(true).optional().parse(plan.project.resetLock)
+      let lock = emptyGroupLock()
+      let trusted = true
+      if (before !== null) {
+        try { lock = parseGroupLock(Buffer.from(before).toString('utf8'), lockPath) }
+        catch (cause) {
+          if (plan.project.resetLock !== true || !(cause instanceof GroupLockError)) throw cause
+          trusted = false
+        }
+      }
+      if ((trusted ? lock.revision : null) !== plan.project.expectedRevision) {
         throw new TransactionError('LOCK_CHANGED', lockPath, 'Original project revision no longer matches')
       }
-      beforeRevision = lock.revision
-      let next = lock
+      beforeRevision = trusted ? lock.revision : null
+      let next = plan.project.resetLock === true ? { ...emptyGroupLock(), revision: lock.revision } : lock
       const ids = new Set<string>()
       for (const patch of plan.project.patches ?? []) {
         if (plan.locale === null || ids.has(patch.id)) {
@@ -279,8 +295,9 @@ export async function commitGroupTransaction(plan: GroupTransactionPlan): Promis
         ids.add(patch.id)
         next = withGroupTarget(next, patch.id, plan.locale, patch.target)
       }
-      if (writes.length > 0 || serializeGroupLock(next) !== serializeGroupLock(lock)) {
-        const after = serializeGroupLock({ ...next, revision: lock.revision + 1 })
+      if (!trusted || writes.length > 0 || serializeGroupLock(next) !== serializeGroupLock(lock)) {
+        afterRevision = RevisionSchema.parse(lock.revision + 1)
+        const after = serializeGroupLock({ ...next, revision: afterRevision })
         writes.push({ file: lockPath, before, after })
       }
     }
@@ -288,7 +305,8 @@ export async function commitGroupTransaction(plan: GroupTransactionPlan): Promis
     const id = randomUUID()
     const journal: TransactionJournal = {
       version: 1, id, locale: plan.locale, projectLockPath: lockPath, beforeRevision,
-      afterRevision: beforeRevision === null ? null : beforeRevision + 1,
+      afterRevision,
+      ...(plan.project?.resetLock === true ? { lockRebuild: true } : {}),
       state: 'prepared', owner: { ...lease.owner },
       resources: writes.map(write => ({
         path: write.file, beforeHash: write.before === null ? null : fingerprint(write.before), afterHash: fingerprint(write.after),

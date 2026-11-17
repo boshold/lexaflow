@@ -7,6 +7,7 @@ import { escapeVueI18nLiteral } from '../emitters/utils.js'
 import { canonicalWriteResource, withWriteResources, type WriteLease } from '../lock/coordinator.js'
 import { recoverPendingTransaction } from '../lock/recovery.js'
 import { commitGroupTransaction, isReservedTransactionResource, transactionJournalPath, TransactionError, type GroupTransactionPlan, type TransactionOutput, type TransactionSnapshot } from '../lock/transaction.js'
+import { emptyGroupLock } from '../lock/v8-codec.js'
 import type { TargetState } from '../lock/v8-schema.js'
 import type { AdapterEstimate, TranslationAdapter, TranslateBatchRequest } from '../types/adapter.js'
 import { GroupConfigSchema, type GroupConfig, type GroupEngineServices, type GroupTranslateOptions, type GroupTranslateResult } from '../types/group-engine.js'
@@ -101,8 +102,9 @@ export async function runGroupedPipeline(context: GroupedPipelineContext, option
 
   const execute = async (lease?: WriteLease): Promise<GroupTranslateResult> => {
     if (lease !== undefined) await recoverPendingTransaction({ anchor: lockFile, projectLockPath: lockFile, resources, lease })
-    const inspection = await readInspectionSnapshot({ config, sources, cwd, mode: 'require-current-lock', policy: { htmlMessages: config.validation.htmlMessages } })
-    if (!('value' in inspection.lock)) throw inspection.lock.error
+    const inspection = await readInspectionSnapshot({ config, sources, cwd, mode: options.resetLock ? 'lock-independent-validation' : 'require-current-lock', policy: { htmlMessages: config.validation.htmlMessages } })
+    const originalLock = 'value' in inspection.lock ? inspection.lock.value : undefined
+    const planningLock = originalLock ?? emptyGroupLock()
     const configSnapshots = await Promise.all(configFiles.map(async file => snapshotOf(file, await bytesAt(file))))
     const entries = inspection.sources.flatMap(source => source.catalog.entries)
     const trees = new Map(inspection.sources.map(source => [source.catalog.file, source.catalog.tree]))
@@ -116,7 +118,7 @@ export async function runGroupedPipeline(context: GroupedPipelineContext, option
     for (const source of sources) canonicalResources.set(source.file, source.file)
     const orphans: OrphanGroup[] = []
     const active = new Set(groups.map(pair))
-    for (const [id, state] of Object.entries(inspection.lock.value.groups)) {
+    for (const [id, state] of Object.entries(planningLock.groups)) {
       const [namespace, path] = parseGroupId(id)
       for (const locale of Object.keys(state.targets)) {
         if (active.has(pair({ id, locale }))) continue
@@ -127,7 +129,7 @@ export async function runGroupedPipeline(context: GroupedPipelineContext, option
         orphans.push({ id, locale, file, path })
       }
     }
-    const plan = planMessageWork({ lock: inspection.lock.value, lockFile, outputs: inspection.outputs,
+    const plan = planMessageWork({ lock: planningLock, lockFile, outputs: inspection.outputs,
       sourceFiles: sources.map(source => source.file), canonicalResources, sourceArtifacts: artifacts, orphans }, groups, {
       mode: options.mode ?? config.translation.mode, humanEdits: options.includeAdopted ? options.humanEdits : options.humanEdits ?? config.translation.humanEdits,
       force: options.force, includeAdopted: options.includeAdopted, prune: options.prune, resetLock: options.resetLock,
@@ -249,7 +251,8 @@ export async function runGroupedPipeline(context: GroupedPipelineContext, option
     }
     const sourcesBefore = inspection.sources.map(source => ({ file: source.snapshot.file, hash: source.snapshot.hash }))
     let lockSnapshot = snapshotOf(lockFile, inspection.lock.bytes)
-    let revision = inspection.lock.value.revision
+    let revision: number | null = originalLock?.revision ?? (inspection.lock.bytes === null ? 0 : null)
+    let resetPending = options.resetLock === true
     const outputsBefore = new Map(inspection.outputs.map(output => [output.file, { file: output.file, hash: output.hash ?? null }]))
     const changed = async (snapshot: TransactionSnapshot) => snapshotOf(snapshot.file, await bytesAt(snapshot.file)).hash !== snapshot.hash
     const changedSources = new Set<string>()
@@ -309,7 +312,7 @@ export async function runGroupedPipeline(context: GroupedPipelineContext, option
           values: new Map(completed.filter(group => group.outputPath === file).map(group => [group.id, values.get(pair(group)) ?? ''])),
           prunes: prunes.filter(prune => prune.file === file).map(prune => prune.prune) })
       }
-      if (patches.length === 0 && outputs.length === 0) continue
+      if (patches.length === 0 && outputs.length === 0 && !resetPending) continue
       // Acceptance without an output mutation still compares the observed output.
       const acceptanceSnapshots = actions.filter(action => action.kind === 'accept' || action.kind === 'record-drift').flatMap(action => {
         const snapshot = outputsBefore.get(action.group.outputPath)
@@ -340,8 +343,8 @@ export async function runGroupedPipeline(context: GroupedPipelineContext, option
       }
       try {
         const committed = await commitGroupTransaction({ locale, sources: [...dependencies(actions.map(action => action.group)), ...acceptanceSnapshots,
-          ...(prunes.length ? sourcesBefore : [])], outputs,
-          project: { snapshot: lockSnapshot, expectedRevision: revision, patches }, lease,
+          ...(prunes.length || resetPending ? sourcesBefore : [])], outputs,
+          project: { snapshot: lockSnapshot, expectedRevision: revision, patches, ...(resetPending ? { resetLock: true } : {}) }, lease,
           barrier: async (point, journal) => {
             if (point === 'committed') {
               // P2 has persisted the final lock and committed journal at this boundary.
@@ -355,6 +358,7 @@ export async function runGroupedPipeline(context: GroupedPipelineContext, option
             await context.transactionBarrier?.(point, journal)
           } })
         if (committed.revision !== null) revision = committed.revision
+        resetPending = false
         accountCommit()
       } catch (error) {
         const conflict = error instanceof TransactionError && ['SOURCE_CHANGED', 'OUTPUT_CHANGED', 'LOCK_CHANGED'].includes(error.code)

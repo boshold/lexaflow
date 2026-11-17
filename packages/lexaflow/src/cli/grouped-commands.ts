@@ -211,7 +211,7 @@ export function createGroupedCommandHandlers(dependencies: GroupedCommandDepende
       const options = parse(AdoptSchema, input)
       const { engine } = await context(options, false)
       const result = await engine.adopt({ locales: options.locales, dry: options.dry, resetLock: options.resetLock })
-      return { result, code: result.invalid > 0 ? 3 : 0, terminal: `${result.locales.reduce((sum, locale) => sum + locale.adopted, 0)} adopted, ${result.invalid} invalid` }
+      return { result, code: result.invalid > 0 || result.diagnostics.some(diagnostic => diagnostic.severity === 'error') ? 3 : 0, terminal: `${result.locales.reduce((sum, locale) => sum + locale.adopted, 0)} adopted, ${result.invalid} invalid` }
     }),
     qa: (input: unknown) => run(async () => {
       const options = parse(QaSchema, input)

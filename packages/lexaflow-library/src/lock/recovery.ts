@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { assertWriteLease, canonicalWriteResource, withWriteResources, writeResourceGuardPath, type WriteControl, type WriteLease } from './coordinator.js'
 import { isReservedTransactionResource, persistTransactionJournal, transactionJournalPath, TransactionJournalSchema, TransactionOwnerSchema, withTransactionJournalMutation, type TransactionJournal, type TransactionResource } from './transaction.js'
 import { parseGroupLock } from './v8-codec.js'
+import { GroupLockError } from './v8-errors.js'
 
 export interface RecoveryScope {
   readonly anchor: string
@@ -167,6 +168,11 @@ async function inspectResources(journal: TransactionJournal): Promise<RecoveryRe
         [resource.backupPath ?? resource.path, backup, journal.beforeRevision],
       ] satisfies [string, FileSnapshot, number | null][]) {
         if (captured.bytes === null) continue
+        if (journal.lockRebuild === true && revision === null && captured.hash === resource.beforeHash) {
+          try { parseGroupLock(Buffer.from(captured.bytes).toString('utf8'), file) }
+          catch (cause) { if (cause instanceof GroupLockError) continue; throw cause }
+          conflict([file], 'A valid original project lock requires its recorded revision')
+        }
         try {
           if (parseGroupLock(Buffer.from(captured.bytes).toString('utf8'), file).revision !== revision) conflict([file], 'Lock revision does not match the journal')
         } catch { conflict([file], 'Invalid recorded project lock') }

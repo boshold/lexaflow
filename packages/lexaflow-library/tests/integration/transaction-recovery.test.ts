@@ -609,3 +609,125 @@ describe('reserved transaction resource paths', () => {
     expect(entered).toBe(true)
   })
 })
+
+describe('explicit project lock rebuild', () => {
+  async function rebuildFixture(bytes: string | Uint8Array) {
+    const lock = path.join(root, 'lexaflow.lock.json')
+    await fs.writeFile(lock, bytes)
+    const plan: GroupTransactionPlan = { locale: 'fr', sources: [], outputs: [], project: {
+      snapshot: await snapshot(lock), expectedRevision: null, resetLock: true,
+      patches: [{ id: JSON.stringify(['', ['greeting']]), target: {
+        valueHash: hash('Bonjour'), inputHash: hash('Hello'), origin: 'baseline',
+      } }],
+    } }
+    return { lock, plan, request: { anchor: lock, projectLockPath: lock, resources: [lock] } }
+  }
+
+  it.each(['{"version":7,"entries":{},"revision":900}', '{invalid', '{"version":8,"revision":99,"groups":null}'])('rebuilds explicitly without trusting unsupported revision: %s', async bytes => {
+    const fixture = await rebuildFixture(bytes)
+    expect(await commitGroupTransaction(fixture.plan)).toMatchObject({ changed: true, revision: 1 })
+    const lock = parseGroupLock(await fs.readFile(fixture.lock, 'utf8'), fixture.lock)
+    expect(lock).toMatchObject({ revision: 1, groups: {
+      [JSON.stringify(['', ['greeting']])]: { targets: { fr: { origin: 'baseline' } } },
+    } })
+    await expectNoJournal(fixture.lock)
+  })
+
+  it('requires reset permission and an untrusted expected revision', async () => {
+    const fixture = await rebuildFixture('{"version":7}')
+    const project = fixture.plan.project!
+    await expect(commitGroupTransaction({ ...fixture.plan, project: {
+      snapshot: project.snapshot, expectedRevision: 0, patches: project.patches,
+    } })).rejects.toMatchObject({ code: 'LOCK_UNSUPPORTED_VERSION' })
+    await expect(commitGroupTransaction({ ...fixture.plan, project: { ...project, expectedRevision: 0 } })).rejects.toMatchObject({ code: 'LOCK_CHANGED' })
+    expect(await fs.readFile(fixture.lock, 'utf8')).toBe('{"version":7}')
+    await expectNoJournal(fixture.lock)
+  })
+
+  it('resets valid state without reusing old baselines or decreasing revision', async () => {
+    const fixture = await projectFixture()
+    expect(await commitGroupTransaction({ ...fixture.plan, outputs: [], project: {
+      snapshot: fixture.plan.project!.snapshot, expectedRevision: 4, resetLock: true,
+    } })).toMatchObject({ changed: true, revision: 5 })
+    expect(parseGroupLock(await fs.readFile(fixture.lock, 'utf8'), fixture.lock)).toEqual({ ...emptyGroupLock(), revision: 5 })
+    expect(await fs.readFile(fixture.first, 'utf8')).toBe(fixture.before[0])
+  })
+
+  it.each(['prepared', 'after-replace', 'committed'] satisfies TransactionBarrier[])('recovers a killed legacy rebuild at %s and does not repeat revision', async point => {
+    const fixture = await rebuildFixture('{"version":7,"entries":{}}\n')
+    await killAtBarrier(crashWriter(fixture.plan, point, point === 'after-replace' ? 1 : 0))
+    expect(await readJournal(fixture.lock)).toMatchObject({ lockRebuild: true, beforeRevision: null, afterRevision: 1 })
+    expect(await recoverPendingTransaction(fixture.request)).toMatchObject({ outcome: 'after', revision: 1 })
+    expect(parseGroupLock(await fs.readFile(fixture.lock, 'utf8'), fixture.lock).revision).toBe(1)
+    expect(await recoverPendingTransaction(fixture.request)).toMatchObject({ recovered: false })
+  })
+
+  it('restores exact invalid original bytes on rollback and can restart recovery', async () => {
+    const bytes = Buffer.from([0xff, 0x00, 0x7b, 0x0a])
+    const fixture = await rebuildFixture(bytes)
+    await interrupt(fixture.plan, 'prepared')
+    const journal = await readJournal(fixture.lock)
+    await fs.unlink(journal.resources[0]!.stagedPath)
+    const sentinel = new Error('recovery interrupted')
+    await expect(recoverPendingTransaction({ ...fixture.request, barrier: point => {
+      if (point === 'before-cleanup') throw sentinel
+    } })).rejects.toBe(sentinel)
+    expect((await readJournal(fixture.lock)).recovery).toBe('before')
+    expect(await recoverPendingTransaction(fixture.request)).toMatchObject({ outcome: 'before', revision: null })
+    expect(await fs.readFile(fixture.lock)).toEqual(bytes)
+  })
+
+  it('retains original-byte CAS before replacing a legacy lock', async () => {
+    const fixture = await rebuildFixture('{"version":6}')
+    await expect(commitGroupTransaction({ ...fixture.plan, barrier: async point => {
+      if (point === 'staged') await fs.writeFile(fixture.lock, 'external edit')
+    } })).rejects.toMatchObject({ code: 'LOCK_CHANGED' })
+    expect(await fs.readFile(fixture.lock, 'utf8')).toBe('external edit')
+    await expectNoJournal(fixture.lock)
+  })
+
+  it('preserves conflicting external bytes and recovery evidence', async () => {
+    const fixture = await rebuildFixture('{"version":7}')
+    await interrupt(fixture.plan, 'prepared')
+    await fs.writeFile(fixture.lock, 'external edit')
+    const evidence = await captureEvidence(fixture.lock)
+    await expect(recoverPendingTransaction(fixture.request)).rejects.toMatchObject({ code: 'RECOVERY_CONFLICT' })
+    expect(await captureEvidence(fixture.lock)).toEqual(evidence)
+  })
+
+  it('restores the raw lock backup when forward recovery is unavailable', async () => {
+    const bytes = Buffer.from([0xff, 0x00, 0x7b, 0x0a])
+    const fixture = await rebuildFixture(bytes)
+    const output = path.join(root, 'fr.json')
+    await fs.writeFile(output, '{"greeting":"Bonjour"}')
+    const plan: GroupTransactionPlan = { ...fixture.plan, outputs: [{
+      kind: 'authoring', snapshot: await snapshot(output), bytes: '{"greeting":"Salut"}',
+    }] }
+    await interrupt(plan, 'prepared')
+    const journal = await readJournal(fixture.lock)
+    await fs.rename(journal.resources[1]!.stagedPath, fixture.lock)
+    await fs.unlink(journal.resources[0]!.stagedPath)
+    expect(await recoverPendingTransaction({ ...fixture.request, resources: [output, fixture.lock] })).toMatchObject({ outcome: 'before', revision: null })
+    expect(await fs.readFile(fixture.lock)).toEqual(bytes)
+    expect(await fs.readFile(output, 'utf8')).toBe('{"greeting":"Bonjour"}')
+  })
+
+  it('rejects an untrusted-before marker for a valid original v8 revision', async () => {
+    const fixture = await projectFixture()
+    await interrupt({ ...fixture.plan, project: { ...fixture.plan.project!, resetLock: true } }, 'prepared')
+    const journal = await readJournal(fixture.lock)
+    await fs.writeFile(transactionJournalPath(fixture.lock), JSON.stringify({ ...journal, beforeRevision: null, afterRevision: 1 }))
+    await expect(recoverPendingTransaction(fixture.request)).rejects.toMatchObject({ code: 'RECOVERY_CONFLICT' })
+    expect(parseGroupLock(await fs.readFile(fixture.lock, 'utf8'), fixture.lock).revision).toBe(4)
+  })
+
+  it('rejects missing rebuild metadata instead of bypassing revision validation', async () => {
+    const fixture = await rebuildFixture('{"version":7}')
+    await interrupt(fixture.plan, 'prepared')
+    const journal = await readJournal(fixture.lock)
+    const { lockRebuild: _, ...ordinaryJournal } = journal
+    expect(TransactionJournalSchema.safeParse(ordinaryJournal).success).toBe(false)
+    expect(TransactionJournalSchema.safeParse({ ...journal, lockRebuild: false }).success).toBe(false)
+    expect(TransactionJournalSchema.safeParse({ ...journal, afterRevision: 900 }).success).toBe(false)
+  })
+})

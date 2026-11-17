@@ -106,6 +106,15 @@ describe('injected grouped routes', () => {
     expect(test.stdout()).not.toContain('"error":')
   })
 
+  it.each(['RECOVERY_REQUIRED', 'SOURCE_CHANGED', 'OUTPUT_CHANGED'])('retains partial adoption JSON and fails on %s', async code => {
+    const result = adoptResult({ written: true, diagnostics: [{ code, severity: 'error', message: code }] })
+    const test = harness({ adopt: vi.fn(async () => result) })
+    expect(await test.handlers.adopt({ locales: 'fr' })).toBe(3)
+    expect(test.json()).toEqual(result)
+    expect(test.stdout().trim().split('\n')).toHaveLength(1)
+    expect(test.stdout()).not.toContain('"error":')
+  })
+
   it('merges lock paths containing equals and keeps explicit conflicts successful', async () => {
     const test = harness({ mergeLocks: vi.fn(async () => ({ added: 1, unchanged: 0, conflicts: ['pair'], written: false })) })
     expect(await test.handlers.merge({ sources: ['file=old.json=namespace', 'root.json='], dry: true })).toBe(0)
