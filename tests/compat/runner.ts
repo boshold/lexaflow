@@ -1,3 +1,5 @@
+import { CandidateSchema, resultKey, type Candidate } from './assessment/schema.ts'
+import { HistorySchema, matchesCandidate, sameCandidateContent, type AssessmentHistory } from './assessment/history.ts'
 import { isDeepStrictEqual } from 'node:util'
 import { mkdir, readFile, readdir, readlink, lstat, rm, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
@@ -110,4 +112,16 @@ export async function runCorrectnessCase(adapter: ToolAdapter, test: Correctness
   const corpusFiles = await Promise.all(test.corpusFiles.map(async path => ({ path: `tests/compat/fixtures/${path}`, sha256: hash(await readFile(join(compatRoot, 'fixtures', path))) })))
   await writeFile(join(directory, 'evidence.json'), `${JSON.stringify({ result, fixture, scenario: test.scenario, corpusFiles, boundary, cell: { id: cellId, limits: cell.limits, requestsAfter: cell.requests }, evidence, writeDiffs: changed, before, after }, null, 2)}\n`)
   return result
+}
+
+export function withLinguisticAssessments(resultInput: BenchmarkResult, candidateInput: Candidate, historyInput: AssessmentHistory): BenchmarkResult {
+  const result = BenchmarkResultSchema.parse(resultInput)
+  const candidate = CandidateSchema.parse(candidateInput)
+  const history = HistorySchema.parse(historyInput)
+  if (result.fixtureId !== candidate.fixtureId || result.tool !== candidate.tool || result.version !== candidate.version || result.locale !== candidate.locale || result.provider !== candidate.generator.provider || result.model !== candidate.generator.model || result.reviewProvider !== (candidate.reviewer?.provider ?? null) || result.reviewModel !== (candidate.reviewer?.model ?? null)) throw new Error('LINGUISTIC_RESULT_PROVENANCE_MISMATCH')
+  const records = history.records.filter(record => resultKey(record.candidate) === resultKey(candidate) || sameCandidateContent(record, candidate))
+  if (result.assessmentIds.some(id => !records.some(record => record.assessment.assessmentId === id))) throw new Error('LINGUISTIC_HISTORY_MISSING')
+  const selected = history.active.find(active => active.key === resultKey(candidate))
+  const active = records.find(record => record.assessment.assessmentId === selected?.assessmentId && matchesCandidate(record, candidate))
+  return BenchmarkResultSchema.parse({ ...result, assessmentIds: records.map(record => record.assessment.assessmentId), activeAssessmentId: active?.assessment.assessmentId ?? null, qualityScores: active?.assessment.scores ?? null })
 }

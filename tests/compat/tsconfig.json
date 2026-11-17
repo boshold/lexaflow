@@ -4,5 +4,5 @@
     "strict": true, "noEmit": true, "skipLibCheck": true, "allowImportingTsExtensions": true,
     "types": ["node"], "noUnusedLocals": true, "noUnusedParameters": true
   },
-  "include": ["*.ts", "adapters/*.ts", "budget/**/*.ts"], "exclude": [".work", "workspaces", "artifacts"]
+  "include": ["*.ts", "adapters/*.ts", "budget/**/*.ts", "assessment/**/*.ts"], "exclude": [".work", "workspaces", "artifacts"]
 }

@@ -1,0 +1,574 @@
+{
+  "corpusVersion": "paper-workshop-linguistic-v1",
+  "orderSeed": "paper-workshop-blind-order-v1",
+  "sourceLocale": "de",
+  "targetLocales": [
+    "en",
+    "pl",
+    "ja"
+  ],
+  "runtimeExpectationLocale": "de",
+  "fixtureIds": [
+    "L01-cancel-keeps-file",
+    "L02-owner-permission",
+    "L03-sharing-opt-in",
+    "L04-mail-not-sent",
+    "L05-session-timeout",
+    "L06-minimum-selection",
+    "L07-same-day-cutoff",
+    "L08-decimal-thickness",
+    "L09-digital-folder",
+    "L10-paper-sheet",
+    "L11-revoke-access",
+    "L12-product-name",
+    "L13-available-sheets",
+    "L14-named-editor",
+    "L15-reviewer-count",
+    "L16-empty-singular-many",
+    "L17-friendly-ready",
+    "L18-compact-save-action",
+    "L19-formal-request",
+    "L20-calm-error",
+    "L21-overview-label",
+    "L22-search-placeholder",
+    "L23-ordered-steps",
+    "L24-saved-time"
+  ],
+  "groups": [
+    {
+      "fixtureId": "L01-cancel-keeps-file",
+      "category": "meaning-actions",
+      "source": {
+        "message": "Abbrechen schließt die Vorschau. Deine gespeicherte Datei bleibt erhalten."
+      },
+      "context": "Confirmation text for closing a preview. Cancelling must not delete or discard the saved file. Use an informal singular address.",
+      "glossary": {},
+      "runtimeCases": [
+        {
+          "api": "t",
+          "key": "message",
+          "arguments": {},
+          "expected": "Abbrechen schließt die Vorschau. Deine gespeicherte Datei bleibt erhalten."
+        }
+      ]
+    },
+    {
+      "fixtureId": "L02-owner-permission",
+      "category": "meaning-actions",
+      "source": {
+        "message": "Nur die Besitzerin oder der Besitzer darf die Mappe löschen."
+      },
+      "context": "Permission explanation. Only the owner may delete the digital folder; other members may view it.",
+      "glossary": {},
+      "runtimeCases": [
+        {
+          "api": "t",
+          "key": "message",
+          "arguments": {},
+          "expected": "Nur die Besitzerin oder der Besitzer darf die Mappe löschen."
+        }
+      ]
+    },
+    {
+      "fixtureId": "L03-sharing-opt-in",
+      "category": "meaning-actions",
+      "source": {
+        "message": "Teile die Mappe erst, wenn du die Freigabe bestätigst."
+      },
+      "context": "Sharing is opt-in. The folder must remain private until the user explicitly confirms sharing.",
+      "glossary": {},
+      "runtimeCases": [
+        {
+          "api": "t",
+          "key": "message",
+          "arguments": {},
+          "expected": "Teile die Mappe erst, wenn du die Freigabe bestätigst."
+        }
+      ]
+    },
+    {
+      "fixtureId": "L04-mail-not-sent",
+      "category": "meaning-actions",
+      "source": {
+        "message": "Die Nachricht wurde nicht gesendet. Dein Entwurf ist noch da."
+      },
+      "context": "Failure notice. The message was not sent, and the draft remains available. Do not imply successful delivery.",
+      "glossary": {},
+      "runtimeCases": [
+        {
+          "api": "t",
+          "key": "message",
+          "arguments": {},
+          "expected": "Die Nachricht wurde nicht gesendet. Dein Entwurf ist noch da."
+        }
+      ]
+    },
+    {
+      "fixtureId": "L05-session-timeout",
+      "category": "quantity-conditions",
+      "source": {
+        "message": "Nach 15 Minuten ohne Eingabe wirst du abgemeldet. Nicht gespeicherte Änderungen gehen verloren."
+      },
+      "context": "Session timeout warning. Fifteen minutes refers to inactivity, not time since login. Unsaved changes will be lost.",
+      "glossary": {},
+      "runtimeCases": [
+        {
+          "api": "t",
+          "key": "message",
+          "arguments": {},
+          "expected": "Nach 15 Minuten ohne Eingabe wirst du abgemeldet. Nicht gespeicherte Änderungen gehen verloren."
+        }
+      ]
+    },
+    {
+      "fixtureId": "L06-minimum-selection",
+      "category": "quantity-conditions",
+      "source": {
+        "message": "Wähle mindestens 3 Blätter und höchstens 8 Blätter aus."
+      },
+      "context": "Selection rule with inclusive lower and upper bounds. Preserve both quantities and their direction.",
+      "glossary": {},
+      "runtimeCases": [
+        {
+          "api": "t",
+          "key": "message",
+          "arguments": {},
+          "expected": "Wähle mindestens 3 Blätter und höchstens 8 Blätter aus."
+        }
+      ]
+    },
+    {
+      "fixtureId": "L07-same-day-cutoff",
+      "category": "quantity-conditions",
+      "source": {
+        "message": "Bestätige vor 18:30 Uhr, damit deine Mappe noch heute geprüft wird."
+      },
+      "context": "Submission condition. Same-day review requires confirmation strictly before 18:30; confirmation at or after the cutoff is not guaranteed same-day review.",
+      "glossary": {},
+      "runtimeCases": [
+        {
+          "api": "t",
+          "key": "message",
+          "arguments": {},
+          "expected": "Bestätige vor 18:30 Uhr, damit deine Mappe noch heute geprüft wird."
+        }
+      ]
+    },
+    {
+      "fixtureId": "L08-decimal-thickness",
+      "category": "quantity-conditions",
+      "source": {
+        "message": "Die Schablone passt nur auf Papier mit einer Dicke von höchstens 0,5 mm."
+      },
+      "context": "Physical paper thickness. Preserve the decimal quantity and the maximum condition. Localize the decimal separator if the target language requires it; keep the unit millimetres.",
+      "glossary": {},
+      "runtimeCases": [
+        {
+          "api": "t",
+          "key": "message",
+          "arguments": {},
+          "expected": "Die Schablone passt nur auf Papier mit einer Dicke von höchstens 0,5 mm."
+        }
+      ]
+    },
+    {
+      "fixtureId": "L09-digital-folder",
+      "category": "glossary-context",
+      "source": {
+        "message": "Mappe öffnen"
+      },
+      "context": "Navigation action opening a digital collection of workshop documents. Mappe is not a physical briefcase.",
+      "glossary": {
+        "Mappe": "Digital folder. Preferred terms: EN folder; PL folder; JA フォルダー."
+      },
+      "runtimeCases": [
+        {
+          "api": "t",
+          "key": "message",
+          "arguments": {},
+          "expected": "Mappe öffnen"
+        }
+      ]
+    },
+    {
+      "fixtureId": "L10-paper-sheet",
+      "category": "glossary-context",
+      "source": {
+        "message": "Blatt drehen"
+      },
+      "context": "Workshop action that rotates a sheet of paper in the preview. Blatt means a sheet, not a plant leaf or a spreadsheet tab.",
+      "glossary": {
+        "Blatt": "A sheet of paper. Preferred terms: EN sheet; PL arkusz; JA 用紙."
+      },
+      "runtimeCases": [
+        {
+          "api": "t",
+          "key": "message",
+          "arguments": {},
+          "expected": "Blatt drehen"
+        }
+      ]
+    },
+    {
+      "fixtureId": "L11-revoke-access",
+      "category": "glossary-context",
+      "source": {
+        "message": "Freigabe zurückziehen"
+      },
+      "context": "Action revoking access previously granted to another person. It must not delete the folder or merely cancel a pending approval.",
+      "glossary": {
+        "Freigabe": "Permission to access this folder. Use the target-language term for access or sharing permission; do not interpret it as publication approval."
+      },
+      "runtimeCases": [
+        {
+          "api": "t",
+          "key": "message",
+          "arguments": {},
+          "expected": "Freigabe zurückziehen"
+        }
+      ]
+    },
+    {
+      "fixtureId": "L12-product-name",
+      "category": "glossary-context",
+      "source": {
+        "message": "Papierpilot speichert deine Mappe automatisch."
+      },
+      "context": "Short product notice addressed informally to one user. Preserve the invented product name exactly.",
+      "glossary": {
+        "Papierpilot": "Invented product name. Keep Papierpilot unchanged in EN, PL and JA."
+      },
+      "runtimeCases": [
+        {
+          "api": "t",
+          "key": "message",
+          "arguments": {},
+          "expected": "Papierpilot speichert deine Mappe automatisch."
+        }
+      ]
+    },
+    {
+      "fixtureId": "L13-available-sheets",
+      "category": "plural-gender",
+      "source": {
+        "message": "Ein Blatt ist frei | {count} Blätter sind frei"
+      },
+      "context": "Availability count. Preserve the count placeholder and both authored plural branches. Use grammatical target-language forms.",
+      "glossary": {},
+      "runtimeCases": [
+        {
+          "api": "t",
+          "key": "message",
+          "arguments": {
+            "count": 0
+          },
+          "expected": "0 Blätter sind frei",
+          "count": 0
+        },
+        {
+          "api": "t",
+          "key": "message",
+          "arguments": {
+            "count": 1
+          },
+          "expected": "Ein Blatt ist frei",
+          "count": 1
+        },
+        {
+          "api": "t",
+          "key": "message",
+          "arguments": {
+            "count": 5
+          },
+          "expected": "5 Blätter sind frei",
+          "count": 5
+        }
+      ]
+    },
+    {
+      "fixtureId": "L14-named-editor",
+      "category": "plural-gender",
+      "source": {
+        "editor": {
+          "female": "{name} ist die Bearbeiterin.",
+          "male": "{name} ist der Bearbeiter.",
+          "neutral": "{name} bearbeitet die Mappe."
+        }
+      },
+      "context": "The female, male and neutral variants refer to the same editing role. Preserve the named placeholder and each variant. Use a neutral phrasing where the target language has no grammatical gender.",
+      "glossary": {},
+      "runtimeCases": [
+        {
+          "api": "t",
+          "key": "editor.female",
+          "arguments": {
+            "name": "Mika"
+          },
+          "expected": "Mika ist die Bearbeiterin."
+        },
+        {
+          "api": "t",
+          "key": "editor.male",
+          "arguments": {
+            "name": "Mika"
+          },
+          "expected": "Mika ist der Bearbeiter."
+        },
+        {
+          "api": "t",
+          "key": "editor.neutral",
+          "arguments": {
+            "name": "Mika"
+          },
+          "expected": "Mika bearbeitet die Mappe."
+        }
+      ]
+    },
+    {
+      "fixtureId": "L15-reviewer-count",
+      "category": "plural-gender",
+      "source": {
+        "reviewers": {
+          "female": "Eine Prüferin ist bereit | {count} Prüferinnen sind bereit",
+          "male": "Ein Prüfer ist bereit | {count} Prüfer sind bereit",
+          "neutral": "Eine prüfende Person ist bereit | {count} prüfende Personen sind bereit"
+        }
+      },
+      "context": "Reviewer availability by grammatical gender and count. Preserve all three variants and their plural branches. Target neutral variants must not imply only men or only women.",
+      "glossary": {},
+      "runtimeCases": [
+        {
+          "api": "t",
+          "key": "reviewers.female",
+          "arguments": {
+            "count": 1
+          },
+          "expected": "Eine Prüferin ist bereit",
+          "count": 1
+        },
+        {
+          "api": "t",
+          "key": "reviewers.female",
+          "arguments": {
+            "count": 3
+          },
+          "expected": "3 Prüferinnen sind bereit",
+          "count": 3
+        },
+        {
+          "api": "t",
+          "key": "reviewers.male",
+          "arguments": {
+            "count": 3
+          },
+          "expected": "3 Prüfer sind bereit",
+          "count": 3
+        },
+        {
+          "api": "t",
+          "key": "reviewers.neutral",
+          "arguments": {
+            "count": 3
+          },
+          "expected": "3 prüfende Personen sind bereit",
+          "count": 3
+        }
+      ]
+    },
+    {
+      "fixtureId": "L16-empty-singular-many",
+      "category": "plural-gender",
+      "source": {
+        "message": "Keine Mappe wartet | Eine Mappe wartet | {count} Mappen warten"
+      },
+      "context": "Waiting queue with an explicit zero branch followed by singular and plural branches. Preserve the zero distinction and count placeholder.",
+      "glossary": {},
+      "runtimeCases": [
+        {
+          "api": "t",
+          "key": "message",
+          "arguments": {
+            "count": 0
+          },
+          "expected": "Keine Mappe wartet",
+          "count": 0
+        },
+        {
+          "api": "t",
+          "key": "message",
+          "arguments": {
+            "count": 1
+          },
+          "expected": "Eine Mappe wartet",
+          "count": 1
+        },
+        {
+          "api": "t",
+          "key": "message",
+          "arguments": {
+            "count": 5
+          },
+          "expected": "5 Mappen warten",
+          "count": 5
+        }
+      ]
+    },
+    {
+      "fixtureId": "L17-friendly-ready",
+      "category": "tone-length",
+      "source": {
+        "message": "Deine Mappe ist bereit. Schön, dass du wieder da bist!"
+      },
+      "context": "Friendly, informal welcome for one person. Keep the target message under 100 Unicode code points. Avoid formal address or promotional claims.",
+      "glossary": {},
+      "runtimeCases": [
+        {
+          "api": "t",
+          "key": "message",
+          "arguments": {},
+          "expected": "Deine Mappe ist bereit. Schön, dass du wieder da bist!"
+        }
+      ]
+    },
+    {
+      "fixtureId": "L18-compact-save-action",
+      "category": "tone-length",
+      "source": {
+        "message": "Mappe speichern"
+      },
+      "context": "Compact button label for saving the digital folder. Use an action, not a saved-status label. Maximum 24 Unicode code points.",
+      "glossary": {
+        "Mappe": "Digital folder. Preferred terms: EN folder; PL folder; JA フォルダー."
+      },
+      "runtimeCases": [
+        {
+          "api": "t",
+          "key": "message",
+          "arguments": {},
+          "expected": "Mappe speichern"
+        }
+      ]
+    },
+    {
+      "fixtureId": "L19-formal-request",
+      "category": "tone-length",
+      "source": {
+        "message": "Bitte prüfen Sie die Angaben, bevor Sie die Mappe absenden."
+      },
+      "context": "Formal instruction to an adult customer. Keep a polite formal register where the target language supports one. Review must happen before submission.",
+      "glossary": {},
+      "runtimeCases": [
+        {
+          "api": "t",
+          "key": "message",
+          "arguments": {},
+          "expected": "Bitte prüfen Sie die Angaben, bevor Sie die Mappe absenden."
+        }
+      ]
+    },
+    {
+      "fixtureId": "L20-calm-error",
+      "category": "tone-length",
+      "source": {
+        "message": "Das hat nicht geklappt. Bitte versuche es noch einmal."
+      },
+      "context": "Calm error notice addressed informally to one person. Do not blame the user or promise that retrying will succeed. Maximum 100 Unicode code points.",
+      "glossary": {},
+      "runtimeCases": [
+        {
+          "api": "t",
+          "key": "message",
+          "arguments": {},
+          "expected": "Das hat nicht geklappt. Bitte versuche es noch einmal."
+        }
+      ]
+    },
+    {
+      "fixtureId": "L21-overview-label",
+      "category": "ordinary-ux",
+      "source": {
+        "message": "Übersicht"
+      },
+      "context": "Main navigation label for the workshop dashboard overview, not a visual inspection action.",
+      "glossary": {},
+      "runtimeCases": [
+        {
+          "api": "t",
+          "key": "message",
+          "arguments": {},
+          "expected": "Übersicht"
+        }
+      ]
+    },
+    {
+      "fixtureId": "L22-search-placeholder",
+      "category": "ordinary-ux",
+      "source": {
+        "message": "Mappen durchsuchen"
+      },
+      "context": "Search input placeholder for finding digital folders. This is not a command to scan physical papers.",
+      "glossary": {
+        "Mappe": "Digital folder. Preferred terms: EN folder; PL folder; JA フォルダー."
+      },
+      "runtimeCases": [
+        {
+          "api": "t",
+          "key": "message",
+          "arguments": {},
+          "expected": "Mappen durchsuchen"
+        }
+      ]
+    },
+    {
+      "fixtureId": "L23-ordered-steps",
+      "category": "ordinary-ux",
+      "source": {
+        "steps": [
+          "Papier einlegen",
+          "Kante falten"
+        ]
+      },
+      "context": "Two ordered workshop instructions. Keep the array order and shape. First insert the paper; then fold the edge. These expected runtime vectors are source-language controls, not expected target translations.",
+      "glossary": {},
+      "runtimeCases": [
+        {
+          "api": "tm-rt",
+          "key": "steps",
+          "arguments": {},
+          "expected": "Papier einlegen",
+          "resourcePath": [
+            0
+          ]
+        },
+        {
+          "api": "tm-rt",
+          "key": "steps",
+          "arguments": {},
+          "expected": "Kante falten",
+          "resourcePath": [
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "fixtureId": "L24-saved-time",
+      "category": "ordinary-ux",
+      "source": {
+        "message": "Gespeichert um {time}"
+      },
+      "context": "Saved-status message, not an instruction to save. Preserve the time placeholder and do not add a date or claim that the content has been shared.",
+      "glossary": {},
+      "runtimeCases": [
+        {
+          "api": "t",
+          "key": "message",
+          "arguments": {
+            "time": "09:05"
+          },
+          "expected": "Gespeichert um 09:05"
+        }
+      ]
+    }
+  ]
+}
