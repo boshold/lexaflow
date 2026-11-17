@@ -75,7 +75,8 @@ export async function invokeWithBudget<T>(store: BudgetStore, plan: InvocationPl
   try {
     const result = await dispatch({ signal: controller.signal, maxRetries: 0, ...(plan.maxOutputTokens === undefined ? {} : { maxOutputTokens: plan.maxOutputTokens }) })
     UsdSchema.parse(result.knownChargedUsd)
-    if (result.chargedUsd === null) await markUnknownCharge(store, plan.invocationId, result.knownChargedUsd)
+    if (plan.billing !== 'paid') await settleInvocation(store, plan.invocationId, 0)
+    else if (result.chargedUsd === null) await markUnknownCharge(store, plan.invocationId, result.knownChargedUsd)
     else {
       UsdSchema.parse(result.chargedUsd)
       if (result.chargedUsd < result.knownChargedUsd) throw new BudgetError('BUDGET_CHARGE_INVALID')
@@ -85,7 +86,8 @@ export async function invokeWithBudget<T>(store: BudgetStore, plan: InvocationPl
     return result.value
   } catch (error) {
     const entry = (await store.read()).entries.find(row => row.invocationId === plan.invocationId)
-    if (entry?.state !== 'settled') {
+    if (entry?.state !== 'settled' && plan.billing !== 'paid') await settleInvocation(store, plan.invocationId, 0)
+    else if (entry?.state !== 'settled') {
       const observations = readObservedUsage(error)
       const cost = observations === undefined ? null : priceObservedUsage(observations)
       if (cost?.chargedUsd !== null && cost?.chargedUsd !== undefined) await settleInvocation(store, plan.invocationId, cost.chargedUsd)

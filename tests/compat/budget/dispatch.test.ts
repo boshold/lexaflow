@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
-import { observeUsageError } from '../../../packages/lexaflow-library/src/adapters/ai/usage.ts'
+import { getUsageObservations, observeUsageError } from '../../../packages/lexaflow-library/src/adapters/ai/usage.ts'
 import { BudgetStore } from './ledger.ts'
 import { budgetSummary } from './schema.ts'
 import { invokeWithBudget } from './reservations.ts'
@@ -56,4 +56,30 @@ it('retains priced failed SDK attempts through the existing portable usage carri
     throw observeUsageError(new Error('FAKE_PRICED_FAILURE'), [{ inputTokens: 100, outputTokens: 20, listPriceUsd: 0.003 }, { inputTokens: null, outputTokens: null }])
   })).rejects.toThrow('FAKE_PRICED_FAILURE')
   expect(budgetSummary(await store.read())).toMatchObject({ committedUsd: 0.003, unknownPaidCharges: true })
+})
+
+const nonPaidBilling: Array<'subscription' | 'free'> = ['subscription', 'free']
+it.each(nonPaidBilling)('preserves %s failures and paid-equivalent usage without inventing incremental API charges', async billing => {
+  const store = await setup()
+  const observations = [{ inputTokens: 100, outputTokens: 20, listPriceUsd: 0.003 }]
+  const failure = observeUsageError(new Error('FAKE_NON_PAID_FAILURE'), observations)
+  await expect(invokeWithBudget(store, { ...plan, billing, pricing: null }, async () => { throw failure })).rejects.toBe(failure)
+  expect(getUsageObservations(failure)).toEqual(observations)
+  expect((await store.read()).entries).toMatchObject([{ billing, state: 'settled', reservedUsd: 0, chargedUsd: 0, knownChargedUsd: 0 }])
+  expect(budgetSummary(await store.read())).toMatchObject({ committedUsd: 0, unknownPaidCharges: false })
+})
+it('charges a failed paid judge while preserving the original failure and observations', async () => {
+  const store = await setup()
+  const observations = [{ inputTokens: 100, outputTokens: 20, listPriceUsd: 0.003 }]
+  const failure = observeUsageError(new Error('FAKE_JUDGE_FAILURE'), observations)
+  await expect(invokeWithBudget(store, { ...plan, purpose: 'judge', model: 'independent-fake-judge' }, async () => { throw failure })).rejects.toBe(failure)
+  expect(getUsageObservations(failure)).toEqual(observations)
+  expect((await store.read()).entries).toMatchObject([{ purpose: 'judge', billing: 'paid', state: 'settled', chargedUsd: 0.003, knownChargedUsd: 0.003 }])
+  expect(budgetSummary(await store.read())).toMatchObject({ committedUsd: 0.003, unknownPaidCharges: false })
+})
+it.each(nonPaidBilling)('settles successful %s work at zero incremental dollars while preserving its result', async billing => {
+  const store = await setup()
+  const value = { text: 'synthetic-result', paidEquivalentUsd: 0.003 }
+  await expect(invokeWithBudget(store, { ...plan, billing, pricing: null }, async () => ({ value, chargedUsd: null, knownChargedUsd: 0.003 }))).resolves.toBe(value)
+  expect((await store.read()).entries).toMatchObject([{ billing, state: 'settled', chargedUsd: 0, knownChargedUsd: 0 }])
 })
