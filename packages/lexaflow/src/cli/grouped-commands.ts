@@ -138,7 +138,7 @@ function reviewExit(result: GroupReviewResult): number {
   if (result.cancelled) return 130
   if (result.deadlineExceeded) return 3
   if (result.stopped) return 4
-  return result.locales.some(locale => locale.failed > 0) ? 3 : 0
+  return result.locales.some(locale => locale.failed > 0) || result.diagnostics?.some(diagnostic => diagnostic.severity === 'error') ? 3 : 0
 }
 
 interface CommandOutcome { result: unknown; code: number; terminal: string }
@@ -235,7 +235,7 @@ export function createGroupedCommandHandlers(dependencies: GroupedCommandDepende
       const baseline = options.baseline === undefined ? undefined : await readBaseline(options.baseline)
       const { engine } = await context(options, !options.dry)
       const result = await engine.review({ locales: options.locales, keys: options.keys, checks: options.checks, baseline, dry: options.dry, maxCost: options.maxCost, recheck: options.recheck, minSeverity: options.minSeverity })
-      return { result, code: reviewExit(result), terminal: result.locales.map(locale => `${locale.locale}: ${locale.corrected} corrected, ${locale.failed} failed, ${locale.notSent} not sent`).join('\n') || 'No review work' }
+      return { result, code: reviewExit(result), terminal: [...result.locales.map(locale => `${locale.locale}: ${locale.corrected} corrected, ${locale.failed} failed, ${locale.notSent} not sent`), ...(result.diagnostics ?? []).map(diagnostic => `${diagnostic.code}: ${diagnostic.message}`)].join('\n') || 'No review work' }
     }),
     merge: (input: unknown) => run(async () => {
       const options = parse(MergeSchema, input)

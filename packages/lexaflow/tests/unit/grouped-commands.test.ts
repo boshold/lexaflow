@@ -321,6 +321,14 @@ describe('QA and review report contracts', () => {
     expect(invalid.engineFactory).not.toHaveBeenCalled()
   })
 
+  it.each(['SOURCE_CHANGED', 'OUTPUT_CHANGED', 'LOCK_CHANGED', 'RECOVERY_REQUIRED'])('returns partial review JSON once and fails %s diagnostics', async code => {
+    const result = reviewResult({ diagnostics: [{ code, severity: 'error', message: 'Review transaction requires attention' }] })
+    const test = harness({ review: vi.fn(async () => result) })
+    expect(await test.handlers.review({})).toBe(3)
+    expect(test.json()).toEqual(result)
+    expect(test.stdout().trim().split('\n')).toHaveLength(1)
+  })
+
   it.each([[{ cancelled: true }, 130], [{ deadlineExceeded: true }, 3], [{ stopped: { reason: 'quota', message: 'Quota' } }, 4]] satisfies Array<[Parameters<typeof reviewResult>[0], number]>)('maps partial review outcomes', async (patch, code) => {
     const test = harness({ review: vi.fn(async () => reviewResult(patch)) })
     expect(await test.handlers.review({})).toBe(code)

@@ -91,14 +91,7 @@ export async function runGroupedPipeline(context: GroupedPipelineContext, option
   const cwd = resolve(context.cwd ?? process.cwd())
   const parsed = GroupConfigSchema.parse(context.config)
   const config = { ...parsed, outputDir: resolve(cwd, parsed.outputDir), lockFile: resolve(cwd, parsed.lockFile) }
-  const sources = await Promise.all(context.sources.map(async source => ({ ...source, file: await canonicalWriteResource(resolve(cwd, source.file)) })))
-  const lockFile = await canonicalWriteResource(config.lockFile)
-  const configFiles = await Promise.all((context.configFiles ?? []).map(file => canonicalWriteResource(resolve(cwd, file))))
-  const destinations = await Promise.all(sources.flatMap(source => [...config.targetLocales, config.sourceLocale].map(locale => canonicalWriteResource(outputPath(config, locale, source.namespace)))))
-  const resources = [...new Set([lockFile, ...destinations])]
-  const forbidden = new Set([lockFile, ...configFiles])
-  if (configFiles.includes(lockFile) || [...resources, ...sources.map(source => source.file), ...configFiles].some(isReservedTransactionResource) || sources.some(source => forbidden.has(source.file))
-    || destinations.some(file => forbidden.has(file))) throw new Error('Output, source, config and lock resource roles collide')
+  const { sources, lockFile, configFiles, resources } = await groupedWriteResources(context, config, cwd)
 
   const execute = async (lease?: WriteLease): Promise<GroupTranslateResult> => {
     if (lease !== undefined) await recoverPendingTransaction({ anchor: lockFile, projectLockPath: lockFile, resources, lease })
@@ -407,6 +400,21 @@ export async function runGroupedPipeline(context: GroupedPipelineContext, option
     return { ...result, duration: Date.now() - started }
   }
   return options.check || options.dry ? execute() : withWriteResources(resources, execute, { signal: options.signal })
+}
+
+export async function groupedWriteResources(context: Pick<GroupedPipelineContext, 'sources' | 'configFiles'>, config: GroupConfig, cwd: string) {
+  const sources = await Promise.all(context.sources.map(async source => ({ ...source, file: await canonicalWriteResource(resolve(cwd, source.file)) })))
+  const lockFile = await canonicalWriteResource(config.lockFile)
+  const configFiles = await Promise.all((context.configFiles ?? []).map(file => canonicalWriteResource(resolve(cwd, file))))
+  const destinations = await Promise.all(sources.flatMap(source => [...config.targetLocales, config.sourceLocale].map(locale => canonicalWriteResource(outputPath(config, locale, source.namespace)))))
+  const resources = [...new Set([lockFile, ...destinations])]
+  const forbidden = new Set([lockFile, ...configFiles])
+  if (configFiles.includes(lockFile) || [...resources, ...sources.map(source => source.file), ...configFiles].some(isReservedTransactionResource) || sources.some(source => forbidden.has(source.file))
+    || destinations.some(file => forbidden.has(file))) throw new Error('Output, source, config and lock resource roles collide')
+
+  const targetDestinations = await Promise.all(sources.flatMap(source => config.targetLocales.map(locale => canonicalWriteResource(outputPath(config, locale, source.namespace)))))
+  if (targetDestinations.some(file => sources.some(source => source.file === file))) throw new Error('Output aliases source; resource roles collide')
+  return { sources, lockFile, configFiles, resources }
 }
 
 function authoredBlank(group: RuntimeGroup): boolean {

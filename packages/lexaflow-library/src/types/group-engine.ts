@@ -81,6 +81,7 @@ export interface GroupQaResult extends QaResult { diagnostics: GroupDiagnostic[]
 export interface GroupQaReport extends GroupQaResult { leftoverWords: LeftoverWordCount[] }
 export interface GroupReviewOptions extends ReviewOptions, GroupExecutionControl {}
 export interface GroupReviewResult extends ReviewRunResult {
+  diagnostics?: GroupDiagnostic[]
   cancelled?: true
   deadlineExceeded?: true
 }
