@@ -51,6 +51,7 @@ const UsageSchema = z.object({
   attempts: z.array(z.object({ observations: z.array(z.object({
     inputTokens: nullableCount, outputTokens: nullableCount, cacheReadTokens: nullableCount.optional(),
     noCacheTokens: nullableCount.optional(), cacheWriteTokens: nullableCount.optional(),
+    cacheWrite5mTokens: nullableCount.optional(), cacheWrite1hTokens: nullableCount.optional(),
     costUsd: nullableCount, paidEquivalentUsd: nullableCount,
     model: z.string().optional(), pricingModel: z.string(),
   })) })).optional(),

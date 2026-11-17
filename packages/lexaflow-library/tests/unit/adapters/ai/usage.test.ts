@@ -1,7 +1,9 @@
-import { NoObjectGeneratedError } from 'ai'
+import { calcPrice } from '@pydantic/genai-prices'
+import { MockLanguageModelV4 } from 'ai/test'
+import { generateText, NoObjectGeneratedError } from 'ai'
 import type { LanguageModelUsage } from 'ai'
 import { describe, expect, it, vi } from 'vitest'
-import { observeUsageError, priceLookup, UsageMeter } from '../../../../src/adapters/ai/usage.js'
+import { observeUsageError, priceLookup, UsageMeter, withUsageEvidence } from '../../../../src/adapters/ai/usage.js'
 import type { PriceLookup } from '../../../../src/adapters/ai/usage.js'
 
 function usage(inputTokens: number, outputTokens: number, cacheReadTokens = 0): LanguageModelUsage {
@@ -30,7 +32,7 @@ describe('UsageMeter', () => {
     meter.add(new Error('No measurements'))
     meter.add({ usage: usage(0, 0), response: { modelId: 'actual' } })
     expect(meter.snapshot()).toMatchObject({ requests: 2, inputTokens: null, outputTokens: null, cacheReadTokens: null, costUsd: null, model: 'multiple' })
-    expect(meter.snapshot().attempts?.[0]?.observations[0]).toEqual({ inputTokens: null, outputTokens: null, cacheReadTokens: null, pricingModel: 'anthropic/requested', costUsd: null, paidEquivalentUsd: null })
+    expect(meter.snapshot().attempts?.[0]?.observations[0]).toEqual({ inputTokens: null, outputTokens: null, cacheReadTokens: null, noCacheTokens: null, cacheWriteTokens: null, pricingModel: 'anthropic/requested', costUsd: null, paidEquivalentUsd: null })
     expect(meter.snapshot().attempts?.[1]?.observations[0]).toMatchObject({ inputTokens: 0, outputTokens: 0, model: 'anthropic/actual', costUsd: 0 })
   })
 
@@ -58,6 +60,74 @@ describe('UsageMeter', () => {
     meter.add({ usage: usage(10, 5) }, undefined, undefined, index)
     expect(meter.snapshot()).toMatchObject({ requests: 1, inputTokens: 10, outputTokens: 5 })
     expect(meter.snapshot().attempts).toHaveLength(1)
+  })
+
+  it('keeps cache-priced usage unknown when ordinary-input and write allocation is unknown', () => {
+    const meter = new UsageMeter('anthropic', 'claude-haiku-5-5', 'paid')
+    meter.add(observeUsageError(new Error('partial'), [{ inputTokens: 100, outputTokens: 20, cacheReadTokens: 0, noCacheTokens: null, cacheWriteTokens: null }]))
+    expect(meter.snapshot()).toMatchObject({ inputTokens: 100, outputTokens: 20, paidEquivalentUsd: null, costUsd: null })
+  })
+
+  it('prices measured generic cache writes using the bundled model tariff', () => {
+    const meter = new UsageMeter('anthropic', 'claude-haiku-5-5', 'paid')
+    meter.add(observeUsageError(new Error('measured'), [{ inputTokens: 1000, outputTokens: 0, cacheReadTokens: 0, noCacheTokens: 0, cacheWriteTokens: 1000, cacheWrite1hTokens: 0 }]))
+    const price = calcPrice({ input_tokens: 1000, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 1000 }, 'claude-haiku-5-5', { providerId: 'anthropic' })?.total_price
+    expect(price).toBe(0.000125)
+    expect(meter.snapshot()).toMatchObject({ costUsd: price, paidEquivalentUsd: price })
+  })
+
+  it('keeps aggregate writes unknown when distinct cache durations are unresolved', () => {
+    const meter = new UsageMeter('anthropic', 'claude-haiku-5-5', 'paid')
+    meter.add(observeUsageError(new Error('measured'), [{ inputTokens: 1000, outputTokens: 0, cacheReadTokens: 0, noCacheTokens: 0, cacheWriteTokens: 1000 }]))
+    expect(meter.snapshot()).toMatchObject({ inputTokens: 1000, costUsd: null, paidEquivalentUsd: null })
+  })
+
+  it.each(['raw', 'body'] as const)('retains validated %s duration evidence through SDK observation metadata', async source => {
+    const model = new MockLanguageModelV4({ doGenerate: async () => ({
+      content: [{ type: 'text', text: 'Hello' }], finishReason: { unified: 'stop', raw: 'stop' }, warnings: [],
+      usage: { inputTokens: { total: 1000, noCache: 0, cacheRead: 0, cacheWrite: 1000 }, outputTokens: { total: 0, text: 0, reasoning: 0 },
+        ...(source === 'raw' ? { raw: { cache_creation: { ephemeral_5m_input_tokens: 600, ephemeral_1h_input_tokens: 400 } } } : {}) },
+      ...(source === 'body' ? { response: { body: { usage: { cache_creation: { ephemeral_5m_input_tokens: 600, ephemeral_1h_input_tokens: 400 } } } } } : {}),
+    }) })
+    const meter = new UsageMeter('anthropic', 'claude-haiku-5-5', 'paid')
+    await generateText({ model: withUsageEvidence(model), prompt: 'Fixture', onStepEnd: event => { meter.add(event) } })
+    expect(meter.snapshot().costUsd).toBe(calcPrice({ input_tokens: 1000, output_tokens: 0, cache_write_tokens: 1000, cache_write_5m_tokens: 600, cache_write_1h_tokens: 400 }, 'claude-haiku-5-5', { providerId: 'anthropic' })?.total_price)
+    expect(meter.snapshot().attempts?.[0]?.observations[0]).toMatchObject({ cacheWrite5mTokens: 600, cacheWrite1hTokens: 400 })
+  })
+
+  it('prices measured mixed-duration writes with their separate bundled tariffs', () => {
+    const meter = new UsageMeter('anthropic', 'claude-haiku-5-5', 'paid')
+    meter.add(observeUsageError(new Error('measured'), [{ inputTokens: 1000, outputTokens: 0, cacheReadTokens: 0, noCacheTokens: 0, cacheWriteTokens: 1000, cacheWrite5mTokens: 600, cacheWrite1hTokens: 400 }]))
+    expect(meter.snapshot().costUsd).toBe(calcPrice({ input_tokens: 1000, output_tokens: 0, cache_write_tokens: 1000, cache_write_5m_tokens: 600, cache_write_1h_tokens: 400 }, 'claude-haiku-5-5', { providerId: 'anthropic' })?.total_price)
+    expect(meter.snapshot().attempts?.[0]?.observations[0]).toMatchObject({ cacheWrite5mTokens: 600, cacheWrite1hTokens: 400 })
+  })
+
+  it('uses generic write pricing without unsupported duration requirements', () => {
+    const meter = new UsageMeter('openai', 'gpt-6-luna', 'paid')
+    meter.add(observeUsageError(new Error('measured'), [{ inputTokens: 1000, outputTokens: 0, cacheReadTokens: 0, noCacheTokens: 0, cacheWriteTokens: 1000 }]))
+    expect(meter.snapshot().costUsd).toBe(calcPrice({ input_tokens: 1000, output_tokens: 0, cache_write_tokens: 1000 }, 'gpt-6-luna', { providerId: 'openai' })?.total_price)
+  })
+
+  it.each([
+    { inputTokens: 100, outputTokens: 20, cacheReadTokens: 0, noCacheTokens: 100, cacheWriteTokens: null },
+    { inputTokens: 100, outputTokens: 20, cacheReadTokens: 0, noCacheTokens: null, cacheWriteTokens: 0 },
+    { inputTokens: 0, outputTokens: 0, cacheReadTokens: null, noCacheTokens: null, cacheWriteTokens: null },
+  ])('infers only cache allocations proved by measured totals: %j', observation => {
+    const meter = new UsageMeter('anthropic', 'claude-haiku-5-5', 'paid')
+    meter.add(observeUsageError(new Error('measured'), [observation]))
+    expect(meter.snapshot().costUsd).toBe(calcPrice({ input_tokens: observation.inputTokens, output_tokens: observation.outputTokens }, 'claude-haiku-5-5', { providerId: 'anthropic' })?.total_price)
+  })
+
+  it('does not require unsupported cache-write fields for a model without write pricing', () => {
+    const meter = new UsageMeter('mistral', 'mistral-small-latest', 'paid')
+    meter.add(observeUsageError(new Error('measured'), [{ inputTokens: 100, outputTokens: 20, cacheReadTokens: 0, noCacheTokens: null, cacheWriteTokens: null }]))
+    expect(meter.snapshot().costUsd).toBe(calcPrice({ input_tokens: 100, output_tokens: 20, cache_read_tokens: 0 }, 'mistral-small-latest', { providerId: 'mistral' })?.total_price)
+  })
+
+  it('preserves an independent price despite missing cache allocations', () => {
+    const meter = new UsageMeter('anthropic', 'claude-haiku-5-5', 'paid')
+    meter.add(observeUsageError(new Error('partial'), [{ inputTokens: null, outputTokens: null, cacheReadTokens: null, noCacheTokens: null, cacheWriteTokens: null, listPriceUsd: 0.4 }]))
+    expect(meter.snapshot()).toMatchObject({ inputTokens: null, outputTokens: null, costUsd: 0.4, paidEquivalentUsd: 0.4 })
   })
 
   it('aggregates responses and prices cache reads with the dated response model', () => {

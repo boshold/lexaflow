@@ -8,9 +8,14 @@ export interface UsageTokens {
   inputTokens: number
   outputTokens: number
   cacheReadTokens?: number
+  cacheWriteTokens?: number
+  cacheWrite5mTokens?: number
+  cacheWrite1hTokens?: number
 }
 
 export interface UsageObservation {
+  cacheWrite5mTokens?: number | null
+  cacheWrite1hTokens?: number | null
   noCacheTokens?: number | null
   cacheWriteTokens?: number | null
   inputTokens: number | null
@@ -21,6 +26,8 @@ export interface UsageObservation {
 }
 
 const ObservationSchema = z.object({
+  cacheWrite5mTokens: z.number().nonnegative().nullable().optional(),
+  cacheWrite1hTokens: z.number().nonnegative().nullable().optional(),
   noCacheTokens: z.number().nonnegative().nullable().optional(),
   cacheWriteTokens: z.number().nonnegative().nullable().optional(),
   inputTokens: z.number().nonnegative().nullable(),
@@ -57,16 +64,70 @@ export function usageObservationsOf(source: unknown, listPriceUsd?: number): rea
   if (observed?.length) return observed
   listPriceUsd ??= metadata?.success ? metadata.data.lexaflow?.listPriceUsd : undefined
   const usage = failed?.usage ?? (result && 'usage' in result ? z.object({
-    inputTokens: z.number().optional(), outputTokens: z.number().optional(),
-    inputTokenDetails: z.object({ cacheReadTokens: z.number().optional() }).optional(),
+    inputTokens: z.number().optional(), outputTokens: z.number().optional(), raw: z.unknown().optional(),
+    inputTokenDetails: z.object({ cacheReadTokens: z.number().optional(), noCacheTokens: z.number().optional(), cacheWriteTokens: z.number().optional() }).optional(),
   }).safeParse(result.usage) : undefined)
   const tokens = usage && 'success' in usage ? usage.success ? usage.data : undefined : usage
   const response = failed?.response ?? (result && 'response' in result ? z.object({ modelId: z.string().optional() }).safeParse(result.response) : undefined)
   const actualModel = response && 'success' in response ? response.success ? response.data.modelId : undefined : response?.modelId
   return [{ inputTokens: tokens?.inputTokens ?? null, outputTokens: tokens?.outputTokens ?? null,
     cacheReadTokens: tokens?.inputTokenDetails?.cacheReadTokens ?? null,
+    ...cacheWriteDurations(tokens?.raw, undefined),
+    noCacheTokens: tokens?.inputTokenDetails?.noCacheTokens ?? null,
+    cacheWriteTokens: tokens?.inputTokenDetails?.cacheWriteTokens ?? null,
     ...(actualModel === undefined ? {} : { modelId: actualModel }),
     ...(listPriceUsd === undefined ? {} : { listPriceUsd }) }]
+}
+
+const CacheDurationSchema = z.object({ cache_creation: z.object({
+  ephemeral_5m_input_tokens: z.number().nonnegative().nullable().optional(),
+  ephemeral_1h_input_tokens: z.number().nonnegative().nullable().optional(),
+}).optional() })
+
+function cacheWriteDurations(raw: unknown, body: unknown): Pick<UsageObservation, 'cacheWrite5mTokens' | 'cacheWrite1hTokens'> {
+  const response = z.object({ usage: CacheDurationSchema }).safeParse(body)
+  const usage = CacheDurationSchema.safeParse(raw)
+  const durations = usage.success ? usage.data.cache_creation : undefined
+  const observed = durations ?? (response.success ? response.data.usage.cache_creation : undefined)
+  return observed === undefined ? {} : {
+    ...(observed.ephemeral_5m_input_tokens === undefined ? {} : { cacheWrite5mTokens: observed.ephemeral_5m_input_tokens }),
+    ...(observed.ephemeral_1h_input_tokens === undefined ? {} : { cacheWrite1hTokens: observed.ephemeral_1h_input_tokens }),
+  }
+}
+
+function measuredPricingTokens(observation: UsageObservation, modelId: string, providerId: string): UsageTokens | null {
+  const inputTokens = observation.inputTokens
+  const outputTokens = observation.outputTokens
+  if (inputTokens === null || outputTokens === null) return null
+  const allocation = [observation.noCacheTokens ?? null, observation.cacheReadTokens ?? null, observation.cacheWriteTokens ?? null]
+  const known = allocation.reduce<number>((sum, value) => sum + (value ?? 0), 0)
+  if (known > inputTokens) return null
+  const unknown = allocation.filter(value => value === null).length
+  if (unknown === 0 && known !== inputTokens) return null
+  if (unknown === 1 || known === inputTokens) {
+    for (let index = 0; index < allocation.length; index++) if (allocation[index] === null) allocation[index] = inputTokens - known
+  }
+  const prices = calcPrice({ input_tokens: 0, output_tokens: 0 }, modelId, { providerId })?.model_price
+  const writePriced = prices !== undefined && Object.entries(prices).some(([key, value]) => key.startsWith('cache_write_') && value !== undefined)
+  const readPriced = prices === undefined || prices.cache_read_mtok !== undefined
+  const read = allocation[1]
+  const write = allocation[2]
+  if ((readPriced && read == null) || (writePriced && write == null)) return null
+  if (!writePriced && write != null && write > 0 && prices !== undefined) return null
+  let short = observation.cacheWrite5mTokens
+  let long = observation.cacheWrite1hTokens
+  if (write != null && write > 0 && (prices?.cache_write_5m_mtok !== undefined || prices?.cache_write_1h_mtok !== undefined)) {
+    if (short == null && long != null) short = write - long
+    if (long == null && short != null) long = write - short
+    if (short == null || long == null || short < 0 || long < 0 || short + long !== write) return null
+  }
+  if (write != null && ((short != null && short > write) || (long != null && long > write) || (short != null && long != null && short + long !== write))) return null
+  return { inputTokens, outputTokens,
+    ...(read == null ? {} : { cacheReadTokens: read }),
+    ...(write == null ? {} : { cacheWriteTokens: write }),
+    ...(short == null ? {} : { cacheWrite5mTokens: short }),
+    ...(long == null ? {} : { cacheWrite1hTokens: long }),
+  }
 }
 
 export function withUsageEvidence(model: LanguageModel): LanguageModel {
@@ -81,6 +142,7 @@ export function withUsageEvidence(model: LanguageModel): LanguageModel {
         inputTokens: result.usage.inputTokens.total ?? null,
         outputTokens: result.usage.outputTokens.total ?? null,
         cacheReadTokens: result.usage.inputTokens.cacheRead ?? null,
+        ...cacheWriteDurations(result.usage.raw, result.response?.body),
         noCacheTokens: result.usage.inputTokens.noCache ?? null,
         cacheWriteTokens: result.usage.inputTokens.cacheWrite ?? null,
         ...(result.response?.modelId === undefined ? {} : { modelId: result.response.modelId }),
@@ -99,7 +161,10 @@ export function priceLookup(tokens: UsageTokens, modelId: string, providerId: st
   return calcPrice({
     input_tokens: tokens.inputTokens,
     output_tokens: tokens.outputTokens,
-    cache_read_tokens: tokens.cacheReadTokens ?? 0,
+    ...(tokens.cacheReadTokens === undefined ? {} : { cache_read_tokens: tokens.cacheReadTokens }),
+    ...(tokens.cacheWriteTokens === undefined ? {} : { cache_write_tokens: tokens.cacheWriteTokens }),
+    ...(tokens.cacheWrite5mTokens === undefined ? {} : { cache_write_5m_tokens: tokens.cacheWrite5mTokens }),
+    ...(tokens.cacheWrite1hTokens === undefined ? {} : { cache_write_1h_tokens: tokens.cacheWrite1hTokens }),
   }, modelId, { providerId })?.total_price ?? null
 }
 
@@ -136,10 +201,12 @@ export class UsageMeter {
     const observations = usageObservationsOf(source, listPriceUsd)
     const evidence: UsageObservationEvidence[] = observations.map(observation => {
       const pricingModel = observation.modelId ?? modelId
+      const tokens = measuredPricingTokens(observation, pricingModel, this.pricingProviderId)
       const price = observation.listPriceUsd !== undefined ? observation.listPriceUsd :
-        observation.inputTokens === null || observation.outputTokens === null || observation.cacheReadTokens == null
-          ? null : this.priceOf({ inputTokens: observation.inputTokens, outputTokens: observation.outputTokens, cacheReadTokens: observation.cacheReadTokens }, pricingModel)
+        tokens === null ? null : this.priceOf(tokens, pricingModel)
       return {
+        ...(observation.cacheWrite5mTokens === undefined ? {} : { cacheWrite5mTokens: observation.cacheWrite5mTokens }),
+        ...(observation.cacheWrite1hTokens === undefined ? {} : { cacheWrite1hTokens: observation.cacheWrite1hTokens }),
         ...(observation.noCacheTokens === undefined ? {} : { noCacheTokens: observation.noCacheTokens }),
         ...(observation.cacheWriteTokens === undefined ? {} : { cacheWriteTokens: observation.cacheWriteTokens }),
         inputTokens: observation.inputTokens,

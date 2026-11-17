@@ -7,6 +7,8 @@ import type { ResolvedPluralProfile } from '../core/plural-profile.js'
 export type UsageBilling = 'free' | 'paid' | 'subscription'
 
 export interface UsageObservationEvidence {
+  cacheWrite5mTokens?: number | null
+  cacheWrite1hTokens?: number | null
   noCacheTokens?: number | null
   cacheWriteTokens?: number | null
   inputTokens: number | null

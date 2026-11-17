@@ -32,6 +32,6 @@ expectTypeOf<AdapterEstimate['inputTokens']>().toEqualTypeOf<number | null>()
 expectTypeOf<AdapterEstimate['outputTokens']>().toEqualTypeOf<number | null>()
 const unknownUsage = { requests: 1, inputTokens: null, outputTokens: null, cacheReadTokens: null,
   costUsd: 0, paidEquivalentUsd: null, model: 'codex/default', billing: 'subscription',
-  attempts: [{ observations: [{ inputTokens: null, outputTokens: null, pricingModel: 'codex/default', costUsd: 0, paidEquivalentUsd: null }] }],
+  attempts: [{ observations: [{ inputTokens: null, outputTokens: null, cacheWrite5mTokens: null, cacheWrite1hTokens: 0, pricingModel: 'codex/default', costUsd: 0, paidEquivalentUsd: null }] }],
 } satisfies AdapterUsage
 void unknownUsage
