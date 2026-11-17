@@ -13,7 +13,7 @@ import {
   DEFAULT_VALIDATION,
 } from '../../../src/config/defaults.js'
 
-let chokidarHandlers: Record<string, Function[]>
+let chokidarHandlers: Record<string, Array<(...args: unknown[]) => void>>
 const chokidarClose = vi.fn()
 const { mockLogger } = vi.hoisted(() => ({
   mockLogger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -22,7 +22,7 @@ const { mockLogger } = vi.hoisted(() => ({
 vi.mock('chokidar', () => ({
   watch: vi.fn(() => {
     const mockWatcher = {
-      on(event: string, handler: Function) {
+      on(event: string, handler: (...args: unknown[]) => void) {
         if (!chokidarHandlers[event]) chokidarHandlers[event] = []
         chokidarHandlers[event]!.push(handler)
         return mockWatcher
@@ -38,7 +38,7 @@ vi.mock('../../../src/utils/logger.js', () => ({
 }))
 
 const emptyResult = (): GroupTranslateResult => ({ translated: 1, pending: 0, skipped: 0, failed: 0, errors: [], duration: 0, toTranslate: 0, protected: 0, untracked: 0, invalid: 0, sourceFilesWritten: 0, diagnostics: [] })
-const mockRunPipeline = vi.fn(async (): Promise<GroupTranslateResult> => emptyResult())
+const mockRunPipeline = vi.fn(async (_options?: import('../../../src/types/group-engine.js').GroupTranslateOptions): Promise<GroupTranslateResult> => emptyResult())
 
 const { createWatcher } = await import('../../../src/watch/watcher.js')
 const { watch: chokidarWatch } = await import('chokidar')
@@ -78,7 +78,7 @@ describe('createWatcher', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     chokidarHandlers = {}
-    chokidarClose.mockClear()
+    chokidarClose.mockReset()
     mockLogger.info.mockClear()
     mockLogger.warn.mockClear()
     mockLogger.error.mockClear()
@@ -93,25 +93,28 @@ describe('createWatcher', () => {
   it('starts idle without invoking grouped translation', async () => {
     const watcher = makeWatcher()
     const pending = watcher.start()
+    emitChokidar('ready')
     expect(mockRunPipeline).not.toHaveBeenCalled()
-    watcher.stop()
+    await watcher.stop()
     await pending
   })
 
   it('stopWatch cleans up watcher', async () => {
     const watcher = makeWatcher()
     const promise = watcher.start()
-    watcher.stop()
+    emitChokidar('ready')
+    await watcher.stop()
     await promise
 
     expect(chokidarClose).toHaveBeenCalled()
   })
 
   it('error recovery: pipeline error does not crash watcher', async () => {
-    mockRunPipeline.mockRejectedValueOnce(new Error('Malformed file'))
+    mockRunPipeline.mockResolvedValueOnce({ ...emptyResult(), diagnostics: [{ code: 'SOURCE_INVALID', message: 'Malformed file', severity: 'error' }] })
 
     const watcher = makeWatcher()
     const startPromise = watcher.start()
+    emitChokidar('ready')
 
     emitChokidar('change', 'src/test.json')
     await vi.advanceTimersByTimeAsync(600)
@@ -123,13 +126,14 @@ describe('createWatcher', () => {
     await vi.advanceTimersByTimeAsync(600)
     expect(mockRunPipeline).toHaveBeenCalledTimes(2)
 
-    watcher.stop()
+    await watcher.stop()
     await startPromise
   })
 
   it('handles add and unlink events', async () => {
     const watcher = makeWatcher()
     const startPromise = watcher.start()
+    emitChokidar('ready')
 
     emitChokidar('add', 'src/new.json')
     await vi.advanceTimersByTimeAsync(600)
@@ -139,13 +143,14 @@ describe('createWatcher', () => {
     await vi.advanceTimersByTimeAsync(600)
     expect(mockRunPipeline).toHaveBeenCalledTimes(2)
 
-    watcher.stop()
+    await watcher.stop()
     await startPromise
   })
 
   it('debounces rapid changes into single pipeline run', async () => {
     const watcher = makeWatcher()
     const startPromise = watcher.start()
+    emitChokidar('ready')
 
     emitChokidar('change', 'src/a.json')
     emitChokidar('change', 'src/b.json')
@@ -155,26 +160,28 @@ describe('createWatcher', () => {
     await vi.advanceTimersByTimeAsync(600)
     expect(mockRunPipeline).toHaveBeenCalledOnce()
 
-    watcher.stop()
+    await watcher.stop()
     await startPromise
   })
 
   it('watches glob base directories instead of glob patterns', async () => {
     const watcher = makeWatcher({ sourceFiles: ['src/**/*.json', 'src/*.yaml', 'extra/en.json'] })
     const startPromise = watcher.start()
+    emitChokidar('ready')
 
     expect(vi.mocked(chokidarWatch)).toHaveBeenCalledWith(
       ['/tmp/test/src', '/tmp/test/extra/en.json'],
       expect.objectContaining({ cwd: '/tmp/test', ignoreInitial: true }),
     )
 
-    watcher.stop()
+    await watcher.stop()
     await startPromise
   })
 
   it('ignores events for files not matching sourceFiles', async () => {
     const watcher = makeWatcher()
     const startPromise = watcher.start()
+    emitChokidar('ready')
 
     emitChokidar('change', 'src/readme.md')
     emitChokidar('add', 'other/test.json')
@@ -185,7 +192,7 @@ describe('createWatcher', () => {
     await vi.advanceTimersByTimeAsync(600)
     expect(mockRunPipeline).toHaveBeenCalledOnce()
 
-    watcher.stop()
+    await watcher.stop()
     await startPromise
   })
 
@@ -197,12 +204,13 @@ describe('createWatcher', () => {
       translateOptions: { dry: true, locales: ['de'] },
     })
     const startPromise = watcher.start()
+    emitChokidar('ready')
 
     emitChokidar('change', 'src/test.json')
     await vi.advanceTimersByTimeAsync(600)
-    expect(mockRunPipeline).toHaveBeenCalledWith({ dry: true, locales: ['de'] })
+    expect(mockRunPipeline).toHaveBeenCalledWith(expect.objectContaining({ dry: true, locales: ['de'], signal: expect.any(AbortSignal) }))
 
-    watcher.stop()
+    await watcher.stop()
     await startPromise
   })
 
@@ -229,6 +237,7 @@ describe('createWatcher', () => {
     })
     const watcher = makeWatcher()
     const startPromise = watcher.start()
+    emitChokidar('ready')
 
     emitChokidar('change', 'src/test.json')
     await vi.advanceTimersByTimeAsync(600)
@@ -237,29 +246,32 @@ describe('createWatcher', () => {
       'Stopped (quota), 3 pending: daily quota exhausted, usage 4 requests, 20 input / 8 output tokens',
     )
 
-    watcher.stop()
+    await watcher.stop()
     await startPromise
   })
 
   it('skips excluded directories', async () => {
     const watcher = makeWatcher()
     const startPromise = watcher.start()
+    emitChokidar('ready')
 
     const ignored = vi.mocked(chokidarWatch).mock.lastCall?.[1]?.ignored
     if (typeof ignored !== 'function') throw new Error('expected ignored to be a function')
     expect(ignored('/tmp/test/src/node_modules/pkg/en.json')).toBe(true)
     expect(ignored('/tmp/test/src/en.json')).toBe(false)
 
-    watcher.stop()
+    await watcher.stop()
     await startPromise
   })
 
   it('SIGINT triggers graceful shutdown', async () => {
     const watcher = makeWatcher()
     const startPromise = watcher.start()
+    emitChokidar('ready')
 
+    const session = await startPromise
     process.emit('SIGINT', 'SIGINT')
-    await startPromise
+    await session.closed
 
     expect(chokidarClose).toHaveBeenCalled()
   })
@@ -269,9 +281,245 @@ describe('createWatcher', () => {
 
     const watcher = makeWatcher()
     const startPromise = watcher.start()
-    watcher.stop()
+    emitChokidar('ready')
+    await watcher.stop()
     await startPromise
 
     expect(process.listenerCount('SIGINT')).toBe(sigintBefore)
   })
+})
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason: unknown) => void
+  const promise = new Promise<T>((accept, fail) => { resolve = accept; reject = fail })
+  return { promise, resolve, reject }
+}
+
+describe('watch session ownership', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    chokidarHandlers = {}
+    chokidarClose.mockReset()
+    mockRunPipeline.mockReset()
+    mockRunPipeline.mockResolvedValue(emptyResult())
+  })
+  afterEach(() => vi.useRealTimers())
+
+  it('resolves startup only at ready and retains lifetime until awaited close', async () => {
+    const watcher = makeWatcher()
+    const started = vi.fn()
+    const pending = watcher.start().then(session => { started(); return session })
+    expect(watcher.start()).not.toBeUndefined()
+    await Promise.resolve()
+    expect(started).not.toHaveBeenCalled()
+    emitChokidar('ready')
+    const session = await pending
+    const closed = vi.fn()
+    void session.closed.then(closed)
+    await Promise.resolve()
+    expect(closed).not.toHaveBeenCalled()
+    const drained = deferred<void>()
+    chokidarClose.mockReturnValue(drained.promise)
+    const stop = session.stop()
+    expect(session.stop()).toBe(stop)
+    await Promise.resolve()
+    expect(closed).not.toHaveBeenCalled()
+    drained.resolve()
+    await stop
+    expect(closed).toHaveBeenCalledOnce()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('cancels delayed work without dispatching a translation', async () => {
+    const watcher = makeWatcher()
+    const pending = watcher.start()
+    emitChokidar('ready')
+    const session = await pending
+    emitChokidar('change', 'src/test.json')
+    await session.stop()
+    await vi.runAllTimersAsync()
+    expect(mockRunPipeline).not.toHaveBeenCalled()
+  })
+
+  it('serializes held work and coalesces subsequent edits', async () => {
+    const held = deferred<GroupTranslateResult>()
+    mockRunPipeline.mockReturnValueOnce(held.promise)
+    const watcher = makeWatcher()
+    const pending = watcher.start()
+    emitChokidar('ready')
+    const session = await pending
+    emitChokidar('change', 'src/test.json')
+    await vi.advanceTimersByTimeAsync(600)
+    emitChokidar('change', 'src/one.json')
+    emitChokidar('add', 'src/two.json')
+    await vi.advanceTimersByTimeAsync(600)
+    expect(mockRunPipeline).toHaveBeenCalledTimes(1)
+    held.resolve(emptyResult())
+    await vi.advanceTimersByTimeAsync(0)
+    expect(mockRunPipeline).toHaveBeenCalledTimes(2)
+    await session.stop()
+  })
+
+  it('aborts and drains active work before closing; pending cycles are cancelled', async () => {
+    const drained = deferred<GroupTranslateResult>()
+    let signal: AbortSignal | undefined
+    mockRunPipeline.mockImplementationOnce(async options => {
+      signal = options?.signal
+      return drained.promise
+    })
+    const watcher = makeWatcher()
+    const pending = watcher.start()
+    emitChokidar('ready')
+    const session = await pending
+    emitChokidar('change', 'src/test.json')
+    await vi.advanceTimersByTimeAsync(600)
+    emitChokidar('change', 'src/test.json')
+    const stopped = vi.fn()
+    const stop = session.stop().then(stopped)
+    await Promise.resolve()
+    expect(signal?.aborted).toBe(true)
+    expect(stopped).not.toHaveBeenCalled()
+    drained.resolve(emptyResult())
+    await stop
+    await vi.runAllTimersAsync()
+    expect(mockRunPipeline).toHaveBeenCalledTimes(1)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('rejects startup failure once and awaits watcher disposal', async () => {
+    const watcher = makeWatcher()
+    const pending = watcher.start()
+    const error = new Error('watch backend failed')
+    const rejected = expect(pending).rejects.toBe(error)
+    emitChokidar('error', error)
+    await rejected
+    await expect(watcher.stop()).rejects.toBe(error)
+    expect(chokidarClose).toHaveBeenCalledOnce()
+  })
+
+  it('rejects fatal background failures and removes signal handlers', async () => {
+    const before = process.listenerCount('SIGINT')
+    const watcher = makeWatcher()
+    const pending = watcher.start()
+    emitChokidar('ready')
+    const session = await pending
+    const error = new Error('unexpected provider failure')
+    const rejected = expect(session.closed).rejects.toBe(error)
+    mockRunPipeline.mockRejectedValueOnce(error)
+    emitChokidar('change', 'src/test.json')
+    await vi.advanceTimersByTimeAsync(600)
+    await rejected
+    await expect(session.stop()).rejects.toBe(error)
+    expect(process.listenerCount('SIGINT')).toBe(before)
+    expect(chokidarClose).toHaveBeenCalledOnce()
+  })
+
+  it('cancels startup/stop races without orphaning a watcher', async () => {
+    const watcher = makeWatcher()
+    const pending = watcher.start()
+    const rejected = expect(pending).rejects.toMatchObject({ code: 'CANCELLED' })
+    await watcher.stop()
+    await rejected
+    expect(chokidarClose).toHaveBeenCalledOnce()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('keeps the original absolute deadline through cycles and closes while idle', async () => {
+    const deadlineAt = Date.now() + 2000
+    const watcher = createWatcher({ config: mockConfig(), translate: mockRunPipeline, cwd: '/tmp/test', translateOptions: { mode: 'missing', humanEdits: 'preserve', deadlineAt } })
+    const pending = watcher.start()
+    emitChokidar('ready')
+    const session = await pending
+    const rejected = expect(session.closed).rejects.toMatchObject({ code: 'DEADLINE_EXCEEDED' })
+    emitChokidar('change', 'src/test.json')
+    await vi.advanceTimersByTimeAsync(600)
+    emitChokidar('change', 'src/test.json')
+    await vi.advanceTimersByTimeAsync(600)
+    expect(mockRunPipeline).toHaveBeenCalledTimes(2)
+    for (const [options] of mockRunPipeline.mock.calls) expect(options).toMatchObject({ deadlineAt, mode: 'missing', humanEdits: 'preserve' })
+    await vi.advanceTimersByTimeAsync(800)
+    await rejected
+    expect(chokidarClose).toHaveBeenCalledOnce()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('bounds cleanup when an extension ignores cancellation', async () => {
+    const held = deferred<GroupTranslateResult>()
+    mockRunPipeline.mockReturnValueOnce(held.promise)
+    const watcher = createWatcher({ config: mockConfig(), translate: mockRunPipeline, cwd: '/tmp/test', translateOptions: { shutdownTimeoutMs: 50 } })
+    const pending = watcher.start()
+    emitChokidar('ready')
+    const session = await pending
+    emitChokidar('change', 'src/test.json')
+    await vi.advanceTimersByTimeAsync(600)
+    const rejected = expect(session.stop()).rejects.toThrow('Watcher shutdown timed out')
+    await vi.advanceTimersByTimeAsync(50)
+    await rejected
+    await expect(session.closed).rejects.toThrow('Watcher shutdown timed out')
+    held.resolve(emptyResult())
+    await vi.advanceTimersByTimeAsync(0)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+  it('still drains active translation when watcher close fails', async () => {
+    const held = deferred<GroupTranslateResult>()
+    mockRunPipeline.mockReturnValueOnce(held.promise)
+    const watcher = makeWatcher()
+    const pending = watcher.start()
+    emitChokidar('ready')
+    const session = await pending
+    emitChokidar('change', 'src/test.json')
+    await vi.advanceTimersByTimeAsync(600)
+    const error = new Error('backend close failed')
+    chokidarClose.mockRejectedValueOnce(error)
+    const finished = vi.fn()
+    const rejected = expect(session.stop().finally(finished)).rejects.toBe(error)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(finished).not.toHaveBeenCalled()
+    held.resolve(emptyResult())
+    await rejected
+    await expect(session.closed).rejects.toBe(error)
+  })
+
+  it('snapshots caller policy and removes upstream cancellation listeners', async () => {
+    const controller = new AbortController()
+    const add = vi.spyOn(controller.signal, 'addEventListener')
+    const remove = vi.spyOn(controller.signal, 'removeEventListener')
+    const options = { locales: ['de'], mode: 'missing' as const, signal: controller.signal }
+    const watcher = createWatcher({ config: mockConfig(), translate: mockRunPipeline, cwd: '/tmp/test', translateOptions: options })
+    const pending = watcher.start()
+    emitChokidar('ready')
+    const session = await pending
+    options.locales.push('fr')
+    emitChokidar('change', 'src/test.json')
+    await vi.advanceTimersByTimeAsync(600)
+    expect(mockRunPipeline).toHaveBeenCalledWith(expect.objectContaining({ locales: ['de'], mode: 'missing' }))
+    controller.abort()
+    await session.closed
+    expect(add).toHaveBeenCalledTimes(1)
+    expect(remove).toHaveBeenCalledWith('abort', add.mock.calls[0]?.[1])
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('rejects deadline expiry during startup before readiness', async () => {
+    const watcher = createWatcher({ config: mockConfig(), translate: mockRunPipeline, cwd: '/tmp/test', translateOptions: { deadlineAt: Date.now() + 50 } })
+    const rejected = expect(watcher.start()).rejects.toMatchObject({ code: 'DEADLINE_EXCEEDED' })
+    await vi.advanceTimersByTimeAsync(50)
+    await rejected
+    expect(chokidarClose).toHaveBeenCalledOnce()
+    expect(mockRunPipeline).not.toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('observes synchronous watcher construction failure and cleans up control listeners', async () => {
+    const controller = new AbortController()
+    const remove = vi.spyOn(controller.signal, 'removeEventListener')
+    const error = new Error('watch construction failed')
+    vi.mocked(chokidarWatch).mockImplementationOnce(() => { throw error })
+    const watcher = createWatcher({ config: mockConfig(), translate: mockRunPipeline, cwd: '/tmp/test', translateOptions: { signal: controller.signal, deadlineAt: Date.now() + 1000 } })
+    await expect(watcher.start()).rejects.toBe(error)
+    expect(remove).toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
 })

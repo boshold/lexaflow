@@ -9,6 +9,15 @@ import { createJsonReporter } from './json-reporter.js'
 import type { JsonReporter } from './json-reporter.js'
 import { pickAiProvider } from './provider-picker.js'
 
+export async function withCliExecutionControl(work: (control: GroupExecutionControl) => Promise<number>, configured?: GroupExecutionControl): Promise<number> {
+  const controller = new AbortController()
+  const signal = configured?.signal === undefined ? controller.signal : AbortSignal.any([controller.signal, configured.signal])
+  const cancel = () => controller.abort()
+  process.on('SIGINT', cancel)
+  try { return await work({ ...configured, signal }) }
+  finally { process.removeListener('SIGINT', cancel) }
+}
+
 export function createRuntimeHandlers(options: { reporter?: JsonReporter; json?: boolean; cwd?: string; dependencies?: Partial<GroupedCommandDependencies>; executionControl?: GroupExecutionControl } = {}) {
   const cwd = resolve(options.cwd ?? process.cwd())
   return createGroupedCommandHandlers({

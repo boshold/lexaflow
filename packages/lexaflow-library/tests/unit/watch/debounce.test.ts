@@ -88,4 +88,16 @@ describe('createDebounce', () => {
     vi.advanceTimersByTime(200)
     expect(fn).toHaveBeenCalledTimes(2)
   })
+
+  it('cancels pending callbacks and remains reusable', () => {
+    const debounce = createDebounce(50)
+    const callback = vi.fn()
+    debounce(callback)
+    debounce.cancel()
+    vi.runAllTimers()
+    expect(callback).not.toHaveBeenCalled()
+    debounce(callback)
+    vi.runAllTimers()
+    expect(callback).toHaveBeenCalledOnce()
+  })
 })

@@ -50,7 +50,7 @@ describe('internal grouped translation pipeline', () => {
     const f = await fixture({ hello: 'Hello {{name}}' })
     const unavailable = async (): Promise<never> => { throw new Error('Unimplemented service') }
     const services: GroupEngineServices = { translate: createGroupedTranslationService(f.context), validate: unavailable, status: unavailable,
-      qa: unavailable, review: unavailable, adopt: unavailable, suggestGlossary: unavailable, mergeLocks: unavailable, watch: unavailable, stopWatch() {} }
+      qa: unavailable, review: unavailable, adopt: unavailable, suggestGlossary: unavailable, mergeLocks: unavailable, watch: unavailable, async stopWatch() {} }
     const engine = composeGroupEngine(services)
     expect(f.createAdapter).not.toHaveBeenCalled()
     const first = await engine.translate()

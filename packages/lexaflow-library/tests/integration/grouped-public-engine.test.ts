@@ -129,9 +129,9 @@ describe('grouped public engine activation', () => {
     expect(await runReview(context, { locales: ['de'] })).toMatchObject({ locales: [{ corrected: 0 }] })
     const createAdapter = vi.fn(async (): Promise<TranslationAdapter> => { throw new Error('Idle watch must not create a provider') })
     const engine = createLoadedEngine({ config: LexaflowConfigSchema.parse({ ...f.config, adapter: 'ai', ai: {} }), cwd: f.cwd, configFiles: [], createAdapter })
-    const watching = engine.watch()
-    engine.stopWatch()
-    await watching
+    const watching = await engine.watch()
+    await engine.stopWatch()
+    await watching.closed
     expect(createAdapter).not.toHaveBeenCalled()
   })
 

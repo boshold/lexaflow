@@ -70,7 +70,7 @@ describe('injected grouped routes', () => {
     expect(test.engineFactory).toHaveBeenCalledWith(expect.objectContaining({ config: expected, requireAiProvider: false }))
   })
 
-  it('uses offline check/dry factory readiness and forwards legacy watch without output', async () => {
+  it('uses offline check/dry factory readiness and awaits watch without output', async () => {
     const check = harness()
     await check.handlers.translate({ check: true })
     expect(check.engineFactory).toHaveBeenCalledWith(expect.objectContaining({ requireAiProvider: false }))

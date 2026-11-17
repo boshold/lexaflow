@@ -1,6 +1,6 @@
 import { expectTypeOf } from 'vitest'
 import { composeGroupEngine } from '../../src/api/group-engine.js'
-import type { AdapterUsage, AdapterEstimate, GroupConfig, GroupEngine, GroupEngineServices, GroupGatePolicy, GroupImportCatalog, GroupTranslateOptions, ReviewLocaleResult, TranslateBatchRequest } from '../../src/index.js'
+import type { AdapterUsage, AdapterEstimate, GroupConfig, GroupEngine, GroupEngineServices, GroupGatePolicy, GroupImportCatalog, GroupTranslateOptions, WatchSession, ReviewLocaleResult, TranslateBatchRequest } from '../../src/index.js'
 
 declare const services: GroupEngineServices
 declare const config: GroupConfig
@@ -35,3 +35,11 @@ const unknownUsage = { requests: 1, inputTokens: null, outputTokens: null, cache
   attempts: [{ observations: [{ inputTokens: null, outputTokens: null, cacheWrite5mTokens: null, cacheWrite1hTokens: 0, pricingModel: 'codex/default', costUsd: 0, paidEquivalentUsd: null }] }],
 } satisfies AdapterUsage
 void unknownUsage
+
+expectTypeOf(services.watch()).toEqualTypeOf<Promise<WatchSession>>()
+expectTypeOf(services.stopWatch()).toEqualTypeOf<Promise<void>>()
+declare const session: WatchSession
+expectTypeOf(session.closed).toEqualTypeOf<Promise<void>>()
+expectTypeOf(session.stop()).toEqualTypeOf<Promise<void>>()
+// @ts-expect-error Watch readiness remains on engine.watch.
+services.startWatch()

@@ -61,6 +61,11 @@ export type GroupImportOptions = z.infer<typeof GroupImportOptionsSchema>
 export interface GroupImportResult { imported: number; written: boolean; diagnostics: GroupDiagnostic[] }
 export type GroupImportCatalog = (options: GroupImportOptions) => Promise<GroupImportResult>
 
+export interface WatchSession {
+  closed: Promise<void>
+  stop(): Promise<void>
+}
+
 export interface GroupEngineServices {
   translate(options?: GroupTranslateOptions): Promise<GroupTranslateResult>
   validate(): Promise<ValidationResult>
@@ -70,7 +75,7 @@ export interface GroupEngineServices {
   adopt(options: AdoptOptions): Promise<GroupAdoptResult>
   suggestGlossary(options: SuggestGlossaryOptions): Promise<SuggestGlossaryResult>
   mergeLocks(options: MergeLocksOptions): Promise<GroupMergeLocksResult>
-  watch(options?: GroupTranslateOptions): Promise<void>
-  stopWatch(): void
+  watch(options?: GroupTranslateOptions): Promise<WatchSession>
+  stopWatch(): Promise<void>
 }
 export interface GroupEngine extends GroupEngineServices {}

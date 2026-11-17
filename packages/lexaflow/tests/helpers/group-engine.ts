@@ -26,8 +26,8 @@ export function createFakeGroupEngine(overrides: Partial<GroupEngine> = {}): Gro
     adopt: vi.fn(async () => adoptResult()),
     suggestGlossary: vi.fn(async () => ({ terms: [], glossary: {}, added: {}, pending: 0, errors: [], warnings: [] })),
     mergeLocks: vi.fn(async () => ({ added: 0, unchanged: 0, conflicts: [], written: false })),
-    watch: vi.fn(async () => {}),
-    stopWatch: vi.fn(() => {}),
+    watch: vi.fn(async () => ({ closed: Promise.resolve(), stop: vi.fn(async () => {}) })),
+    stopWatch: vi.fn(async () => {}),
     ...overrides,
   }
 }

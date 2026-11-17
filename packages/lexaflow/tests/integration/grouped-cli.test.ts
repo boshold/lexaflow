@@ -153,6 +153,89 @@ export default {
       await exited.catch(() => undefined)
     }
   }, 20_000)
+  it('awaits watch readiness, commits one cycle and naturally exits after cancelling active and queued work', async () => {
+    const f = await fixture()
+    await writeFile(join(f.cwd, 'watch.mjs'), `import { appendFile } from 'node:fs/promises'
+let calls = 0
+export default {
+  sourceLocale: 'en', targetLocales: ['de'], sourceFiles: ['source.json'], outputFormat: 'vue-i18n', outputDir: 'out', watch: { debounce: 100 },
+  adapter: { name: 'offline', validateConfig() {}, async checkStatus() { return { available: true } },
+    async translateBatch(request) {
+      calls += 1
+      await appendFile('watch-dispatch.log', request.targetLocale + '\\n')
+      if (calls > 1) {
+        const signal = request.signal
+        if (!signal) throw new Error('Request control missing')
+        console.error('WATCH_REQUEST_BLOCKED')
+        await new Promise((resolve, reject) => {
+          const timer = setTimeout(resolve, 60000)
+          const stop = () => { clearTimeout(timer); reject(signal.reason) }
+          if (signal.aborted) stop()
+          else signal.addEventListener('abort', stop, { once: true })
+        })
+      }
+      return { translations: request.texts.map(text => ({ id: text.id, translatedValue: text.value })) }
+    }
+  }
+}`)
+    const binary = resolve(import.meta.dirname, '../../dist/bin/lexaflow.js')
+    const child = spawn(process.execPath, [binary, 'translate', '--config', 'watch.mjs', '--watch', '--non-interactive'], { cwd: f.cwd, stdio: 'pipe' })
+    child.stdin.end()
+    let stdout = ''
+    let stderr = ''
+    const logs = new Set<() => void>()
+    const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
+      child.once('error', reject)
+      child.once('close', (code, signal) => resolve({ code, signal }))
+    })
+    child.stdout.on('data', (chunk: Buffer) => { stdout += chunk.toString(); for (const notify of logs) notify() })
+    child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString(); for (const notify of logs) notify() })
+    async function waitForLog(marker: string): Promise<void> {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const ready = Promise.withResolvers<void>()
+      const check = () => { if (stderr.includes(marker) || stdout.includes(marker)) ready.resolve() }
+      logs.add(check)
+      check()
+      void exited.then(() => ready.reject(new Error(`CLI exited before ${marker}: ${stderr}`)), error => ready.reject(error))
+      timer = setTimeout(() => ready.reject(new Error(`CLI timed out before ${marker}: stderr=${stderr}, stdout=${stdout}`)), 10_000)
+      try { await ready.promise }
+      finally { logs.delete(check); clearTimeout(timer) }
+    }
+    let shutdownTimer: ReturnType<typeof setTimeout> | undefined
+    try {
+      await waitForLog('Watching for changes...')
+      await expect(readFile(join(f.cwd, 'watch-dispatch.log'))).rejects.toMatchObject({ code: 'ENOENT' })
+      await expect(readFile(join(f.cwd, 'out/de.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+      const firstSource = { title: 'Open settings', list: ['First item', 'Second item'], added: 'New setting' }
+      await writeFile(join(f.cwd, 'source.json'), JSON.stringify(firstSource))
+      await waitForLog('Translated 4,')
+      expect(await f.read('out/de.json')).toEqual(firstSource)
+      const outputBeforeStop = await readFile(join(f.cwd, 'out/de.json'), 'utf8')
+      const lockBeforeStop = await readFile(join(f.cwd, '.lexaflow-lock.json'), 'utf8')
+      await writeFile(join(f.cwd, 'source.json'), JSON.stringify({ ...firstSource, active: 'Waiting setting' }))
+      await waitForLog('WATCH_REQUEST_BLOCKED')
+      await writeFile(join(f.cwd, 'source.json'), JSON.stringify({ ...firstSource, active: 'Waiting setting', queued: 'Queued setting' }))
+      expect(child.kill('SIGINT')).toBe(true)
+      const stopped = await Promise.race([exited, new Promise<never>((_resolve, reject) => {
+        shutdownTimer = setTimeout(() => reject(new Error(`Watch CLI did not drain naturally: ${stderr}`)), 5_000)
+      })])
+      expect(stopped).toEqual({ code: 130, signal: null })
+      expect(stdout).toContain('Watching for changes...')
+      expect(stdout).toContain('Translated 4,')
+      expect(stderr.match(/Command cancelled\./g)).toHaveLength(1)
+      expect(await readFile(join(f.cwd, 'watch-dispatch.log'), 'utf8')).toBe('de\nde\n')
+      await writeFile(join(f.cwd, 'source.json'), JSON.stringify({ afterStop: 'No later writes' }))
+      expect(await readFile(join(f.cwd, 'out/de.json'), 'utf8')).toBe(outputBeforeStop)
+      expect(await readFile(join(f.cwd, '.lexaflow-lock.json'), 'utf8')).toBe(lockBeforeStop)
+      const pid = child.pid
+      if (pid === undefined) throw new Error('CLI process did not start')
+      expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }))
+    } finally {
+      clearTimeout(shutdownTimer)
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+      await exited.catch(() => undefined)
+    }
+  }, 25_000)
   it('propagates an absolute deadline through actual routing and reports one stopped result', async () => {
     const f = await fixture()
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })

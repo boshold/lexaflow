@@ -44,7 +44,7 @@ function fixture(translate?: (request: TranslateBatchRequest) => TranslateBatchR
   const unavailable = async (): Promise<never> => { throw new Error('Unexpected grouped service') }
   const services: GroupEngineServices = {
     translate: unavailable, validate: unavailable, status: unavailable, qa: unavailable, review: unavailable, adopt: unavailable,
-    mergeLocks: unavailable, watch: unavailable, stopWatch() {},
+    mergeLocks: unavailable, watch: unavailable, async stopWatch() {},
     suggestGlossary: options => suggestGlossary({ sourceLocale: config.sourceLocale, entries: catalog.entries,
       glossary: config.ai?.glossary ?? {}, getAdapter }, options),
   }

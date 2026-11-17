@@ -258,7 +258,7 @@ describe('grouped inspection', () => {
     const f = await fixture({ hello: 'Hello {{name}}' }, { hello: 'Hello' })
     const unavailable = async (): Promise<never> => { throw new Error('Unexpected service') }
     const engine: GroupEngine = { ...f.services, qa: f.qa, translate: unavailable, review: unavailable, adopt: unavailable,
-      suggestGlossary: unavailable, mergeLocks: unavailable, watch: unavailable, stopWatch() {} }
+      suggestGlossary: unavailable, mergeLocks: unavailable, watch: unavailable, async stopWatch() {} }
     let output = ''
     let written = false
     const reporter = createJsonReporter({ json: true, stdout: new Writable({ write(chunk: Buffer, _encoding, done) { output += chunk.toString(); done() } }), stderr: new Writable({ write(_chunk, _encoding, done) { done() } }), env: {}, isTTY: false })

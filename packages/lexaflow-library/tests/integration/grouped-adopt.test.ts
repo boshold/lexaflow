@@ -29,7 +29,7 @@ describe('grouped adoption', () => {
     const f = await fixture()
     const unavailable = async (): Promise<never> => { throw new Error('Unexpected service') }
     const services: GroupEngineServices = { translate: unavailable, validate: unavailable, status: unavailable, qa: unavailable, review: unavailable,
-      adopt: createGroupedAdoptionService(f.context), suggestGlossary: unavailable, mergeLocks: unavailable, watch: unavailable, stopWatch() {} }
+      adopt: createGroupedAdoptionService(f.context), suggestGlossary: unavailable, mergeLocks: unavailable, watch: unavailable, async stopWatch() {} }
     const engine = composeGroupEngine(services)
     const source = await readFile(join(f.cwd, 'source.json'))
     expect(await engine.adopt({ locales: ['de'] })).toMatchObject({ written: true, cleared: 0, invalid: 0, locales: [{ adopted: 1, handEdited: 0 }] })

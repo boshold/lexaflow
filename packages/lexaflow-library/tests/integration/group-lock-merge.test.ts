@@ -35,7 +35,7 @@ const gitOptions = () => ({ base, ours, theirs: incoming, cwd: root })
 function facade(mergeLocks: GroupEngineServices['mergeLocks']) {
   const unsupported = async (): Promise<never> => { throw new Error('Unrelated service called') }
   return composeGroupEngine({ mergeLocks, translate: unsupported, validate: unsupported, status: unsupported,
-    qa: unsupported, review: unsupported, adopt: unsupported, suggestGlossary: unsupported, watch: unsupported, stopWatch() {} })
+    qa: unsupported, review: unsupported, adopt: unsupported, suggestGlossary: unsupported, watch: unsupported, async stopWatch() {} })
 }
 
 describe('group lock merge persistence', () => {

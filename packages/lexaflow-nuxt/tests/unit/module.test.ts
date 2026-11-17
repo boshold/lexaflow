@@ -1,14 +1,20 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { createEngine as createActualEngine } from '../../../lexaflow-library/src/api/engine.js'
+import type { WatchSession } from '../../../lexaflow-library/src/types/group-engine.js'
 
 // Mock lexaflow-library
+const mockWatchSession: WatchSession = {
+  closed: Promise.resolve(),
+  stop: vi.fn(async () => {}),
+}
 const mockEngine = {
   translate: vi.fn(async () => ({ translated: 0, pending: 0, skipped: 0, failed: 0, errors: [], duration: 0 })),
   validate: vi.fn(async () => ({ isValid: true, errors: [] })),
   status: vi.fn(async () => ({ locales: [], totalKeys: 0 })),
-  watch: vi.fn(async () => {}),
-  stopWatch: vi.fn(),
+  watch: vi.fn(async (): Promise<WatchSession> => mockWatchSession),
+  stopWatch: vi.fn(async () => {}),
 }
+const mockLogger = { error: vi.fn() }
 
 const mockCreateEngine = vi.fn(() => mockEngine)
 
@@ -23,6 +29,7 @@ type MockNuxt = ReturnType<typeof createMockNuxt>
 let capturedSetup: ((options: NuxtLexaflowOptions, nuxt: MockNuxt) => Promise<void>) | undefined
 
 vi.mock('@nuxt/kit', () => ({
+  useLogger: vi.fn(() => mockLogger),
   defineNuxtModule: vi.fn((definition: { setup: typeof capturedSetup }) => {
     capturedSetup = definition.setup
     return definition
@@ -30,10 +37,10 @@ vi.mock('@nuxt/kit', () => ({
 }))
 
 function createMockNuxt(dev = false) {
-  const hooks: Record<string, Function[]> = {}
+  const hooks: Record<string, (() => void | Promise<void>)[]> = {}
   return {
     options: { dev },
-    hook(name: string, fn: Function) {
+    hook(name: string, fn: () => void | Promise<void>) {
       if (!hooks[name]) hooks[name] = []
       hooks[name]!.push(fn)
     },
@@ -98,6 +105,105 @@ describe('lexaflow-nuxt module', () => {
 
     await nuxt.triggerHook('close')
     expect(mockEngine.stopWatch).toHaveBeenCalledOnce()
+  })
+
+  it('dev readiness waits for startup without waiting for the session lifetime', async () => {
+    const startup = Promise.withResolvers<WatchSession>()
+    const lifetime = Promise.withResolvers<void>()
+    mockEngine.watch.mockReturnValueOnce(startup.promise)
+    const nuxt = createMockNuxt(true)
+    await capturedSetup!({ watchOnDev: true }, nuxt)
+
+    let ready = false
+    const readiness = nuxt.triggerHook('ready').then(() => { ready = true })
+    await Promise.resolve()
+    expect(ready).toBe(false)
+
+    startup.resolve({ closed: lifetime.promise, stop: mockWatchSession.stop })
+    await readiness
+    expect(ready).toBe(true)
+    expect(mockLogger.error).not.toHaveBeenCalled()
+
+    lifetime.resolve()
+    await nuxt.triggerHook('close')
+  })
+
+  it('observes a fatal background failure once without exposing its diagnostic', async () => {
+    const lifetime = Promise.withResolvers<void>()
+    const session: WatchSession = { closed: lifetime.promise, stop: mockWatchSession.stop }
+    mockEngine.watch.mockResolvedValueOnce(session).mockResolvedValueOnce(session)
+    const nuxt = createMockNuxt(true)
+    await capturedSetup!({ watchOnDev: true }, nuxt)
+    await nuxt.triggerHook('ready')
+    await nuxt.triggerHook('ready')
+
+    lifetime.reject(new Error('private-provider-diagnostic'))
+    await Promise.resolve()
+
+    expect(mockLogger.error).toHaveBeenCalledExactlyOnceWith(
+      'Translation watcher stopped after an error. Restart the development server to resume watching.',
+    )
+    await nuxt.triggerHook('close')
+  })
+
+  it('propagates startup failure through the ready hook', async () => {
+    const failure = new Error('Watcher startup failed')
+    mockEngine.watch.mockRejectedValueOnce(failure)
+    const nuxt = createMockNuxt(true)
+    await capturedSetup!({ watchOnDev: true }, nuxt)
+
+    await expect(nuxt.triggerHook('ready')).rejects.toBe(failure)
+    expect(mockLogger.error).not.toHaveBeenCalled()
+    await nuxt.triggerHook('close')
+    expect(mockEngine.stopWatch).toHaveBeenCalledOnce()
+  })
+
+  it('keeps close pending until watcher shutdown finishes', async () => {
+    const stopped = Promise.withResolvers<void>()
+    mockEngine.stopWatch.mockReturnValueOnce(stopped.promise)
+    const nuxt = createMockNuxt(true)
+    await capturedSetup!({ watchOnDev: true }, nuxt)
+    await nuxt.triggerHook('ready')
+
+    let closed = false
+    const closing = nuxt.triggerHook('close').then(() => { closed = true })
+    await Promise.resolve()
+    expect(mockEngine.stopWatch).toHaveBeenCalledOnce()
+    expect(closed).toBe(false)
+
+    stopped.resolve()
+    await closing
+    expect(closed).toBe(true)
+  })
+
+  it('awaits engine shutdown while watch startup is still pending', async () => {
+    const startup = Promise.withResolvers<WatchSession>()
+    const stopped = Promise.withResolvers<void>()
+    mockEngine.watch.mockReturnValueOnce(startup.promise)
+    mockEngine.stopWatch.mockReturnValueOnce(stopped.promise)
+    const nuxt = createMockNuxt(true)
+    await capturedSetup!({ watchOnDev: true }, nuxt)
+
+    const readiness = nuxt.triggerHook('ready')
+    let closed = false
+    const closing = nuxt.triggerHook('close').then(() => { closed = true })
+    await Promise.resolve()
+    expect(mockEngine.stopWatch).toHaveBeenCalledOnce()
+    expect(closed).toBe(false)
+
+    stopped.resolve()
+    startup.resolve(mockWatchSession)
+    await Promise.all([readiness, closing])
+    expect(closed).toBe(true)
+  })
+
+  it('propagates shutdown failure through the close hook', async () => {
+    const failure = new Error('Watcher shutdown failed')
+    mockEngine.stopWatch.mockRejectedValueOnce(failure)
+    const nuxt = createMockNuxt(true)
+    await capturedSetup!({ watchOnDev: true }, nuxt)
+
+    await expect(nuxt.triggerHook('close')).rejects.toBe(failure)
   })
 
   it('dev mode: watchOnDev=false disables watch', async () => {

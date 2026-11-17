@@ -16,8 +16,8 @@ function fakeServices(): GroupEngineServices {
     adopt: vi.fn(async () => ({ locales: [], cleared: 0, written: false, invalid: 0, diagnostics: [] })),
     suggestGlossary: vi.fn(async () => ({ terms: [], glossary: {}, added: {}, pending: 0, errors: [], warnings: [] })),
     mergeLocks: vi.fn(async () => ({ added: 0, unchanged: 0, conflicts: [], written: false })),
-    watch: vi.fn(async () => {}),
-    stopWatch: vi.fn(() => {}),
+    watch: vi.fn(async () => ({ closed: Promise.resolve(), stop: async () => {} })),
+    stopWatch: vi.fn(async () => {}),
   }
 }
 
@@ -39,7 +39,7 @@ describe('group engine facade', () => {
     await engine.suggestGlossary({ locales: ['fr'] })
     await engine.mergeLocks({ sources: [{ file: 'other.lock', namespace: 'other' }] })
     await engine.watch(request)
-    engine.stopWatch()
+    await engine.stopWatch()
     for (const method of Object.values(services)) expect(method).toHaveBeenCalledTimes(1)
     expect(services.translate).toHaveBeenCalledWith(request)
     expect(services.watch).toHaveBeenCalledWith(request)

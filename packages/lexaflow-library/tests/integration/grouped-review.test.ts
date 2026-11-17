@@ -70,7 +70,7 @@ describe('grouped standalone flagged review', () => {
   it('injects the facade and records unchanged acceptance without rewriting output', async () => {
     const f = await fixture()
     const unavailable = async (): Promise<never> => { throw new Error('Unimplemented') }
-    const services: GroupEngineServices = { translate: unavailable, validate: unavailable, status: unavailable, qa: createGroupedQaService(f.context), review: createGroupedReviewService(f.context), adopt: unavailable, suggestGlossary: unavailable, mergeLocks: unavailable, watch: unavailable, stopWatch() {} }
+    const services: GroupEngineServices = { translate: unavailable, validate: unavailable, status: unavailable, qa: createGroupedQaService(f.context), review: createGroupedReviewService(f.context), adopt: unavailable, suggestGlossary: unavailable, mergeLocks: unavailable, watch: unavailable, async stopWatch() {} }
     const engine = composeGroupEngine(services)
     const before = await f.bytes()
     const result = await engine.review(unchangedOptions())

@@ -85,9 +85,23 @@ export function createLoadedEngine(loaded: LoadedLexaflowConfig): GroupEngine {
       return suggestGlossary({ sourceLocale: config.sourceLocale, entries: catalogs.flatMap(catalog => catalog.entries), glossary, getAdapter: adapterFactory(), estimateOffline: async request => estimateOffline?.(request) }, options)
     },
     watch: async translateOptions => {
-      watcher = createWatcher({ config, cwd, translate, translateOptions })
-      await watcher.start()
+      if (watcher !== undefined) return watcher.start()
+      const current = createWatcher({ config, cwd, translate, translateOptions })
+      watcher = current
+      try {
+        const session = await current.start()
+        const clear = () => { if (watcher === current) watcher = undefined }
+        void session.closed.then(clear, clear)
+        return session
+      } catch (error) {
+        if (watcher === current) watcher = undefined
+        throw error
+      }
     },
-    stopWatch: () => { watcher?.stop(); watcher = undefined },
+    stopWatch: async () => {
+      const current = watcher
+      await current?.stop()
+      if (watcher === current) watcher = undefined
+    },
   })
 }

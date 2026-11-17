@@ -22,7 +22,7 @@ import type { TranslateCliOptions } from '../options.js'
 import type { GlobalOptions } from '../options.js'
 import { toLogLevel } from '../options.js'
 import { exitAfterFlush, ignoreBrokenPipe } from './exit.js'
-import { createRuntimeHandlers } from './grouped-runtime.js'
+import { createRuntimeHandlers, withCliExecutionControl } from './grouped-runtime.js'
 import type { GroupedCommandDependencies } from './grouped-commands.js'
 import { createJsonReporter, rawArgumentsRequestJson, runReportedCommand } from './json-reporter.js'
 import type { JsonReporter } from './json-reporter.js'
@@ -62,13 +62,8 @@ function handlersFor(commandOptions: { json?: boolean }, executionControl?: Grou
   return createRuntimeHandlers({ reporter: options.reporter, json: commandOptions.json, cwd, dependencies: options.dependencies, executionControl })
 }
 async function withExecutionControl(work: (control: GroupExecutionControl) => Promise<number>): Promise<number> {
-  const controller = new AbortController()
   const configured = options.executionControl ?? options.dependencies?.executionControl
-  const signal = configured?.signal === undefined ? controller.signal : AbortSignal.any([controller.signal, configured.signal])
-  const cancel = () => controller.abort()
-  process.on('SIGINT', cancel)
-  try { return await work({ ...configured, signal }) }
-  finally { process.removeListener('SIGINT', cancel) }
+  return withCliExecutionControl(work, configured)
 }
 let actionCode = 0
 async function finish(code: number): Promise<void> {
@@ -113,10 +108,8 @@ program
   .option('--watch', 'Watch mode')
   .action(async (opts: TranslateCliOptions) => {
     setLogLevel(toLogLevel(opts))
-    const code = opts.watch
-      ? await handlersFor(opts, options.executionControl).translate(opts)
-      : await withExecutionControl(control => handlersFor(opts, control).translate(opts))
-    if (!opts.watch || code !== 0) await finish(code)
+    const code = await withExecutionControl(control => handlersFor(opts, control).translate(opts))
+    await finish(code)
   })
 
 program
@@ -308,5 +301,6 @@ export async function run(args = process.argv.slice(2)): Promise<void> {
   await Promise.all(pendingLogs)
   if (logFailure) throw logFailure.error
   const watch = runtime.program.commands.find(command => command.name() === 'translate')?.opts().watch === true
-  if (!watch || code !== 0) await exitAfterFlush(code)
+  if (watch) process.exitCode = code
+  else await exitAfterFlush(code)
 }

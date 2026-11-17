@@ -218,7 +218,16 @@ export function createGroupedCommandHandlers(dependencies: GroupedCommandDepende
         locales: options.locales, keys: options.keys, maxCost: options.maxCost,
         includeAdopted: options.includeAdopted, resetLock: options.resetLock,
       }
-      if (options.watch) { await engine.watch(request); return { code: 0 } }
+      if (options.watch) {
+        const control = createExecutionControl(request)
+        try {
+          const session = await engine.watch(request)
+          try { await session.closed }
+          finally { await session.stop() }
+          control.throwIfStopped()
+          return { code: 0 }
+        } finally { control.dispose() }
+      }
       let result: TranslateResult | GroupTranslateResult
       try { result = await engine.translate(options.ci ? { ...request, ci: false } : request) }
       catch (error) { if (!(error instanceof RunStoppedError)) throw error; result = error.result }

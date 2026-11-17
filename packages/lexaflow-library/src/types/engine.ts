@@ -1,3 +1,4 @@
+export type { WatchSession } from './group-engine.js'
 import type { GroupHumanEdits, GroupTranslationMode } from './group-engine.js'
 import type { QaCheck } from './qa.js'
 import type { AdapterEstimate, AdapterUsage, BatchSizeChange } from './adapter.js'

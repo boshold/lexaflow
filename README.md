@@ -954,9 +954,11 @@ const engine = createEngine(config)
 const plan = await engine.translate({ locales: ['en'], mode: 'missing', check: true })
 ```
 
-An explicit `createEngine(config, { cwd: projectRoot })` wins over the loader's project root. Otherwise a config retaining loader provenance uses that root; other input resolves from the process working directory. The loader-to-engine chain preserves provider-specific defaults and deferred credentials while honoring explicit config edits. Offline/no-work operations do not construct a provider. `validate`, `status`, `qa`, `adopt`, `review`, `suggestGlossary`, `mergeLocks`, `watch`, and `stopWatch` remain engine methods. The awaited WatchSession API is pending; current `watch` returns `Promise<void>` and `stopWatch` returns void.
+An explicit `createEngine(config, { cwd: projectRoot })` wins over the loader's project root. Otherwise a config retaining loader provenance uses that root; other input resolves from the process working directory. The loader-to-engine chain preserves provider-specific defaults and deferred credentials while honoring explicit config edits. Offline/no-work operations do not construct a provider. `validate`, `status`, `qa`, `adopt`, `review`, `suggestGlossary`, `mergeLocks`, `watch`, and `stopWatch` remain engine methods.
 
-Translation and review accept `signal`, an absolute epoch-millisecond `deadlineAt`, and a positive `shutdownTimeoutMs` with a 10000 ms default. The same deadline applies to readiness, queues, requests and retries. Stops preserve completed work and leave unfinished work pending. The CLI handles SIGINT for one-shot translation and review. DeepL's SDK has no native abort option; cancellation stops waiting and prevents further requests, but cannot retract an HTTP request already sent.
+`await engine.watch(options)` returns a `WatchSession` once the filesystem watcher is ready. Await `session.closed` to observe its lifetime and background errors. Both `await session.stop()` and `await engine.stopWatch()` wait for cleanup; stopping an inactive watcher is safe. Normal stop resolves `closed`, while a fatal background error or deadline rejects it. Watch starts without translating existing files; source add, change and unlink events trigger serialized, debounced cycles with the original options, signal and deadline. Repeated starts reuse the active session and its original options.
+
+Translation and review accept `signal`, an absolute epoch-millisecond `deadlineAt`, and a positive `shutdownTimeoutMs` with a 10000 ms default. The same deadline applies to readiness, queues, requests and retries. Stops preserve completed work and leave unfinished work pending. The CLI handles SIGINT for translation, watch and review, returning 130 after cleanup. Watch commands remain active until the session closes. DeepL's SDK has no native abort option; cancellation stops waiting and prevents further requests, but cannot retract an HTTP request already sent.
 
 ## Nuxt module
 
@@ -989,7 +991,7 @@ export default defineNuxtConfig({
 
 Development mode watches source files when `watchOnDev` is true. Production builds translate with CI checks. A quota or budget stop throws an error and fails the build, while completed translations remain saved.
 
-The current module still defaults `watchOnDev` to true and performs CI-style translation before production builds. The planned opt-in defaults (`watchOnDev: false`, new `translateOnBuild: false`), project-root lifecycle changes, awaited WatchSession, and installed Nuxt/browser verification are not implemented yet. Do not rely on those future defaults to prevent provider work in this branch.
+The current module still defaults `watchOnDev` to true and performs CI-style translation before production builds. The planned opt-in defaults (`watchOnDev: false`, new `translateOnBuild: false`), project-root lifecycle changes and installed Nuxt/browser verification are not implemented yet. The current module already awaits watcher readiness and asynchronous shutdown, and observes background session failures. Do not rely on those future defaults to prevent provider work in this branch.
 
 ## Privacy
 
@@ -1004,9 +1006,9 @@ lexaflow sends source strings and prompt context to the selected provider. API k
 | 2 | Invalid config/options/source/output, unsupported or invalid lock, unresolved required environment reference, invalid budget, missing provider/key, or subscription setup failure |
 | 3 | Failed/unresolved selected work, including protected pending values in incremental mode; check with pending work; deadline exceeded; partial review/adopt/merge or persistence failure |
 | 4 | Run stopped by quota, plan limit, or budget, including an estimate over budget or missing price data with a cap |
-| 130 | Provider picker cancelled or one-shot translation/review interrupted by SIGINT |
+| 130 | Provider picker cancelled or translation, watch or review interrupted by SIGINT |
 
-Dry pending work alone is not failure. Missing-only success does not certify existing values as valid or fresh; run QA separately. Status is descriptive and exits successfully despite missing or stale values. Validate is lock-independent and exits 2 for invalid source/config/present-output structure. Cancellation and deadline results retain partial counters; pre-result stops use safe `CANCELLED` or `DEADLINE_EXCEEDED` errors. Awaited watch shutdown remains pending; subscription process limits are described above.
+Dry pending work alone is not failure. Missing-only success does not certify existing values as valid or fresh; run QA separately. Status is descriptive and exits successfully despite missing or stale values. Validate is lock-independent and exits 2 for invalid source/config/present-output structure. Cancellation and deadline results retain partial counters; pre-result stops use safe `CANCELLED` or `DEADLINE_EXCEEDED` errors. Watch shutdown cancels queued work and awaits active requests and watcher cleanup; subscription process limits are described above.
 
 `--json` emits one result object on stdout for translate, status, QA, review, adopt, validate, import, and lock merge. Logs go to stderr. A fatal pre-result failure, including unknown flags or malformed config, emits one object such as:
 
