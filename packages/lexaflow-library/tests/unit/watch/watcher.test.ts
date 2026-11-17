@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { LexaflowConfig } from '../../../src/types/config.js'
 import type { GroupTranslateResult } from '../../../src/types/group-engine.js'
 import { RunStoppedError } from '../../../src/core/errors.js'
+import { ExecutionCleanupError } from '../../../src/core/execution-control.js'
 import {
   DEFAULT_SOURCE_LOCALE,
   DEFAULT_OUTPUT_DIR,
@@ -545,6 +546,29 @@ describe('watch session ownership', () => {
     expect(chokidarClose).toHaveBeenCalledOnce()
     expect(mockLogger.info).toHaveBeenCalledExactlyOnceWith('Watcher stopped')
     expect(process.listenerCount('SIGINT')).toBe(before)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('reports retained counters and usage without suppressing cleanup failure', async () => {
+    const held = deferred<GroupTranslateResult>()
+    mockRunPipeline.mockReturnValueOnce(held.promise)
+    const watcher = makeWatcher()
+    const pending = watcher.start()
+    emitChokidar('ready')
+    const session = await pending
+    emitChokidar('change', 'src/test.json')
+    await vi.advanceTimersByTimeAsync(600)
+    mockLogger.info.mockClear()
+    const failure = new ExecutionCleanupError({ ...emptyResult(), translated: 2, pending: 1, cancelled: true,
+      usage: { perLocale: {}, total: { requests: 3, inputTokens: 12, outputTokens: null, costUsd: 0, paidEquivalentUsd: null, model: 'fixture' } } })
+    const stopped = expect(session.stop()).rejects.toBe(failure)
+    const closed = expect(session.closed).rejects.toBe(failure)
+    await Promise.resolve()
+    held.reject(failure)
+    await Promise.all([stopped, closed])
+    expect(mockLogger.info.mock.calls.filter(([message]) => message !== 'Watcher stopped')).toEqual([
+      ['Translated 2, skipped 0, failed 0, usage 3 requests, 12 input / null output tokens'],
+    ])
     expect(vi.getTimerCount()).toBe(0)
   })
 

@@ -1554,11 +1554,11 @@ describe('AiAdapter execution control', () => {
     const second = adapter.translateBatch(request())
     await entered.promise
     controller.abort()
-    await firstOutcome
     secondReady.resolve()
     await expect(second).resolves.toMatchObject({ translations: [{ translatedValue: 'Hallo' }] })
     expect(preflight).toHaveBeenCalledTimes(2)
     firstReady.resolve()
+    await firstOutcome
   })
 
   it('resets interrupted readiness and preserves deadline metadata through the agent bridge', async () => {
@@ -1583,10 +1583,10 @@ describe('AiAdapter execution control', () => {
     const control = await entered.promise
     expect(control?.deadlineAt).toBe(deadlineAt)
     controller.abort()
-    await expect(running).rejects.toMatchObject({ code: 'CANCELLED' })
     expect(control?.signal?.aborted).toBe(true)
     expect(calls).toHaveLength(0)
     held.resolve()
+    await expect(running).rejects.toMatchObject({ code: 'CANCELLED' })
     await expect(adapter.translateBatch({ ...request(), deadlineAt })).resolves.toMatchObject({ translations: [{ translatedValue: 'Hallo' }] })
     expect(preflight).toHaveBeenCalledTimes(2)
     expect(calls).toHaveLength(1)

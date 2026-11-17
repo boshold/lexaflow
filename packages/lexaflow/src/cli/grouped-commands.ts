@@ -1,6 +1,6 @@
 import { resolve } from 'node:path'
 import { z } from 'zod'
-import { AI_PROVIDER_NAMES, FLAGGED_REVIEW_SHARE, REVIEW_CHECKS, RunStoppedError, createExecutionControl, leftoverWordCounts, newQaFindings } from '@bosdev/lexaflow-library'
+import { AI_PROVIDER_NAMES, ExecutionCleanupError, FLAGGED_REVIEW_SHARE, REVIEW_CHECKS, RunStoppedError, createExecutionControl, leftoverWordCounts, newQaFindings } from '@bosdev/lexaflow-library'
 import type { AiProvider, GroupCommandError, GroupEngine, GroupExecutionControl, GroupImportCatalog, GroupQaResult, GroupReviewResult, GroupTranslateOptions, GroupTranslateResult, QaFinding, TranslateResult } from '@bosdev/lexaflow-library'
 import type { LexaflowConfig } from '@bosdev/lexaflow-library'
 import { renderAcceptedEchoes, renderBatchSizeChanges, renderReviewFlagged, renderBudgetLine, renderEstimate, renderStop, renderUsage, reportContext } from './report.js'
@@ -124,6 +124,7 @@ export function normalizeGroupedCommandError(error: unknown): unknown {
   if (name === 'ConfigError') return { ...commandError('CONFIG_INVALID', 'Configuration is invalid.'), ...(parsed.data.file === undefined ? {} : { file: parsed.data.file }) }
   if (name === 'UsageError') return commandError('INVALID_OPTIONS', 'Command options are invalid.')
   if (name === 'LockFileError') return commandError('LOCK_INVALID', 'Lock data is invalid.')
+  if (name === 'ExecutionCleanupError') return commandError('CLEANUP_TIMEOUT', 'Execution cleanup timed out.', 3)
   if (name === 'ExecutionStoppedError' && (code === 'CANCELLED' || code === 'DEADLINE_EXCEEDED')) {
     return { name: 'GroupCommandError', ...domainCodes[code] }
   }
@@ -161,7 +162,11 @@ export function createGroupedCommandHandlers(dependencies: GroupedCommandDepende
   async function run(work: () => Promise<CommandOutcome | { code: number }>): Promise<number> {
     let outcome: CommandOutcome | { code: number }
     try { outcome = await work() }
-    catch (error) { return reporter.error(normalizeGroupedCommandError(error)) }
+    catch (error) {
+      if (!(error instanceof ExecutionCleanupError) || error.result === undefined) return reporter.error(normalizeGroupedCommandError(error))
+      const result = error.result
+      outcome = { result, code: 3, terminal: 'translated' in result ? translationSummary(result) : reviewSummary(result, undefined, undefined, false) }
+    }
     if ('result' in outcome) {
       const diagnostics = ResultDiagnosticsSchema.safeParse(outcome.result)
       if (diagnostics.success) for (const diagnostic of diagnostics.data.diagnostics ?? []) {

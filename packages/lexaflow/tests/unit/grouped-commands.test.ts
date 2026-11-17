@@ -2,7 +2,7 @@ import { Writable } from 'node:stream'
 import { resolve } from 'node:path'
 import { Command } from 'commander'
 import { describe, expect, it, vi } from 'vitest'
-import { ConfigError, LockFileError, RunStoppedError, newQaFindings, qaFindingFingerprint } from '@bosdev/lexaflow-library'
+import { ConfigError, ExecutionCleanupError, LockFileError, RunStoppedError, newQaFindings, qaFindingFingerprint } from '@bosdev/lexaflow-library'
 import type { AdapterUsage, GroupCommandError, GroupEngine, GroupExecutionControl, QaFinding } from '@bosdev/lexaflow-library'
 import { createGroupedCommandHandlers } from '../../src/cli/grouped-commands.js'
 import { createJsonReporter, rawArgumentsRequestJson, runReportedCommand } from '../../src/cli/json-reporter.js'
@@ -146,6 +146,23 @@ describe('injected grouped routes', () => {
 })
 
 describe('partial results and safe failures', () => {
+  it.each(['translate', 'review'] as const)('reports %s cleanup failure as one partial result with nonzero exit', async operation => {
+    const total: AdapterUsage = { requests: 2, inputTokens: null, outputTokens: null, costUsd: 0, paidEquivalentUsd: null, model: 'codex/fixture', billing: 'subscription' }
+    const usage = { perLocale: {}, total }
+    const diagnostics = [{ code: 'CLEANUP_TIMEOUT', message: 'Execution cleanup timed out', severity: 'error' as const }]
+    const result = operation === 'translate' ? translationResult({ translated: 1, pending: 2, cancelled: true, usage, diagnostics }) : reviewResult({ cancelled: true, usage, diagnostics })
+    const failed = async (): Promise<never> => { throw new ExecutionCleanupError(result) }
+    for (const json of [true, false]) {
+      const test = harness(operation === 'translate' ? { translate: failed } : { review: failed }, { json })
+      expect(await test.handlers[operation]({})).toBe(3)
+      expect(test.stderr()).toContain('CLEANUP_TIMEOUT')
+      if (json) {
+        expect(test.json()).toMatchObject(result)
+        expect(test.stdout().trim().split('\n')).toHaveLength(1)
+      } else expect(test.stdout()).toMatch(/Total\s+2\s+unknown\s+unknown/)
+    }
+  })
+
   it.each(['translate', 'review'] as const)('stops a pre-aborted %s before configuration or engine construction', async command => {
     const caller = new AbortController()
     caller.abort()

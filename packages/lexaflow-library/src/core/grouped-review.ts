@@ -17,7 +17,8 @@ import { GroupConfigSchema, type GroupConfig, type GroupDiagnostic, type GroupEn
 import type { QaCheck } from '../types/qa.js'
 import { RuntimeGroupSchema, type ObservedRuntimeGroup } from '../types/runtime-group.js'
 import { UsageError } from './errors.js'
-import { createExecutionControl, drainExecutionCleanup, isExecutionStopped, type ExecutionControl, type ExecutionControlOptions } from './execution-control.js'
+import { createExecutionControl, isExecutionStopped, type ExecutionControl, type ExecutionControlOptions } from './execution-control.js'
+import { captureGroupedCleanup, finishGroupedCleanup, type GroupedCleanupState } from './grouped-cleanup.js'
 import { groupedWriteResources } from './grouped-pipeline.js'
 import { qaGroupedSnapshot } from './grouped-qa.js'
 import { inspectGrouped } from './grouped-status.js'
@@ -82,14 +83,20 @@ export function createGroupedReviewService(context: GroupedReviewContext): Group
 /** Standalone flagged review over a single leased source/output/state snapshot. */
 export async function reviewGroupedMessages(context: GroupedReviewContext, options: GroupReviewOptions = {}): Promise<GroupedReviewResult> {
   const control = createExecutionControl(options)
-  try { return await reviewControlledMessages(context, options, control) }
+  const cleanup: GroupedCleanupState<GroupedReviewResult> = {}
+  let failure: { error: unknown } | undefined
+  try {
+    const result = await reviewControlledMessages(context, options, control, cleanup)
+    cleanup.result = result
+    return result
+  } catch (error) { failure = { error }; throw error }
   finally {
-    try { await drainExecutionCleanup(control) }
+    try { await finishGroupedCleanup(control, cleanup, failure) }
     finally { control.dispose() }
   }
 }
 
-async function reviewControlledMessages(context: GroupedReviewContext, options: GroupReviewOptions, control: ExecutionControl): Promise<GroupedReviewResult> {
+async function reviewControlledMessages(context: GroupedReviewContext, options: GroupReviewOptions, control: ExecutionControl, cleanup: GroupedCleanupState<GroupedReviewResult>): Promise<GroupedReviewResult> {
   control.throwIfStopped()
   const started = Date.now()
   if (!OptionsSchema.safeParse(options).success) throw new UsageError('review: invalid review options')
@@ -122,6 +129,7 @@ async function reviewControlledMessages(context: GroupedReviewContext, options: 
     let revision = lock.revision
     const result: GroupedReviewResult = { locales: [], correctedIds: {}, duration: 0, diagnostics: [] }
     partial = result
+    cleanup.result = result
     const work: LocaleWork[] = []
     for (const locale of [...new Set(options.locales ?? config.targetLocales)]) {
       const handWritten = config.handWrittenLocales.includes(locale)
@@ -236,7 +244,7 @@ async function reviewControlledMessages(context: GroupedReviewContext, options: 
         operation = provider.review({ ...item.request, ...(maxCost === undefined ? {} : { budget: { maxCostUsd: maxCost, spentUsd: previousSpend ?? 0 } }) })
         response = await control.wait(operation)
       } catch (error) {
-        await drainExecutionCleanup(control)
+        await captureGroupedCleanup(control, cleanup)
         const usage = getErrorUsage(error) ?? getOperationUsage(operation)
         if (usage) result.usage = { perLocale: { ...result.usage?.perLocale, [locale]: usage }, total: result.usage ? sumUsage(result.usage.total, usage) : usage }
         if (isExecutionStopped(error) || stop()) {

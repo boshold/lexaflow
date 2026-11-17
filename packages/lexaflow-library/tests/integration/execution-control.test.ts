@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createEngine, ExecutionStoppedError, runPipeline, runReview } from '../../src/index.js'
 import { UsageError } from '../../src/core/errors.js'
+import { trackExecutionCleanup } from '../../src/core/execution-control.js'
 import { parseGroupLock } from '../../src/lock/v8-codec.js'
 import * as coordinator from '../../src/lock/coordinator.js'
 import type { WriteControl, WriteLease } from '../../src/lock/coordinator.js'
@@ -46,6 +47,19 @@ async function fixture(locales = ['de', 'fr', 'es']) {
 }
 
 describe('public execution control', () => {
+  it('preserves an unexpected factory failure when its owned cleanup also times out', async () => {
+    const f = await fixture(['de'])
+    const held = deferred<void>()
+    const failure = new Error('Unexpected factory failure')
+    try {
+      await expect(runPipeline({ ...f.context, adapter: undefined, createAdapter: (_config, control) => {
+        trackExecutionCleanup(held.promise, control ?? {})
+        throw failure
+      } }, { shutdownTimeoutMs: 20 })).rejects.toBe(failure)
+      expect(f.adapter.translateBatch).not.toHaveBeenCalled()
+    } finally { held.resolve() }
+  })
+
   it('rejects a pre-cancelled run before provider construction or writes', async () => {
     const f = await fixture()
     const controller = new AbortController()

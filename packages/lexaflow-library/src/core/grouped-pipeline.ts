@@ -21,7 +21,8 @@ import { resolveGroupReviewPolicy } from '../api/group-engine.js'
 import { OUTPUT_PATH_PRESETS, renderPathPattern } from '../utils/path-pattern.js'
 import { createLogger } from '../utils/logger.js'
 import { RunStoppedError } from './errors.js'
-import { createExecutionControl, drainExecutionCleanup, isExecutionStopped, type ExecutionControl, type ExecutionControlOptions } from './execution-control.js'
+import { createExecutionControl, isExecutionStopped, type ExecutionControl, type ExecutionControlOptions } from './execution-control.js'
+import { captureGroupedCleanup, finishGroupedCleanup, type GroupedCleanupState } from './grouped-cleanup.js'
 import { readInspectionSnapshot } from './inspection-snapshot.js'
 import { pluralProfileForGroup, validateCandidateGroup } from './message-gate.js'
 import { buildRuntimeGroups, buildSourceRuntimeGroups, groupInputHash } from './runtime-groups.js'
@@ -173,14 +174,20 @@ export function createGroupedTranslationService(context: GroupedPipelineContext)
 /** Internal v8 orchestration. Public engine selection stays independent. */
 export async function runGroupedPipeline(context: GroupedPipelineContext, options: GroupTranslateOptions = {}): Promise<GroupTranslateResult> {
   const control = createExecutionControl(options)
-  try { return await runControlledPipeline(context, options, control) }
+  const cleanup: GroupedCleanupState<GroupTranslateResult> = {}
+  let failure: { error: unknown } | undefined
+  try {
+    const result = await runControlledPipeline(context, options, control, cleanup)
+    cleanup.result = result
+    return result
+  } catch (error) { failure = { error }; throw error }
   finally {
-    try { await drainExecutionCleanup(control) }
+    try { await finishGroupedCleanup(control, cleanup, failure) }
     finally { control.dispose() }
   }
 }
 
-async function runControlledPipeline(context: GroupedPipelineContext, options: GroupTranslateOptions, control: ExecutionControl): Promise<GroupTranslateResult> {
+async function runControlledPipeline(context: GroupedPipelineContext, options: GroupTranslateOptions, control: ExecutionControl, cleanup: GroupedCleanupState<GroupTranslateResult>): Promise<GroupTranslateResult> {
   control.throwIfStopped()
   const started = Date.now()
   const cwd = resolve(context.cwd ?? process.cwd())
@@ -231,6 +238,7 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: G
       countPending: plan.metrics.countPending, handWritten: config.handWrittenLocales,
     }
     partial = result
+    cleanup.result = result
     const stop = () => {
       if (result.cancelled || result.deadlineExceeded) return true
       try { control.throwIfStopped() }
@@ -401,7 +409,7 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: G
         }
         if (response.aborted) { result.stopped = { reason: response.aborted.reason, message: `Translation stopped by ${response.aborted.reason}`, pending: result.pending }; break }
       } catch (error) {
-        await drainExecutionCleanup(control)
+        await captureGroupedCleanup(control, cleanup)
         const usage = usageConsumed ? undefined : getErrorUsage(error) ?? getOperationUsage(operation)
         if (usage) result.usage = { perLocale: { ...result.usage?.perLocale, [locale]: usage }, total: result.usage ? sumUsage(result.usage.total, usage) : usage }
         if (isExecutionStopped(error) || stop()) {

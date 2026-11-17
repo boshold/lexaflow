@@ -1,4 +1,5 @@
 import { UsageError } from './errors.js'
+import type { ReviewRunResult, TranslateResult } from '../types/engine.js'
 
 export interface ExecutionControlOptions {
   signal?: AbortSignal
@@ -25,8 +26,9 @@ export class ExecutionStoppedError extends Error {
 
 export class ExecutionCleanupError extends Error {
   override readonly name = 'ExecutionCleanupError'
+  readonly code = 'CLEANUP_TIMEOUT'
 
-  constructor() { super('Execution cleanup timed out') }
+  constructor(readonly result?: TranslateResult | ReviewRunResult) { super('Execution cleanup timed out') }
 }
 
 const shutdownDeadlines = new WeakMap<ExecutionControlOptions, number>()

@@ -1,7 +1,7 @@
 import { watch as chokidarWatch, type FSWatcher } from 'chokidar'
 import type { LexaflowConfig } from '../types/config.js'
 import type { GroupEngine, GroupTranslateOptions, GroupTranslateResult, WatchSession } from '../types/group-engine.js'
-import { createExecutionControl, ExecutionStoppedError, executionShutdownDeadline, isExecutionStopped } from '../core/execution-control.js'
+import { createExecutionControl, ExecutionCleanupError, ExecutionStoppedError, executionShutdownDeadline, isExecutionStopped } from '../core/execution-control.js'
 import { RunStoppedError, UsageError } from '../core/errors.js'
 import { SourceCatalogError } from '../core/source-catalog.js'
 import { OutputSnapshotError } from '../core/output-snapshot.js'
@@ -63,6 +63,11 @@ export function createWatcher(options: WatcherOptions): { start(): Promise<Watch
         try {
           report(await translate({ ...snapshot, signal: control?.signal }))
         } catch (error) {
+          if (error instanceof ExecutionCleanupError && error.result !== undefined && 'translated' in error.result) {
+            report(error.result)
+            fail(error)
+            return
+          }
           if (isExecutionStopped(error)) {
             if (error.code === 'DEADLINE_EXCEEDED') fail(error)
             else void stop().catch(() => {})
