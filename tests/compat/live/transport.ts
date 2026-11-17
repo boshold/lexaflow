@@ -5,10 +5,19 @@ import { invokeWithBudget } from '../budget/reservations.ts'
 import { type InvocationPlan } from '../live-policy.ts'
 
 export const liveModels = Object.freeze({ generator: 'claude-haiku-5-5', judge: 'claude-opus-5-5' })
-export const UsageSchema = z.object({ input_tokens: z.number().int().nonnegative(), output_tokens: z.number().int().nonnegative(), cache_creation_input_tokens: z.number().int().nonnegative().optional(), cache_read_input_tokens: z.number().int().nonnegative().optional(), cache_creation: z.object({ ephemeral_5m_input_tokens: z.number().int().nonnegative(), ephemeral_1h_input_tokens: z.number().int().nonnegative() }).optional() })
+export const UsageSchema = z.object({ input_tokens: z.number().int().nonnegative(), output_tokens: z.number().int().nonnegative(), inference_geo: z.enum(['global', 'us', 'not_available']).nullable(), speed: z.enum(['standard', 'fast']).nullable(), service_tier: z.enum(['standard', 'priority', 'batch']).nullable(), cache_creation_input_tokens: z.number().int().nonnegative().optional(), cache_read_input_tokens: z.number().int().nonnegative().optional(), cache_creation: z.object({ ephemeral_5m_input_tokens: z.number().int().nonnegative(), ephemeral_1h_input_tokens: z.number().int().nonnegative() }).optional() })
 export type ApiUsage = z.infer<typeof UsageSchema>
 export interface HttpAttempt { kind: 'generation' | 'preflight'; invocationId: string; cellId: string; model: string; status: number | null; usage: ApiUsage | null; chargedUsd: number | null; requestHash?: string }
-export const pricingVersion = 'anthropic-official-2026-11-17'
+export const pricingVersion = 'anthropic-official-2026-11-17-standard-global'
+export const standardBillingMode = Object.freeze({ inference_geo: 'global', speed: 'standard', service_tier: 'standard_only' })
+const StandardRequestPricingSchema = z.object({ inference_geo: z.literal('global').optional(), speed: z.literal('standard').optional(), service_tier: z.literal('standard_only').optional() })
+export function requireStandardRequestPricing(input: unknown): typeof standardBillingMode {
+  if (!StandardRequestPricingSchema.safeParse(input).success) throw new Error('LIVE_REQUEST_PRICING_UNSUPPORTED')
+  return standardBillingMode
+}
+export class UnsupportedUsagePricingError extends Error {
+  constructor(readonly usage: ApiUsage) { super('LIVE_RESPONSE_PRICING_UNSUPPORTED'); this.name = 'UnsupportedUsagePricingError' }
+}
 export function pricing(model: string) {
   if (model === liveModels.generator) return { version: pricingVersion, inputUsdPerMillion: 0.1, outputUsdPerMillion: 0.5 }
   if (model === liveModels.judge) return { version: pricingVersion, inputUsdPerMillion: 4, outputUsdPerMillion: 20 }
@@ -16,6 +25,7 @@ export function pricing(model: string) {
 }
 export function charge(model: string, usage: ApiUsage): number {
   const price = pricing(model)
+  if (usage.inference_geo !== 'global' || usage.speed !== 'standard' || usage.service_tier !== 'standard') throw new UnsupportedUsagePricingError(usage)
   const write = usage.cache_creation_input_tokens ?? 0
   const read = usage.cache_read_input_tokens ?? 0
   const detailedWrite = (usage.cache_creation?.ephemeral_5m_input_tokens ?? 0) + (usage.cache_creation?.ephemeral_1h_input_tokens ?? 0)
@@ -52,6 +62,7 @@ export async function withBudgetedAnthropic<T>(context: HttpContext, operation: 
     if (Buffer.byteLength(text) > 90_000) throw new Error('LIVE_INPUT_BOUND_EXCEEDED')
     const body = RequestSchema.parse(JSON.parse(text))
     if (body.model !== context.model || body.stream === true || hasCacheControl(body)) throw new Error('LIVE_REQUEST_UNSUPPORTED')
+    const billingMode = requireStandardRequestPricing(body)
     const maxOutputTokens = Math.min(body.max_tokens ?? 8192, 8192)
     const maxInputTokens = Buffer.byteLength(text) + 4096
     const invocationId = `http-${randomUUID()}`
@@ -59,7 +70,7 @@ export async function withBudgetedAnthropic<T>(context: HttpContext, operation: 
     const plan: InvocationPlan = { invocationId, runId: context.runId, cellId: context.cellId, tool: context.tool, purpose: 'generation', provider: 'anthropic', model: body.model, billing: 'paid', liveCallsAllowed: true, sdkRetries: 0, maxInputTokens, maxOutputTokens, outputBoundSupported: true, pricing: pricing(body.model) }
     return invokeWithBudget(context.store, plan, async control => {
       context.attempts.push(attempt)
-      const response = await fetcher(original.url, { method: 'POST', headers: original.headers, body: JSON.stringify({ ...body, max_tokens: maxOutputTokens }), signal: AbortSignal.any([original.signal, control.signal]), redirect: 'error' })
+      const response = await fetcher(original.url, { method: 'POST', headers: original.headers, body: JSON.stringify({ ...body, ...billingMode, max_tokens: maxOutputTokens }), signal: AbortSignal.any([original.signal, control.signal]), redirect: 'error' })
       attempt.status = response.status
       if (!response.ok) {
         const knownZero = [400, 401, 403, 404, 413, 429].includes(response.status)
