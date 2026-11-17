@@ -21,7 +21,7 @@ Current observations distinguish test infrastructure success from product contra
 | Null source leaf | Lexaflow rejects it; fixture silently skips it. Both leave the empty target unchanged. |
 | Strict missing-only | Lexaflow preserves present invalid, empty, unknown and edited values while adding absence. fixture has no equivalent mode and remains unsupported. |
 | Incremental human preservation | Both preserve existing wording and add missing content. Lexaflow retains protected pending work and CLI exit 3; a passing preservation assertion does not turn that command into a CI success. |
-| Raw malformed source | The corpus requires refusal. Lexaflow currently escapes `Broken {` into `Broken {'{'}` and succeeds without a provider call. Both public surfaces retain a failed comparison result; this is an app defect awaiting its own correction. |
+| Raw malformed source | The corpus exposed auto-escaping of `Broken {` in the original comparison at `50ffe63`. The corrected producer retains raw syntax, and the gate explicitly rejects a dangling brace that both tested compiler versions silently drop. Both installed surfaces now refuse before provider dispatch or output/state writes. Separate positive regressions preserve raw placeholders, links, literals, plurals and gender variants. |
 | Metadata directives | Lexaflow's JSON projection is exercised. fixture has no mapping for those directives; unsupported does not mean silently dropping guidance. Native JSON5/YAML preservation is not measured by this projection. |
 | Recovery, review-policy and historical internal fixtures | No neutral translation-adapter operation exists here. Their explicit unsupported rows are not product passes; separate phase tests cover Lexaflow's contracts. |
 

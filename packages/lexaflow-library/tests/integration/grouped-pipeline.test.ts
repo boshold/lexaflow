@@ -80,6 +80,19 @@ describe('internal grouped translation pipeline', () => {
     expect(await f.read()).toEqual({ blank: ' \n ', raw: 'Brand {name}' })
   })
 
+  it.each(['Broken {', 'Broken }', 'Broken @:', "Broken {'unclosed}"])(
+    'rejects malformed authored raw syntax %j before changing output or state', async value => {
+      const f = await fixture({ message: { $raw: true, $value: 'Brand {{name}}' } })
+      await runGroupedPipeline(f.context)
+      const files = ['out/en.json', 'out/de.json', '.lexaflow-lock.json']
+      const before = await Promise.all(files.map(file => readFile(join(f.cwd, file))))
+      await writeFile(join(f.cwd, 'source.json'), JSON.stringify({ message: { $raw: true, $value: value } }))
+      await expect(runGroupedPipeline(f.context)).rejects.toMatchObject({ code: 'SOURCE_INVALID', exitCode: 3 })
+      expect(f.createAdapter).not.toHaveBeenCalled()
+      expect(await Promise.all(files.map(file => readFile(join(f.cwd, file))))).toEqual(before)
+    },
+  )
+
   it('joins by opaque source member IDs despite shuffled responses and identical display keys', async () => {
     const f = await fixture({ welcome: { $male: 'Hello man', $female: 'Hello woman' }, count: { $one: '{{count}} item', $other: '{{count}} items' } })
     f.respond(request => ({ translations: [...request.texts].reverse().map(text => ({ id: text.id, translatedValue: `DE ${text.value}` })) }))

@@ -296,26 +296,26 @@ export function projectSourceGroupedMessage(input: RuntimeGroup): string {
 function renderSourceMessage(input: RuntimeGroup, sourceSyntax: boolean): string {
   const group = RuntimeGroupSchema.parse(input)
   const vue = group.render.format !== 'i18next'
-  const outputInterpolation = {
+  const outputInterpolation = (isRaw: boolean | undefined) => ({
     ...(sourceSyntax ? group.render.sourceInterpolation : group.render.interpolation),
-    ...(vue && !sourceSyntax ? { escapeLiteral: escapeVueI18nLiteral } : {}),
-  }
-  const restore = (value: string) => {
+    ...(vue && !sourceSyntax && isRaw !== true ? { escapeLiteral: escapeVueI18nLiteral } : {}),
+  })
+  const restore = (value: string, isRaw: boolean | undefined) => {
     const tokenized = tokenize(value, group.render.sourceInterpolation, { protectVueI18nSyntax: vue })
-    return detokenize(tokenized.tokenized, outputInterpolation, tokenized.variableSpacing)
+    return detokenize(tokenized.tokenized, outputInterpolation(isRaw), tokenized.variableSpacing)
   }
   const first = group.members[0]
   if (!first) throw new GroupedOutputError('GROUP_INCOMPLETE', group.runtimeKey, 'Runtime group has no source member')
-  if (first.entry.pluralForm !== undefined) return group.members.map(member => restore(member.entry.value)).join(' | ')
+  if (first.entry.pluralForm !== undefined) return group.members.map(member => restore(member.entry.value, member.entry.isRaw)).join(' | ')
   const indices = group.render.sourceFormIndices
-  if (indices === null || indices.every((index, position) => index === position) && indices.length === group.render.sourceForms) return restore(first.entry.value)
+  if (indices === null || indices.every((index, position) => index === position) && indices.length === group.render.sourceForms) return restore(first.entry.value, first.entry.isRaw)
   const tokenized = tokenize(first.entry.value, group.render.sourceInterpolation, { protectVueI18nSyntax: vue })
   const source = splitPipePluralForms(tokenized.tokenized)
   if (source.length !== group.render.sourceForms) throw new GroupedOutputError('GROUP_INCOMPLETE', group.runtimeKey, 'Source pipe layout differs from its profile')
   return indices.map((index) => {
     const value = source[index]
     if (value === undefined) throw new GroupedOutputError('GROUP_INCOMPLETE', group.runtimeKey, 'Source copy index is out of range')
-    return detokenize(value.trim(), outputInterpolation, tokenized.variableSpacing)
+    return detokenize(value.trim(), outputInterpolation(first.entry.isRaw), tokenized.variableSpacing)
   }).join(' | ')
 }
 

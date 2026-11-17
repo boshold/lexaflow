@@ -9,6 +9,7 @@ import { AiConfigSchema } from '../../src/adapters/ai/schema.js'
 import { countTokens } from '../../src/adapters/ai/tokens.js'
 import { createCodexRunner } from '../../src/adapters/ai/agent/codex.js'
 import { createAgentLanguageModel, type AgentRunRequest, type AgentRunner } from '../../src/adapters/ai/agent/language-model.js'
+import { createSubscriptionDefinition } from '../../src/adapters/ai/providers/subscription.js'
 
 // Tokenizer startup precedes the cancellation and cleanup clocks.
 beforeAll(async () => { await countTokens('Hello') }, 30_000)
@@ -100,7 +101,8 @@ if (config.hold) {
         },
       }
       const ai = AiConfigSchema.parse({ provider: 'codex', review: false })
-      const adapter = new AiAdapter(ai, { concurrency: 1, retries: 0, failureMode: 'continue' }, { model: createAgentLanguageModel('codex', undefined, runner) })
+      const { meta } = createSubscriptionDefinition('codex', runner, 'none')
+      const adapter = new AiAdapter(ai, { concurrency: 1, retries: 0, failureMode: 'continue' }, { model: createAgentLanguageModel('codex', undefined, runner), meta })
       adapter.checkStatus = async () => ({ available: true })
       const config = LexaflowConfigSchema.parse({
         sourceLocale: 'en', targetLocales: ['de', 'fr'], sourceFiles: ['sources/*.json'],

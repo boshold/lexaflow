@@ -40,7 +40,11 @@ describe('provider-free grouped source emission', () => {
     const options = config(format === 'nuxt-i18n' ? 'nuxt-i18n' : 'vue-i18n')
     const input = {
       product: 'Paper', greeting: 'Hello {{name}}', spaced: 'Hello {{ name }}', listed: 'Hello {{0}}',
-      raw: { $value: 'Raw {{name}} @:product', $raw: true }, linked: 'Open @:product', upper: 'Open @.upper:product',
+      raw: { $value: 'Raw {{name}} @:product', $raw: true },
+      rawLiteral: { $value: "Use {'{'}braces{'}'} {'@'} {'|'}", $raw: true },
+      rawList: { $value: '{{0}} and {{0}}', $raw: true },
+      rawPlural: { $raw: true, $one: 'One {{count}} paper', $other: '{{count}} papers' },
+      linked: 'Open @:product', upper: 'Open @.upper:product',
       quoted: "Open @:{'product'}", email: 'Write to info@example.com', braces: 'Use {braces} and } here',
       price: 'Costs $5, not ${amount}', literal: "Yes {'|'} No", placeholderText: 'Keep __LEXAFLOW_1__ and {{name}}',
       protectedMarker: "{'__LEXAFLOW_2__'} {{name}}", variableMarker: '{{__LEXAFLOW_2__}} {{name}}',
@@ -56,6 +60,10 @@ describe('provider-free grouped source emission', () => {
       expect(i18n.global.t('spaced', { name: 'Ada' })).toBe('Hello Ada')
       expect(i18n.global.t('listed', ['Ada'])).toBe('Hello Ada')
       expect(i18n.global.t('raw', { name: 'Ada' })).toBe('Raw Ada Paper')
+      expect(i18n.global.t('rawLiteral')).toBe('Use {braces} @ |')
+      expect(i18n.global.t('rawList', ['Ada'])).toBe('Ada and Ada')
+      expect(i18n.global.t('rawPlural', 1)).toBe('One 1 paper')
+      expect(i18n.global.t('rawPlural', 5)).toBe('5 papers')
       expect(i18n.global.t('linked')).toBe('Open Paper')
       expect(i18n.global.t('upper')).toBe('Open PAPER')
       expect(i18n.global.t('quoted')).toBe('Open Paper')

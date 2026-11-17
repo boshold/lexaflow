@@ -48,6 +48,15 @@ describe('restored message gate', () => {
     expect(codes(validateCandidateGroup(input, 'Hello {}', {}))).toContain('MESSAGE_SYNTAX_INVALID')
   })
 
+  it.each(['translation', 'review', 'adopt', 'import', 'raw', 'source'] satisfies MessagePolicy['producer'][])(
+    'rejects compiler-dropped dangling braces for %s', producer => {
+      const input = group('Hello')
+      for (const candidate of ['Hello {', 'Hello { ', 'Hello {\n\t']) {
+        expect(codes(validateCandidateGroup(input, candidate, { producer }))).toContain('MESSAGE_SYNTAX_INVALID')
+      }
+    },
+  )
+
   it('preserves named/list multiplicity and rejects extra or renamed placeholders', () => {
     const input = group('{{0}} {{0}} {{name}}')
     expect(validateCandidateGroup(input, '{name} {0} {0}', {}).accepted).toBe(true)
@@ -114,6 +123,23 @@ describe('restored message gate', () => {
     const input = group({ $raw: true, $value: 'Raw {{name}}' })
     expect(codes(validateCandidateGroup(input, '{name', { producer: 'raw' }))).toContain('MESSAGE_SYNTAX_INVALID')
     expect(codes(validateCandidateGroup(input, 'Raw', { producer: 'raw' }))).toContain('MESSAGE_PLACEHOLDERS_INVALID')
+  })
+
+  it.each(['vue-i18n', 'nuxt-i18n'] as const)('does not repair malformed raw source for %s', outputFormat => {
+    for (const value of ['Broken {', 'Broken }', 'Broken @:', "Broken {'unclosed}"]) {
+      const input = group({ $raw: true, $value: value }, config => { config.outputFormat = outputFormat })
+      const candidate = renderSourceGroupedMessage(input)
+      expect(candidate).toBe(value)
+      expect(codes(validateCandidateGroup(input, candidate, { producer: 'raw' }))).toContain('SOURCE_MESSAGE_INVALID')
+    }
+  })
+
+  it('keeps valid raw literal braces and quoted links outside the dangling-brace guard', () => {
+    for (const value of ["Literal {'{'} ", "Literal {'{ '} ", "Literal {'\\u007b'} ", "@:{'key{ '}"]) {
+      const input = group({ $raw: true, $value: value })
+      expect(renderSourceGroupedMessage(input)).toBe(value)
+      expect(validateCandidateGroup(input, value, { producer: 'raw' }).accepted).toBe(true)
+    }
   })
 
   it('defaults Nuxt HTML rejection and Vue allowance diagnostics without escaping', () => {

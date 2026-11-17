@@ -135,6 +135,11 @@ export function validateCandidateGroup(input: RuntimeGroup, candidate: string, i
       for (const token of parseTokens(tokens.tokenized)) add(placeholders, `n:${token.name}`)
       return [{ placeholders, literals: [], links: detectLinkedMessages(value).map(link => ({ raw: link.raw, key: link.key })) }]
     }
+    // The compiler silently drops a dangling opening brace with no placeholder token.
+    if (/\{\s*$/.test(value)) {
+      diagnostic(sourceMessage ? 'SOURCE_MESSAGE_INVALID' : 'MESSAGE_SYNTAX_INVALID', 'Unterminated closing brace')
+      return undefined
+    }
     let invalid = false
     const result = baseCompile(value, {
       jit: true, optimize: false, location: true,

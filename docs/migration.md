@@ -116,6 +116,8 @@ Update browser plural rules and emitted artifacts together. `pluralRulesFor(loca
 
 A literal Vue pipe must use `{'|'}`. Runtime syntax, token multiplicity, links, literals, HTML policy, and complete plural/gender groups pass a shared gate. Nuxt HTML defaults to rejection; explicit allowance must match its compiler. `$raw`, imported, and existing human values still require structural safety. New arrays/extensions wait for every required descendant instead of creating holes or null fillers; direct i18next array-index plural/gender variants need a named key inside the item.
 
+Raw Vue/Nuxt source values no longer auto-escape malformed message syntax. They still convert configured source placeholders, such as `{{name}}` to `{name}`, and retain valid links, literals and plural forms. Write literal braces and at signs explicitly, for example `{'{'}text{'}'}` and `info{'@'}example.com`. A dangling brace or malformed link fails before provider dispatch or output/state changes. Ordinary non-raw source text keeps its automatic literal escaping; i18next raw values are unchanged.
+
 AI verification uses the resolved runtime profile for the narrow singleton count-token exception. Ordinary repeated placeholders, links and literals keep exact parity. A permitted count-review collapse can use one `other` form even when overrides omit that category, while retaining count tokens; unrelated unknown or duplicate categories remain invalid.
 
 Static link availability/cycle warnings are advisory without the application's actual loaded composition. `validation.linkFallbackLocales` is an analysis hint, not a full Nuxt/Vue fallback resolver.
