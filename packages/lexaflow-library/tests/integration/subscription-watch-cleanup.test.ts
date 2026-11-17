@@ -1,13 +1,17 @@
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import { createEngine, createWatcher, LexaflowConfigSchema, parseLock, type GroupTranslateResult, type WatchSession } from '../../src/index.js'
 import { AiAdapter } from '../../src/adapters/ai/adapter.js'
 import { AiConfigSchema } from '../../src/adapters/ai/schema.js'
+import { countTokens } from '../../src/adapters/ai/tokens.js'
 import { createCodexRunner } from '../../src/adapters/ai/agent/codex.js'
 import { createAgentLanguageModel, type AgentRunRequest, type AgentRunner } from '../../src/adapters/ai/agent/language-model.js'
+
+// Tokenizer startup precedes the cancellation and cleanup clocks.
+beforeAll(async () => { await countTokens('Hello') }, 30_000)
 
 const fixtureParent = fileURLToPath(new URL('../.tmp/subscription-watch/', import.meta.url))
 const posix = process.platform === 'linux' || process.platform === 'darwin'

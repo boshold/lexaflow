@@ -236,6 +236,34 @@ describe('grouped inspection', () => {
     await writeFile(f.sourceFile, '{"hello":"Hello again"}')
     expect((await f.qa()).reviewed).toBe(0)
   })
+  it('invalidates pre-portability encoding acceptance without changing translation freshness', async () => {
+    const f = await fixture({ hello: 'Palette' }, { hello: 'PaÅ‚eta' })
+    await adoptGroupedOutputs(f.context, { locales: ['de'] })
+    const { config, snapshot } = await inspectGrouped(f.context, 'require-current-lock')
+    const group = snapshot.outputs[0]?.groups[0]
+    if (!group?.observedHash) throw new Error('Missing group')
+    const lock = parseGroupLock(await readFile(f.lockFile, 'utf8'))
+    const storedGroup = lock.groups[group.id]
+    const state = storedGroup?.targets.de
+    if (!storedGroup || !state) throw new Error('Missing state')
+    const policy = resolveGroupReviewPolicy(config, 'de')
+    const oldPolicyHash = reviewPolicyHash({ ...policy, checkRevision: '3' })
+    const review = { valueHash: group.observedHash, inputHash: groupInputHash(group), policyHash: oldPolicyHash, structurallyValid: true }
+    const reviewed = withAcceptedGroupChecks(state, review, ['encoding'])
+    expect([...acceptedGroupChecks(reviewed, review)]).toEqual(['encoding'])
+    storedGroup.targets.de = reviewed
+    await writeFile(f.lockFile, serializeGroupLock(lock))
+    const before = await Promise.all([readFile(f.lockFile), readFile(f.outputFile)])
+    expect(reviewPolicyHash(policy)).not.toBe(oldPolicyHash)
+    const qa = await f.qa()
+    expect(qa.findings.filter(finding => finding.check === 'encoding')).toEqual([
+      expect.objectContaining({ message: 'mis-decoded characters "Å‚"', severity: 'warning' }),
+    ])
+    expect(qa.findings.find(finding => finding.check === 'encoding')?.reviewed).not.toBe(true)
+    expect(qa.reviewed).toBe(0)
+    expect(await f.services.status()).toMatchObject({ locales: [{ outdated: 0, drifted: 0 }] })
+    expect(await Promise.all([readFile(f.lockFile), readFile(f.outputFile)])).toEqual(before)
+  })
   it('fingerprints GroupIds and checks every value with local pinned since filtering', async () => {
     const f = await fixture({ hello: 'Hello', other: 'Other' }, { hello: 'Hello', other: 'Other' })
     const git = (...args: string[]) => execFileSync('git', args, { cwd: f.cwd, stdio: 'pipe' })

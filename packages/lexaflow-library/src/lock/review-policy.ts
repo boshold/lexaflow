@@ -12,7 +12,7 @@ import type { TargetState } from './v8-schema.js'
 import type { QaCheck } from '../types/qa.js'
 
 // Bump when check semantics change, even if their configuration is unchanged.
-export const REVIEW_CHECK_REVISION = '3'
+export const REVIEW_CHECK_REVISION = '4'
 
 export { ReviewTermNotesSchema } from '../config/term-notes-schema.js'
 

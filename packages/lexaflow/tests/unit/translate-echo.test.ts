@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { AiAdapter, AiConfigSchema, loadLexaflowConfigWithSources } from '@bosdev/lexaflow-library'
 import type { LexaflowConfig, TranslationConfig } from '@bosdev/lexaflow-library'
@@ -54,6 +54,11 @@ function fakeModel(answer: (items: PromptItem[]) => PromptItem[]) {
     },
   }
 }
+
+beforeAll(async () => {
+  const adapter = new AiAdapter(AiConfigSchema.parse({ provider: 'google', apiKey: 'not-a-real-key', review: false }), { concurrency: 1, retries: 0, failureMode: 'continue' })
+  await adapter.estimate({ sourceLocale: 'en', targetLocale: 'de', texts: [{ id: 'warmup', key: 'warmup', value: 'Hello' }] })
+}, 30_000)
 
 const testDirs: string[] = []
 

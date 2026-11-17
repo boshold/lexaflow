@@ -81,7 +81,7 @@ Missing mode rejects `--force`, `--prune`, and `--reset-lock` before side effect
 
 For example, German source `{ "save": "Speichern", "cancel": "Abbrechen" }` and English output `{ "save": "Save changes" }` become `{ "save": "Save changes", "cancel": "Cancel" }` in missing mode. A later German edit does not replace the present English wording. A present `"cancel": ""` stays empty and is reported by QA.
 
-Both CI recipes below fill missing messages only. Configure `sourceLocale: 'de'` and the intended `targetLocales`, inject `ANTHROPIC_API_KEY` through the CI secret mechanism, then run:
+The [CI guide and inactive workflow templates](docs/ci-translation.md) cover trusted secrets, budgets and partial-result artifacts. Both CI recipes below fill missing messages only. Configure `sourceLocale: 'de'` and the intended `targetLocales`, inject `ANTHROPIC_API_KEY` through the CI secret mechanism, then run:
 
 ```sh
 # PR: German to missing English messages

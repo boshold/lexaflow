@@ -20,6 +20,10 @@ const CODE_PAGES: ReadonlyArray<{ name: string; script?: 'Cyrl' | 'Grek' }> = [
   { name: 'iso-8859-7', script: 'Grek' },
 ]
 
+// https://encoding.spec.whatwg.org/index-windows-1252.txt; ICU differs across Node versions.
+const WINDOWS_1252_C1 = '\u20AC\u0081\u201A\u0192\u201E\u2026\u2020\u2021\u02C6\u2030\u0160\u2039\u0152\u008D\u017D\u008F'
+  + '\u0090\u2018\u2019\u201C\u201D\u2022\u2013\u2014\u02DC\u2122\u0161\u203A\u0153\u009D\u017E\u0178'
+
 interface Tables {
   pages: CodePage[]
   /** Any character that is a continuation byte (0x80 to 0xBF) in one of the code pages */
@@ -32,10 +36,12 @@ function loadTables(): Tables {
   if (tables) return tables
   const continuation = new Set<string>()
   const pages = CODE_PAGES.map(({ name, script }) => {
-    const decoder = new TextDecoder(name)
+    const decoder = name === 'windows-1252' ? undefined : new TextDecoder(name)
     const bytes = new Map<string, number>()
     for (let byte = 0x80; byte <= 0xFF; byte++) {
-      const char = decoder.decode(Uint8Array.of(byte))
+      const char = decoder
+        ? decoder.decode(Uint8Array.of(byte))
+        : byte < 0xA0 ? WINDOWS_1252_C1.charAt(byte - 0x80) : String.fromCharCode(byte)
       if (char.length !== 1 || char < '\u00A0' || char === '\uFFFD' || bytes.has(char)) continue
       bytes.set(char, byte)
       if (byte <= 0xBF) continuation.add(char)

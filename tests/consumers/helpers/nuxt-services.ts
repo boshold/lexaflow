@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
-import { access, lstat, mkdir, readFile, realpath, symlink, writeFile } from 'node:fs/promises'
+import { access, lstat, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { delimiter, dirname, join, resolve } from 'node:path'
 import { z } from 'zod'
 import { repositoryRoot, runProcess, setupEnvironment, workRoot } from './process.ts'
@@ -31,7 +31,11 @@ async function linkTool(name: string, target: string): Promise<void> {
   try { await symlink(target, path) }
   catch (error) {
     if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error
-    assert.equal(await realpath(path), await realpath(target), `Stale prepared ${name} launcher`)
+    assert.ok((await lstat(path)).isSymbolicLink(), `Refusing to replace non-symlink ${name} launcher`)
+    if (await realpath(path) !== await realpath(target)) {
+      await rm(path)
+      await symlink(target, path)
+    }
   }
 }
 

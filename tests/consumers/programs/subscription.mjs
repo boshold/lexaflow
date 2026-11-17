@@ -47,6 +47,15 @@ if (provider === 'codex') {
 await writeFile('source.json', JSON.stringify({
   greeting: { $value: 'Hello friend', $context: 'Friendly greeting in a demo application' },
 }))
+// Load this module format's tokenizer before the controlled translation deadline.
+const warmupAdapter = library.resolveAdapter('ai', library.LexaflowConfigSchema.parse({
+  sourceLocale: 'en', targetLocales: ['de'], sourceFiles: ['source.json'], outputFormat: 'vue-i18n',
+  ai: { provider, review: false },
+}))
+const beforeWarmup = sdk.getConsumerStubState()
+assert.equal(typeof warmupAdapter.estimate, 'function')
+await warmupAdapter.estimate({ sourceLocale: 'en', targetLocale: 'de', texts: [{ id: 'warmup', key: 'warmup', value: 'Hello' }] })
+assert.deepEqual(sdk.getConsumerStubState(), beforeWarmup)
 const engine = library.createEngine({
   sourceLocale: 'en', targetLocales: ['de'], sourceFiles: ['source.json'],
   outputDir: 'out', outputFormat: 'vue-i18n', lockFile: 'state.lock', adapter: 'ai',

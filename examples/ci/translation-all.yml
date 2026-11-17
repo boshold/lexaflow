@@ -1,0 +1,31 @@
+# Inactive consumer template. Dispatch from a reviewed, trusted ref only.
+name: Fill missing translations in all configured locales
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  translate:
+    runs-on: ubuntu-latest
+    environment: trusted-translation
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Replace with your pinned Node/pnpm setup and frozen project install.
+      - name: Install project dependencies
+        run: corepack pnpm install --frozen-lockfile
+      - name: Fill absent messages, including EN
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          LEXAFLOW_MAX_COST: '2'
+        run: bash examples/ci/translate.sh all
+      - name: Retain translation result, including partial failures
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: translation-all
+          path: translation-artifact/
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 7

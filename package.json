@@ -13,7 +13,10 @@
     "build": "pnpm -r build",
     "test:consumer": "vitest run --config tests/consumers/vitest.config.ts",
     "test:consumer:setup": "node tests/consumers/setup.ts",
-    "typecheck:consumer": "tsc --project tests/consumers/tsconfig.json"
+    "typecheck:consumer": "tsc --project tests/consumers/tsconfig.json",
+    "test:consumer:prepare": "bash tests/consumers/ci-prepare.sh",
+    "test:consumer:ci": "node tests/consumers/ci-run.ts",
+    "test:ci": "NODE_OPTIONS=\"--import=$PWD/tests/setup/offline.mjs\" pnpm test"
   },
   "devDependencies": {
     "@types/micromatch": "^4.0.10",

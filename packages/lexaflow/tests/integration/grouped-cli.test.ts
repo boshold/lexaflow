@@ -2,12 +2,17 @@ import { spawn, spawnSync } from 'node:child_process'
 import { mkdtemp, readFile, rm, writeFile, mkdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { Writable } from 'node:stream'
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createLoadedEngine, loadLexaflowConfigWithSources, parseGroupLock } from '@bosdev/lexaflow-library'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { AiAdapter, AiConfigSchema, createLoadedEngine, loadLexaflowConfigWithSources, parseGroupLock } from '@bosdev/lexaflow-library'
 import type { GroupExecutionControl, TranslateBatchRequest, TranslationAdapter } from '@bosdev/lexaflow-library'
 import { createProgram } from '../../src/cli/index.js'
 import { createJsonReporter, runReportedCommand } from '../../src/cli/json-reporter.js'
 import type { GroupedCommandDependencies } from '../../src/cli/grouped-commands.js'
+
+beforeAll(async () => {
+  const adapter = new AiAdapter(AiConfigSchema.parse({ provider: 'google', apiKey: 'not-a-real-key', review: false }), { concurrency: 1, retries: 0, failureMode: 'continue' })
+  await adapter.estimate({ sourceLocale: 'en', targetLocale: 'de', texts: [{ id: 'warmup', key: 'warmup', value: 'Hello' }] })
+}, 30_000)
 
 const dirs: string[] = []
 afterEach(async () => { vi.unstubAllEnvs(); for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true }) })

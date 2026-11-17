@@ -1,12 +1,16 @@
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it } from 'vitest'
 import { createEngine, createGroupId, ExecutionCleanupError, getAdapterErrorUsage, parseLock, type LexaflowConfig, type TranslationAdapter } from '../../src/index.js'
 import { AiAdapter } from '../../src/adapters/ai/adapter.js'
 import { createAgentLanguageModel, type AgentRunRequest, type AgentRunner } from '../../src/adapters/ai/agent/language-model.js'
 import { createSubscriptionDefinition } from '../../src/adapters/ai/providers/subscription.js'
 import { AiConfigSchema } from '../../src/adapters/ai/schema.js'
+import { countTokens } from '../../src/adapters/ai/tokens.js'
+
+// Tokenizer startup precedes the cancellation and cleanup clocks.
+beforeAll(async () => { await countTokens('Hello') }, 30_000)
 
 const fixtureParent = fileURLToPath(new URL('../.tmp/grouped-cleanup/', import.meta.url))
 const shutdownTimeoutMs = 30

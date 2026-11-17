@@ -10,7 +10,9 @@ const Identity = z.object({ runtime: z.string(), session: z.string(), daemonPid:
 const Browser = z.object({ session: z.string(), socketDirectory: z.string(), directory: z.string(), groups: z.array(z.number().int().positive()), pids: z.array(z.number().int().positive()), ready: z.boolean() })
 const Services = z.array(z.object({ name: z.string(), state: z.string(), pid: z.number().int().positive().optional() }))
 const signal = z.enum(['SIGINT', 'SIGTERM']).parse(process.argv[2] ?? 'SIGTERM')
-const child = spawn(process.execPath, [join(repositoryRoot, 'tests/consumers/nuxt/run.ts')], {
+const entry = z.enum(['consumer', 'ci']).parse(process.argv[3] ?? 'consumer')
+const evidenceName = entry === 'ci' ? `ci-${signal}` : signal
+const child = spawn(process.execPath, [join(repositoryRoot, entry === 'ci' ? 'tests/consumers/ci-run.ts' : 'tests/consumers/nuxt/run.ts')], {
   cwd: repositoryRoot,
   env: { ...setupEnvironment(), NODE_OPTIONS: `--import=${join(repositoryRoot, 'tests/setup/offline.mjs')}` },
   stdio: ['ignore', 'pipe', 'pipe'],
@@ -86,7 +88,7 @@ try {
   const shutdown = z.object({ pids: z.array(z.number().int().positive()), allExited: z.literal(true) }).parse(JSON.parse(await readFile(join(browser.directory, 'shutdown.json'), 'utf8')))
   assert.ok(shutdown.pids.length > 1)
   await mkdir(join(workRoot, 'signal'), { recursive: true })
-  await writeFile(join(workRoot, `signal/${signal}.json`), JSON.stringify({ signal, identity, result, elapsedMs: Date.now() - startedAt, pids: [...pids], browserPids, browserShutdown: shutdown, services: running, allExited: true, runtimeRemoved: true }, null, 2))
+  await writeFile(join(workRoot, `signal/${evidenceName}.json`), JSON.stringify({ signal, identity, result, elapsedMs: Date.now() - startedAt, pids: [...pids], browserPids, browserShutdown: shutdown, services: running, allExited: true, runtimeRemoved: true }, null, 2))
   console.log(`SIGNAL_PROOF=${JSON.stringify({ signal, pids: pids.size, browserPids: browserPids.length, result, allExited: true })}`)
 } finally {
   if (!finished) {
@@ -94,5 +96,5 @@ try {
     await poll(async () => finished ? true : undefined, 'failed probe owned runner cleanup', 90_000)
   }
   await mkdir(join(workRoot, 'signal'), { recursive: true })
-  await writeFile(join(workRoot, `signal/${signal}.log`), Buffer.concat([...stdout, ...stderr]))
+  await writeFile(join(workRoot, `signal/${evidenceName}.log`), Buffer.concat([...stdout, ...stderr]))
 }

@@ -1,5 +1,6 @@
+import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdir, symlink } from 'node:fs/promises'
+import { lstat, mkdir, realpath, rm, symlink } from 'node:fs/promises'
 import { delimiter, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -78,7 +79,15 @@ export async function consumerEnvironment(workspace: string): Promise<NodeJS.Pro
   await mkdir(home, { recursive: true })
   await mkdir(bin, { recursive: true })
   try { await symlink(process.execPath, join(bin, 'node')) }
-  catch (error) { if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error }
+  catch (error) {
+    if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error
+    const launcher = join(bin, 'node')
+    assert.ok((await lstat(launcher)).isSymbolicLink(), 'Consumer Node launcher must be an owned symlink')
+    if (await realpath(launcher) !== await realpath(process.execPath)) {
+      await rm(launcher)
+      await symlink(process.execPath, launcher)
+    }
+  }
   return {
     PATH: [bin, join(workspace, 'node_modules/.bin')].join(delimiter),
     HOME: home,

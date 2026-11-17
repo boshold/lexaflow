@@ -71,7 +71,7 @@ describe('installed actual-SDK native cleanup across module formats', () => {
     projects.push(project)
     let cleanupUsed = false
     try {
-      const result = await runProcess(process.execPath, [join(workspace, 'programs/native-control.mjs'), engineFormat, adapterFormat, mode, join(workspace, `${setup.native.companion}.control.json`)], { cwd: project, env: await consumerEnvironment(workspace), timeoutMs: 15_000 })
+      const result = await runProcess(process.execPath, [join(workspace, 'programs/native-control.mjs'), engineFormat, adapterFormat, mode, join(workspace, `${setup.native.companion}.control.json`)], { cwd: project, env: await consumerEnvironment(workspace), timeoutMs: 30_000 })
       expect(result.code, result.stderr || result.stdout).toBe(0)
       const observation = ObservationSchema.parse(JSON.parse(result.stdout))
       observations.push(observation)

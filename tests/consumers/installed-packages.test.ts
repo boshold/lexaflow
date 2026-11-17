@@ -35,6 +35,7 @@ beforeAll(async () => {
   for (const name of consumerNames) {
     const workspace = join(workRoot, name)
     const result = IdentitySchema.parse(output(await invoke(workspace, [join(workspace, 'programs/identity.mjs')])))
+    expect(result.node).toBe(process.version)
     for (const [packageName, identity] of Object.entries(result.direct)) {
       const artifact = setup.artifacts.find(item => item.name === packageName)
       expect(artifact).toBeDefined()

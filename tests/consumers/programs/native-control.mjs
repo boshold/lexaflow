@@ -24,6 +24,12 @@ const config = adapterLibrary.LexaflowConfigSchema.parse({
   outputFormat: 'vue-i18n', lockFile: 'state.lock', adapter: 'ai',
   translation: { retries: 0 }, ai: { provider: 'codex', review: false },
 })
+// Each module format owns a tokenizer cache; warm both before starting the deadline.
+for (const library of [esm, cjs]) {
+  const warmupAdapter = library.resolveAdapter('ai', config)
+  assert.equal(typeof warmupAdapter.estimate, 'function')
+  await warmupAdapter.estimate({ sourceLocale: 'en', targetLocale: 'de', texts: [{ id: 'warmup', key: 'warmup', value: 'Hello' }] })
+}
 const adapter = adapterLibrary.resolveAdapter('ai', config)
 const requestDeadlines = []
 const translateBatch = adapter.translateBatch.bind(adapter)

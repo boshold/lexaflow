@@ -43,6 +43,7 @@ try {
   if ('interrupted' in outcome) throw new Error(`Consumer runner interrupted by ${interrupted}`)
   if ('error' in outcome) throw outcome.error
   const { result } = outcome
+  await writeFile(join(workRoot, 'consumer.log'), result.stdout + result.stderr)
   process.stdout.write(result.stdout)
   process.stderr.write(result.stderr)
   assert.equal(result.code, 0, 'Hosted consumer suite failed')
