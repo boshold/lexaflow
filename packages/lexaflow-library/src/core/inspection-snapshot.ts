@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { z } from 'zod'
 import { GroupConfigSchema } from '../types/group-engine.js'
-import { renderSourceGroupedMessage } from '../emitters/grouped.js'
+import { parseGroupedDocument, renderSourceGroupedMessage, type RuntimeValue } from '../emitters/grouped.js'
 import { canonicalWriteResource, writeOwnerLiveness } from '../lock/coordinator.js'
 import { inspectTransactionGuards } from '../lock/recovery.js'
 import { transactionJournalPath, TransactionJournalSchema } from '../lock/transaction.js'
@@ -13,6 +13,7 @@ import type { MessageDiagnostic, MessagePolicy } from '../types/message-gate.js'
 import type { SourceCatalog } from '../types/source-tree.js'
 import { OUTPUT_PATH_PRESETS, renderPathPattern } from '../utils/path-pattern.js'
 import { readOutputSnapshot, readSourceSnapshot, type OutputSnapshot, type SnapshotIO, type SourceSnapshot } from './output-snapshot.js'
+import { countMessageHints, isCountHintCandidate } from './count-hints.js'
 import { validateCandidateGroup } from './message-gate.js'
 import { buildRuntimeGroups, buildSourceRuntimeGroups } from './runtime-groups.js'
 import { parseSourceCatalog } from './source-catalog.js'
@@ -34,6 +35,8 @@ export interface InspectionSnapshot {
   sources: { snapshot: SourceSnapshot; catalog: SourceCatalog }[]
   outputs: OutputSnapshot[]
   diagnostics: MessageDiagnostic[]
+  /** Group ids that an existing target value marks as count messages; pass to every further target group build */
+  countHints: ReadonlySet<string>
 }
 export class InspectionSnapshotError extends Error {
   constructor(readonly code: 'CONCURRENT_MODIFICATION' | 'RECOVERY_REQUIRED', readonly paths: readonly string[]) {
@@ -91,6 +94,7 @@ export async function readInspectionSnapshot(request: InspectionRequest): Promis
     const sources: InspectionSnapshot['sources'] = []
     const outputs: OutputSnapshot[] = []
     const diagnostics: MessageDiagnostic[] = []
+    let countHints: ReadonlySet<string> = new Set()
     let failure: { error: unknown } | undefined
     try {
       for (const source of sourceFiles) {
@@ -105,29 +109,37 @@ export async function readInspectionSnapshot(request: InspectionRequest): Promis
         diagnostics.push(...validateCandidateGroup(group, renderSourceGroupedMessage(group),
           { ...request.policy, producer: 'source' }).diagnostics)
       }
-      const groups = buildRuntimeGroups(entries, trees, config)
-      const byFile = new Map<string, typeof groups>()
+      const files = new Map<string, Uint8Array | null>()
       for (const source of sourceFiles) {
         for (const locale of config.targetLocales) {
-          const file = await canonicalWriteResource(resolve(renderPathPattern(
+          files.set(await canonicalWriteResource(resolve(renderPathPattern(
             config.output.path ?? OUTPUT_PATH_PRESETS[config.output.namespaceMode],
             { outputDir: config.outputDir, locale, namespace: source.namespace },
-          )))
-          byFile.set(file, [])
+          ))), null)
         }
       }
-      for (const group of groups) {
-        const file = await canonicalWriteResource(group.outputPath)
-        const list = byFile.get(file) ?? []
-        list.push({ ...group, outputPath: file })
-        byFile.set(file, list)
-      }
-      for (const [file, definitions] of byFile) {
+      const baseGroups = await Promise.all(buildRuntimeGroups(entries, trees, config)
+        .map(async group => ({ ...group, outputPath: await canonicalWriteResource(group.outputPath) })))
+      for (const group of baseGroups) files.set(group.outputPath, null)
+      const documents = new Map<string, RuntimeValue>()
+      const hintFiles = new Set(baseGroups.filter(isCountHintCandidate).map(group => group.outputPath))
+      for (const file of files.keys()) {
         paths.add(file)
         await captureJournal(file)
         // Retain failed parser input too, so transient invalid bytes can retry.
         const bytes = await optionalBytes(file, io)
         retain(file, bytes)
+        files.set(file, bytes)
+        if (bytes === null || !hintFiles.has(file)) continue
+        try { documents.set(file, parseGroupedDocument(Buffer.from(bytes).toString('utf8'))) } catch { /* reported by readOutputSnapshot */ }
+      }
+      countHints = countMessageHints(baseGroups, group => documents.get(group.outputPath), config)
+      const groups = countHints.size === 0 ? baseGroups : await Promise.all(buildRuntimeGroups(entries, trees, config, countHints)
+        .map(async group => ({ ...group, outputPath: await canonicalWriteResource(group.outputPath) })))
+      const byFile = new Map<string, typeof groups>([...files.keys()].map(file => [file, []]))
+      for (const group of groups) byFile.get(group.outputPath)?.push(group)
+      for (const [file, definitions] of byFile) {
+        const bytes = files.get(file) ?? null
         const output = await readOutputSnapshot(file, definitions, {
           policy: request.policy, io: { readFile: async () => {
             if (bytes === null) throw Object.assign(new Error('Absent'), { code: 'ENOENT' })
@@ -167,7 +179,7 @@ export async function readInspectionSnapshot(request: InspectionRequest): Promis
     if (abandoned) throw new InspectionSnapshotError('RECOVERY_REQUIRED', [...markers.keys()])
     if (failure !== undefined) throw failure.error
     if (request.mode === 'require-current-lock' && (lock.status === 'invalid' || lock.status === 'unsupported')) throw lock.error
-    return { lock, sources, outputs, diagnostics }
+    return { lock, sources, outputs, diagnostics, countHints }
   }
   throw new InspectionSnapshotError('CONCURRENT_MODIFICATION', [...paths])
 }

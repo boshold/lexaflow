@@ -204,7 +204,7 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: G
     const configSnapshots = await Promise.all(configFiles.map(async file => snapshotOf(file, await bytesAt(file))))
     const entries = inspection.sources.flatMap(source => source.catalog.entries)
     const trees = new Map(inspection.sources.map(source => [source.catalog.file, source.catalog.tree]))
-    const groups = await Promise.all(buildRuntimeGroups(entries, trees, config).map(async group => ({ ...group, outputPath: await canonicalWriteResource(group.outputPath) })))
+    const groups = await Promise.all(buildRuntimeGroups(entries, trees, config, inspection.countHints).map(async group => ({ ...group, outputPath: await canonicalWriteResource(group.outputPath) })))
     const invalidSources = new Set(groups.filter(group => !validateCandidateGroup(group, renderSourceGroupedMessage(group), {
       producer: 'source', htmlMessages: config.validation.htmlMessages,
     }).accepted).map(pair))

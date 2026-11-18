@@ -140,12 +140,21 @@ function validateAddresses(groups: readonly RuntimeGroup[]): void {
   }
 }
 
+function runtimeKeyOf(path: readonly (string | number)[], config: LexaflowConfig): SourcePath {
+  return config.output.flatKeys ? flattenPath(path) : [...path]
+}
+
+function vueRuntimeKey(first: RuntimeSourceMember, config: LexaflowConfig): SourcePath {
+  return runtimeKeyOf(first.entry.contextVariant ? [...first.logicalPath, first.entry.contextVariant] : first.logicalPath, config)
+}
+
 function buildGroups(
   entries: readonly SourceEntry[],
   trees: ReadonlyMap<string, SourceTree>,
   config: LexaflowConfig,
   locales: readonly string[],
   sourceOutput: boolean,
+  countHints: ReadonlySet<string> = new Set(),
 ): RuntimeGroup[] {
   const parsedTrees = new Map([...trees].map(([file, tree]) => [file, SourceTreeSchema.parse(tree)]))
   const families = new Map<string, RuntimeSourceMember[]>()
@@ -180,7 +189,8 @@ function buildGroups(
     const tokens = tokenize(first.entry.value, config.interpolation, { protectVueI18nSyntax: vue }).tokenized
     const sourceForms = structured ? family.length : vue ? countPipePluralForms(tokens) : 1
     const countMessage = structured || (vue && pipeMode === 'cldr' && first.entry.isRaw !== true
-      && (sourceForms > 1 || parseTokens(tokens).some(token => countVariables.includes(token.name))))
+      && (sourceForms > 1 || parseTokens(tokens).some(token => countVariables.includes(token.name))
+        || !sourceOutput && countHints.has(createGroupId(first.entry.namespace, vueRuntimeKey(first, config)))))
     const fill = !sourceOutput && (config.translation.fillPluralForms ?? !vue)
     const sourceCategories = family.flatMap(member => member.entry.pluralForm === undefined ? [] : [member.entry.pluralForm])
     const basePath = first.logicalPath
@@ -240,18 +250,18 @@ function buildGroups(
       }
 
       const addGroup = (members: RuntimeGroupMember[], sourceMembers: RuntimeSourceMember[], forms: PluralForm[]) => {
-        const path = [...basePath]
-        if (vue) {
-          if (first.entry.contextVariant) path.push(first.entry.contextVariant)
-        } else {
+        let runtimeKey: SourcePath
+        if (vue) runtimeKey = vueRuntimeKey(first, config)
+        else {
+          const path = [...basePath]
           const entry = members[0]?.entry
           if (!entry) throw new Error('Runtime group has no target members')
           const suffix = `${entry.contextVariant ? `_${entry.contextVariant}` : ''}${entry.pluralForm ? `_${entry.pluralForm}` : ''}`
           const last = path.at(-1)
           if (suffix && typeof last !== 'string') fail(entry, 'i18next cannot suffix a direct array index; put plural/gender messages under a named key in the array item')
           if (suffix && typeof last === 'string') path[path.length - 1] = `${last}${suffix}`
+          runtimeKey = runtimeKeyOf(path, config)
         }
-        const runtimeKey = config.output.flatKeys ? flattenPath(path) : path
         groups.push(RuntimeGroupSchema.parse({
           id: createGroupId(first.entry.namespace, runtimeKey), locale, outputPath, runtimeKey,
           memberIds: [...new Set([...sourceMembers.map(member => member.id), ...members.map(member => member.id)])].sort(compareCodeUnits),
@@ -277,8 +287,9 @@ export function buildRuntimeGroups(
   entries: readonly SourceEntry[],
   trees: ReadonlyMap<string, SourceTree>,
   config: LexaflowConfig,
+  countHints?: ReadonlySet<string>,
 ): RuntimeGroup[] {
-  return buildGroups(entries, trees, config, config.targetLocales, false)
+  return buildGroups(entries, trees, config, config.targetLocales, false, countHints)
 }
 
 export function buildSourceRuntimeGroups(

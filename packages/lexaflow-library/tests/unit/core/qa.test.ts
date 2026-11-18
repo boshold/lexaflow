@@ -187,6 +187,17 @@ describe('checkValue', () => {
     ])
   })
 
+  it('pipe-plurals: takes the expected forms and count flag from the runtime group', () => {
+    const fromGroup = (countMessage: boolean): QaValueContext => ctx({ targetLocale: 'cs', pipePlurals: 'cldr',
+      ...(countMessage ? { countMessages: new Set(['admin::orders.title::::']) } : {}),
+      pipeExpectation: () => ({ forms: 3, categories: ['one', 'few', 'other'] }) })
+    expect(checks('Datei | Dateien', 'Soubory', fromGroup(true))).toEqual([])
+    expect(checks('Datei | Dateien', 'Soubor | Soubory | Souborů', fromGroup(true))).toEqual([])
+    expect(checks('Datei | Dateien', 'Soubor | Soubory', fromGroup(true))).toEqual(['pipe-plurals: expected 1 or 3 plural form(s) (one | few | other), got 2'])
+    expect(checks('Datei | Dateien', 'Soubory', fromGroup(false))).toEqual(['pipe-plurals: expected 3 plural form(s) (one | few | other), got 1'])
+    expect(checks('Anhänge', 'Attachments', ctx({ targetLocale: 'en', pipeExpectation: () => ({ forms: 1, categories: [] }) }))).toEqual([])
+  })
+
   it('pipe-plurals: cldr decimals expect a form for the decimal-only category', () => {
     const polish = ctx({ targetLocale: 'pl', pipePlurals: 'cldr', pluralDecimals: 'cldr' })
     expect(checks('one item | {count} items', 'jeden | {count} elementy | {count} elementów | {count} elementu', polish)).toEqual([])

@@ -56,8 +56,10 @@ export interface QaValueContext {
   pipePlurals: PipePluralMode
   pluralForms?: Record<string, PluralForm[]>
   pluralDecimals?: PluralDecimals
-  /** Ids of count messages whose source has one form (`oneFormCountMessages`) */
+  /** Ids of count messages; one form is valid for them (collapsed) */
   countMessages?: ReadonlySet<string>
+  /** Expected pipe forms from the runtime group; overrides the count derived from the source */
+  pipeExpectation?: (id: string) => { forms: number; categories?: readonly PluralForm[] } | undefined
   /** Placeholders that hold the count (`output.countVariables`); default `count` and `n` */
   countVariables?: readonly string[]
   glossary: Record<string, Record<string, string>>
@@ -326,8 +328,9 @@ export function checkValue(
   }
 
   if (ctx.output.pipePlurals && entry.pluralForm === undefined) {
-    const countMessage = source.pipeForms === 1 && ctx.countMessages?.has((ctx.entryIdentity ?? entryId)(entry)) === true
-    const expected = pipePluralTarget(source.pipeForms, {
+    const identity = (ctx.entryIdentity ?? entryId)(entry)
+    const countMessage = ctx.countMessages?.has(identity) === true
+    const expected = ctx.pipeExpectation?.(identity) ?? pipePluralTarget(source.pipeForms, {
       mode: ctx.pipePlurals,
       sourceLocale: ctx.sourceLocale,
       targetLocale: ctx.targetLocale,
@@ -337,7 +340,7 @@ export function checkValue(
     // A count message with equal forms is written as one form
     const collapsed = countMessage && output.pipeForms === 1
     if (output.pipeForms !== expected.forms && !collapsed) {
-      const categories = expected.categories ? ` (${expected.categories.join(' | ')})` : ''
+      const categories = expected.categories?.length ? ` (${expected.categories.join(' | ')})` : ''
       const forms = countMessage && expected.forms > 1 ? `1 or ${expected.forms}` : `${expected.forms}`
       findings.push({ check: 'pipe-plurals', message: `expected ${forms} plural form(s)${categories}, got ${output.pipeForms}` })
     }

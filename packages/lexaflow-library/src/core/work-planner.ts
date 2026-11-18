@@ -158,7 +158,8 @@ export function planMessageWork(snapshot: MessageWorkSnapshot, inputGroups: read
           ...(group.countMessage ? { count: true } : {}) }
         action = { kind: 'accept', group, state: accepted }
       } else if (!handWritten && valid && drift && options.humanEdits === 'preserve' && state !== undefined) {
-        action = { kind: 'record-drift', group, state: { origin: 'human', valueHash: observed.observedHash, inputHash: state.inputHash } }
+        action = { kind: 'record-drift', group, state: { origin: 'human', valueHash: observed.observedHash, inputHash: state.inputHash,
+          ...(state.count ? { count: true } : {}) } }
       }
     }
     plan.actions.push(action)

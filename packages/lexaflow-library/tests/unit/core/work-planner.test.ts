@@ -67,6 +67,14 @@ describe('pure grouped work planner', () => {
     if (action?.kind === 'record-drift') expect(action.state).toEqual({ origin: 'human', inputHash: hash('old'), valueHash: hash('Hallo') })
   })
 
+  it('record-drift keeps the count memory of the previous state', async () => {
+    const groups = definitions()
+    const snapshot = await fixture(groups, { greeting: 'Hallo' }, group => state(group, 'previous', { count: true, inputHash: hash('old') }))
+    const action = planMessageWork(snapshot, groups).actions[0]
+    expect(action?.kind).toBe('record-drift')
+    if (action?.kind === 'record-drift') expect(action.state).toEqual({ origin: 'human', inputHash: hash('old'), valueHash: hash('Hallo'), count: true })
+  })
+
   it.each(['', 'Hallo', 'Broken {name'])('missing preserves every present value: %j', async value => {
     const groups = definitions()
     const snapshot = await fixture(groups, { greeting: value }, group => state(group, 'previous', { origin: 'human', inputHash: hash('old') }))

@@ -1,4 +1,5 @@
-import { baseCompile, detectHtmlTag, type MessageNode } from '@intlify/message-compiler'
+import { detectHtmlTag, type MessageNode } from '@intlify/message-compiler'
+import { compileVueMessage } from './vue-syntax.js'
 import { z } from 'zod'
 import { renderSourceGroupedMessage } from '../emitters/grouped.js'
 import { CandidateGateResultSchema, MessagePolicySchema, type CandidateGateResult, type MessageDiagnostic, type MessagePolicy } from '../types/message-gate.js'
@@ -135,20 +136,11 @@ export function validateCandidateGroup(input: RuntimeGroup, candidate: string, i
       for (const token of parseTokens(tokens.tokenized)) add(placeholders, `n:${token.name}`)
       return [{ placeholders, literals: [], links: detectLinkedMessages(value).map(link => ({ raw: link.raw, key: link.key })) }]
     }
-    // The compiler silently drops a dangling opening brace with no placeholder token.
-    if (/\{\s*$/.test(value)) {
-      diagnostic(sourceMessage ? 'SOURCE_MESSAGE_INVALID' : 'MESSAGE_SYNTAX_INVALID', 'Unterminated closing brace')
+    const result = compileVueMessage(value)
+    if (!result.ok) {
+      for (const error of result.errors) diagnostic(sourceMessage ? 'SOURCE_MESSAGE_INVALID' : 'MESSAGE_SYNTAX_INVALID', error)
       return undefined
     }
-    let invalid = false
-    const result = baseCompile(value, {
-      jit: true, optimize: false, location: true,
-      onError: (error) => {
-        invalid = true
-        diagnostic(sourceMessage ? 'SOURCE_MESSAGE_INVALID' : 'MESSAGE_SYNTAX_INVALID', error.message)
-      },
-    })
-    if (invalid) return undefined
     const messages = result.ast.body.type === PLURAL_NODE ? result.ast.body.cases : [result.ast.body]
     return messages.map(message => vueForm(value, message))
   }
@@ -158,7 +150,15 @@ export function validateCandidateGroup(input: RuntimeGroup, candidate: string, i
   const expectedCount = vue ? group.render.targetForms : 1
   if (sourceForms.length !== expectedCount) diagnostic('SOURCE_MESSAGE_INVALID', 'Rendered source does not fulfill its required form count')
   const collapsed = expectedCount > 1 && candidateForms.length === 1 && group.countMessage
-  if (candidateForms.length !== expectedCount && !collapsed) diagnostic('MESSAGE_FORMS_INVALID', `Expected ${expectedCount} message form(s), received ${candidateForms.length}`)
+  if (candidateForms.length !== expectedCount && !collapsed) {
+    const expected = group.countMessage && expectedCount > 1 ? `1 or ${expectedCount}` : `${expectedCount}`
+    const hint = vue && expectedCount === 1 && group.render.sourceForms === 1 && candidateForms.length > 1
+      ? group.render.pipePlurals === 'cldr'
+        ? '; the source has one form: write the source as a plural, add a count placeholder, or write exactly the plural forms of the target locale'
+        : '; the source has one form: write the source as a plural or remove the forms'
+      : ''
+    diagnostic('MESSAGE_FORMS_INVALID', `${group.locale}: expected ${expected} message form(s), received ${candidateForms.length}${hint}`)
+  }
   const authoredBlank = expectedCount === 1 && group.render.sourceForms === 1 && group.sourceMembers.length === 1
     && group.sourceMembers[0]?.entry.pluralForm === undefined && source.trim().length === 0 && candidate === source
   if (vue && candidateForms.length > 1 && splitPipePluralForms(candidate).some(part => part.trim().length === 0)) {

@@ -74,6 +74,11 @@ export function qaGroupedSnapshot(config: GroupConfig, cwd: string, snapshot: In
       pluralDecimals: config.output.pluralDecimals, countVariables: config.output.countVariables,
       glossary: config.ai?.glossary ?? {}, qa: config.qa ?? {}, entryIdentity: entry => identities.get(entry) ?? '',
       countMessages: new Set(current.filter(group => group.countMessage).map(group => group.id)),
+      pipeExpectation: (id) => {
+        const group = definitions.get(id)
+        return group === undefined || group.render.format === 'i18next' ? undefined
+          : { forms: group.render.targetForms, categories: group.requiredForms }
+      },
       authoredBlankIds: new Set(current.filter(group => group.valid && group.observedValue?.trim() === '' && group.observedValue === group.sourceMembers[0]?.entry.value
         && group.render.sourceForms === 1 && group.render.targetForms === 1 && group.sourceMembers.length === 1
         && group.sourceMembers[0]?.entry.pluralForm === undefined).map(group => group.id)),

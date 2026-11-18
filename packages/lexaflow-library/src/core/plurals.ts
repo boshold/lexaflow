@@ -62,27 +62,3 @@ export function expectedForms(
 }
 
 export const DEFAULT_COUNT_VARIABLES: readonly string[] = ['count', 'n']
-
-export interface CountMessageInput {
-  sourceForms: number
-  placeholderNames: readonly string[]
-  countVariables: readonly string[]
-  lockCount: boolean
-  /** Form counts of the existing output values of this entry, per target locale */
-  existingForms: ReadonlyMap<string, number>
-  formsOf: (locale: string) => number
-}
-
-/**
- * A message whose translation needs the plural forms of its target locale: the source has pipe forms,
- * a count placeholder, an existing translation with exactly its locale's plural forms, or a lock entry
- * that remembers one of these.
- */
-export function isCountMessage(input: CountMessageInput): boolean {
-  if (input.sourceForms >= 2) return true
-  if (input.sourceForms === 1 && input.placeholderNames.some(name => input.countVariables.includes(name))) return true
-  for (const [locale, forms] of input.existingForms) {
-    if (forms >= 2 && forms === input.formsOf(locale)) return true
-  }
-  return input.lockCount
-}

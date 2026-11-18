@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { expectedForms, integerPluralForms, isCountMessage, pipePluralForms, pipePluralTarget, pluralRuleForProfile, pluralRulesFor, requiredPluralForms, resolvePluralProfile } from '../../../src/core/plurals.js'
+import { expectedForms, integerPluralForms, pipePluralForms, pipePluralTarget, pluralRuleForProfile, pluralRulesFor, requiredPluralForms, resolvePluralProfile } from '../../../src/core/plurals.js'
 import type { TranslationEntry } from '../../../src/types/entry.js'
 
 function entry(overrides: Partial<TranslationEntry> = {}): TranslationEntry {
@@ -179,42 +179,6 @@ describe('plural-rules entry', () => {
     const entry = await import('../../../src/plural-rules.js')
     expect(entry.pluralRulesFor(['pl']).pl!(1.5, 4)).toBe(3)
     expect(entry.pipePluralForms('pl', 'cldr')).toHaveLength(4)
-  })
-})
-
-describe('isCountMessage', () => {
-  const formsOf = (locale: string): number => pipePluralForms(locale).length
-  const base = { sourceForms: 1, placeholderNames: [], countVariables: ['count', 'n'], lockCount: false, existingForms: new Map<string, number>(), formsOf }
-
-  it('is true for a source with pipe forms', () => {
-    expect(isCountMessage({ ...base, sourceForms: 2 })).toBe(true)
-  })
-
-  it('is true for a one-form source with a count variable', () => {
-    expect(isCountMessage({ ...base, placeholderNames: ['count'] })).toBe(true)
-    expect(isCountMessage({ ...base, placeholderNames: ['name', 'n'] })).toBe(true)
-  })
-
-  it('is false for a one-form source with other placeholders only', () => {
-    expect(isCountMessage({ ...base, placeholderNames: ['name'] })).toBe(false)
-  })
-
-  it('ignores count variables with countVariables []', () => {
-    expect(isCountMessage({ ...base, placeholderNames: ['count'], countVariables: [] })).toBe(false)
-  })
-
-  it('is true when an existing translation has exactly its locale plural forms', () => {
-    expect(isCountMessage({ ...base, existingForms: new Map([['en', 2]]) })).toBe(true)
-    expect(isCountMessage({ ...base, existingForms: new Map([['cs', 3]]) })).toBe(true)
-  })
-
-  it('is false for an existing translation with another form count', () => {
-    expect(isCountMessage({ ...base, existingForms: new Map([['cs', 2], ['en', 1]]) })).toBe(false)
-    expect(isCountMessage({ ...base, existingForms: new Map([['ja', 1]]) })).toBe(false)
-  })
-
-  it('is true when the lock remembers a count message', () => {
-    expect(isCountMessage({ ...base, lockCount: true })).toBe(true)
   })
 })
 
