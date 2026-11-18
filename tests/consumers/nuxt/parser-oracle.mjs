@@ -29,4 +29,10 @@ for (const [name, message] of Object.entries(inputs)) {
   try { rendered = i18n.global.t('message') } catch { renderError = true } finally { i18n.dispose() }
   results[name] = { errors, rendered, renderError }
 }
-console.log(JSON.stringify({ versions: { vue: version('vue', createRequire(require.resolve('vue-i18n'))), runtime: version('vue-i18n'), compiler: version('@intlify/message-compiler') }, results }))
+// vue-i18n trims spaces next to `|`; a literal keeps them
+const plurals = {}
+for (const [name, message] of Object.entries({ edgeLiteral: "Anhang:{' '} | Anhänge: ", edgePlain: 'Anhang: | Anhänge: ' })) {
+  const i18n = createI18n({ legacy: false, locale: 'de', missingWarn: false, fallbackWarn: false, messages: { de: { message } } })
+  try { plurals[name] = [1, 2].map(count => i18n.global.t('message', count)) } finally { i18n.dispose() }
+}
+console.log(JSON.stringify({ versions: { vue: version('vue', createRequire(require.resolve('vue-i18n'))), runtime: version('vue-i18n'), compiler: version('@intlify/message-compiler') }, results, plurals }))

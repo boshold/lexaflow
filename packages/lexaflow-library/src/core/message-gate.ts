@@ -1,13 +1,13 @@
 import { detectHtmlTag, type MessageNode } from '@intlify/message-compiler'
 import { compileVueMessage } from './vue-syntax.js'
 import { z } from 'zod'
-import { renderSourceGroupedMessage } from '../emitters/grouped.js'
+import { pipeFormEdges, renderSourceGroupedMessage } from '../emitters/grouped.js'
 import { CandidateGateResultSchema, MessagePolicySchema, type CandidateGateResult, type MessageDiagnostic, type MessagePolicy } from '../types/message-gate.js'
 import { ObservedRuntimeGroupSchema, RuntimeGroupSchema, type RuntimeGroup } from '../types/runtime-group.js'
 import { generatedTextFailures } from './generated-text.js'
 import { localeListFor } from './locale-list.js'
 import { singletonMagnitudeForProfile, type ResolvedPluralProfile } from './plural-profile.js'
-import { detectLinkedMessages, detokenize, parseTokens, splitPipePluralForms, tokenize } from './tokenizer.js'
+import { detectLinkedMessages, detokenize, isSpaceLiteral, parseTokens, splitPipePluralForms, tokenize } from './tokenizer.js'
 
 export { CandidateGateResultSchema, MessagePolicySchema } from '../types/message-gate.js'
 export type { CandidateGateResult, MessageDiagnostic, MessagePolicy } from '../types/message-gate.js'
@@ -43,7 +43,11 @@ function vueForm(value: string, message: MessageNode): MessageForm {
     switch (item.type) {
       case NAMED_NODE: add(form.placeholders, `n:${item.key}`); break
       case LIST_NODE: add(form.placeholders, `l:${item.index}`); break
-      case LITERAL_NODE: form.literals.push(rawNode(value, item)); break
+      case LITERAL_NODE: {
+        const literal = rawNode(value, item)
+        if (!isSpaceLiteral(literal)) form.literals.push(literal)
+        break
+      }
       case LINKED_NODE: {
         const key = item.key.type === LINKED_KEY_NODE || item.key.type === LITERAL_NODE ? item.key.value : undefined
         form.links.push({ raw: rawNode(value, item), ...(key === undefined ? {} : { key }) })
@@ -170,6 +174,17 @@ export function validateCandidateGroup(input: RuntimeGroup, candidate: string, i
     diagnostic(html === 'reject' ? 'HTML_MESSAGE_REJECTED' : 'HTML_MESSAGE_ALLOWED', html === 'reject'
       ? 'HTML messages require an explicit policy matching the consumer strictMessage setting'
       : 'HTML is allowed; the consumer strictMessage setting must agree', html === 'reject' ? 'error' : 'warning')
+  }
+  if (vue && candidateForms.length > 1 && candidateForms.length === expectedCount) {
+    const raw = splitPipePluralForms(candidate)
+    const edges = pipeFormEdges(group)
+    for (let index = 0; index < raw.length - 1; index++) {
+      const literalEnd = /\{' +'\}$/.test((raw[index] ?? '').trimEnd())
+      const literalStart = /^\{' +'\}/.test((raw[index + 1] ?? '').trimStart())
+      if (edges?.[index]?.trail && !literalEnd || edges?.[index + 1]?.lead && !literalStart) {
+        diagnostic('MESSAGE_EDGE_WHITESPACE', `${group.locale}: whitespace at the edge of a plural form is trimmed by vue-i18n at runtime; write it as {' '}`, 'warning', index)
+      }
+    }
   }
   if (candidateForms.length !== expectedCount && !collapsed || sourceForms.length !== expectedCount) return finish()
   const profile = pluralProfileForGroup(group)

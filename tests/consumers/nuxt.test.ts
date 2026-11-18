@@ -12,7 +12,7 @@ import { inside } from './helpers/network.ts'
 const Info = z.object({ name: z.string(), version: z.string(), directory: z.string(), entry: z.string() })
 const Expected = z.record(z.string(), z.record(z.string(), z.union([z.string(), z.array(z.string())])))
 const Graph = z.object({ library: Info, cli: Info, module: Info, cliLibrary: Info, moduleLibrary: Info, nuxt: Info, i18n: Info, vue: Info, runtime: Info, core: Info, runtimeVue: Info, runtimeCompiler: Info, buildCompiler: Info, productCompiler: Info, expectedByLocale: Expected })
-const Parser = z.object({ versions: z.object({ vue: z.string(), runtime: z.string(), compiler: z.string() }), results: z.record(z.string(), z.object({ errors: z.array(z.number()), rendered: z.string().nullable(), renderError: z.boolean() })) })
+const Parser = z.object({ versions: z.object({ vue: z.string(), runtime: z.string(), compiler: z.string() }), results: z.record(z.string(), z.object({ errors: z.array(z.number()), rendered: z.string().nullable(), renderError: z.boolean() })), plurals: z.record(z.string(), z.array(z.string())) })
 let graph: z.infer<typeof Graph>
 let env: NodeJS.ProcessEnv
 let url: string
@@ -136,6 +136,8 @@ describe('pinned installed Nuxt consumer', () => {
       expect(result.results.modified?.rendered).toBe('PAPER')
       expect(result.results.quoted?.rendered).toBe('Paper')
       expect(result.results.malformed?.errors.length).toBeGreaterThan(0)
+      expect(result.plurals.edgeLiteral).toEqual(['Anhang: ', 'Anhänge: '])
+      expect(result.plurals.edgePlain).toEqual(['Anhang:', 'Anhänge: '])
     }
     expect(old.results.malformed?.renderError).toBe(false)
     expect(old.results.malformed?.rendered).toBe('{name')

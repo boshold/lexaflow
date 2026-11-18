@@ -133,6 +133,11 @@ export function splitPipePluralForms(value: string): string[] {
   return forms
 }
 
+/** A vue-i18n literal of spaces only (`{' '}`); it renders like plain spaces, so literal parity ignores it. */
+export function isSpaceLiteral(literal: string): boolean {
+  return /^\{' +'\}$/.test(literal)
+}
+
 /**
  * One form when all pipe forms of a tokenized value are equal after trimming (token ids aside); keeps the
  * leading whitespace of the first form and the trailing whitespace of the last.

@@ -4,7 +4,7 @@ import { resolve } from 'node:path'
 import { z } from 'zod'
 import { createLogger } from '../utils/logger.js'
 import { resolveGroupReviewPolicy } from '../api/group-engine.js'
-import { projectSourceGroupedMessage } from '../emitters/grouped.js'
+import { finalizeGroupedMessage, projectSourceGroupedMessage } from '../emitters/grouped.js'
 import { escapeVueI18nLiteral } from '../emitters/utils.js'
 import { withWriteResources, type WriteLease } from '../lock/coordinator.js'
 import { recoverPendingTransaction } from '../lock/recovery.js'
@@ -26,7 +26,7 @@ import { pluralProfileForGroup, validateCandidateGroup } from './message-gate.js
 import { newQaFindings } from './qa-baseline.js'
 import { REVIEW_CHECKS, selects } from './review-memory.js'
 import { groupInputHash } from './runtime-groups.js'
-import { collapseEqualPipeForms, detokenize, tokenize, tokenizeWithSourceIds } from './tokenizer.js'
+import { detokenize, tokenize, tokenizeWithSourceIds } from './tokenizer.js'
 import { getOperationUsage, getErrorUsage, priorSpend, sumEstimate, sumUsage } from './usage.js'
 
 const logger = createLogger('review')
@@ -291,7 +291,7 @@ async function reviewControlledMessages(context: GroupedReviewContext, options: 
         const correction = corrections.get(member.id)
         let value = correction === undefined ? member.existing : detokenize(correction, { ...candidate.group.render.interpolation,
           ...(candidate.group.render.format === 'i18next' ? {} : { escapeLiteral: escapeVueI18nLiteral }) }, member.source.variableSpacing)
-        if (correction !== undefined && candidate.group.countMessage && candidate.group.render.sourceForms === 1) value = collapseEqualPipeForms(value)
+        if (correction !== undefined) value = finalizeGroupedMessage(candidate.group, value)
         const corrected = value !== member.existing
         const gate = validateCandidateGroup(candidate.group, value, { producer: corrected ? 'review' : 'review-confirmation', htmlMessages: config.validation.htmlMessages, qa: config.qa })
         result.diagnostics.push(...gate.diagnostics)

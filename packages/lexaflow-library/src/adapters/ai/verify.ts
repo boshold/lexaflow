@@ -2,7 +2,7 @@ import { detectEcho } from '../../core/echo.js'
 import { generatedTextFailures, MARKUP_PATTERN, plainText, type TextChecks } from '../../core/generated-text.js'
 import type { EchoOptions } from '../../core/echo.js'
 import { singletonMagnitudeForProfile, type ResolvedPluralProfile } from '../../core/plural-profile.js'
-import { collapseEqualPipeForms, countPipePluralForms, detectLinkedMessages, detokenize, parseTokens, splitPipePluralForms } from '../../core/tokenizer.js'
+import { collapseEqualPipeForms, countPipePluralForms, detectLinkedMessages, detokenize, isSpaceLiteral, parseTokens, splitPipePluralForms } from '../../core/tokenizer.js'
 import type { InterpolationConfig } from '../../types/config.js'
 import type { PluralForm } from '../../types/entry.js'
 import type { ModelForms } from './response.js'
@@ -265,7 +265,7 @@ const VUE_LITERAL_PATTERN = /\{'(?:[^'\\]|\\.)*'\}/g
 /** vue-i18n literals outside `<x>` tokens. */
 function plainLiterals(value: string): string[] {
   const plain = value.replace(/<x id="\d+">[^<]*<\/x>/g, '')
-  return Array.from(plain.matchAll(VUE_LITERAL_PATTERN), match => match[0])
+  return Array.from(plain.matchAll(VUE_LITERAL_PATTERN), match => match[0]).filter(literal => !isSpaceLiteral(literal))
 }
 
 /** Joins `forms` in the order of `categories`; one form `other` stands for every count when `oneFormValid`. */

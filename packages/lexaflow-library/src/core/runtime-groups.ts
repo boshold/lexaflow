@@ -202,7 +202,9 @@ function buildGroups(
       if (vue) {
         let profile: ResolvedPluralProfile
         try {
-          profile = resolvePluralProfile({ sourceForms, ...(structured ? { sourceCategories } : {}), countMessage }, {
+          // The source-locale output of a one-form source stays that one form.
+          const expand = countMessage && !(sourceOutput && !structured && sourceForms === 1)
+          profile = resolvePluralProfile({ sourceForms, ...(structured ? { sourceCategories } : {}), countMessage: expand }, {
             mode: pipeMode, sourceLocale: config.sourceLocale, targetLocale: locale,
             overrides: config.output.pluralForms, decimals,
           })

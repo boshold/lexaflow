@@ -27,7 +27,7 @@ import { readInspectionSnapshot } from './inspection-snapshot.js'
 import { pluralProfileForGroup, validateCandidateGroup } from './message-gate.js'
 import { buildRuntimeGroups, buildSourceRuntimeGroups, groupInputHash } from './runtime-groups.js'
 import { planSourceArtifacts } from './source-artifacts.js'
-import { collapseEqualPipeForms, detokenize, splitPipePluralForms, tokenize } from './tokenizer.js'
+import { detokenize, splitPipePluralForms, tokenize } from './tokenizer.js'
 import { consistencyIndexForLocale, leftoverIndexForLocale, unchangedInOtherLocales } from './qa.js'
 import { localeLanguage } from './locale-language.js'
 import { REVIEW_CHECKS } from './review-memory.js'
@@ -160,8 +160,7 @@ function addInlineReviewEvidence(request: TranslateBatchRequest, config: GroupCo
   request.reviewedChecks = (id, translation) => {
     const item = catalog.byId.get(id)
     if (!item || item.group.members.length !== 1) return new Set()
-    let candidate = renderGroupedMessage(item.group, new Map([[id, restoreMember(item.group, item.member, translation)]]))
-    if (item.group.countMessage && item.group.render.sourceForms === 1) candidate = collapseEqualPipeForms(candidate)
+    const candidate = renderGroupedMessage(item.group, new Map([[id, restoreMember(item.group, item.member, translation)]]))
     const gate = validateCandidateGroup(item.group, candidate, { producer: 'existing', htmlMessages: config.validation.htmlMessages })
     return acceptedGroupChecks(target(item.group), { valueHash: hash(candidate), inputHash: groupInputHash(item.group), policyHash, structurallyValid: gate.accepted })
   }
@@ -400,8 +399,7 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: G
             if (translated === undefined) continue
             restored.set(member.id, restoreMember(group, member, translated))
           }
-          let candidate = renderGroupedMessage(group, restored)
-          if (group.countMessage && group.render.sourceForms === 1) candidate = collapseEqualPipeForms(candidate)
+          const candidate = renderGroupedMessage(group, restored)
           const gate = validateCandidateGroup(group, candidate, { producer: 'translation', htmlMessages: config.validation.htmlMessages, qa: config.qa })
           result.diagnostics.push(...gate.diagnostics)
           if (gate.accepted) values.set(pair(group), gate.value)

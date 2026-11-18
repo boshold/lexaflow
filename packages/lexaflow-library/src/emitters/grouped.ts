@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { detokenize, splitPipePluralForms, tokenize } from '../core/tokenizer.js'
+import { collapseEqualPipeForms, detokenize, splitPipePluralForms, tokenize } from '../core/tokenizer.js'
 import { RuntimeGroupSchema, type RuntimeGroup } from '../types/runtime-group.js'
 import { SourceMetadataSchema, SourcePathSchema, SourceTreeSchema, type SourcePath, type SourceTree } from '../types/source-tree.js'
 import { compareCodeUnits } from '../utils/compare.js'
@@ -282,7 +282,62 @@ export function renderGroupedMessage(group: RuntimeGroup, values: ReadonlyMap<st
     return z.string().parse(value)
   })
   if (parts.length === 0) throw new GroupedOutputError('GROUP_INCOMPLETE', group.runtimeKey, 'Runtime group has no members')
-  return parts.join(' | ')
+  return finalizeGroupedMessage(group, parts.join(' | '))
+}
+
+interface FormEdges { lead: string; trail: string }
+const NO_EDGES: FormEdges = { lead: '', trail: '' }
+
+const EDGE_UNIT = String.raw`(?:(?:<x id="\d+">)?\{'( +)'\}(?:<\/x>)?| +)`
+const LEADING_EDGE = new RegExp(`^${EDGE_UNIT}*`)
+const TRAILING_EDGE = new RegExp(`${EDGE_UNIT}*$`)
+
+/** Spaces of an edge run; plain spaces count only at an outer edge, since vue-i18n trims them next to `|`. */
+function edgeRunSpaces(run: string, outer: boolean): string {
+  let spaces = ''
+  for (const match of run.matchAll(new RegExp(EDGE_UNIT, 'g'))) spaces += match[1] ?? (outer ? match[0] : '')
+  return spaces
+}
+
+function spaceEdges(value: string, outerLead = true, outerTrail = true): FormEdges {
+  if (value.trim().length === 0 || trimSpaces(value).length === 0) return NO_EDGES
+  return { lead: edgeRunSpaces(LEADING_EDGE.exec(value)?.[0] ?? '', outerLead), trail: edgeRunSpaces(TRAILING_EDGE.exec(value)?.[0] ?? '', outerTrail) }
+}
+
+/** Strips plain spaces and space literals at both ends. */
+function trimSpaces(value: string): string {
+  return value.replace(LEADING_EDGE, '').replace(TRAILING_EDGE, '')
+}
+
+/** Edge spaces of each target form, taken from the source form it renders; undefined for i18next. */
+export function pipeFormEdges(group: RuntimeGroup): FormEdges[] | undefined {
+  if (group.render.format === 'i18next') return undefined
+  if (group.members[0]?.entry.pluralForm !== undefined) return group.members.map(member => spaceEdges(member.entry.value))
+  const first = group.sourceMembers[0]
+  if (!first) return undefined
+  const tokenized = tokenize(first.entry.value, group.render.sourceInterpolation, { protectVueI18nSyntax: true }).tokenized
+  const forms = splitPipePluralForms(tokenized)
+  const source = forms.map((form, index) => spaceEdges(form, index === 0, index === forms.length - 1))
+  const indices = group.render.sourceFormIndices
+  return Array.from({ length: group.render.targetForms }, (_, index) => source[indices?.[index] ?? index] ?? NO_EDGES)
+}
+
+/** vue-i18n trims spaces next to `|`: inner edge spaces become `{' '}`, the outer ends stay plain; existing edges are replaced. */
+function joinPipeForms(cores: readonly string[], edges: readonly FormEdges[]): string {
+  const literal = (spaces: string) => spaces.length === 0 ? '' : `{'${spaces}'}`
+  return cores.map((core, index) => {
+    const edge = edges[index] ?? NO_EDGES
+    return `${index === 0 ? edge.lead : literal(edge.lead)}${trimSpaces(core)}${index === cores.length - 1 ? edge.trail : literal(edge.trail)}`
+  }).join(' | ')
+}
+
+/** Collapses equal count forms, then gives each form the edge spaces of its source form. */
+export function finalizeGroupedMessage(group: RuntimeGroup, message: string): string {
+  const value = group.countMessage && group.render.sourceForms === 1 ? collapseEqualPipeForms(message) : message
+  const forms = splitPipePluralForms(value)
+  const edges = pipeFormEdges(group)
+  if (forms.length < 2 || edges === undefined || edges.length !== forms.length || edges.every(edge => !edge.lead && !edge.trail)) return value
+  return joinPipeForms(forms, edges)
 }
 
 export function renderSourceGroupedMessage(input: RuntimeGroup): string {
@@ -306,17 +361,22 @@ function renderSourceMessage(input: RuntimeGroup, sourceSyntax: boolean): string
   }
   const first = group.members[0]
   if (!first) throw new GroupedOutputError('GROUP_INCOMPLETE', group.runtimeKey, 'Runtime group has no source member')
-  if (first.entry.pluralForm !== undefined) return group.members.map(member => restore(member.entry.value, member.entry.isRaw)).join(' | ')
+  if (first.entry.pluralForm !== undefined) {
+    const forms = group.members.map(member => restore(member.entry.value, member.entry.isRaw))
+    const edges = group.members.map(member => spaceEdges(member.entry.value))
+    return !vue || sourceSyntax || edges.every(edge => !edge.lead && !edge.trail) ? forms.join(' | ') : joinPipeForms(forms, edges)
+  }
   const indices = group.render.sourceFormIndices
   if (indices === null || indices.every((index, position) => index === position) && indices.length === group.render.sourceForms) return restore(first.entry.value, first.entry.isRaw)
   const tokenized = tokenize(first.entry.value, group.render.sourceInterpolation, { protectVueI18nSyntax: vue })
   const source = splitPipePluralForms(tokenized.tokenized)
   if (source.length !== group.render.sourceForms) throw new GroupedOutputError('GROUP_INCOMPLETE', group.runtimeKey, 'Source pipe layout differs from its profile')
-  return indices.map((index) => {
+  const forms = indices.map((index) => {
     const value = source[index]
     if (value === undefined) throw new GroupedOutputError('GROUP_INCOMPLETE', group.runtimeKey, 'Source copy index is out of range')
     return detokenize(value.trim(), outputInterpolation(first.entry.isRaw), tokenized.variableSpacing)
-  }).join(' | ')
+  })
+  return sourceSyntax ? forms.join(' | ') : joinPipeForms(forms, pipeFormEdges(group) ?? [])
 }
 
 function flattenedPath(path: SourcePath, flatKeys: boolean): SourcePath {

@@ -15,7 +15,7 @@ import type { OtherTranslation } from './consistency.js'
 import { DEFAULT_COUNT_VARIABLES, pipePluralFormsFor, pipePluralTarget } from './plurals.js'
 import type { PluralDecimals } from './plurals.js'
 import type { PipePluralMode } from './plurals.js'
-import { countPipePluralForms, detectLinkedMessages, detokenize, parseTokens, splitPipePluralForms, tokenize } from './tokenizer.js'
+import { countPipePluralForms, detectLinkedMessages, detokenize, isSpaceLiteral, parseTokens, splitPipePluralForms, tokenize } from './tokenizer.js'
 
 export const DEFAULT_SEVERITY: Record<QaCheck, QaSeverity> = {
   'placeholders': 'error',
@@ -110,7 +110,7 @@ function tokenizedParts(tokenized: string, tokens: ReadonlyMap<number, string>, 
   const leadWord = /^[\p{L}\p{M}\p{N}]+/u.exec(leadText)?.[0] ?? ''
   return {
     variables,
-    literals: protectedTexts.filter(text => VUE_LITERAL.test(text)),
+    literals: protectedTexts.filter(text => VUE_LITERAL.test(text) && !isSpaceLiteral(text)),
     links: detectLinkedMessages(raw).map(link => link.raw),
     markup: plainWithMarkup.match(MARKUP) ?? [],
     pipeForms: countPipePluralForms(tokenized),
