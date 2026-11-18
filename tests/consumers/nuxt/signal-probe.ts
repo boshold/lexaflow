@@ -36,9 +36,9 @@ async function captureTree(pid: number): Promise<void> {
       try {
         const children = (await readFile(`/proc/${pid}/task/${task}/children`, 'utf8')).trim().split(/\s+/).filter(Boolean).map(Number)
         for (const descendant of children) { assert.ok(Number.isInteger(descendant) && descendant > 0); await captureTree(descendant) }
-      } catch (error) { if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error }
+      } catch (error) { if (!(error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ESRCH'))) throw error }
     }
-  } catch (error) { if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error }
+  } catch (error) { if (!(error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ESRCH'))) throw error }
 }
 try {
   const identity = await poll(async () => {
@@ -73,7 +73,7 @@ try {
       const stat = await readFile(`/proc/${entry}/stat`, 'utf8')
       const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ')
       if (browser.groups.includes(Number(fields[2])) && !browserPids.includes(Number(entry))) browserPids.push(Number(entry))
-    } catch (error) { if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error }
+    } catch (error) { if (!(error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ESRCH'))) throw error }
   }
   assert.ok(browserPids.length > 1, 'Signal proof requires actual browser processes')
   for (const pid of [identity.runnerPid, identity.daemonPid, ...browserPids]) await captureTree(pid)

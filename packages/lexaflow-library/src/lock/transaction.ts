@@ -7,7 +7,7 @@ import { mergeGroupedValues, parseGroupedDocument, readGroupedValue, serializeGr
 import type { RuntimeGroup } from '../types/runtime-group.js'
 import { SourcePathSchema, type SourcePath } from '../types/source-tree.js'
 import { assertWriteLease, canonicalWriteResource, withWriteResources, writeResourceGuardPath, type WriteLease } from './coordinator.js'
-import { emptyGroupLock, parseGroupLock, serializeGroupLock, withGroupTarget } from './v8-codec.js'
+import { emptyGroupLock, parseGroupLock, renderGroupLock, serializeGroupLockPayload, withGroupTargets } from './v8-codec.js'
 import { GroupLockError } from './v8-errors.js'
 import { GroupHashSchema, GroupLockSchema, type GroupLock, type TargetState } from './v8-schema.js'
 
@@ -300,21 +300,21 @@ export async function commitGroupTransaction(plan: GroupTransactionPlan): Promis
       let next = plan.project.mergeLock === undefined
         ? plan.project.resetLock === true ? { ...emptyGroupLock(), revision: lock.revision } : lock
         : GroupLockSchema.parse(plan.project.mergeLock)
-      const ids = new Set<string>()
-      for (const patch of plan.project.patches ?? []) {
-        if (plan.locale === null || ids.has(patch.id)) {
+      const patches = plan.project.patches ?? []
+      if (patches.length > 0) {
+        if (plan.locale === null || new Set(patches.map(patch => patch.id)).size !== patches.length) {
           throw new TransactionError('TRANSACTION_INVALID', lockPath, 'Target patches require a locale and unique group IDs')
         }
-        ids.add(patch.id)
-        next = withGroupTarget(next, patch.id, plan.locale, patch.target)
+        next = withGroupTargets(next, plan.locale, patches)
       }
-      const payloadChanged = serializeGroupLock({ ...next, revision: lock.revision }) !== serializeGroupLock(lock)
+      const payload = serializeGroupLockPayload(next)
+      const payloadChanged = payload !== serializeGroupLockPayload(lock)
       if (!trusted || writes.length > 0 || payloadChanged) {
         if (plan.project.mergeLock !== undefined && next.revision <= lock.revision) {
           throw new TransactionError('TRANSACTION_INVALID', lockPath, 'Merged revision must advance the current project revision')
         }
         afterRevision = RevisionSchema.parse(plan.project.mergeLock === undefined ? lock.revision + 1 : next.revision)
-        const after = serializeGroupLock({ ...next, revision: afterRevision })
+        const after = renderGroupLock(afterRevision, payload)
         writes.push({ file: lockPath, before, after })
       }
     }

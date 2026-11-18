@@ -59,7 +59,7 @@ const bridges = async () => {
   const result = []
   for (const pid of children) {
     try { if ((await readFile(`/proc/${pid}/cmdline`, 'utf8')).includes('codex-bridge.cjs')) result.push(pid) }
-    catch (error) { if (error.code !== 'ENOENT') throw error }
+    catch (error) { if (error.code !== 'ENOENT' && error.code !== 'ESRCH') throw error }
   }
   return result
 }

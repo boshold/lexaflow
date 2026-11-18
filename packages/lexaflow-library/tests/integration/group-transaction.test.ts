@@ -10,6 +10,7 @@ import { withWriteResources, writeResourceGuardPath, type WriteLease } from '../
 import { emptyGroupLock, parseGroupLock, serializeGroupLock, withGroupTarget } from '../../src/lock/v8-codec.js'
 import { commitGroupTransaction, transactionJournalPath, TransactionJournalSchema } from '../../src/lock/transaction.js'
 import type { TargetState } from '../../src/lock/v8-schema.js'
+import { createGroupId } from '../../src/utils/identity.js'
 
 let root: string
 const hash = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex')
@@ -111,6 +112,41 @@ describe('recoverable grouped transactions', () => {
     const committed = parseGroupLock(await fs.readFile(lock, 'utf8'), lock)
     expect(committed.groups[group.id]?.targets).toEqual({ en: target, fr: other })
     expect(committed.revision).toBe(1)
+  })
+
+  it('writes the same lock bytes as applying each patch on its own', async () => {
+    const { lock, plan } = await fixture()
+    const [kept, replaced, pruned, added] = ['kept', 'replaced', 'pruned', 'added'].map(key => createGroupId('demo', ['section', key]))
+    if (!kept || !replaced || !pruned || !added) throw new Error('Missing group IDs')
+    const state = (value: string): TargetState => ({ valueHash: hash(value), inputHash: hash(`input ${value}`), origin: 'machine' })
+    let existing = withGroupTarget({ ...emptyGroupLock(), revision: 5 }, kept, 'fr', state('kept fr'))
+    existing = withGroupTarget(existing, kept, 'en', state('kept en'))
+    existing = withGroupTarget(existing, replaced, 'en', state('old'))
+    existing = withGroupTarget(existing, pruned, 'en', state('pruned'))
+    await fs.writeFile(lock, serializeGroupLock(existing))
+    const patches = [
+      { id: replaced, target: { ...state('new'), origin: 'human' as const, count: true as const } },
+      { id: pruned },
+      { id: added, target: state('added') },
+      { id: kept },
+    ]
+    const expected = patches.reduce((current, patch) => withGroupTarget(current, patch.id, 'en', patch.target), existing)
+    expect(await commitGroupTransaction({ ...plan, outputs: [], project: { snapshot: await snapshot(lock), expectedRevision: 5, patches } }))
+      .toMatchObject({ changed: true, revision: 6 })
+    expect(await fs.readFile(lock, 'utf8')).toBe(serializeGroupLock({ ...expected, revision: 6 }))
+    expect(Object.keys(parseGroupLock(await fs.readFile(lock, 'utf8'), lock).groups).sort()).toEqual([added, kept, replaced].sort())
+  })
+
+  it('rejects duplicate patch IDs and patches without a locale', async () => {
+    const { lock, plan, groups } = await fixture()
+    const id = groups[0]!.id
+    const target: TargetState = { valueHash: hash('a'), inputHash: hash('b'), origin: 'machine' }
+    const project = { snapshot: await snapshot(lock), expectedRevision: 0 }
+    await expect(commitGroupTransaction({ ...plan, project: { ...project, patches: [{ id, target }, { id }] } }))
+      .rejects.toMatchObject({ code: 'TRANSACTION_INVALID' })
+    await expect(commitGroupTransaction({ ...plan, locale: null, outputs: [], project: { ...project, patches: [{ id, target }] } }))
+      .rejects.toMatchObject({ code: 'TRANSACTION_INVALID' })
+    await expect(fs.readFile(lock)).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
   it('preserves exact output and lock bytes and revision on a true no-op', async () => {
@@ -408,4 +444,26 @@ describe('recoverable grouped transactions', () => {
     expect(await fs.readFile(file, 'utf8')).toBe('{"greeting":"External"}')
     expect(await fs.readdir(root)).toEqual(['authoring.json'])
   })
+})
+
+describe('group transaction runtime', () => {
+  it('commits 6 locales over 5,000 groups', async () => {
+    const lock = path.join(root, 'lexaflow.lock.json')
+    const ids = Array.from({ length: 5_000 }, (_, index) => createGroupId('demo', [`section${index % 50}`, `item${index}`]))
+    const locales = ['fr', 'it', 'es', 'nl', 'sv', 'da']
+    const elapsed: number[] = []
+    for (const [index, locale] of locales.entries()) {
+      const patches = ids.map(id => ({ id, target: { valueHash: hash(`${locale} ${id}`), inputHash: hash(id), origin: 'baseline' as const } }))
+      const start = performance.now()
+      await commitGroupTransaction({ locale, sources: [], outputs: [], project: { snapshot: await snapshot(lock), expectedRevision: index, patches } })
+      elapsed.push(performance.now() - start)
+    }
+    const committed = parseGroupLock(await fs.readFile(lock, 'utf8'), lock)
+    expect(committed.revision).toBe(6)
+    expect(Object.keys(committed.groups)).toHaveLength(5_000)
+    expect(Object.keys(committed.groups[ids[0]!]!.targets)).toHaveLength(6)
+    const total = elapsed.reduce((sum, value) => sum + value, 0)
+    expect(total).toBeLessThan(20_000)
+    console.info(`group transaction: 6 locales over 5,000 groups in ${Math.round(total)} ms (${elapsed.map(Math.round).join(', ')})`)
+  }, 60_000)
 })

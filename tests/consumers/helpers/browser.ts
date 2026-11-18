@@ -33,7 +33,7 @@ async function groupPids(groups: number[]): Promise<number[]> {
       const stat = await readFile(`/proc/${entry}/stat`, 'utf8')
       const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ')
       if (groups.includes(Number(fields[2]))) pids.push(Number(entry))
-    } catch (error) { if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error }
+    } catch (error) { if (!(error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ESRCH'))) throw error }
   }
   return pids
 }
@@ -168,9 +168,9 @@ export class ConsumerBrowser {
           try {
             const children = (await readFile(`/proc/${pid}/task/${thread}/children`, 'utf8')).trim().split(/\s+/).filter(Boolean).map(Number)
             for (const child of children) { assert.ok(Number.isInteger(child) && child > 0); await visit(child) }
-          } catch (error) { if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error }
+          } catch (error) { if (!(error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ESRCH'))) throw error }
         }
-      } catch (error) { if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error }
+      } catch (error) { if (!(error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ESRCH'))) throw error }
     }
     for (const pid of roots) await visit(pid)
     return [...new Set([...this.record.pids, ...pids])]

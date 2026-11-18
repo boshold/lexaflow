@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { createGroupId } from '../../../src/utils/identity.js'
 import { GroupLockSchema } from '../../../src/lock/v8-schema.js'
 import { GroupLockError } from '../../../src/lock/v8-errors.js'
-import { emptyGroupLock, parseGroupLock, serializeGroupLock, withGroupTarget } from '../../../src/lock/v8-codec.js'
+import { emptyGroupLock, parseGroupLock, renderGroupLock, serializeGroupLock, serializeGroupLockPayload, withGroupTarget, withGroupTargets } from '../../../src/lock/v8-codec.js'
 import type { TargetState } from '../../../src/lock/v8-schema.js'
 import { LOCK_VERSION } from '../../../src/lock/schema.js'
 
@@ -111,5 +111,44 @@ describe('internal v8 group lock', () => {
     expect(original.groups[id]!.targets.fr!.count).toBe(true)
     expect(updated.revision).toBe(original.revision)
     expect(withGroupTarget(withGroupTarget(updated, id, 'fr', undefined), id, 'en', undefined)).toEqual(emptyGroupLock())
+  })
+
+  it('applies several patches like the per-patch path for add, replace and remove', () => {
+    const [other, added, removed] = ['other', 'added', 'removed'].map(key => createGroupId('demo', ['section', key]))
+    if (!other || !added || !removed) throw new Error('Missing group IDs')
+    let base = withGroupTarget(lock(), id, 'fr', state)
+    base = withGroupTarget(base, other, 'en', { ...state, origin: 'human' })
+    base = withGroupTarget(base, removed, 'en', state)
+    const snapshot = structuredClone(base)
+    const replacement: TargetState = { ...state, inputHash: 'd'.repeat(64), origin: 'baseline', count: true }
+    const patches = [{ id, target: replacement }, { id: added, target: state }, { id: removed }, { id: other }, { id: added, target: replacement }]
+    const expected = patches.reduce((current, patch) => withGroupTarget(current, patch.id, 'en', patch.target), base)
+    const result = withGroupTargets(base, 'en', patches)
+    expect(result).toEqual(expected)
+    expect(serializeGroupLock(result)).toBe(serializeGroupLock(expected))
+    expect(Object.keys(result.groups).sort()).toEqual([added, id].sort())
+    expect(result.groups[id]!.targets).toEqual({ en: replacement, fr: state })
+    expect(base).toEqual(snapshot)
+    expect(withGroupTargets(base, 'en', [])).toEqual(base)
+  })
+
+  it('writes prototype-like locales as own properties', () => {
+    const result = withGroupTargets(emptyGroupLock(), '__proto__', [{ id, target: state }])
+    expect(Object.hasOwn(result.groups[id]!.targets, '__proto__')).toBe(true)
+    expect(parseGroupLock(serializeGroupLock(result), 'lock.json')).toEqual(result)
+  })
+
+  it('rejects an invalid lock, locale, group ID or target state', () => {
+    expect(() => withGroupTargets({ ...lock(), revision: -1 }, 'en', [{ id, target: state }])).toThrow(GroupLockError)
+    expect(() => withGroupTargets(lock(), '', [{ id, target: state }])).toThrow()
+    expect(() => withGroupTargets(lock(), 'en', [{ id, target: state }, { id: 'demo.section.item', target: state }])).toThrow()
+    expect(() => withGroupTargets(lock(), 'en', [{ id, target: { ...state, valueHash: 'short' } }])).toThrow()
+  })
+
+  it('composes the full lock from revision and payload', () => {
+    const value = { ...withGroupTarget(lock(), createGroupId('demo', ['b']), 'fr', state), revision: 3 }
+    expect(renderGroupLock(value.revision, serializeGroupLockPayload(value))).toBe(serializeGroupLock(value))
+    expect(renderGroupLock(9, serializeGroupLockPayload(emptyGroupLock()))).toBe(serializeGroupLock({ ...emptyGroupLock(), revision: 9 }))
+    expect(() => renderGroupLock(-1, '')).toThrow()
   })
 })

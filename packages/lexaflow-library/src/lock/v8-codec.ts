@@ -41,7 +41,20 @@ export function parseGroupLock(raw: string, path: string): GroupLock {
 
 export function serializeGroupLock(lock: GroupLock): string {
   const valid = validate(lock, '<lock>')
-  const lines = Object.keys(valid.groups).sort(compareCodeUnits).map((id) => {
+  return renderGroupLock(valid.revision, renderGroups(valid))
+}
+
+/** Revision-independent part of the serialized lock; combine with `renderGroupLock`. */
+export function serializeGroupLockPayload(lock: GroupLock): string {
+  return renderGroups(validate(lock, '<lock>'))
+}
+
+export function renderGroupLock(revision: number, payload: string): string {
+  return `{\n  "version": 8,\n  "revision": ${GroupLockSchema.shape.revision.parse(revision)},\n  "groups": {\n${payload}    "~": null\n  }\n}\n`
+}
+
+function renderGroups(valid: GroupLock): string {
+  return Object.keys(valid.groups).sort(compareCodeUnits).map((id) => {
     const group = valid.groups[id]!
     const targets = Object.keys(group.targets).sort(compareCodeUnits).map((locale) => {
       const target = group.targets[locale]!
@@ -54,22 +67,33 @@ export function serializeGroupLock(lock: GroupLock): string {
       }
       return `${JSON.stringify(locale)}:${JSON.stringify(ordered)}`
     }).join(',')
-    return `    ${JSON.stringify(id)}: {"targets":{${targets}}},`
-  })
-  return ['{', '  "version": 8,', `  "revision": ${valid.revision},`, '  "groups": {', ...lines,
-    '    "~": null', '  }', '}', ''].join('\n')
+    return `    ${JSON.stringify(id)}: {"targets":{${targets}}},\n`
+  }).join('')
 }
 
+export interface GroupTargetPatch { readonly id: string, readonly target?: TargetState | undefined }
+
 /** Revision changes belong to the committing transaction, not payload assembly. */
-export function withGroupTarget(lock: GroupLock, id: string, locale: string, target: TargetState | undefined): GroupLock {
+export function withGroupTargets(lock: GroupLock, locale: string, patches: readonly GroupTargetPatch[]): GroupLock {
   const valid = validate(lock, '<lock>')
-  GroupIdSchema.parse(id)
   z.string().min(1).parse(locale)
-  const targets = { ...valid.groups[id]?.targets }
-  if (target === undefined) delete targets[locale]
-  else Object.defineProperty(targets, locale, { value: TargetStateSchema.parse(target), enumerable: true, configurable: true, writable: true })
   const groups = { ...valid.groups }
-  if (Object.keys(targets).length === 0) delete groups[id]
-  else groups[id] = { targets }
+  const touched = new Set<string>()
+  for (const { id, target } of patches) {
+    GroupIdSchema.parse(id)
+    const state = target === undefined ? undefined : TargetStateSchema.parse(target)
+    if (!touched.has(id)) {
+      touched.add(id)
+      groups[id] = { targets: { ...groups[id]?.targets } }
+    }
+    const targets = groups[id]!.targets
+    if (state === undefined) delete targets[locale]
+    else Object.defineProperty(targets, locale, { value: state, enumerable: true, configurable: true, writable: true })
+  }
+  for (const id of touched) if (Object.keys(groups[id]!.targets).length === 0) delete groups[id]
   return { ...valid, groups }
+}
+
+export function withGroupTarget(lock: GroupLock, id: string, locale: string, target: TargetState | undefined): GroupLock {
+  return withGroupTargets(lock, locale, [{ id, target }])
 }
