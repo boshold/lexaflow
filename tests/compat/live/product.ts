@@ -4,19 +4,20 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { z } from 'zod'
 import type { createEngine, AiAdapter, resolveProvider, AiConfig, TranslationConfig } from '../../consumers/.work/api/node_modules/@bosdev/lexaflow-library/dist/index.js'
-import type { translate, loadConfig } from '../workspaces/fixture/node_modules/@fixture/sdk/dist/index.js'
+import type { translate, loadConfig, createDefaultRegistry, TranslateDeps } from '../workspaces/fixture/node_modules/@fixture/sdk/dist/index.js'
 import type { LanguageModelV4 } from '../../../packages/lexaflow-library/node_modules/@ai-sdk/provider/dist/index.js'
 import { randomUUID } from 'node:crypto'
 import { invokeWithBudget, reserveInvocation, settleInvocation } from '../budget/reservations.ts'
 import { type BudgetStore } from '../budget/ledger.ts'
 import { repositoryRoot } from '../../consumers/helpers/process.ts'
 import { type LinguisticCorpus, type LinguisticCorpusGroup } from '../assessment/corpus.ts'
+import { contextAdapterRegistry, fixtureContextFormat } from './fixture-context.ts'
 
 export const liveWorkspace = join(repositoryRoot, 'tests/compat/workspaces/live')
 const liveRequire = createRequire(join(liveWorkspace, 'package.json'))
 const fixtureRequire = createRequire(join(repositoryRoot, 'tests/compat/workspaces/fixture/package.json'))
 const LexaflowModuleSchema = z.object({ createEngine: z.custom<typeof createEngine>(value => typeof value === 'function'), setLogLevel: z.custom<(level: number) => void>(value => typeof value === 'function'), AiAdapter: z.custom<typeof AiAdapter>(value => typeof value === 'function'), resolveProvider: z.custom<typeof resolveProvider>(value => typeof value === 'function') })
-const fixtureModuleSchema = z.object({ translate: z.custom<typeof translate>(value => typeof value === 'function'), loadConfig: z.custom<typeof loadConfig>(value => typeof value === 'function') })
+const fixtureModuleSchema = z.object({ translate: z.custom<typeof translate>(value => typeof value === 'function'), loadConfig: z.custom<typeof loadConfig>(value => typeof value === 'function'), createDefaultRegistry: z.custom<typeof createDefaultRegistry>(value => typeof value === 'function') })
 export const ProductReportSchema = z.object({ failed: z.number().optional(), pending: z.number().optional(), diagnostics: z.array(z.object({ severity: z.string() }).passthrough()).optional() }).passthrough()
 export function sourceCatalog(groups: LinguisticCorpusGroup[], metadata: boolean): Record<string, unknown> {
   return Object.fromEntries(groups.map(group => [group.fixtureId, metadata ? { $context: `${group.context}\n${Object.entries(group.glossary).map(([term, note]) => `${term}: ${note}`).join('\n')}`, ...group.source } : group.source]))
@@ -65,15 +66,16 @@ export async function runLexaflow(directory: string, corpus: LinguisticCorpus, p
   }, { cwd: directory })
   return engine.translate({ mode: 'missing', signal, deadlineAt, shutdownTimeoutMs: 3000 })
 }
-export async function runfixture(directory: string, corpus: LinguisticCorpus, model: string, signal: AbortSignal, probe = false): Promise<unknown> {
+export async function runfixture(directory: string, corpus: LinguisticCorpus, model: string, signal: AbortSignal, probe = false, dependencies?: Pick<TranslateDeps, 'createProvider'>): Promise<unknown> {
   const supported = (probe ? corpus.groups.slice(0, 1) : corpus.groups).filter(group => !containsArray(group.source))
-  if (supported.some(group => group.context.trim().length !== 0 || Object.keys(group.glossary).length !== 0)) throw new Error('LIVE_fixture_CONTEXT_ADAPTATION_REQUIRED')
   const sdk = fixtureModuleSchema.parse(await import(pathToFileURL(fixtureRequire.resolve('@fixture/sdk')).href))
   await mkdir(join(directory, 'locales'), { recursive: true, mode: 0o700 })
   await writeFile(join(directory, 'locales/de.json'), JSON.stringify(sourceCatalog(supported, false), null, 2))
   await writeFile(join(directory, 'guidance.json'), JSON.stringify(supported.map(group => ({ fixtureId: group.fixtureId, context: group.context, glossary: group.glossary })), null, 2))
-  const config = await sdk.loadConfig({ cwd: directory, configOverride: { sourceLocale: 'de', targetLocales: probe ? ['en'] : [...corpus.targetLocales], format: 'vue-i18n-json', files: { pattern: 'locales/{locale}.json' }, provider: { id: 'anthropic', options: { model, maxTokens: 8192, requestTimeoutMs: 120_000 } }, maxBatchSize: 100, humanEdits: 'protect' } })
-  return sdk.translate({ config, cwd: directory, cache: false, signal })
+  await writeFile(join(directory, 'adapter-mode.json'), JSON.stringify({ boundary: 'sdk-format-adapter', format: fixtureContextFormat, delegates: 'vue-i18n-json', guidance: 'entry-description-and-meaning', unsupportedFixtureIds: (probe ? corpus.groups.slice(0, 1) : corpus.groups).filter(group => containsArray(group.source)).map(group => group.fixtureId), nativeVueCliParity: false }, null, 2))
+  const adapterRegistry = contextAdapterRegistry(sdk.createDefaultRegistry, supported, corpus.sourceLocale)
+  const config = await sdk.loadConfig({ cwd: directory, configOverride: { sourceLocale: corpus.sourceLocale, targetLocales: probe ? ['en'] : [...corpus.targetLocales], format: fixtureContextFormat, files: { pattern: 'locales/{locale}.json' }, provider: { id: 'anthropic', options: { model, maxTokens: 8192, requestTimeoutMs: 120_000 } }, maxBatchSize: 100, humanEdits: 'protect' } })
+  return sdk.translate({ config, cwd: directory, cache: false, signal }, { ...dependencies, adapterRegistry })
 }
 export async function readTarget(directory: string, tool: 'lexaflow' | 'fixture', locale: string): Promise<Record<string, unknown> | null> {
   try { return z.record(z.string(), z.unknown()).parse(JSON.parse(await readFile(join(directory, tool === 'lexaflow' ? 'output' : 'locales', `${locale}.json`), 'utf8'))) }
