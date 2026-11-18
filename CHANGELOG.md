@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.8.1
+
+### Added
+
+- `adopt --origin machine` accepts present values of the listed locales as machine-made. A later source change makes them stale, and a normal `translate --mode incremental` run retranslates them without `--force`; `--mode missing`, hand edits and hand-written locales keep their protection. Without `--reset-lock` it converts recorded baselines once and keeps their recorded input, so values whose source changed since adoption are retranslated. It is refused for `handWrittenLocales`. See [Adopting machine-made locales](README.md#adopting-machine-made-locales) and the [migration guide](docs/migration.md).
+- A full plural set written in a target turns a one-form source without a count variable into a count message for every target locale (CLDR pipe plurals). It needs valid message syntax and exactly the plural forms of that locale, and it flips back when no target holds such a set any more. `qa` now uses the same form expectation as the write gate, and a form count error names the locale and the accepted counts.
+- The count-free singular (`"one file | {count} files"`) is accepted in 13 more languages whose CLDR `one` category selects only the integer 1: bg, ca, el, es, fi, hu, it, nb, nl, pl, ro, sv and tr.
+- `validate` issues for target values carry `locale`, `file` and, for one plural form, `form`.
+
+### Fixed
+
+- Lock writes apply all target patches of a commit in one pass, so large projects no longer slow down quadratically while writing the lock.
+- Edge spaces of plural forms survive vue-i18n's trimming next to `|`: inner edge spaces are written as `{' '}`, and the outer ends stay plain. A `{' '}` written at an inner edge of a pipe source counts as that form's edge. Plain edge spaces where the source has an edge are reported as a `MESSAGE_EDGE_WHITESPACE` warning.
+- The source-locale output writes a one-form source as one form again, also for count messages.
+
+### Upgrading from 0.8.0
+
+- The lock format is unchanged (v8); no rebuild is needed.
+- The next mutating run rewrites the source-locale output file once: one-form count messages go back to one form.
+- Existing values with plain edge spaces are not repaired automatically. They keep rendering trimmed, are not stale, and get the warning. Refresh such keys deliberately, as described in [Edge whitespace in plural forms](README.md#edge-whitespace-in-plural-forms).
+- `adopt --json` results gain `origins` per locale. `AdoptLocaleResult.origins` is required, so custom implementations of `GroupEngineServices.adopt` and test doubles must set it.
+- `validate` text lines for target diagnostics gain `[locale]` after the rule and, for one plural form, `(form n)` after the key.
+- `pluralRulesFor` routes counts near an integer (such as 1.0001) for the added languages to their CLDR category instead of the category Intl rounds to.
+- Projects migrated with plain `adopt --reset-lock` can mark machine-made locales once with `adopt --locales <locales> --origin machine`.
+
 ## 0.8.0
 
 ### Breaking changes
