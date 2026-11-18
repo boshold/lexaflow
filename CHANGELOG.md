@@ -1,6 +1,39 @@
 # Changelog
 
-## Unreleased
+## 0.8.0
+
+### Breaking changes
+
+- Replace entry-based locks with grouped lock v8. Entry-based locks are refused until explicitly backed up and rebuilt with adoption; there is no automatic converter. Follow the [migration guide](docs/migration.md) before upgrading writers and generated output.
+- Default to incremental translation with human-edit preservation. `--force` alone no longer replaces protected wording; use an explicitly scoped replacement policy.
+- Default Nuxt `watchOnDev` and `translateOnBuild` to false. Normal builds validate structure offline; opt in to translation and run separate CLI completeness checks.
+- Resolve `engine.watch()` when the watcher is ready and return a `WatchSession` with `closed` and asynchronous `stop()` handling. Await `stopWatch()` during shutdown.
+- Report unavailable usage and cost as unknown rather than zero. Raw Vue/Nuxt values must use valid message syntax, including explicit literal braces and at signs.
+
+### Added
+
+- Strict `--mode missing` translation preserves every present target value, including empty, stale, invalid, human-edited and untracked values. Structural errors still fail without replacing those values.
+- Add recoverable local output/state transactions, writer coordination, source/output conflict checks and grouped lock merging.
+- Add inactive missing-only CI recipes for DE-to-EN pull requests and DE-to-all-configured-targets dedicated runs, with partial-result artifacts and preserved failure exits.
+- Add frozen installed-package, ESM/CJS declaration, Nuxt SSR/browser, lazy-loading and watch-cleanup checks, including exact Node 22.22.0 and 24.11.0 minimums and Node 26.
+
+### Fixed
+
+- Preserve dense arrays, typed paths and complete plural/gender groups through source parsing, output, adoption and runtime rendering; reject lossy or structurally unsafe writes.
+- Validate restored message syntax, repeated placeholders, links, literals and HTML policy before committing generated output. Detect malformed raw messages even where the upstream compiler silently drops a trailing brace.
+- Retain failed-attempt usage and completed work through cancellation, deadlines, quota stops and cleanup errors. Bound owned native-process shutdown and serialize watcher cycles.
+- Make encoding detection consistent across supported Node versions and invalidate remembered review acceptance when relevant QA or guidance policy changes, without automatically retranslating existing wording.
+- Disable nested Claude native retries while retaining the initial structured-output attempt. Subscription providers remain experimental.
+
+### Validation limits
+
+- A real Anthropic API run produced 72 sample candidates across EN, PL and JA; all passed both pinned runtime profiles. Independent language-quality judging and complete Claude/Codex live validation remain incomplete.
+- Controlled SDK/native tests verify isolation and cleanup, not every vendor configuration. The tested stock Nuxt CLI does not await close hooks on OS signals; await public `nuxt.close()` when managing it programmatically.
+- Corrected live-validation pricing guards have fake-transport coverage but have not been rerun with paid traffic. No complete live competitor comparison or general translation-quality guarantee is claimed.
+
+## Earlier unversioned notes
+
+These entries are retained from the previous changelog. They describe earlier changes, not the 0.8.0 upgrade procedure; use the migration guide above for the current lock and ownership rules.
 
 ### Added
 

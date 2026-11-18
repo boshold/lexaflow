@@ -2,7 +2,7 @@
 
 lexaflow translates JSON, JSON5, and YAML source catalogs into Vue i18n, Nuxt i18n, or i18next JSON. Use Anthropic API or your logged-in Claude Code or Codex subscription; Google, Mistral, OpenAI, and DeepL are also supported.
 
-This branch documents the unreleased grouped v8 engine. Published 0.7.0 uses the older lock format and does not include these mode and ownership changes. Upgrade existing projects with the [v8 migration guide](docs/migration.md).
+Version 0.8.0 introduces grouped lock v8, strict missing-only translation and human-edit preservation. Version 0.7.0 uses the older lock format. Follow the [v8 migration guide](docs/migration.md) when upgrading, and read the [release notes](CHANGELOG.md) for breaking changes.
 
 ## Install
 
@@ -997,6 +997,14 @@ Set `watchOnDev: true` to watch source edits during development, or `translateOn
 The tested Nuxt 4.5.1 CLI uses `@nuxt/cli` 3.37.0 and Listhen 1.10.1, whose SIGINT/SIGTERM handlers exit without awaiting Nuxt close hooks. An OS stop of stock `nuxt dev` can therefore interrupt active watch work. When managing Nuxt programmatically, await `nuxt.close()` before terminating the process.
 
 Relative source, output and lock paths resolve from the Nuxt project root, even when the caller runs elsewhere. The module does not discover `lexaflow.config.ts`; import a shared configuration object into both that file and the Nuxt `lexaflow` options to keep CLI and module settings aligned.
+
+## Release validation
+
+Installed-package tests cover ESM/CJS exports and declarations, CLI JSON/exit behavior, Nuxt builds and SSR, browser hydration, lazy resources, watch shutdown and both missing-only CI recipes. Exact minimum checks use Node 22.22.0 and 24.11.0 alongside Node 26. The pinned Nuxt consumer uses Nuxt 4.5.1, Nuxt i18n 10.2.3, Vue 3.5.40 and Vue i18n/compiler 11.1.11; a separate Vue 3.5.45/i18n 11.4.20 profile is also tested.
+
+An actual Anthropic API run produced 72 sample candidates across EN, PL and JA, all passing both runtime profiles. Runtime validity does not establish language quality. Independent linguistic judging and complete Claude/Codex live validation remain incomplete, so subscription providers remain experimental. Controlled SDK/native tests establish specific startup and cleanup behavior, not compatibility with every vendor setting or quota.
+
+The corrected live-validation pricing guards have fake-transport coverage but have not been rerun with paid traffic. There is no complete live competitor comparison or general translation-quality guarantee in this release.
 
 ## Privacy
 
