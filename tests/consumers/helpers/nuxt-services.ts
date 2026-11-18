@@ -14,6 +14,7 @@ const Services = z.array(z.object({
   lastError: z.string().optional(), startedAt: z.number().optional(), readySince: z.number().optional(),
   exitCode: z.number().int().nullable().optional(), exitSignal: z.string().nullable().optional(),
 }))
+export const TestRunnerBundleLauncher = join(repositoryRoot, 'tests/consumers/helpers/TestRunner-bundle.mjs')
 const diagnosticFile = join(workRoot, 'nuxt-service-status.log')
 const diagnosticSnapshots = new Map<string, string>()
 const diagnosticTools = new Map<string, Promise<void>>()
@@ -59,7 +60,7 @@ async function toolDiagnostics(env: NodeJS.ProcessEnv): Promise<void> {
       const packageFile = join(repositoryRoot, 'node_modules/@bosdev/TestRunner/package.json')
       const packageInfo = z.object({ name: z.literal('@bosdev/TestRunner'), version: z.string() }).parse(JSON.parse(await readFile(packageFile, 'utf8')))
       const entry = await realpath(join(repositoryRoot, 'node_modules/@bosdev/TestRunner/dist/cli.mjs'))
-      await diagnostic('runtime', { runtime, node: process.version, nodePath: process.execPath, nodeHash: digest(await readFile(process.execPath)), TestRunner: packageInfo.version, TestRunnerPath: entry, TestRunnerHash: digest(await readFile(entry)), procSelfReadable: await access('/proc/self/stat').then(() => true, () => false) })
+      await diagnostic('runtime', { runtime, node: process.version, nodePath: process.execPath, nodeHash: digest(await readFile(process.execPath)), TestRunner: packageInfo.version, TestRunnerRuntime: env.TestRunner_RUNTIME, TestRunnerLauncher: env.TestRunner_COMMAND, launcherHash: digest(await readFile(TestRunnerBundleLauncher)), TestRunnerPath: entry, TestRunnerHash: digest(await readFile(entry)), procSelfReadable: await access('/proc/self/stat').then(() => true, () => false) })
     })()
     diagnosticTools.set(runtime, pending)
   }
@@ -180,6 +181,8 @@ export async function serviceEnvironment(runtime = process.env.LEXAFLOW_OWNED_Te
     PATH: [toolsBin, process.env.PATH].filter(value => value !== undefined).join(delimiter),
     HOME: join(workRoot, 'TestRunner-home'),
     LEXAFLOW_PNPM_LAUNCHER: tools.executable,
+    TestRunner_COMMAND: TestRunnerBundleLauncher,
+    TestRunner_RUNTIME: 'bundle',
     XDG_RUNTIME_DIR: runtime,
     LEXAFLOW_OWNED_TestRunner_RUNTIME: runtime,
     LEXAFLOW_TEST_LOOPBACK_PORTS: '49171,49172,24678',
@@ -197,7 +200,7 @@ export async function TestRunner(args: string[], env: NodeJS.ProcessEnv) {
   const startedAt = Date.now()
   if (operation !== undefined) await diagnostic('command-start', { runtime: env.XDG_RUNTIME_DIR, session: args[1], operation, name: args[3] })
   try {
-    const result = await runProcess(tools.executable, ['exec', 'TestRunner', ...args], { cwd: repositoryRoot, env, timeoutMs: 45_000 })
+    const result = await runProcess(process.execPath, [TestRunnerBundleLauncher, ...args], { cwd: repositoryRoot, env, timeoutMs: 45_000 })
     if (operation !== undefined) await diagnostic('command-result', { runtime: env.XDG_RUNTIME_DIR, session: args[1], operation, name: args[3], durationMs: Date.now() - startedAt, code: result.code, stdout: diagnosticText(result.stdout), stderr: diagnosticText(result.stderr) })
     return result
   } catch (error) {

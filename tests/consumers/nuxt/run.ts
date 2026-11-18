@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { chmod, copyFile, lstat, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { cleanupOwnedBrowsers } from '../helpers/browser.ts'
-import { alive, daemonPid, devService, ownedSession, poll, serviceEnvironment, ssrService, validateRuntime, TestRunner } from '../helpers/nuxt-services.ts'
+import { alive, daemonPid, devService, ownedSession, poll, serviceEnvironment, ssrService, validateRuntime, TestRunner, TestRunnerBundleLauncher } from '../helpers/nuxt-services.ts'
 import { repositoryRoot, runProcess, workRoot } from '../helpers/process.ts'
 
 assert.equal(process.argv.length, 2, 'The owned consumer runner accepts no arguments')
@@ -27,7 +27,7 @@ const onSigterm = (): void => onInterrupt('SIGTERM')
 process.on('SIGINT', onSigint)
 process.on('SIGTERM', onSigterm)
 assert.ok(env.LEXAFLOW_PNPM_LAUNCHER)
-const task = runProcess(env.LEXAFLOW_PNPM_LAUNCHER, ['exec', 'TestRunner', 'run', 'test:consumer', '--no-start'], {
+const task = runProcess(process.execPath, [TestRunnerBundleLauncher, 'run', 'test:consumer', '--no-start'], {
   cwd: repositoryRoot, env, timeoutMs: 900_000, maxOutputBytes: 8_000_000,
 }).then(result => ({ result }), (error: unknown) => ({ error })).finally(() => { finished = true })
 
