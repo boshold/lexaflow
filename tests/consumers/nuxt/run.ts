@@ -9,6 +9,7 @@ assert.equal(process.argv.length, 2, 'The owned consumer runner accepts no argum
 const runtime = await mkdtemp('/tmp/lf-nuxt-')
 await chmod(runtime, 0o700)
 await mkdir(join(workRoot, 'TestRunner-home'), { recursive: true })
+await writeFile(join(workRoot, 'nuxt-service-status.log'), JSON.stringify({ event: 'owned-run', runtime, node: process.version, pid: process.pid }) + '\n')
 const env = await serviceEnvironment(runtime).catch(async error => {
   await rm(runtime, { recursive: true })
   throw error

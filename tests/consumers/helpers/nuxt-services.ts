@@ -1,14 +1,78 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
-import { access, lstat, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { access, appendFile, lstat, mkdir, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { delimiter, dirname, join, resolve } from 'node:path'
 import { z } from 'zod'
 import { repositoryRoot, runProcess, setupEnvironment, workRoot } from './process.ts'
 
 const Sessions = z.array(z.object({ id: z.string().min(1), backend: z.literal('shell'), configPath: z.string(), projectDir: z.string() }))
 const Daemon = z.object({ running: z.literal(true), pid: z.number().int().positive() })
-const Services = z.array(z.object({ name: z.string(), state: z.string(), pid: z.number().int().positive().optional() }))
+const Services = z.array(z.object({
+  name: z.string(), state: z.string(), pid: z.number().int().positive().optional(),
+  ports: z.array(z.number().int()).optional(), retryCount: z.number().optional(),
+  lastError: z.string().optional(), startedAt: z.number().optional(), readySince: z.number().optional(),
+  exitCode: z.number().int().nullable().optional(), exitSignal: z.string().nullable().optional(),
+}))
+const diagnosticFile = join(workRoot, 'nuxt-service-status.log')
+const diagnosticSnapshots = new Map<string, string>()
+const diagnosticTools = new Map<string, Promise<void>>()
+
+function diagnosticText(value: string): string {
+  return value.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
+    .replace(/\bBearer\s+[^\s"']+/gi, 'Bearer [redacted]')
+    .replace(/\b(?:sk-[A-Za-z0-9_-]+|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b/g, '[redacted]')
+    .replace(/((?:["']?)(?:api[-_]?key|(?:access|refresh|auth)[-_]?token|token|password|secret|account[-_]?id|email)["']?\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s,;]+)/gi, '$1[redacted]')
+    .slice(0, 2048)
+}
+
+async function diagnostic(event: string, fields: Record<string, unknown>): Promise<void> {
+  await mkdir(workRoot, { recursive: true })
+  try { if ((await stat(diagnosticFile)).size >= 2_000_000) return }
+  catch (error) { if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error }
+  await appendFile(diagnosticFile, JSON.stringify({ at: new Date().toISOString(), event, ...fields }) + '\n')
+}
+
+async function executablePath(name: string, env: NodeJS.ProcessEnv): Promise<string | undefined> {
+  for (const directory of (env.PATH ?? '').split(delimiter).filter(Boolean)) {
+    const candidate = join(directory, name)
+    try { await access(candidate, constants.X_OK); return await realpath(candidate) }
+    catch (error) { if (!(error instanceof Error && 'code' in error && ['ENOENT', 'ENOTDIR', 'EACCES'].includes(String(error.code)))) throw error }
+  }
+  return undefined
+}
+
+async function toolDiagnostics(env: NodeJS.ProcessEnv): Promise<void> {
+  const runtime = env.XDG_RUNTIME_DIR
+  assert.ok(runtime)
+  let pending = diagnosticTools.get(runtime)
+  if (pending === undefined) {
+    pending = (async () => {
+      for (const name of ['ps', 'ss', 'bash']) {
+        const path = await executablePath(name, env)
+        if (path === undefined) { await diagnostic('tool', { runtime, name, available: false }); continue }
+        try {
+          const result = await runProcess(path, ['--version'], { cwd: repositoryRoot, env, timeoutMs: 5000, maxOutputBytes: 16_000 })
+          await diagnostic('tool', { runtime, name, available: true, path, hash: digest(await readFile(path)), code: result.code, version: diagnosticText(result.stdout + result.stderr).split('\n')[0] })
+        } catch (error) { await diagnostic('tool', { runtime, name, available: true, path, error: diagnosticText(error instanceof Error ? error.message : 'Unknown tool error') }) }
+      }
+      const packageFile = join(repositoryRoot, 'node_modules/@bosdev/TestRunner/package.json')
+      const packageInfo = z.object({ name: z.literal('@bosdev/TestRunner'), version: z.string() }).parse(JSON.parse(await readFile(packageFile, 'utf8')))
+      const entry = await realpath(join(repositoryRoot, 'node_modules/@bosdev/TestRunner/dist/cli.mjs'))
+      await diagnostic('runtime', { runtime, node: process.version, nodePath: process.execPath, nodeHash: digest(await readFile(process.execPath)), TestRunner: packageInfo.version, TestRunnerPath: entry, TestRunnerHash: digest(await readFile(entry)), procSelfReadable: await access('/proc/self/stat').then(() => true, () => false) })
+    })()
+    diagnosticTools.set(runtime, pending)
+  }
+  await pending
+}
+
+export async function withServiceCleanup(operation: () => Promise<void>, cleanup: Array<() => Promise<void>>, label: string): Promise<void> {
+  const errors: unknown[] = []
+  try { await operation() } catch (error) { errors.push(error) }
+  for (const clean of cleanup) { try { await clean() } catch (error) { errors.push(error) } }
+  if (errors.length === 1) throw errors[0]
+  if (errors.length > 1) throw new AggregateError(errors, `${label}: ${errors.map(error => diagnosticText(error instanceof Error ? error.message : 'Unknown failure')).join('; ')}`)
+}
 export const ssrService = 'consumer-nuxt-ssr'
 export const devService = 'consumer-nuxt-dev'
 export const devUrl = 'http://127.0.0.1:49171'
@@ -128,7 +192,18 @@ export async function TestRunner(args: string[], env: NodeJS.ProcessEnv) {
   await validateRuntime(env.XDG_RUNTIME_DIR)
   const tools = await preparedTools()
   assert.equal(env.LEXAFLOW_PNPM_LAUNCHER, tools.executable)
-  return await runProcess(tools.executable, ['exec', 'TestRunner', ...args], { cwd: repositoryRoot, env, timeoutMs: 45_000 })
+  await toolDiagnostics(env)
+  const operation = args[0] === '-s' && ['start', 'stop'].includes(args[2] ?? '') && [ssrService, devService].includes(args[3] ?? '') ? args[2] : undefined
+  const startedAt = Date.now()
+  if (operation !== undefined) await diagnostic('command-start', { runtime: env.XDG_RUNTIME_DIR, session: args[1], operation, name: args[3] })
+  try {
+    const result = await runProcess(tools.executable, ['exec', 'TestRunner', ...args], { cwd: repositoryRoot, env, timeoutMs: 45_000 })
+    if (operation !== undefined) await diagnostic('command-result', { runtime: env.XDG_RUNTIME_DIR, session: args[1], operation, name: args[3], durationMs: Date.now() - startedAt, code: result.code, stdout: diagnosticText(result.stdout), stderr: diagnosticText(result.stderr) })
+    return result
+  } catch (error) {
+    if (operation !== undefined) await diagnostic('command-error', { runtime: env.XDG_RUNTIME_DIR, session: args[1], operation, name: args[3], durationMs: Date.now() - startedAt, error: diagnosticText(error instanceof Error ? error.message : 'Unknown command failure') })
+    throw error
+  }
 }
 
 export async function ownedSession(env: NodeJS.ProcessEnv): Promise<string | undefined> {
@@ -161,7 +236,14 @@ async function serviceStatus(env: NodeJS.ProcessEnv, id: string, name: string) {
   assert.equal(result.code, 0, result.stderr)
   const status = Services.parse(JSON.parse(result.stdout)).find(service => service.name === name)
   assert.ok(status, `${name} service is not registered`)
-  return status
+  const safeStatus = { ...status, ...(status.lastError === undefined ? {} : { lastError: diagnosticText(status.lastError) }) }
+  const snapshot = JSON.stringify(safeStatus)
+  const key = `${env.XDG_RUNTIME_DIR}:${id}:${name}`
+  if (diagnosticSnapshots.get(key) !== snapshot) {
+    await diagnostic('service-status', { runtime: env.XDG_RUNTIME_DIR, session: id, ...safeStatus })
+    diagnosticSnapshots.set(key, snapshot)
+  }
+  return safeStatus
 }
 
 async function startNuxtService(name: string, url: string): Promise<{ url: string; pid: number }> {
@@ -169,12 +251,12 @@ async function startNuxtService(name: string, url: string): Promise<{ url: strin
   const id = await ownedSession(env)
   assert.ok(id, 'No owned hosted TestRunner session')
   const before = await serviceStatus(env, id, name)
-  assert.equal(before.state, 'stopped', `${name} fixture service must start stopped`)
+  assert.equal(before.state, 'stopped', `${name} fixture service must start stopped: ${JSON.stringify(before)}`)
   const result = await TestRunner(['-s', id, 'start', name], env)
   assert.equal(result.code, 0, result.stderr)
   const pid = await poll(async () => {
     const status = await serviceStatus(env, id, name)
-    assert.notEqual(status.state, 'error', `${name} service failed to start`)
+    assert.notEqual(status.state, 'error', `${name} service failed to start: ${JSON.stringify(status)}`)
     return status.state === 'ready' ? status.pid : undefined
   }, `${name} service readiness`, 90_000)
   activePids.set(name, pid)
@@ -193,7 +275,13 @@ async function stopNuxtService(name: string, url: string): Promise<void> {
   const pid = activePids.get(name) ?? status.pid
   const result = await TestRunner(['-s', id, 'stop', name], env)
   assert.equal(result.code, 0, result.stderr)
-  await poll(async () => (await serviceStatus(env, id, name)).state === 'stopped' ? true : undefined, `${name} stopped state`)
+  let lastStatus = status
+  try {
+    await poll(async () => {
+      lastStatus = await serviceStatus(env, id, name)
+      return lastStatus.state === 'stopped' ? true : undefined
+    }, `${name} stopped state`)
+  } catch (error) { throw new Error(`${name} did not stop: ${JSON.stringify(lastStatus)}`, { cause: error }) }
   if (pid !== undefined) await poll(async () => !alive(pid) ? true : undefined, `${name} process exit`)
   await poll(async () => {
     try { const response = await fetch(url, { signal: AbortSignal.timeout(500) }); await response.arrayBuffer(); return undefined }

@@ -5,7 +5,7 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import { ConsumerBrowser } from './helpers/browser.ts'
 import { currentNuxtConsumer, nuxtWorkspace } from './helpers/nuxt.ts'
-import { alive, nuxtDevLogs, poll, startNuxtDev, startNuxtSSR, stopNuxtDev, stopNuxtSSR } from './helpers/nuxt-services.ts'
+import { alive, nuxtDevLogs, poll, startNuxtDev, startNuxtSSR, stopNuxtDev, stopNuxtSSR, withServiceCleanup } from './helpers/nuxt-services.ts'
 import { consumerEnvironment, consumersRoot, repositoryRoot, runProcess } from './helpers/process.ts'
 
 const Expected = z.record(z.string(), z.record(z.string(), z.union([z.string(), z.array(z.string())])))
@@ -111,7 +111,7 @@ describe('packed browser and real Nuxt dev watch', () => {
 
   it('hydrates exact SSR, reacts to every count/locale, and fetches new lazy resources', async () => {
     const browser = await ConsumerBrowser.create()
-    try {
+    await withServiceCleanup(async () => {
       const server = await startNuxtSSR()
       const account = await chunkWith('Display name')
       const html = await (await fetch(server.url)).text()
@@ -173,7 +173,7 @@ describe('packed browser and real Nuxt dev watch', () => {
       expect(accountRequests[1]?.timestamp).toBeGreaterThanOrEqual(activationAt)
       await writeFile(join(browser.directory, 'account-activation.json'), JSON.stringify({ activationAt, requests: accountRequests, resources: accountResources }, null, 2))
       await healthy(browser, 'production')
-    } finally { try { await browser.close() } finally { await stopNuxtSSR() } }
+    }, [() => browser.close(), () => stopNuxtSSR()], 'SSR test and cleanup failed')
   }, 300_000)
 
   it('keeps default dev provider-free and regenerates rendered output only after opt-in source edits', async () => {
@@ -223,9 +223,9 @@ fixtureAdapter.translateBatch = async request => {
       localeBackup.set(file, await readFile(file))
     }
     await writeFile(adapterPath, recording)
-    try {
+    await withServiceCleanup(async () => {
       const browser = await ConsumerBrowser.create()
-      try {
+      await withServiceCleanup(async () => {
         await startNuxtDev()
         await browser.open('http://127.0.0.1:49171/?locale=en')
         await assertPage(browser, 'en')
@@ -233,7 +233,7 @@ fixtureAdapter.translateBatch = async request => {
         expect(await readFile(join(nuxtWorkspace, 'i18n/locales/en/common.json'), 'utf8')).toBe(beforeOutput)
         expect(await readFile(join(nuxtWorkspace, '.lexaflow-lock.json'), 'utf8')).toBe(beforeLock)
         await healthy(browser, 'dev-default')
-      } finally { try { await browser.close() } finally { await stopNuxtDev() } }
+      }, [() => browser.close(), () => stopNuxtDev()], 'Default dev test and cleanup failed')
       const closeDirectory = join(nuxtWorkspace, '.cases/nuxt-close')
       await rm(closeDirectory, { recursive: true, force: true })
       await mkdir(closeDirectory, { recursive: true })
@@ -242,7 +242,7 @@ fixtureAdapter.translateBatch = async request => {
       await writeFile(configPath, `${optedConfig}\nimport closeControl from './.cases/nuxt-close-control.mjs'\n`)
       const watching = await ConsumerBrowser.create()
       let devStopped = false
-      try {
+      await withServiceCleanup(async () => {
         await startNuxtDev()
         await watching.open('http://127.0.0.1:49171/?locale=en')
         expect(await providerEvents()).toEqual([])
@@ -295,13 +295,13 @@ fixtureAdapter.translateBatch = async request => {
         expect(GroupState.parse(JSON.parse(await readFile(join(nuxtWorkspace, '.lexaflow-lock.json'), 'utf8'))).groups).toEqual(groupsBefore)
         await watching.evidence('dev-held-close')
         await writeFile(join(watching.directory, 'watch-events.json'), JSON.stringify({ publicClose, events: stoppedEvents, providerPids, providerProcessesExited: true, closeStartedAt, closedAt, targetFilesPreserved: [...targetBytes.keys()], groupsPreserved: true }, null, 2))
-      } finally { try { await watching.close() } finally { if (!devStopped) await stopNuxtDev() } }
-    } finally {
+      }, [() => watching.close(), async () => { if (!devStopped) await stopNuxtDev() }], 'Opted-in dev test and cleanup failed')
+    }, [async () => {
       for (const [index, file] of [configPath, adapterPath, sourcePath].entries()) await writeFile(file, originals[index] ?? '')
       await rm(localeDirectory, { recursive: true })
       for (const [file, content] of localeBackup) { await mkdir(join(file, '..'), { recursive: true }); await writeFile(file, content) }
       await writeFile(join(nuxtWorkspace, '.lexaflow-lock.json'), beforeLock)
       await rm(holdPath, { force: true })
-    }
+    }], 'Dev test and fixture restoration failed')
   }, 300_000)
 })
