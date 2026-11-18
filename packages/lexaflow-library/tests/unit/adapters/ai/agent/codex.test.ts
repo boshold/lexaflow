@@ -524,7 +524,7 @@ describe('codex runner preflight()', () => {
     const binary = join(fixture, 'fake-codex.mjs')
     await writeFile(binary, `import {writeFileSync} from 'node:fs'; process.on('SIGTERM',()=>{}); writeFileSync(${JSON.stringify(ready)},String(process.pid)); setInterval(()=>{},1000);`)
     const controller = new AbortController()
-    const running = createCodexRunner({ resolveBinary: () => binary }).preflight({ signal: controller.signal, shutdownTimeoutMs: 50 })
+    const running = createCodexRunner({ resolveBinary: () => binary }).preflight({ signal: controller.signal, shutdownTimeoutMs: 600 })
     const outcome = expect(running).rejects.toMatchObject({ code: 'CANCELLED' })
     try {
       await vi.waitFor(() => expect(existsSync(ready)).toBe(true))
