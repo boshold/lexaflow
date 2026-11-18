@@ -140,6 +140,7 @@ program
   .option('--config <path>', 'Config file path override')
   .option('--dry', 'Print counts, write nothing')
   .option('--reset-lock', 'Ignore the existing lock file and start from an empty lock')
+  .option('--origin <origin>', 'Origin of adopted values: baseline (protected, default) or machine (refreshed when the source changes)')
   .option('--json', 'Machine-readable JSON output')
   .action(async (opts: AdoptCliOptions) => {
     const code = await handlersFor(opts).adopt(opts)

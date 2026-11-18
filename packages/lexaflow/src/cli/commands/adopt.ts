@@ -4,6 +4,7 @@ import type { GlobalOptions } from '../../options.js'
 export interface AdoptCliOptions extends GlobalOptions {
   locales?: string
   resetLock?: boolean
+  origin?: string
 }
 
 export async function adoptHandler(opts: AdoptCliOptions): Promise<number> {

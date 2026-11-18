@@ -36,7 +36,7 @@ const TranslateSchema = z.strictObject({
 })
 const StatusSchema = z.strictObject({ ...common, locales: list.optional() })
 const ValidateSchema = z.strictObject(common)
-const AdoptSchema = z.strictObject({ ...common, locales: list, dry: z.boolean().optional(), resetLock: z.boolean().optional() })
+const AdoptSchema = z.strictObject({ ...common, locales: list, dry: z.boolean().optional(), resetLock: z.boolean().optional(), origin: z.enum(['baseline', 'machine']).optional() })
 const QaSchema = z.strictObject({
   ...common, ...selection, since: text.optional(), baseline: text.optional(), writeBaseline: text.optional(),
   limit: integer.optional(), all: z.boolean().optional(), includeReviewed: z.boolean().optional(),
@@ -255,8 +255,10 @@ export function createGroupedCommandHandlers(dependencies: GroupedCommandDepende
     adopt: (input: unknown) => run(async () => {
       const options = parse(AdoptSchema, input)
       const { engine } = await context(options, false)
-      const result = await engine.adopt({ locales: options.locales, dry: options.dry, resetLock: options.resetLock })
-      const lines = result.locales.map(locale => `${locale.locale}: ${locale.adopted} adopted${locale.handEdited > 0 ? ` (${locale.handEdited} hand edit(s), kept by translate --force)` : ''}, ${locale.unchanged} unchanged, ${locale.missing} missing`)
+      const result = await engine.adopt({ locales: options.locales, dry: options.dry, resetLock: options.resetLock, ...(options.origin ? { origin: options.origin } : {}) })
+      const origins = (counts: { machine: number; baseline: number; human: number } | undefined) => counts
+        ? ` [${(['machine', 'baseline', 'human'] as const).filter(origin => counts[origin] > 0).map(origin => `${counts[origin]} ${origin}`).join(', ') || 'no origin changes'}]` : ''
+      const lines = result.locales.map(locale => `${locale.locale}: ${locale.adopted} adopted${options.origin ? origins(locale.origins) : ''}${locale.handEdited > 0 ? ` (${locale.handEdited} hand edit(s), kept by translate --force)` : ''}, ${locale.unchanged} unchanged, ${locale.missing} missing`)
       if (result.invalid > 0) lines.push(`${result.invalid} invalid`)
       if (options.dry) lines.push('Dry run: lock not written')
       return { result, code: result.invalid > 0 || result.diagnostics.some(diagnostic => diagnostic.severity === 'error') ? 3 : 0, terminal: lines.join('\n') || 'No adoption work' }

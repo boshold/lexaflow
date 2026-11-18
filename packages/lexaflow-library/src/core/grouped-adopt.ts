@@ -7,7 +7,7 @@ import { canonicalWriteResource, withWriteResources, type WriteLease } from '../
 import { recoverPendingTransaction } from '../lock/recovery.js'
 import { commitGroupTransaction, isReservedTransactionResource, transactionJournalPath, TransactionError, type GroupTransactionPlan, type TransactionSnapshot } from '../lock/transaction.js'
 import type { TargetState } from '../lock/v8-schema.js'
-import type { AdoptOptions } from '../types/engine.js'
+import type { AdoptLocaleResult, AdoptOptions } from '../types/engine.js'
 import { GroupConfigSchema, type GroupAdoptResult, type GroupEngineServices } from '../types/group-engine.js'
 import { OUTPUT_PATH_PRESETS, renderPathPattern } from '../utils/path-pattern.js'
 import { readInspectionSnapshot } from './inspection-snapshot.js'
@@ -20,7 +20,8 @@ export interface GroupedAdoptContext {
   configFiles?: readonly string[]
   transactionBarrier?: GroupTransactionPlan['barrier']
 }
-const OptionsSchema = z.strictObject({ locales: z.array(z.string().min(1)).min(1), dry: z.boolean().optional(), resetLock: z.boolean().optional() })
+const OptionsSchema = z.strictObject({ locales: z.array(z.string().min(1)).min(1), dry: z.boolean().optional(), resetLock: z.boolean().optional(),
+  origin: z.enum(['baseline', 'machine']).optional() })
 const fingerprint = (bytes: Uint8Array | string) => createHash('sha256').update(bytes).digest('hex')
 async function snapshot(file: string): Promise<TransactionSnapshot> {
   try { return { file, hash: fingerprint(await readFile(file)) } }
@@ -29,6 +30,12 @@ async function snapshot(file: string): Promise<TransactionSnapshot> {
     throw error
   }
 }
+function resetCounts(counts: AdoptLocaleResult): void {
+  counts.adopted = 0
+  counts.handEdited = 0
+  counts.origins = { machine: 0, baseline: 0, human: 0 }
+}
+
 export function createGroupedAdoptionService(context: GroupedAdoptContext): GroupEngineServices['adopt'] {
   return options => adoptGroupedOutputs(context, options)
 }
@@ -43,6 +50,12 @@ export async function adoptGroupedOutputs(context: GroupedAdoptContext, input: A
   const locales = [...new Set(options.locales)]
   if (locales.some(locale => locale === config.sourceLocale || !config.targetLocales.includes(locale))) {
     throw new GroupEngineError({ code: 'INVALID_OPTIONS', exitCode: 2, message: 'Adoption locales must be configured target locales, excluding the source locale' })
+  }
+  const machine = options.origin === 'machine'
+  const handWritten = locales.filter(locale => config.handWrittenLocales.includes(locale))
+  if (machine && handWritten.length > 0) {
+    throw new GroupEngineError({ code: 'INVALID_OPTIONS', exitCode: 2,
+      message: `Adoption with origin machine is refused for hand-written locales: ${handWritten.join(', ')}` })
   }
   const lockFile = await canonicalWriteResource(config.lockFile)
   const sources = await Promise.all(context.sources.map(async source => ({ ...source, file: await canonicalWriteResource(resolve(cwd, source.file)) })))
@@ -68,8 +81,14 @@ export async function adoptGroupedOutputs(context: GroupedAdoptContext, input: A
     let revision = original?.revision ?? null
     let resetPending = options.resetLock === true
     const plans = locales.map(locale => {
-      const counts = { locale, adopted: 0, handEdited: 0, unchanged: 0, missing: 0 }
+      const origins = { machine: 0, baseline: 0, human: 0 }
+      const counts: AdoptLocaleResult = { locale, adopted: 0, handEdited: 0, unchanged: 0, missing: 0, origins }
       result.locales.push(counts)
+      const add = (id: string, target: TargetState) => {
+        counts.adopted++
+        origins[target.origin]++
+        patches.push({ id, target })
+      }
       const patches: { id: string; target: TargetState }[] = []
       for (const output of inspection.outputs) for (const group of output.groups) {
         if (group.locale !== locale) continue
@@ -77,20 +96,24 @@ export async function adoptGroupedOutputs(context: GroupedAdoptContext, input: A
         if (!group.valid || group.observedHash === undefined) { result.invalid++; continue }
         const state = options.resetLock ? undefined : original?.groups[group.id]?.targets[locale]
         const inputHash = groupInputHash(group)
-        if (state?.valueHash === group.observedHash && state.inputHash === inputHash && (!group.countMessage || state.count)) {
+        const sameValue = state?.valueHash === group.observedHash
+        // A recorded machine value stays as it is, also when stale, so a normal run refreshes it.
+        if (machine && sameValue && state?.origin === 'machine') { counts.unchanged++; continue }
+        // A baseline keeps its recorded input, so a source change since adoption stays pending.
+        if (machine && sameValue && state?.origin === 'baseline') { add(group.id, { ...state, origin: 'machine' }); continue }
+        if (sameValue && state.inputHash === inputHash && (!group.countMessage || state.count)) {
           counts.unchanged++
           continue
         }
-        counts.adopted++
-        if (state !== undefined && state.valueHash !== group.observedHash) counts.handEdited++
-        patches.push({ id: group.id, target: { valueHash: group.observedHash, inputHash,
-          origin: state === undefined ? 'baseline' : 'human', ...(group.countMessage ? { count: true } : {}) } })
+        if (state !== undefined && !sameValue) counts.handEdited++
+        add(group.id, { valueHash: group.observedHash, inputHash,
+          origin: state === undefined ? machine ? 'machine' : 'baseline' : 'human', ...(group.countMessage ? { count: true } : {}) })
       }
       return { locale, counts, patches }
     })
     let stopped = false
     for (const { locale, counts, patches } of plans) {
-      if (stopped) { counts.adopted = 0; counts.handEdited = 0; continue }
+      if (stopped) { resetCounts(counts); continue }
       if (options.dry || patches.length === 0 && !resetPending) continue
       if (!lease) throw new Error('Mutating adoption requires a write lease')
       let durableCommit = false
@@ -119,7 +142,7 @@ export async function adoptGroupedOutputs(context: GroupedAdoptContext, input: A
         if (recoveryRequired) result.diagnostics.push({ code: 'RECOVERY_REQUIRED', file: lockFile, severity: 'error', message: 'Adoption transaction requires recovery' })
         if (error instanceof TransactionError) result.diagnostics.push({ code: error.code, file: error.file, severity: 'error', message: error.code })
         else if (!recoveryRequired) throw error
-        if (!durableCommit) { counts.adopted = 0; counts.handEdited = 0 }
+        if (!durableCommit) resetCounts(counts)
         stopped = true
       }
     }

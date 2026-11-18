@@ -134,6 +134,16 @@ describe('grouped standalone flagged review', () => {
     expect(f.createAdapter).not.toHaveBeenCalled()
   })
 
+  it('reviews values adopted with origin machine but skips baseline adoptions', async () => {
+    const f = await fixture()
+    const adopt = createGroupedAdoptionService(f.context)
+    await adopt({ locales: ['de'], resetLock: true })
+    expect((await reviewGroupedMessages(f.context, unchangedOptions())).locales[0]).toMatchObject({ toReview: 0, skipped: { adopted: 1 } })
+    await adopt({ locales: ['de'], origin: 'machine' })
+    expect((await f.lock()).groups['["",["hello"]]']?.targets.de?.origin).toBe('machine')
+    expect((await reviewGroupedMessages(f.context, unchangedOptions())).locales[0]).toMatchObject({ toReview: 1, skipped: { adopted: 0 } })
+  })
+
   it('skips stale sources, count work and drift in disjoint order', async () => {
     const f = await fixture({ pending: 'Open settings', count: '{{count}} settings', drift: 'Close settings' }, { output: { pipePlurals: 'cldr' } })
     const state = await f.lock()

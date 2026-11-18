@@ -44,7 +44,14 @@ pnpm exec lexaflow adopt --config lexaflow.config.ts --reset-lock --locales en,f
 
 Reset discards the previous lock state. Only the listed locales receive new baselines; include every target whose present output you intend to accept. Output files and missing leaves are not filled or rewritten. Valid existing values become protected baseline state for current input. Invalid present values remain unaccepted and cause a nonzero result; partial successful locale commits can remain. Ordinary adoption without reset preserves unrelated target states.
 
-This is a freshness judgment, not a reconstruction of history. The rebuild cannot recover old machine/human ownership, source freshness, count history, or review acceptance. Unchanged wording can be accepted for changed source input. Never put unconditional adoption in front of every CI translation, because that would make stale wording current without inspection.
+This is a freshness judgment, not a reconstruction of history. The rebuild cannot recover old machine/human ownership, source freshness, count history, or review acceptance. Baseline values are protected: after a later source change, `translate --mode missing` sees nothing to do and `translate --mode incremental` reports the value as pending and protected (exit 3) instead of retranslating it. For locales that a model wrote, rebuild them as machine-made so a normal run keeps refreshing them, and adopt hand-written or hand-checked locales as baseline:
+
+```sh
+pnpm exec lexaflow adopt --config lexaflow.config.ts --reset-lock --locales fr --origin machine --json
+pnpm exec lexaflow adopt --config lexaflow.config.ts --locales en --json
+```
+
+The first command resets the lock, so run it before the plain adoption. `--origin machine` is refused for locales in `handWrittenLocales`. A project that already rebuilt with baselines can run `adopt --locales fr --origin machine` once without `--reset-lock`: recorded baselines with unchanged wording become machine-made and keep their recorded input. The conversion does not accept the current source; stale values stay stale, so source changes since the rebuild are retranslated by the next incremental run, and current values need no work. Human states and changed wording stay protected. Unchanged wording can be accepted for changed source input. Never put unconditional adoption in front of every CI translation, because that would make stale wording current without inspection.
 
 Inspect the rebuilt state and both selection policies offline:
 

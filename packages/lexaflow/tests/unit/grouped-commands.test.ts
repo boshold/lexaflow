@@ -106,6 +106,20 @@ describe('injected grouped routes', () => {
     expect(test.stdout()).not.toContain('"error":')
   })
 
+  it('passes the adoption origin and prints the origin counts', async () => {
+    const result = adoptResult({ locales: [{ locale: 'fr', adopted: 3, handEdited: 1, unchanged: 0, missing: 0, origins: { machine: 2, baseline: 0, human: 1 } }] })
+    const json = harness({ adopt: vi.fn(async () => result) })
+    expect(await json.handlers.adopt({ locales: 'fr', origin: 'machine', dry: true })).toBe(0)
+    expect(json.engine.adopt).toHaveBeenCalledWith({ locales: ['fr'], dry: true, resetLock: undefined, origin: 'machine' })
+    expect(json.json()).toMatchObject({ locales: [{ origins: { machine: 2, baseline: 0, human: 1 } }] })
+    const text = harness({ adopt: vi.fn(async () => result) }, { json: false })
+    expect(await text.handlers.adopt({ locales: 'fr', origin: 'machine' })).toBe(0)
+    expect(`${text.stdout()}${text.stderr()}`).toContain('fr: 3 adopted [2 machine, 1 human] (1 hand edit(s), kept by translate --force), 0 unchanged, 0 missing')
+    const invalid = harness()
+    expect(await invalid.handlers.adopt({ locales: 'fr', origin: 'human' })).toBe(2)
+    expect(invalid.engineFactory).not.toHaveBeenCalled()
+  })
+
   it.each(['RECOVERY_REQUIRED', 'SOURCE_CHANGED', 'OUTPUT_CHANGED'])('retains partial adoption JSON and fails on %s', async code => {
     const result = adoptResult({ written: true, diagnostics: [{ code, severity: 'error', message: code }] })
     const test = harness({ adopt: vi.fn(async () => result) })
@@ -554,7 +568,7 @@ describe('actionable terminal inspection reports', () => {
     expect(test.stderr()).toBe('')
   })
   it.each([false, true])('retains locale adoption counts and the dry notice with json=%s', async json => {
-    const result = adoptResult({ locales: [{ locale: 'de', adopted: 2, handEdited: 1, unchanged: 3, missing: 1 }], invalid: 1 })
+    const result = adoptResult({ locales: [{ locale: 'de', adopted: 2, handEdited: 1, unchanged: 3, missing: 1, origins: { machine: 0, baseline: 0, human: 0 } }], invalid: 1 })
     const test = harness({ adopt: vi.fn(async () => result) }, { json })
     expect(await test.handlers.adopt({ locales: 'de', dry: true, json })).toBe(3)
     if (json) expect(test.json()).toEqual(result)

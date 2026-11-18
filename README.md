@@ -75,6 +75,7 @@ translation: { mode: 'incremental', humanEdits: 'preserve' }
 | `--human-edits replace` | Permit replacement within incremental selection. It never overrides missing mode's presence filter |
 | `--force` | Refresh selected eligible messages; still preserve protected values by default |
 | `--force --include-adopted` | Explicitly replace protected values in the selected scope. An explicit `--human-edits preserve` conflicts |
+| `adopt --origin machine` | Accept present values as machine-made: a changed source makes them stale and incremental runs retranslate them. Refused for hand-written locales |
 | `--prune` | Explicitly remove selected orphan target leaves in incremental mode. Other locales and namespaces remain untouched |
 
 Missing mode rejects `--force`, `--prune`, and `--reset-lock` before side effects. `--include-adopted` requires `--force`. Unknown target keys remain in every locale unless explicitly pruned. An unreadable or malformed output file fails before provider requests; it is never treated as an empty catalog.
@@ -120,6 +121,26 @@ pnpm exec lexaflow adopt --locales en
 `adopt` validates selected present values and updates only lock state; it never rewrites their wording. Unrecorded values become `baseline`, and accepted changes to existing state become `human`. Missing leaves stay missing, invalid leaves stay unaccepted, and unrelated locales retain their state. The command reports adopted, hand-edited, unchanged, missing, and invalid counts; invalid values make it exit nonzero.
 
 Accepting unchanged wording after a source change advances its input baseline. A value is unchanged only when both its value and current input already match. Adoption therefore trusts the maintainer's freshness judgment and cannot reconstruct when or how an old translation was produced. Do not run unconditional adoption before every CI translation: that would accept stale wording without review.
+
+### Adopting machine-made locales
+
+`baseline` protects a value: when its source changes, a normal run reports it as pending but does not replace it. For locales that a model wrote, use `--origin machine` so their values stay replaceable:
+
+```sh
+pnpm exec lexaflow adopt --locales fr,es --origin machine --dry
+pnpm exec lexaflow adopt --locales fr,es --origin machine
+```
+
+| Value | `--origin machine` writes |
+| --- | --- |
+| Untracked, or any value with `--reset-lock` | `machine` for the current source. This trusts your claim that the locale is machine-made: a translation a person added before any adoption also becomes `machine` |
+| Recorded `baseline`, same wording | `machine` with the recorded input: conversion does not accept the current source, so stale values stay stale and the next incremental run translates them; current values need no work |
+| Recorded `machine`, same wording | Unchanged |
+| Recorded `human`, or wording that differs from the recorded value | `human`, exactly as plain `adopt` (a changed value is a hand edit and is never made replaceable) |
+
+After that, a changed source makes these values stale and `translate --mode incremental` retranslates them without `--force`. `--mode missing` still leaves present values alone, a later hand edit is recorded as drift and protected, and `review` no longer skips them. Each adopt result always has an `origins` count per locale (`machine`, `baseline`, `human`): the states written, or with `--dry` the states that would be written. The text output shows it with an explicit `--origin`. `--origin machine` is refused (exit 2) for locales in `handWrittenLocales`. Do not use it for locales whose wording people wrote or checked; adopt those with the default `baseline`.
+
+A rebuild cannot tell who wrote a value, so a recorded baseline is converted even when a person wrote it before the rebuild. There is no command to mark single keys as hand-made again: `adopt` works per locale and has no key filter. A value becomes `human` again only when its wording changes (a later edit is recorded as drift). If a locale holds known hand-made values that must stay protected, adopt that whole locale with the default `baseline` instead, or list it in `handWrittenLocales`.
 
 Human and baseline values remain protected even with `--force`. Explicit replacement needs `--human-edits replace`, or `--force --include-adopted`. Ordinary adoption needs a supported v8 lock; legacy v6/v7 rebuilding requires the explicit [snapshot and reset procedure](docs/migration.md).
 

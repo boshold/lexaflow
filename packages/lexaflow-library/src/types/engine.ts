@@ -94,6 +94,11 @@ export interface AdoptOptions {
   dry?: boolean
   /** Ignore the existing lock file and start from an empty lock */
   resetLock?: boolean
+  /**
+   * Origin of adopted values. `baseline` (default) protects them; `machine` keeps them replaceable when the source changes.
+   * Refused for hand-written locales; never converts `human` states or changed values.
+   */
+  origin?: 'baseline' | 'machine'
 }
 
 export interface AdoptLocaleResult {
@@ -106,6 +111,8 @@ export interface AdoptLocaleResult {
   unchanged: number
   /** Source entries without a value in the output file */
   missing: number
+  /** Always present: how many lock states adopt writes (or, with `dry`, would write) per origin */
+  origins: { machine: number; baseline: number; human: number }
 }
 
 export interface AdoptResult {
