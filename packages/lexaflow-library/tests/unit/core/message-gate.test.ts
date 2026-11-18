@@ -222,6 +222,25 @@ describe('plural candidate contracts', () => {
     expect(codes(validateCandidateGroup(input, forms.map(value => value.replace('One file', '{count} {count} file')).join(' | '), {}))).toContain('MESSAGE_PLACEHOLDERS_INVALID')
   })
 
+  it.each(['it', 'es', 'nl', 'sv', 'nb', 'fi', 'el', 'hu', 'tr', 'ro', 'pl', 'ca', 'bg'])('allows singleton one omission in %s, where CLDR one is only the integer 1', (locale) => {
+    const input = group('{{count}} files', cldr(locale))
+    const forms = input.requiredForms.map(category => category === 'one' ? 'One file' : '{count} files')
+    expect(validateCandidateGroup(input, forms.join(' | '), {}).accepted).toBe(true)
+    expect(codes(validateCandidateGroup(input, forms.map(() => 'Files').join(' | '), {}))).toContain('MESSAGE_PLACEHOLDERS_INVALID')
+  })
+
+  it('accepts the singleton one wording for Italian and for Romanian with a pluralForms override', () => {
+    expect(validateCandidateGroup(group('{{count}} Artikel', cldr('it')), 'un articolo | {count} articoli', {}).accepted).toBe(true)
+    const romanian = group('{{count}} Artikel', (config) => { cldr('ro')(config); config.output.pluralForms = { ro: ['one', 'other'] } })
+    expect(validateCandidateGroup(romanian, 'un articol | {count} articole', {}).accepted).toBe(true)
+  })
+
+  it.each(['da', 'fr', 'pt', 'uk'])('keeps one strict in %s, where CLDR one also selects other numbers', (locale) => {
+    const input = group('{{count}} files', cldr(locale))
+    const forms = input.requiredForms.map(category => category === 'one' ? 'One file' : '{count} files')
+    expect(codes(validateCandidateGroup(input, forms.join(' | '), {}))).toContain('MESSAGE_PLACEHOLDERS_INVALID')
+  })
+
   it('uses the same singleton exception for existing multi-form CLDR source without count expansion flags', () => {
     const input = { ...group('{{count}} file | {{count}} files', cldr('en')), countMessage: false }
     expect(validateCandidateGroup(input, 'One file | {count} files', {}).accepted).toBe(true)

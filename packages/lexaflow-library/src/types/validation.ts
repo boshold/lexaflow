@@ -9,4 +9,8 @@ export interface ValidationIssue {
   key: string
   message: string
   file?: string
+  /** Target locale of a diagnostic for a present output value */
+  locale?: string
+  /** Zero-based plural form the diagnostic refers to */
+  form?: number
 }

@@ -1,6 +1,6 @@
 import { expectTypeOf } from 'vitest'
 import { composeGroupEngine } from '../../src/api/group-engine.js'
-import type { AdapterUsage, AdapterEstimate, GroupConfig, GroupEngine, GroupEngineServices, GroupGatePolicy, GroupImportCatalog, GroupTranslateOptions, WatchSession, ReviewLocaleResult, TranslateBatchRequest } from '../../src/index.js'
+import type { AdapterUsage, AdapterEstimate, GroupConfig, GroupEngine, GroupEngineServices, GroupGatePolicy, GroupImportCatalog, GroupTranslateOptions, WatchSession, ReviewLocaleResult, TranslateBatchRequest, ValidationIssue } from '../../src/index.js'
 
 declare const services: GroupEngineServices
 declare const config: GroupConfig
@@ -43,3 +43,7 @@ expectTypeOf(session.closed).toEqualTypeOf<Promise<void>>()
 expectTypeOf(session.stop()).toEqualTypeOf<Promise<void>>()
 // @ts-expect-error Watch readiness remains on engine.watch.
 services.startWatch()
+
+expectTypeOf<ValidationIssue['locale']>().toEqualTypeOf<string | undefined>()
+expectTypeOf<ValidationIssue['form']>().toEqualTypeOf<number | undefined>()
+expectTypeOf<ValidationIssue['file']>().toEqualTypeOf<string | undefined>()

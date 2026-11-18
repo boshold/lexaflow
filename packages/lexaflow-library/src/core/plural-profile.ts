@@ -69,6 +69,11 @@ export interface PluralRuleOptions {
   decimals?: PluralDecimals
 }
 
+// CLDR 49 languages whose `one` selects only the integer 1 (`i = 1 and v = 0` or `n = 1`).
+const SINGLETON_ONE_LANGUAGES = new Set(['bg', 'ca', 'cs', 'de', 'el', 'en', 'es', 'fi', 'hu', 'it', 'nb', 'nl', 'pl', 'ro', 'sk', 'sv', 'tr'])
+// CLDR 49 category of non-integer counts for the languages above and ar.
+const FRACTION_CATEGORIES: Readonly<Record<string, PluralForm>> = { cs: 'many', sk: 'many', ro: 'few' }
+
 // CLDR 49 singleton magnitudes; Intl can round nearby fractions into these categories.
 function singletonCategoryMagnitude(locale: string, category: PluralForm): number | undefined {
   const language = locale.split('-')[0]?.toLowerCase()
@@ -77,16 +82,15 @@ function singletonCategoryMagnitude(locale: string, category: PluralForm): numbe
     if (category === 'one') return 1
     if (category === 'two') return 2
   }
-  if (category === 'one' && (language === 'en' || language === 'de' || language === 'cs' || language === 'sk')) return 1
+  if (category === 'one' && language !== undefined && SINGLETON_ONE_LANGUAGES.has(language)) return 1
   return undefined
 }
 
 function preciseCardinalCategory(locale: string, category: PluralForm, magnitude: number): PluralForm {
   if (Number.isInteger(magnitude)) return category
   const language = locale.split('-')[0]?.toLowerCase()
-  if (language === 'cs' || language === 'sk') return 'many'
-  if (language === 'en' || language === 'de' || language === 'ar') return 'other'
-  return category
+  if (language === undefined || language !== 'ar' && !SINGLETON_ONE_LANGUAGES.has(language)) return category
+  return FRACTION_CATEGORIES[language] ?? 'other'
 }
 
 class UnsupportedPluralLayoutError extends RangeError {

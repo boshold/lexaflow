@@ -1,4 +1,4 @@
-import { resolve } from 'node:path'
+import { relative, resolve } from 'node:path'
 import { ZodError } from 'zod'
 import { UsageError } from './errors.js'
 import { SourceCatalogError } from './source-catalog.js'
@@ -86,14 +86,18 @@ export function createGroupedInspectionServices(context: GroupedInspectionContex
         if (error instanceof ZodError) return { isValid: false, warnings: [], errors: error.issues.map(issue => ({ rule: 'CONFIG_INVALID', key: issue.path.join('.'), message: issue.message })) }
         throw error
       }
-      const { config, snapshot } = inspected
+      const { config, cwd, snapshot } = inspected
       // Typed source/runtime construction already checks collisions and identities.
       const result = validate(snapshot.sources.flatMap(source => source.catalog.entries),
         { ...config.validation, keyCollisions: false, orphanedKeys: 'ignore' })
       result.errors = result.errors.filter(issue => !['keySeparator', 'duplicateKeys'].includes(issue.rule))
+      const files = new Map(snapshot.outputs.flatMap(output => output.diagnostics.map(diagnostic => [diagnostic, relative(cwd, output.file)] as const)))
       for (const diagnostic of snapshot.diagnostics) {
         if (diagnostic.code === 'SOURCE_VALUE_EMPTY') continue
-        const issue = { rule: diagnostic.code, key: diagnostic.key ?? '*', message: diagnostic.message }
+        const file = files.get(diagnostic)
+        const issue = { rule: diagnostic.code, key: diagnostic.key ?? '*', message: diagnostic.message,
+          ...(file === undefined ? {} : { file }), ...(diagnostic.locale === undefined ? {} : { locale: diagnostic.locale }),
+          ...(diagnostic.form === undefined ? {} : { form: diagnostic.form }) }
         if (diagnostic.severity === 'error') result.errors.push(issue)
         else result.warnings.push(issue)
       }

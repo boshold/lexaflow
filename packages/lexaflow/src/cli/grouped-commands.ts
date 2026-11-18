@@ -242,7 +242,7 @@ export function createGroupedCommandHandlers(dependencies: GroupedCommandDepende
       const { engine } = await context(parse(ValidateSchema, input), false)
       const result = await engine.validate()
       for (const [severity, issues] of [['error', result.errors], ['warning', result.warnings]] as const) {
-        for (const issue of issues) await reporter.log(`[${severity}] [${issue.rule}] ${issue.file ? `${issue.file}:` : ''}${issue.key || '<root>'}: ${issue.message}`)
+        for (const issue of issues) await reporter.log(`[${severity}] [${issue.rule}] ${issue.locale ? `[${issue.locale}] ` : ''}${issue.file ? `${issue.file}:` : ''}${issue.key || '<root>'}${issue.form === undefined ? '' : ` (form ${issue.form})`}: ${issue.message}`)
       }
       return { result, code: result.isValid ? 0 : 2, terminal: `${result.errors.length} errors, ${result.warnings.length} warnings` }
     }),

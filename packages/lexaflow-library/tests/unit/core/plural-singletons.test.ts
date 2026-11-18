@@ -114,12 +114,32 @@ describe('singleton runtime slot proof', () => {
   })
 
   it('fails closed for recurring or unproven native categories', () => {
-    for (const locale of ['ru', 'lv', 'fr', 'pl', 'qaa']) {
+    for (const locale of ['ru', 'lv', 'fr', 'pt', 'uk', 'da', 'qaa']) {
       const resolved = profile(locale)
       for (let index = 0; index < resolved.forms; index++) {
         expect(singletonMagnitudeForProfile(resolved, index, resolved.forms)).toBeUndefined()
       }
     }
+  })
+
+  const added = ['it', 'es', 'nl', 'sv', 'nb', 'fi', 'el', 'hu', 'tr', 'ro', 'pl', 'ca', 'bg']
+  it.each(added)('%s: CLDR one selects only the integer 1', (locale) => {
+    const rules = new Intl.PluralRules(locale)
+    expect(Array.from({ length: 10_001 }, (_, count) => count).filter(count => rules.select(count) === 'one')).toEqual([1])
+    for (const count of [0.5, 1.5, 1.25, 2.5, 10.1]) expect(rules.select(count)).not.toBe('one')
+  })
+
+  it.each(added)('%s proves the one slot and routes fractions near 1 by their CLDR category', (locale) => {
+    const resolved = profile(locale)
+    const one = resolved.categories?.indexOf('one') ?? -1
+    expect(one).toBeGreaterThanOrEqual(0)
+    for (let index = 0; index < resolved.forms; index++) {
+      expect(singletonMagnitudeForProfile(resolved, index, resolved.forms)).toBe(index === one ? 1 : undefined)
+    }
+    const rule = pluralRuleForProfile(resolved)
+    const fraction: PluralForm = locale === 'ro' ? 'few' : 'other'
+    for (const count of [1.0001, 0.9999, 1 + Number.EPSILON, 2.0001, -1.0001]) expect(resolved.categories?.[rule(count, resolved.forms)]).toBe(fraction)
+    expect(resolved.categories?.[rule(1, resolved.forms)]).toBe('one')
   })
 
   it('rejects final, collapsed, clamped, source and malformed profile slots', () => {

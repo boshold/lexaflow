@@ -3,6 +3,7 @@ import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { join, resolve } from 'node:path'
 import { Writable } from 'node:stream'
 import { afterEach, describe, expect, it } from 'vitest'
+import { z } from 'zod'
 import { createGroupedInspectionServices, inspectGrouped, type GroupedInspectionContext } from '../../src/core/grouped-status.js'
 import { createGroupedQaService } from '../../src/core/grouped-qa.js'
 import { adoptGroupedOutputs } from '../../src/core/grouped-adopt.js'
@@ -282,6 +283,54 @@ describe('grouped inspection', () => {
     await writeFile(f.outputFile, '{"hello":"Hello","other":"Other"}')
     await expect(f.qa({ since: 'HEAD' })).rejects.toMatchObject({ code: 'OUTPUT_INVALID' })
   })
+  it('names locale, form and file of target diagnostics in validate text and --json output', async () => {
+    const f = await fixture({ demo: { section: { item: 'Item' } } }, { demo: { section: { item: 'A | B' } } }, { targetLocales: ['de', 'fr'] })
+    await writeFile(join(f.cwd, 'out/fr.json'), JSON.stringify({ demo: { section: { item: 'A | B' } } }))
+    const errors = (await f.services.validate()).errors.filter(issue => issue.rule === 'MESSAGE_FORMS_INVALID')
+    expect(errors).toEqual([
+      expect.objectContaining({ key: 'demo.section.item', locale: 'de', file: join('out', 'de.json') }),
+      expect.objectContaining({ key: 'demo.section.item', locale: 'fr', file: join('out', 'fr.json') }),
+    ])
+    const unavailable = async (): Promise<never> => { throw new Error('Unexpected service') }
+    const engine: GroupEngine = { ...f.services, qa: f.qa, translate: unavailable, review: unavailable, adopt: unavailable,
+      suggestGlossary: unavailable, mergeLocks: unavailable, watch: unavailable, async stopWatch() {} }
+    const run = async (json: boolean) => {
+      let stdout = ''
+      let stderr = ''
+      const sink = (append: (text: string) => void) => new Writable({ write(chunk: Buffer, _encoding, done) { append(chunk.toString()); done() } })
+      const reporter = createJsonReporter({ json, stdout: sink(text => { stdout += text }), stderr: sink(text => { stderr += text }), env: {}, isTTY: false })
+      const handlers = createGroupedCommandHandlers({ engineFactory: async () => ({ engine, sourceLocale: 'en' }), importCatalog: unavailable, reporter, cwd: f.cwd, env: {} })
+      expect(await handlers.validate(json ? { json: true } : {})).toBe(2)
+      return { stdout, stderr }
+    }
+    const json = await run(true)
+    expect(JSON.parse(json.stdout).errors.filter((issue: { rule: string }) => issue.rule === 'MESSAGE_FORMS_INVALID').map((issue: { locale?: string }) => issue.locale)).toEqual(['de', 'fr'])
+    const text = await run(false)
+    const lines = `${text.stdout}${text.stderr}`.split('\n').filter(line => line.includes('MESSAGE_FORMS_INVALID'))
+    expect(lines).toEqual([expect.stringContaining('[MESSAGE_FORMS_INVALID] [de] out/de.json:demo.section.item'), expect.stringContaining('[MESSAGE_FORMS_INVALID] [fr] out/fr.json:demo.section.item')])
+  })
+
+  it('names the form of a one-form placeholder error in validate text and --json output', async () => {
+    const f = await fixture({ demo: { section: { item: 'Hello {{name}}' } } }, { demo: { section: { item: 'Hallo' } } })
+    const unavailable = async (): Promise<never> => { throw new Error('Unexpected service') }
+    const engine: GroupEngine = { ...f.services, qa: f.qa, translate: unavailable, review: unavailable, adopt: unavailable,
+      suggestGlossary: unavailable, mergeLocks: unavailable, watch: unavailable, async stopWatch() {} }
+    const run = async (json: boolean) => {
+      let stdout = ''
+      let all = ''
+      const sink = (toStdout: boolean) => new Writable({ write(chunk: Buffer, _encoding, done) { if (toStdout) stdout += chunk.toString(); all += chunk.toString(); done() } })
+      const reporter = createJsonReporter({ json, stdout: sink(true), stderr: sink(false), env: {}, isTTY: false })
+      const handlers = createGroupedCommandHandlers({ engineFactory: async () => ({ engine, sourceLocale: 'en' }), importCatalog: unavailable, reporter, cwd: f.cwd, env: {} })
+      expect(await handlers.validate(json ? { json: true } : {})).toBe(2)
+      return json ? stdout : all
+    }
+    const ValidateOutput = z.object({ errors: z.array(z.object({ rule: z.string(), locale: z.string().optional(), form: z.number().optional() })) })
+    const placeholder = ValidateOutput.parse(JSON.parse(await run(true))).errors.filter(issue => issue.rule === 'MESSAGE_PLACEHOLDERS_INVALID')
+    expect(placeholder).toEqual([expect.objectContaining({ locale: 'de', form: 0 })])
+    expect((await run(false)).split('\n').filter(line => line.includes('MESSAGE_PLACEHOLDERS_INVALID')))
+      .toEqual([expect.stringContaining(`[de] ${join('out', 'de.json')}:demo.section.item (form 0): `)])
+  })
+
   it.each([{ baseline: 'baseline.json' }, { writeBaseline: 'baseline.json' }])('real CLI keeps structural failures nonzero: %j', async options => {
     const f = await fixture({ hello: 'Hello {{name}}' }, { hello: 'Hello' })
     const unavailable = async (): Promise<never> => { throw new Error('Unexpected service') }
