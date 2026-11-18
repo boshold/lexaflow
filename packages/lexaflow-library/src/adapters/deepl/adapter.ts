@@ -1,4 +1,5 @@
 import * as deepl from 'deepl-node'
+import { createExecutionControl, isExecutionStopped, waitForExecution, type ExecutionControlOptions } from '../../core/execution-control.js'
 import type {
   TranslationAdapter,
   TranslateBatchRequest,
@@ -29,6 +30,19 @@ export class DeepLAdapter implements TranslationAdapter {
   }
 
   async translateBatch(request: TranslateBatchRequest): Promise<TranslateBatchResult> {
+    const control = createExecutionControl(request)
+    try {
+      control.throwIfStopped()
+      return await this.translateControlled({ ...request, signal: control.signal })
+    } catch (error) {
+      control.throwIfStopped()
+      throw error
+    } finally {
+      control.dispose()
+    }
+  }
+
+  private async translateControlled(request: TranslateBatchRequest): Promise<TranslateBatchResult> {
     const groups = groupByContext(request.texts)
     const allBatches = groups.flatMap(g => createBatches(g.texts, g.context, this.config.batchSize))
 
@@ -45,8 +59,9 @@ export class DeepLAdapter implements TranslationAdapter {
           request.sourceLocale,
           request.targetLocale,
           batch.context,
+          request,
         ),
-      { stopOnError: this.translationConfig.failureMode === 'abort' },
+      { ...request, stopOnError: this.translationConfig.failureMode === 'abort' },
     )
 
     for (let i = 0; i < settled.length; i++) {
@@ -55,7 +70,7 @@ export class DeepLAdapter implements TranslationAdapter {
         translations.push(...result.value.translations)
         billedCharacters += result.value.billedCharacters
       } else {
-        if (this.translationConfig.failureMode === 'abort') {
+        if (isExecutionStopped(result.reason) || this.translationConfig.failureMode === 'abort') {
           throw result.reason
         }
         for (const text of allBatches[i]!.texts) {
@@ -85,7 +100,8 @@ export class DeepLAdapter implements TranslationAdapter {
     texts: Array<{ id: string; key: string; value: string }>,
     sourceLocale: string,
     targetLocale: string,
-    context?: string,
+    context: string | undefined,
+    control: ExecutionControlOptions,
   ): Promise<{ translations: Array<{ id: string; translatedValue: string }>; billedCharacters: number }> {
     const start = Date.now()
     const sourceLang = toDeepLSource(sourceLocale)
@@ -116,14 +132,15 @@ export class DeepLAdapter implements TranslationAdapter {
     )
 
     const results = await withRetry(
-      () =>
+      () => waitForExecution(
         this.translator.translateText(
           texts.map((text) => text.value),
           sourceLang,
           targetLang,
           options,
-        ),
+        ), control),
       {
+        ...control,
         retries: this.translationConfig.retries,
         shouldRetry: (error) =>
           error instanceof deepl.TooManyRequestsError || error instanceof deepl.ConnectionError,
@@ -153,9 +170,11 @@ export class DeepLAdapter implements TranslationAdapter {
     return this.config.formalityPerLocale[targetLocale] ?? this.config.formality
   }
 
-  async checkStatus(): Promise<AdapterStatus> {
+  async checkStatus(options: ExecutionControlOptions = {}): Promise<AdapterStatus> {
+    const control = createExecutionControl(options)
     try {
-      const usage = await this.translator.getUsage()
+      control.throwIfStopped()
+      const usage = await control.wait(this.translator.getUsage())
       const character = usage.character
       if (character) {
         return {
@@ -165,8 +184,12 @@ export class DeepLAdapter implements TranslationAdapter {
         }
       }
       return { available: true }
-    } catch {
+    } catch (error) {
+      control.throwIfStopped()
+      if (isExecutionStopped(error)) throw error
       return { available: false }
+    } finally {
+      control.dispose()
     }
   }
 

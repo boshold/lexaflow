@@ -3,6 +3,7 @@ import type { LanguageModel } from 'ai'
 import { z } from 'zod'
 import type { AiConfig, AiTier, ReasoningLevel } from '../../../types/config.js'
 import { aiKeyMissingError } from '../provider-info.js'
+import type { ExecutionControlOptions } from '../../../core/execution-control.js'
 
 export interface ProviderLimits {
   rpm: number
@@ -18,7 +19,7 @@ export interface DailyQuotaStop {
 
 export interface ProviderMeta {
   statusRequest?(apiKey: string, model: string): { url: string; headers: Record<string, string> }
-  preflight?(): Promise<void>
+  preflight?(control?: ExecutionControlOptions): Promise<void>
   shouldRetry?(error: unknown): boolean | undefined
   limits(tier: AiTier, model: string): ProviderLimits
   minReasoning(model: string): ReasoningLevel

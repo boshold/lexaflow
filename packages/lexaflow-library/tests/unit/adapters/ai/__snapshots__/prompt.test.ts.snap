@@ -59,5 +59,5 @@ Return a correction only for a real error or clearly better phrasing. Do not rew
 Use concise verbs.
 
 5. Output
-Return only JSON matching the response schema. Include each changed id once with corrected text and a short reason. Return an empty corrections list when everything is correct."
+Return only JSON matching the response schema. Include every input id exactly once: changed ids in corrections with corrected text and a short reason, unchanged ids in confirmedIds. Never omit an id or include an id in both lists. When everything is correct return empty corrections and all input ids in confirmedIds."
 `;

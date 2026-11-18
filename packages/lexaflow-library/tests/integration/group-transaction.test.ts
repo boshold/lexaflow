@@ -1,0 +1,411 @@
+import { createHash } from 'node:crypto'
+import { promises as fs } from 'node:fs'
+import path from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { buildDefaultConfig } from '../../src/config/defaults.js'
+import { buildRuntimeGroups } from '../../src/core/runtime-groups.js'
+import { buildSourceCatalog } from '../../src/core/source-catalog.js'
+import { emitGroupedDocument } from '../../src/emitters/grouped.js'
+import { withWriteResources, writeResourceGuardPath, type WriteLease } from '../../src/lock/coordinator.js'
+import { emptyGroupLock, parseGroupLock, serializeGroupLock, withGroupTarget } from '../../src/lock/v8-codec.js'
+import { commitGroupTransaction, transactionJournalPath, TransactionJournalSchema } from '../../src/lock/transaction.js'
+import type { TargetState } from '../../src/lock/v8-schema.js'
+
+let root: string
+const hash = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex')
+type Plan = Parameters<typeof commitGroupTransaction>[0]
+type Barrier = NonNullable<Plan['barrier']>
+
+beforeEach(async () => { root = await fs.mkdtemp(path.join(process.cwd(), '.group-transaction-')) })
+afterEach(async () => {
+  vi.restoreAllMocks()
+  await fs.rm(root, { recursive: true, force: true })
+})
+
+async function snapshot(file: string) {
+  try { return { file, hash: hash(await fs.readFile(file)) } }
+  catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return { file, hash: null }
+    throw error
+  }
+}
+
+async function fixture(input: unknown = { greeting: 'Hallo' }) {
+  const source = path.join(root, 'de.json')
+  const lock = path.join(root, 'lexaflow.lock.json')
+  await fs.writeFile(source, JSON.stringify(input))
+  const catalog = buildSourceCatalog(input, { file: source, namespace: '' })
+  const options = { ...buildDefaultConfig(), sourceLocale: 'de', targetLocales: ['en'], outputDir: root }
+  const groups = buildRuntimeGroups(catalog.entries, new Map([[source, catalog.tree]]), options)
+  const first = groups[0]
+  if (!first) throw new Error('Missing test group')
+  const output = first.outputPath
+  const plan: Plan = {
+    locale: 'en', sources: [await snapshot(source)],
+    outputs: [{ kind: 'runtime', snapshot: await snapshot(output), groups, values: new Map(groups.map(group => [group.id, 'Hello'])) }],
+    project: { snapshot: await snapshot(lock), expectedRevision: 0 },
+  }
+  return { source, output, lock, groups, plan }
+}
+
+async function standalone(before?: string, after = '{"greeting":"Hallo"}\n') {
+  const file = path.join(root, 'authoring.json')
+  if (before !== undefined) await fs.writeFile(file, before)
+  const plan: Plan = {
+    locale: null, sources: [], project: null,
+    outputs: [{ kind: 'authoring', snapshot: await snapshot(file), bytes: after }],
+  }
+  return { file, plan }
+}
+
+async function readJournal(anchor: string) {
+  return TransactionJournalSchema.parse(JSON.parse(await fs.readFile(transactionJournalPath(anchor), 'utf8')))
+}
+
+describe('recoverable grouped transactions', () => {
+  it('publishes outputs before the final revision, persists progress, and cleans unique adjacent files', async () => {
+    const { output, lock, plan } = await fixture()
+    const events: string[] = []
+    const barrier: Barrier = async (point, journal) => {
+      events.push(point)
+      for (const resource of journal.resources) {
+        expect(path.dirname(resource.stagedPath)).toBe(path.dirname(resource.path))
+        expect(resource.stagedPath).toContain(journal.id)
+        if (resource.backupPath !== null) {
+          expect(path.dirname(resource.backupPath)).toBe(path.dirname(resource.path))
+          expect(resource.backupPath).toContain(journal.id)
+        }
+      }
+      if (point === 'prepared') {
+        expect((await readJournal(lock)).state).toBe('prepared')
+        await expect(fs.readFile(output)).rejects.toMatchObject({ code: 'ENOENT' })
+        for (const resource of journal.resources) expect(hash(await fs.readFile(resource.stagedPath))).toBe(resource.afterHash)
+      }
+      if (point === 'after-replace' && journal.resources.some(resource => resource.path === output && resource.replaced)
+        && !journal.resources.some(resource => resource.path === lock && resource.replaced)) {
+        expect(await fs.readFile(output, 'utf8')).toContain('Hello')
+        await expect(fs.readFile(lock)).rejects.toMatchObject({ code: 'ENOENT' })
+      }
+      if (point === 'committed') {
+        expect((await readJournal(lock)).state).toBe('committed')
+        expect(parseGroupLock(await fs.readFile(lock, 'utf8'), lock).revision).toBe(1)
+      }
+    }
+    expect(await commitGroupTransaction({ ...plan, barrier })).toMatchObject({ changed: true, revision: 1 })
+    expect(events.indexOf('prepared')).toBeLessThan(events.indexOf('before-replace'))
+    expect(events.at(-1)).toBe('committed')
+    await expect(fs.readFile(transactionJournalPath(lock))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect((await fs.readdir(root)).filter(name => name.includes('.stage') || name.includes('.backup'))).toEqual([])
+  })
+
+  it('replaces whole selected target state while preserving the other locale', async () => {
+    const { lock, groups, plan } = await fixture()
+    const group = groups[0]
+    if (!group) throw new Error('Missing group')
+    const target: TargetState = { valueHash: hash('Hello'), inputHash: hash('source'), origin: 'machine' }
+    const other: TargetState = { valueHash: hash('Bonjour'), inputHash: hash('older'), origin: 'human' }
+    let existing = withGroupTarget(emptyGroupLock(), group.id, 'fr', other)
+    existing = withGroupTarget(existing, group.id, 'en', { ...target, count: true, reviewed: { valueHash: target.valueHash, policyHash: hash('policy'), checks: [] } })
+    await fs.writeFile(lock, serializeGroupLock(existing))
+    await commitGroupTransaction({ ...plan, project: { snapshot: await snapshot(lock), expectedRevision: 0, patches: [{ id: group.id, target }] } })
+    const committed = parseGroupLock(await fs.readFile(lock, 'utf8'), lock)
+    expect(committed.groups[group.id]?.targets).toEqual({ en: target, fr: other })
+    expect(committed.revision).toBe(1)
+  })
+
+  it('preserves exact output and lock bytes and revision on a true no-op', async () => {
+    const { output, lock, groups, plan } = await fixture()
+    const outputBytes = emitGroupedDocument(groups, new Map(groups.map(group => [group.id, 'Hello'])))
+    const lockBytes = JSON.stringify({ version: 8, revision: 7, groups: {} })
+    await fs.writeFile(output, outputBytes)
+    await fs.writeFile(lock, lockBytes)
+    const result = await commitGroupTransaction({ ...plan, outputs: [{ ...plan.outputs[0]!, snapshot: await snapshot(output) }], project: { snapshot: await snapshot(lock), expectedRevision: 7 } })
+    expect(result).toMatchObject({ changed: false, revision: 7 })
+    expect(await fs.readFile(output, 'utf8')).toBe(outputBytes)
+    expect(await fs.readFile(lock, 'utf8')).toBe(lockBytes)
+    await expect(fs.readFile(transactionJournalPath(lock))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it.each([false, true])('preserves compact unsorted runtime bytes for semantic no-op with selected values=%s', async (selected) => {
+    const { plan, lock, output, groups } = await fixture({ greeting: 'Hallo', zebra: 'Zebra' })
+    const originalBytes = '{"zebra":"Existing","greeting":"Hello"}'
+    await fs.writeFile(output, originalBytes)
+    const lockBytes = JSON.stringify({ version: 8, revision: 9, groups: {} })
+    await fs.writeFile(lock, lockBytes)
+    const greeting = groups.find(group => group.runtimeKey[0] === 'greeting')
+    if (!greeting) throw new Error('Missing greeting group')
+    expect(await commitGroupTransaction({ ...plan, outputs: [{ kind: 'runtime', snapshot: await snapshot(output), groups,
+      values: new Map(selected ? [[greeting.id, 'Hello']] : []) }], project: { snapshot: await snapshot(lock), expectedRevision: 9 },
+    })).toMatchObject({ changed: false, revision: 9 })
+    expect(await fs.readFile(output, 'utf8')).toBe(originalBytes)
+    expect(await fs.readFile(lock, 'utf8')).toBe(lockBytes)
+    await expect(fs.readFile(transactionJournalPath(lock))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('preserves original bytes for missing-property and same-length array-tail no-op pruning', async () => {
+    const { plan, lock, output, groups } = await fixture({ list: ['Erstes', 'Zweites'], greeting: 'Hallo' })
+    const originalBytes = '{"list":["First","Second"],"greeting":"Hello"}\n'
+    await fs.writeFile(output, originalBytes)
+    const lockBytes = JSON.stringify({ version: 8, revision: 4, groups: {} })
+    await fs.writeFile(lock, lockBytes)
+    expect(await commitGroupTransaction({ ...plan, outputs: [{ kind: 'runtime', snapshot: await snapshot(output), groups,
+      values: new Map(), prunes: [{ kind: 'property', path: ['absent'] }, { kind: 'array-tail', path: ['list'], length: 2 }] }],
+      project: { snapshot: await snapshot(lock), expectedRevision: 4 },
+    })).toMatchObject({ changed: false, revision: 4 })
+    expect(await fs.readFile(output, 'utf8')).toBe(originalBytes)
+    expect(await fs.readFile(lock, 'utf8')).toBe(lockBytes)
+    await expect(fs.readFile(transactionJournalPath(lock))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('writes a real runtime value change and advances revision despite noncanonical original formatting', async () => {
+    const { plan, lock, output } = await fixture()
+    await fs.writeFile(output, '{"greeting":"Old"}')
+    await fs.writeFile(lock, JSON.stringify({ version: 8, revision: 3, groups: {} }))
+    expect(await commitGroupTransaction({ ...plan, outputs: [{ ...plan.outputs[0]!, snapshot: await snapshot(output) }],
+      project: { snapshot: await snapshot(lock), expectedRevision: 3 },
+    })).toMatchObject({ changed: true, revision: 4 })
+    expect(JSON.parse(await fs.readFile(output, 'utf8'))).toEqual({ greeting: 'Hello' })
+    expect(parseGroupLock(await fs.readFile(lock, 'utf8'), lock).revision).toBe(4)
+  })
+
+  it('preserves noncanonical lock bytes for a semantically unchanged target patch', async () => {
+    const { plan, lock, groups } = await fixture()
+    const group = groups[0]
+    if (!group) throw new Error('Missing group')
+    const target: TargetState = { origin: 'human', inputHash: hash('original input'), valueHash: hash('original value') }
+    const existing = withGroupTarget({ ...emptyGroupLock(), revision: 12 }, group.id, 'en', target)
+    const originalBytes = `  ${JSON.stringify(existing)}  \n`
+    await fs.writeFile(lock, originalBytes)
+    expect(await commitGroupTransaction({ ...plan, outputs: [], project: {
+      snapshot: await snapshot(lock), expectedRevision: 12,
+      patches: [{ id: group.id, target: { valueHash: target.valueHash, inputHash: target.inputHash, origin: 'human' } }],
+    } })).toMatchObject({ changed: false, revision: 12 })
+    expect(await fs.readFile(lock, 'utf8')).toBe(originalBytes)
+    await expect(fs.readFile(transactionJournalPath(lock))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('keeps an absent project lock absent when no output or state changes', async () => {
+    const { plan, lock } = await fixture()
+    expect(await commitGroupTransaction({ ...plan, outputs: [] })).toMatchObject({ changed: false, revision: 0 })
+    await expect(fs.readFile(lock)).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(fs.readFile(transactionJournalPath(lock))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await fs.readdir(root)).toEqual(['de.json'])
+  })
+
+  it('advances project revision for source-only artifacts with no state patch', async () => {
+    const { plan, lock } = await fixture()
+    await commitGroupTransaction({ ...plan, locale: null })
+    expect(parseGroupLock(await fs.readFile(lock, 'utf8'), lock)).toEqual({ version: 8, revision: 1, groups: {} })
+  })
+
+  it.each(['source', 'output', 'lock'] as const)('refuses original-plan %s drift and preserves external bytes', async (which) => {
+    const f = await fixture()
+    const external = which === 'lock' ? JSON.stringify({ version: 8, revision: 0, groups: {} }) : '{"external":"edit"}'
+    await fs.writeFile(f[which], external)
+    await expect(commitGroupTransaction(f.plan)).rejects.toMatchObject({ code: which === 'source' ? 'SOURCE_CHANGED' : which === 'output' ? 'OUTPUT_CHANGED' : 'LOCK_CHANGED' })
+    expect(await fs.readFile(f[which], 'utf8')).toBe(external)
+    await expect(fs.readFile(transactionJournalPath(f.lock))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('rejects lock edits even when the parsed revision remains unchanged', async () => {
+    const { plan, lock } = await fixture()
+    await fs.writeFile(lock, serializeGroupLock(emptyGroupLock()))
+    const captured = await snapshot(lock)
+    await fs.writeFile(lock, JSON.stringify(emptyGroupLock()))
+    await expect(commitGroupTransaction({ ...plan, project: { snapshot: captured, expectedRevision: 0 } })).rejects.toMatchObject({ code: 'LOCK_CHANGED' })
+    expect(await fs.readFile(lock, 'utf8')).toBe(JSON.stringify(emptyGroupLock()))
+  })
+
+  it.each(['source', 'output', 'lock'] as const)('rechecks original %s hashes after staging before any replacement', async (which) => {
+    const f = await fixture()
+    const external = '{"external":"Changed after staging"}'
+    await expect(commitGroupTransaction({ ...f.plan, barrier: async point => {
+      if (point === 'staged') await fs.writeFile(f[which], external)
+    } })).rejects.toMatchObject({ code: which === 'source' ? 'SOURCE_CHANGED' : which === 'output' ? 'OUTPUT_CHANGED' : 'LOCK_CHANGED' })
+    expect(await fs.readFile(f[which], 'utf8')).toBe(external)
+    for (const file of [f.output, f.lock].filter(file => file !== f[which])) {
+      await expect(fs.readFile(file)).rejects.toMatchObject({ code: 'ENOENT' })
+    }
+    await expect(fs.readFile(transactionJournalPath(f.lock))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect((await fs.readdir(root)).filter(name => name.includes('.stage') || name.includes('.backup'))).toEqual([])
+  })
+
+  it('rejects a held lease whose guard ownership changes after staging', async () => {
+    const { plan, source, output, lock } = await fixture()
+    await withWriteResources([source, output, lock], async lease => {
+      const guard = writeResourceGuardPath(output)
+      const ownerFile = path.join(guard, `${lease.owner.pid}-${lease.owner.token}.owner`)
+      const originalOwner = await fs.readFile(ownerFile, 'utf8')
+      try {
+        await expect(commitGroupTransaction({ ...plan, lease, barrier: async point => {
+          if (point === 'staged') await fs.writeFile(ownerFile, '{"unexpected":"owner"}')
+        } })).rejects.toBeInstanceOf(Error)
+        await expect(fs.readFile(output)).rejects.toMatchObject({ code: 'ENOENT' })
+        await expect(fs.readFile(lock)).rejects.toMatchObject({ code: 'ENOENT' })
+      } finally { await fs.writeFile(ownerFile, originalOwner) }
+    })
+  })
+
+  it('accepts a live caller-held lease without reacquiring its guards', async () => {
+    const { plan, source, output, lock } = await fixture()
+    await withWriteResources([source, output, lock], async lease => {
+      expect(await commitGroupTransaction({ ...plan, lease })).toMatchObject({ changed: true, revision: 1 })
+    }, { timeoutMs: 100 })
+  })
+
+  it('refuses an expired lease before writing', async () => {
+    const { plan, source, output, lock } = await fixture()
+    let expired: WriteLease | undefined
+    await withWriteResources([source, output, lock], async lease => { expired = lease })
+    if (!expired) throw new Error('Missing lease')
+    await expect(commitGroupTransaction({ ...plan, lease: expired })).rejects.toBeInstanceOf(Error)
+    await expect(fs.readFile(output)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('refuses a lease missing a destination guard', async () => {
+    const { plan, source, output } = await fixture()
+    await withWriteResources([source], async lease => {
+      await expect(commitGroupTransaction({ ...plan, lease })).rejects.toBeInstanceOf(Error)
+      await expect(fs.readFile(output)).rejects.toMatchObject({ code: 'ENOENT' })
+    })
+  })
+
+  it('leaves all destinations untouched if staging fails', async () => {
+    const { plan, output, lock } = await fixture()
+    const open = fs.open.bind(fs)
+    vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+      if (String(args[0]).includes('.stage')) throw new Error('Injected stage failure')
+      return open(...args)
+    })
+    await expect(commitGroupTransaction(plan)).rejects.toThrow('Injected stage failure')
+    await expect(fs.readFile(output)).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(fs.readFile(lock)).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(fs.readFile(transactionJournalPath(lock))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('retains journal, prior bytes and stages after replacement interruption', async () => {
+    const { plan, output, lock } = await fixture()
+    const before = '{"greeting":"Old"}\n'
+    await fs.writeFile(output, before)
+    await expect(commitGroupTransaction({ ...plan, outputs: [{ ...plan.outputs[0]!, snapshot: await snapshot(output) }], barrier: (point) => {
+      if (point === 'after-replace') throw new Error('Process interruption')
+    } })).rejects.toThrow('Process interruption')
+    const journal = await readJournal(lock)
+    const resource = journal.resources.find(item => item.path === output)
+    expect(resource?.replaced).toBe(true)
+    if (!resource?.backupPath) throw new Error('Missing original backup')
+    expect(await fs.readFile(resource.backupPath, 'utf8')).toBe(before)
+    expect(await fs.readFile(output, 'utf8')).toContain('Hello')
+    expect(journal.state).not.toBe('committed')
+    await expect(commitGroupTransaction({ ...plan, outputs: [{ ...plan.outputs[0]!, snapshot: await snapshot(output) }] })).rejects.toMatchObject({ code: 'RECOVERY_REQUIRED' })
+  })
+
+  it('withholds incomplete new array containers and permits a separate sibling transaction', async () => {
+    const { plan, groups, output, lock } = await fixture({ list: ['Erstes', 'Zweites'], sibling: 'Hallo' })
+    const arrayGroups = groups.filter(group => group.runtimeKey[0] === 'list')
+    const first = arrayGroups[0]
+    const sibling = groups.find(group => group.runtimeKey[0] === 'sibling')
+    if (!first || !sibling) throw new Error('Missing array fixture groups')
+    await expect(commitGroupTransaction({ ...plan, outputs: [{ kind: 'runtime', snapshot: await snapshot(output), groups, values: new Map([[first.id, 'First']]) }] })).rejects.toBeInstanceOf(Error)
+    await expect(fs.readFile(output)).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(fs.readFile(lock)).rejects.toMatchObject({ code: 'ENOENT' })
+    await commitGroupTransaction({ ...plan, outputs: [{ kind: 'runtime', snapshot: await snapshot(output), groups, values: new Map([[sibling.id, 'Hello']]) }] })
+    expect(JSON.parse(await fs.readFile(output, 'utf8'))).toEqual({ sibling: 'Hello' })
+  })
+
+  it('commits all array indices together without holes or null fallbacks', async () => {
+    const { plan, output } = await fixture({ list: ['Erstes', 'Zweites'] })
+    await commitGroupTransaction(plan)
+    expect(JSON.parse(await fs.readFile(output, 'utf8'))).toEqual({ list: ['Hello', 'Hello'] })
+  })
+
+  it('withholds partial array extension and preserves original indices before a complete append', async () => {
+    const { plan, groups, output, lock } = await fixture({ list: ['Erstes', 'Zweites', 'Drittes'] })
+    const before = '{"list":["Existing"]}\n'
+    await fs.writeFile(output, before)
+    const second = groups.find(group => group.runtimeKey[1] === 1)
+    const third = groups.find(group => group.runtimeKey[1] === 2)
+    if (!second || !third) throw new Error('Missing extension groups')
+    const captured = await snapshot(output)
+    await expect(commitGroupTransaction({ ...plan, outputs: [{ kind: 'runtime', snapshot: captured, groups, values: new Map([[second.id, 'Second']]) }] })).rejects.toBeInstanceOf(Error)
+    expect(await fs.readFile(output, 'utf8')).toBe(before)
+    await expect(fs.readFile(lock)).rejects.toMatchObject({ code: 'ENOENT' })
+    await commitGroupTransaction({ ...plan, outputs: [{ kind: 'runtime', snapshot: captured, groups, values: new Map([[second.id, 'Second'], [third.id, 'Third']]) }] })
+    expect(JSON.parse(await fs.readFile(output, 'utf8'))).toEqual({ list: ['Existing', 'Second', 'Third'] })
+  })
+
+  it('prunes a whole orphan property while preserving unrelated values', async () => {
+    const { plan, output, groups } = await fixture()
+    await fs.writeFile(output, '{"orphan":{"list":["Old","Older"]},"greeting":"Existing","custom":{"keep":true}}')
+    await commitGroupTransaction({ ...plan, outputs: [{ kind: 'runtime', snapshot: await snapshot(output), groups,
+      values: new Map(), prunes: [{ kind: 'property', path: ['orphan'] }] }] })
+    expect(JSON.parse(await fs.readFile(output, 'utf8'))).toEqual({ greeting: 'Existing', custom: { keep: true } })
+  })
+
+  it('prunes only a complete contiguous array tail without shifting retained indices', async () => {
+    const { plan, output, groups } = await fixture({ list: ['Erstes', 'Zweites', 'Drittes'], sibling: 'Hallo' })
+    await fs.writeFile(output, '{"list":["Keep","Remove","Also remove"],"sibling":"Existing"}')
+    await commitGroupTransaction({ ...plan, outputs: [{ kind: 'runtime', snapshot: await snapshot(output), groups,
+      values: new Map(), prunes: [{ kind: 'array-tail', path: ['list'], length: 1 }] }] })
+    expect(JSON.parse(await fs.readFile(output, 'utf8'))).toEqual({ list: ['Keep'], sibling: 'Existing' })
+  })
+
+  it('refuses pruning a middle array index before touching the destination', async () => {
+    const { plan, output, lock, groups } = await fixture({ list: ['Erstes', 'Zweites', 'Drittes'] })
+    const before = '{"list":["First","Second","Third"]}'
+    await fs.writeFile(output, before)
+    await expect(commitGroupTransaction({ ...plan, outputs: [{ kind: 'runtime', snapshot: await snapshot(output), groups,
+      values: new Map(), prunes: [{ kind: 'property', path: ['list', 1] }] }] })).rejects.toMatchObject({ code: 'TRANSACTION_INVALID' })
+    expect(await fs.readFile(output, 'utf8')).toBe(before)
+    await expect(fs.readFile(lock)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('refuses a tail prune overlapping a selected translated group', async () => {
+    const { plan, output, groups } = await fixture({ list: ['Erstes', 'Zweites', 'Drittes'] })
+    const before = '{"list":["First","Second","Third"]}'
+    await fs.writeFile(output, before)
+    const last = groups.find(group => group.runtimeKey[1] === 2)
+    if (!last) throw new Error('Missing last array group')
+    await expect(commitGroupTransaction({ ...plan, outputs: [{ kind: 'runtime', snapshot: await snapshot(output), groups,
+      values: new Map([[last.id, 'New third']]), prunes: [{ kind: 'array-tail', path: ['list'], length: 1 }] }] })).rejects.toMatchObject({ code: 'TRANSACTION_INVALID' })
+    expect(await fs.readFile(output, 'utf8')).toBe(before)
+  })
+
+  it('rejects a destination colliding with the project journal before mutation', async () => {
+    const { plan, lock } = await fixture()
+    const journal = transactionJournalPath(lock)
+    await expect(commitGroupTransaction({ ...plan, outputs: [{ kind: 'authoring', snapshot: await snapshot(journal), bytes: '{"greeting":"Hallo"}' }] })).rejects.toMatchObject({ code: 'TRANSACTION_INVALID' })
+    await expect(fs.readFile(journal)).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(fs.readFile(lock)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await fs.readdir(root)).toEqual(['de.json'])
+  })
+
+  it('creates standalone authoring output with null project fields and no config or lock', async () => {
+    const { file, plan } = await standalone()
+    await commitGroupTransaction({ ...plan, barrier: async (point, journal) => {
+      if (point !== 'prepared') return
+      expect(journal.projectLockPath).toBeNull()
+      expect(journal.beforeRevision).toBeNull()
+      expect(journal.afterRevision).toBeNull()
+      expect((await readJournal(file)).resources).toHaveLength(1)
+    } })
+    expect(await fs.readFile(file, 'utf8')).toBe('{"greeting":"Hallo"}\n')
+    expect(await fs.readdir(root)).toEqual(['authoring.json'])
+  })
+
+  it('preserves standalone exact bytes on no-op and creates no journal', async () => {
+    const bytes = '{ "greeting" : "Hallo" }\n'
+    const { file, plan } = await standalone(bytes, bytes)
+    expect(await commitGroupTransaction(plan)).toMatchObject({ changed: false, revision: null })
+    expect(await fs.readFile(file, 'utf8')).toBe(bytes)
+    expect(await fs.readdir(root)).toEqual(['authoring.json'])
+  })
+
+  it('refuses destination edits made after standalone import planning', async () => {
+    const { file, plan } = await standalone('{"greeting":"Alt"}')
+    await fs.writeFile(file, '{"greeting":"External"}')
+    await expect(commitGroupTransaction(plan)).rejects.toMatchObject({ code: 'OUTPUT_CHANGED' })
+    expect(await fs.readFile(file, 'utf8')).toBe('{"greeting":"External"}')
+    expect(await fs.readdir(root)).toEqual(['authoring.json'])
+  })
+})

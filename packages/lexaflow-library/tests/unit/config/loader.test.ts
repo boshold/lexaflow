@@ -418,7 +418,7 @@ describe('loadLexaflowConfig with ai providers', () => {
     const config = await loadLexaflowConfig({ cwd: tmpDir })
 
     expect(config.targetLocales).toEqual(['it'])
-    expect(config.translation).toEqual({ concurrency: 2, retries: 5, maxCost: 2, failureMode: 'continue' })
+    expect(config.translation).toEqual({ concurrency: 2, retries: 5, maxCost: 2, failureMode: 'continue', mode: 'incremental', humanEdits: 'preserve' })
     expect(config.ai).toMatchObject({
       provider: 'anthropic',
       model: 'claude-x',
@@ -573,7 +573,9 @@ describe('loadLexaflowConfig with ai providers', () => {
 
     const config = await loadLexaflowConfig({ cwd: tmpDir, requireAiProvider: false })
 
-    expect(config.ai).toEqual({ providers: { google: { model: 'gemini-x' }, openai: {} } })
+    expect(config.ai).toMatchObject({ providers: { google: { model: 'gemini-x' }, openai: {} } })
+    expect(config.ai?.providers?.google?.apiKey).toBeUndefined()
+    expect(config.ai?.providers?.openai?.apiKey).toBeUndefined()
     expect(() => createEngine(config)).not.toThrow()
   })
 
@@ -649,7 +651,7 @@ describe('loadLexaflowConfig with ai providers', () => {
 
       const config = await loadLexaflowConfig({ cwd: tmpDir, requireAiProvider: false })
 
-      expect(config.ai).toEqual({})
+      expect(config.ai).toMatchObject({ termNotes: {}, review: true })
       expect(() => createEngine(config)).not.toThrow()
     })
 
@@ -675,7 +677,8 @@ describe('loadLexaflowConfig with ai providers', () => {
 
     const config = await loadLexaflowConfig({ cwd: tmpDir })
 
-    expect(config.ai).toEqual({ provider: 'google', providers: { google: {} } })
+    expect(config.ai).toMatchObject({ provider: 'google', providers: { google: {} } })
+    expect(config.ai?.providers?.google?.apiKey).toBeUndefined()
   })
 })
 
@@ -691,7 +694,7 @@ describe('resolveConfig with a flat ai section', () => {
     })
 
     // Key and model resolve with provider selection, when the adapter is built.
-    expect(config.ai).toEqual({ provider: 'google', apiKey: '$DIRECT_KEY', model: 'gemini-x' })
+    expect(config.ai).toMatchObject({ provider: 'google', apiKey: '$DIRECT_KEY', model: 'gemini-x' })
     expect(() => createEngine(config)).not.toThrow()
     expect(() => resolveAdapter('ai', config)).not.toThrow()
     delete process.env.DIRECT_KEY

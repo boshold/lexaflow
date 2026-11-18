@@ -1,0 +1,15 @@
+[
+  {
+    "key": "panel.title",
+    "namespace": "panel",
+    "value": "Papierfach",
+    "context": "Heading for a fictional paper tray"
+  },
+  {
+    "key": "panel.open",
+    "namespace": "panel",
+    "value": "Fach öffnen",
+    "note": "Action label",
+    "maxLength": 20
+  }
+]

@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { LexaflowConfig, LexaflowEngine, SuggestGlossaryOptions, SuggestGlossaryResult } from '@bosdev/lexaflow-library'
+import type { AdapterUsage, LexaflowEngine, SuggestGlossaryOptions, SuggestGlossaryResult } from '@bosdev/lexaflow-library'
+import { createFakeGroupEngine } from '../helpers/group-engine.js'
 
 const loggerLog = vi.hoisted(() => vi.fn())
 const loggerError = vi.hoisted(() => vi.fn())
@@ -11,23 +12,24 @@ const loggerWarn = vi.hoisted(() => vi.fn())
 vi.mock('@bosdev/lexaflow-library', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@bosdev/lexaflow-library')>()
   return {
+    ...actual,
     adapterCapabilities: actual.adapterCapabilities,
     effectiveTier: actual.effectiveTier,
     isAiProvider: actual.isAiProvider,
     GLOSSARY_REFERENCE_MODES: actual.GLOSSARY_REFERENCE_MODES,
     parseSourceFile: actual.parseSourceFile,
     serializeSourceFile: actual.serializeSourceFile,
-    createEngine: vi.fn(),
-    loadLexaflowConfig: vi.fn(),
+    createLoadedEngine: vi.fn(),
+    loadLexaflowConfigWithSources: vi.fn(),
     createLogger: vi.fn(() => ({ info: vi.fn(), warn: loggerWarn, error: loggerError, debug: vi.fn(), log: loggerLog })),
   }
 })
 
-import { createEngine, loadLexaflowConfig } from '@bosdev/lexaflow-library'
+import { ConfigError, createLoadedEngine, loadLexaflowConfigWithSources, resolveConfig, withAdapterUsage } from '@bosdev/lexaflow-library'
 import { glossarySuggestHandler } from '../../src/cli/commands/glossary.js'
 
-const mockLoadConfig = vi.mocked(loadLexaflowConfig)
-const mockCreateEngine = vi.mocked(createEngine)
+const mockLoadConfig = vi.mocked(loadLexaflowConfigWithSources)
+const mockCreateEngine = vi.mocked(createLoadedEngine)
 
 function result(overrides: Partial<SuggestGlossaryResult> = {}): SuggestGlossaryResult {
   return {
@@ -42,16 +44,8 @@ function result(overrides: Partial<SuggestGlossaryResult> = {}): SuggestGlossary
 }
 
 function engineReturning(value: SuggestGlossaryResult): LexaflowEngine & { suggestGlossary: ReturnType<typeof vi.fn> } {
-  const engine = {
-    translate: vi.fn(),
-    validate: vi.fn(),
-    status: vi.fn(),
-    adopt: vi.fn(),
-    mergeLocks: vi.fn(),
-    watch: vi.fn(),
-    stopWatch: vi.fn(),
-    suggestGlossary: vi.fn(async (_options: SuggestGlossaryOptions) => value),
-  }
+  const suggestGlossary = vi.fn(async (_options: SuggestGlossaryOptions) => value)
+  const engine = { ...createFakeGroupEngine({ suggestGlossary }), suggestGlossary }
   mockCreateEngine.mockReturnValue(engine)
   return engine
 }
@@ -62,7 +56,7 @@ describe('glossarySuggestHandler', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     dir = mkdtempSync(join(tmpdir(), 'lexaflow-glossary-'))
-    mockLoadConfig.mockResolvedValue({ adapter: 'ai' } as LexaflowConfig)
+    mockLoadConfig.mockResolvedValue({ config: resolveConfig({ targetLocales: [], sourceFiles: [], outputFormat: 'i18next', adapter: 'ai', ai: {} }), cwd: dir, configFiles: [] })
   })
 
   afterEach(() => rmSync(dir, { recursive: true, force: true }))
@@ -156,11 +150,39 @@ describe('glossarySuggestHandler', () => {
     expect(existsSync(out)).toBe(true)
   })
 
+  it('renders unknown measurements without hiding subscription zero after a quota stop', async () => {
+    const out = join(dir, 'glossary.json')
+    const row: AdapterUsage = { requests: 1, inputTokens: null, outputTokens: 0, cacheReadTokens: null, costUsd: 0, paidEquivalentUsd: null, model: 'claude-future', billing: 'subscription' }
+    engineReturning(result({ usage: { perLocale: { es: row }, total: row }, stopped: { reason: 'quota', message: 'Plan limit reached', pending: 1 } }))
+    expect(await glossarySuggestHandler({ locales: 'es', out })).toBe(4)
+    expect(loggerLog).toHaveBeenCalledWith(expect.stringMatching(/es\s+1\s+unknown\s+0\s+unknown\s+\$0\.0000 \(list unknown\)/))
+    expect(loggerLog).toHaveBeenCalledWith('Plan limit reached. 1 term(s) pending.')
+    expect(loggerError).not.toHaveBeenCalled()
+    expect(JSON.parse(readFileSync(out, 'utf-8'))).toEqual({ Invoice: 'Factura' })
+  })
+
+  it.each([false, true])('renders carried usage on a thrown error without changing its classification, userError=%s', async userError => {
+    const out = join(dir, 'glossary.json')
+    mockLoadConfig.mockResolvedValue({ config: resolveConfig({ targetLocales: [], sourceFiles: [], outputFormat: 'i18next', adapter: 'ai', ai: { provider: 'claude-code', model: 'claude-future' } }), cwd: dir, configFiles: [] })
+    const row: AdapterUsage = { requests: 2, inputTokens: 120, outputTokens: null, cacheReadTokens: 0, costUsd: 0, paidEquivalentUsd: null, model: 'claude-future', billing: 'subscription' }
+    const error = withAdapterUsage(userError ? new ConfigError('Provider configuration invalid') : new Error('Provider refused tool activity'), row)
+    const engine = engineReturning(result())
+    engine.suggestGlossary.mockRejectedValue(error)
+
+    expect(await glossarySuggestHandler({ locales: 'es', out })).toBe(userError ? 2 : 3)
+    expect(loggerLog).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Usage (claude-code/claude-future, tier: subscription)'))
+    expect(loggerLog).toHaveBeenCalledWith(expect.stringMatching(/Total\s+2\s+120\s+unknown\s+0\s+\$0\.0000 \(list unknown\)/))
+    if (userError) expect(loggerError).toHaveBeenCalledExactlyOnceWith('Provider configuration invalid')
+    else expect(loggerError).toHaveBeenCalledExactlyOnceWith('Glossary suggestion failed:', error)
+    expect(existsSync(out)).toBe(false)
+  })
+
   it('rejects an output file with the wrong shape', async () => {
     const out = join(dir, 'glossary.json')
     writeFileSync(out, JSON.stringify({ es: 5 }))
     engineReturning(result())
     expect(await glossarySuggestHandler({ locales: 'es', out })).toBe(3)
     expect(loggerError).toHaveBeenCalledWith('Glossary suggestion failed:', expect.objectContaining({ message: expect.stringContaining('expected { "<term>": "<translation>" } or { "<locale>"') }))
+    expect(loggerLog).not.toHaveBeenCalled()
   })
 })

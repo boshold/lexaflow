@@ -1,0 +1,24 @@
+{
+  // Fictional workshop catalog; namespace does not add a runtime prefix.
+  $context: 'Fictional paper workshop',
+  'workshop.title': 'Papierwerkstatt',
+  'workshop.title.$context': 'Heading for the paper workshop',
+  'workshop.sheets.message': {
+    $zero: 'Keine Blätter',
+    $one: '{{count}} Blatt',
+    $two: '{{count}} Blätter, Zweierform',
+    $few: '{{count}} Blätter, wenige',
+    $many: '{{count}} Blätter, viele',
+    $other: '{{count}} Blätter',
+  },
+  'workshop.members.message': {
+    '$male.$one': '{{count}} Gestalter',
+    '$male.$other': '{{count}} Gestalter im Team',
+    '$female.$one': '{{count}} Gestalterin',
+    '$female.$other': '{{count}} Gestalterinnen im Team',
+    '$neutral.$one': '{{count}} Teammitglied',
+    '$neutral.$other': '{{count}} Teammitglieder',
+    $context: 'Members by selected grammatical variant',
+  },
+  'workshop.reference.message': "Siehe @.upper:workshop.title und @:{'workshop.title'}",
+}

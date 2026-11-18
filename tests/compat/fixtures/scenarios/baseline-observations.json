@@ -1,0 +1,72 @@
+{
+  "version": 1,
+  "commit": "b7ad705",
+  "method": "Read-only exported normalizeSource and VueI18nEmitter calls against the built package; no provider or filesystem output mutation.",
+  "cases": [
+    {
+      "id": "array-container-loss",
+      "source": {
+        "steps": [
+          "Choose paper",
+          "Fold paper"
+        ]
+      },
+      "observed": {
+        "steps": {
+          "0": "Choose paper",
+          "1": "Fold paper"
+        }
+      },
+      "required": {
+        "steps": [
+          "Choose paper",
+          "Fold paper"
+        ]
+      },
+      "status": "reproduced-defect",
+      "owners": [
+        "P01-T03",
+        "P01-T06"
+      ]
+    },
+    {
+      "id": "gender-plural-overwrite",
+      "source": {
+        "members": {
+          "$male.$one": "one male",
+          "$male.$other": "many male",
+          "$female.$one": "one female",
+          "$female.$other": "many female"
+        }
+      },
+      "observed": {
+        "members": "one female | many female"
+      },
+      "required": {
+        "members": {
+          "male": "one male | many male",
+          "female": "one female | many female"
+        }
+      },
+      "status": "reproduced-defect",
+      "owners": [
+        "P01-T04",
+        "P01-T06"
+      ]
+    },
+    {
+      "id": "invalid-leaf-discard",
+      "source": {
+        "label": null,
+        "count": 7,
+        "enabled": false
+      },
+      "observed": [],
+      "required": "Reject non-string catalog leaves before provider construction with exact paths.",
+      "status": "reproduced-defect",
+      "owners": [
+        "P01-T03"
+      ]
+    }
+  ]
+}

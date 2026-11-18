@@ -1,0 +1,75 @@
+{
+  "messages": "vue.de.json",
+  "locale": "de",
+  "cases": [
+    {
+      "method": "t",
+      "key": "named",
+      "named": {
+        "name": "Ada"
+      },
+      "expected": "Hallo Ada, Ada!"
+    },
+    {
+      "method": "t",
+      "key": "list",
+      "list": [
+        "A",
+        "B"
+      ],
+      "expected": "A und B"
+    },
+    {
+      "method": "t",
+      "key": "literal",
+      "expected": "{Code} @ |"
+    },
+    {
+      "method": "t",
+      "key": "linked",
+      "expected": "Öffne Papierfach"
+    },
+    {
+      "method": "t",
+      "key": "modified",
+      "expected": "Öffne PAPIERFACH"
+    },
+    {
+      "method": "t",
+      "key": "quoted",
+      "expected": "Öffne Papierfach"
+    },
+    {
+      "method": "t",
+      "key": "files",
+      "count": 0,
+      "expected": "kein Blatt"
+    },
+    {
+      "method": "t",
+      "key": "files",
+      "count": 1,
+      "expected": "ein Blatt"
+    },
+    {
+      "method": "t",
+      "key": "files",
+      "count": 5,
+      "expected": "5 Blätter"
+    }
+  ],
+  "profileCases": [
+    {
+      "keys": [
+        "linkedNewline",
+        "linkedTab"
+      ],
+      "profiles": [
+        "nuxt-11.1.11",
+        "standalone-11.4.20"
+      ],
+      "expected": "Record parser-specific actual outcome; do not normalize whitespace to hide version differences.",
+      "owner": "P05-T02"
+    }
+  ]
+}

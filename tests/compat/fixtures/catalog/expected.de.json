@@ -1,0 +1,65 @@
+{
+  "brand": {
+    "name": "Moonbeam"
+  },
+  "welcome": {
+    "message": "Hallo {name}, willkommen bei {name}."
+  },
+  "nav": {
+    "open": {
+      "action": "Werkstatt öffnen"
+    }
+  },
+  "links": {
+    "workshop": {
+      "message": "Öffne @:workshop.title"
+    }
+  },
+  "symbols": {
+    "message": "Kontakt team{'@'}moonbeam.test {'|'} {'{'}code{'}'}"
+  },
+  "empty": {
+    "message": ""
+  },
+  "workshop": {
+    "title": "Papierwerkstatt",
+    "sheets": {
+      "message": "Keine Blätter | {count} Blatt | {count} Blätter, Zweierform | {count} Blätter, wenige | {count} Blätter, viele | {count} Blätter"
+    },
+    "members": {
+      "message": {
+        "male": "{count} Gestalter | {count} Gestalter im Team",
+        "female": "{count} Gestalterin | {count} Gestalterinnen im Team",
+        "neutral": "{count} Teammitglied | {count} Teammitglieder"
+      }
+    },
+    "reference": {
+      "message": "Siehe @.upper:workshop.title und @:{'workshop.title'}"
+    }
+  },
+  "profile": {
+    "form": {
+      "name": "Anzeigename",
+      "save": "Profil speichern"
+    },
+    "role": {
+      "male": "Gestalter",
+      "female": "Gestalterin",
+      "neutral": "Teammitglied"
+    },
+    "steps": [
+      "Papier wählen",
+      {
+        "title": "Form falten",
+        "tips": [
+          "Kante glätten",
+          "Noch einmal prüfen"
+        ]
+      }
+    ],
+    "numericKeys": {
+      "0": "Fach null",
+      "1": "Fach eins"
+    }
+  }
+}

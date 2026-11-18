@@ -14,6 +14,8 @@ describe('toTranslateOptions', () => {
     })
 
     expect(result).toEqual({
+      mode: undefined,
+      humanEdits: undefined,
       dry: true,
       ci: true,
       force: true,
@@ -37,6 +39,8 @@ describe('toTranslateOptions', () => {
     const result = toTranslateOptions({})
 
     expect(result).toEqual({
+      mode: undefined,
+      humanEdits: undefined,
       dry: undefined,
       ci: undefined,
       force: undefined,

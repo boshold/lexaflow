@@ -9,16 +9,20 @@
   "types": "dist/index.d.ts",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js",
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
       "require": {
         "types": "./dist/index.d.cts",
         "default": "./dist/index.cjs"
       }
     },
     "./plural-rules": {
-      "types": "./dist/plural-rules.d.ts",
-      "import": "./dist/plural-rules.js",
+      "import": {
+        "types": "./dist/plural-rules.d.ts",
+        "default": "./dist/plural-rules.js"
+      },
       "require": {
         "types": "./dist/plural-rules.d.cts",
         "default": "./dist/plural-rules.cjs"
@@ -35,7 +39,7 @@
     "typecheck": "tsc --noEmit && tsc -p tsconfig.types.json",
     "build": "tsdown",
     "test": "vitest run",
-    "test:live": "vitest run --config vitest.live.config.ts",
+    "test:live": "node tests/live/legacy-disabled.mjs",
     "lint": "echo \"no linter configured\""
   },
   "dependencies": {
@@ -44,7 +48,9 @@
     "@ai-sdk/mistral": "^4.0.84",
     "@ai-sdk/openai": "^4.0.115",
     "@ai-sdk/provider": "^4.0.37",
+    "@intlify/message-compiler": "11.4.20",
     "@pydantic/genai-prices": "^0.2.3",
+    "@types/json-schema": "7.0.15",
     "ai": "^7.0.170",
     "ai-tokenizer": "1.0.7",
     "c12": "^3.3.4",

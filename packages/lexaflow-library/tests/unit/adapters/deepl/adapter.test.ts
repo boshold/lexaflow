@@ -459,3 +459,35 @@ describe('DeepLAdapter', () => {
     expect(mockTranslateText).toHaveBeenCalledTimes(3)
   })
 })
+
+describe('DeepL execution control', () => {
+  afterEach(() => { vi.useRealTimers(); vi.clearAllMocks() })
+
+  it('stops waiting for a held SDK call and never dispatches the queued batch', async () => {
+    const entered = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<unknown>()
+    mockTranslateText.mockImplementation(() => { entered.resolve(); return held.promise })
+    const adapter = new DeepLAdapter({ ...defaultDeepLConfig, batchSize: 1 }, { ...defaultTranslationConfig, concurrency: 1 })
+    const controller = new AbortController()
+    const running = adapter.translateBatch({
+      texts: [reqText('a', 'Hello'), reqText('b', 'Goodbye')], sourceLocale: 'en', targetLocale: 'de', signal: controller.signal,
+    })
+    await entered.promise
+    controller.abort()
+    await expect(running).rejects.toMatchObject({ code: 'CANCELLED' })
+    expect(mockTranslateText).toHaveBeenCalledOnce()
+    held.resolve([deeplResult('Hallo')])
+  })
+
+  it('retains deadline classification during a held usage lookup', async () => {
+    vi.useFakeTimers()
+    const held = Promise.withResolvers<unknown>()
+    mockGetUsage.mockReturnValue(held.promise)
+    const adapter = new DeepLAdapter(defaultDeepLConfig, defaultTranslationConfig)
+    const running = adapter.checkStatus({ deadlineAt: Date.now() + 100 })
+    const outcome = expect(running).rejects.toMatchObject({ code: 'DEADLINE_EXCEEDED' })
+    await vi.advanceTimersByTimeAsync(100)
+    await outcome
+    held.resolve({})
+  })
+})

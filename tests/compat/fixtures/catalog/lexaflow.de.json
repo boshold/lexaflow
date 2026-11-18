@@ -1,0 +1,13 @@
+{
+  "brand.name": {
+    "$value": "Moonbeam",
+    "$raw": true
+  },
+  "welcome.message": "Hallo {{name}}, willkommen bei {{name}}.",
+  "nav.open.action": "Werkstatt öffnen",
+  "nav.open.action.$context": "Open the fictional workshop view",
+  "nav.open.action.$example": "Werkstatt öffnen",
+  "links.workshop.message": "Öffne @:workshop.title",
+  "symbols.message": "Kontakt team{'@'}moonbeam.test {'|'} {'{'}code{'}'}",
+  "empty.message": ""
+}

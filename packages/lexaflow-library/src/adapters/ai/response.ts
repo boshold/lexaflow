@@ -26,6 +26,7 @@ export const PluralTranslationResponseSchema = z.object({
 })
 
 export const ReviewResponseSchema = z.object({
+  confirmedIds: z.array(z.string()),
   corrections: z.array(z.object({
     id: z.string(),
     text: z.string(),
@@ -35,6 +36,7 @@ export const ReviewResponseSchema = z.object({
 
 /** For review batches with at least one item with `pipeCategories` */
 export const PluralReviewResponseSchema = z.object({
+  confirmedIds: z.array(z.string()),
   corrections: z.array(z.object({
     id: z.string(),
     text: z.string(),
@@ -51,9 +53,33 @@ export type TranslationOutput = z.infer<typeof TranslationOutputSchema>
 
 /** Parses the output of either review schema */
 export const ReviewOutputSchema = z.object({
+  confirmedIds: z.array(z.string()),
   corrections: z.array(z.object({ id: z.string(), text: z.string(), forms: FormsSchema.optional(), reason: z.string() })),
 })
 export type ReviewOutput = z.infer<typeof ReviewOutputSchema>
+
+export interface ReconciledRows<T> {
+  accepted: Map<string, T>
+  missing: string[]
+  refused: Map<string, string>
+  unknown: string[]
+}
+
+export function reconcileRows<T extends { id: string }>(requested: readonly string[], rows: readonly T[]): ReconciledRows<T> {
+  const known = new Set(requested)
+  const accepted = new Map<string, T>()
+  const refused = new Map<string, string>()
+  const unknown = new Set<string>()
+  for (const row of rows) {
+    if (!known.has(row.id)) { unknown.add(row.id); continue }
+    if (accepted.has(row.id) || refused.has(row.id)) {
+      accepted.delete(row.id)
+      refused.set(row.id, 'duplicate id in model output')
+    } else accepted.set(row.id, row)
+  }
+  const missing = requested.filter(id => !accepted.has(id) && !refused.has(id))
+  return { accepted, missing, refused, unknown: [...unknown] }
+}
 
 /** A model answer for one item: the text, or the forms for an item with `pipeCategories` */
 export interface ModelText {

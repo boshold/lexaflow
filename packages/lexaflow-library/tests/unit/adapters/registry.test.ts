@@ -77,8 +77,8 @@ describe('resolveAdapter', () => {
 
   it('throws when deepl config missing', () => {
     const configWithoutDeepL = { ...minimalConfig, deepl: undefined }
-    expect(() => resolveAdapter('deepl', configWithoutDeepL as LexaflowConfig)).toThrow(
-      'requires "deepl" configuration',
+    expect(() => resolveAdapter('deepl', configWithoutDeepL)).toThrow(
+      'requires "deepl.apiKey" configuration',
     )
   })
 

@@ -18,7 +18,7 @@ function adapter(responses: ScriptedResponse[], retries = 1) {
   const ai = AiConfigSchema.parse({ provider: 'google', apiKey: 'not-a-real-key', review: false })
   return {
     model,
-    adapter: new AiAdapter(ai, { concurrency: 1, retries, failureMode: 'continue' }, { model, pipePlurals: true, pipePluralCategories: true, interpolation: { prefix: '{', suffix: '}' } }),
+    adapter: new AiAdapter(ai, { concurrency: 1, retries, failureMode: 'continue' }, { model, reviewModel: model, pipePlurals: true, pipePluralCategories: true, interpolation: { prefix: '{', suffix: '}' } }),
   }
 }
 
@@ -32,6 +32,15 @@ function translate(target: ReturnType<typeof adapter>['adapter'], locale: string
 
 describe('plural forms keyed by category', () => {
   const c = '<x id="1">count</x>'
+  it('accepts the explicit count-review collapse when overrides omit other', async () => {
+    const { adapter: target, model } = adapter([{ json: { confirmedIds: [], corrections: [{ id: '1', text: '',
+      forms: [{ category: 'other', text: `Suma: ${c}` }], reason: 'Use the glossary' }] } }])
+    expect(await target.review({ sourceLocale: 'en', targetLocale: 'pl', targetPluralForms: ['one', 'few', 'many'],
+      texts: [{ id: '["common",["total"]]', key: 'total', value: `Total: ${c}`, translation: `Razem: ${c}`,
+        flags: ['glossary: use Suma'], countMessage: true, pipePluralForms: 3, pipePluralCategories: ['one', 'few', 'many'] }] }))
+      .toMatchObject({ corrections: [{ id: '["common",["total"]]', translatedValue: `Suma: ${c}` }], confirmedIds: [], dropped: 0, failed: 0 })
+    expect(model.doGenerateCalls).toHaveLength(1)
+  })
   it.each<[string, PluralForm[], Form[], string]>([
     ['en', ['one', 'other'], [['other', `${c} files`], ['one', `${c} file`]], `${c} file | ${c} files`],
     ['cs', ['one', 'few', 'other'], [['few', `${c} soubory`], ['other', `${c} souborů`], ['one', `${c} soubor`]], `${c} soubor | ${c} soubory | ${c} souborů`],

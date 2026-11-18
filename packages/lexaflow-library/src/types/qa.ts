@@ -48,7 +48,7 @@ export interface QaFinding {
   locale: string
   namespace: string
   key: string
-  /** `entryId`: namespace::key with plural form and variant */
+  /** Opaque runtime group id */
   id: string
   pluralForm?: string
   contextVariant?: string
@@ -84,6 +84,7 @@ export interface QaOptions {
 }
 
 export interface QaResult {
+  diagnostics: import('./group-engine.js').GroupDiagnostic[]
   findings: QaFinding[]
   /** Values compared per locale */
   checked: Record<string, number>

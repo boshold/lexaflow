@@ -6,6 +6,9 @@ import type {
   LanguageModelV4Prompt,
 } from '@ai-sdk/provider'
 import { AgentError } from './errors.js'
+import { getUsageObservations, type UsageObservation } from '../usage.js'
+import { sumNullable } from '../../../core/usage.js'
+import type { ExecutionControlOptions } from '../../../core/execution-control.js'
 
 export type AgentReasoning = NonNullable<LanguageModelV4CallOptions['reasoning']>
 
@@ -16,18 +19,23 @@ export interface AgentRunRequest {
   model?: string
   reasoning: AgentReasoning
   abortSignal?: AbortSignal
+  deadlineAt?: number
+  shutdownTimeoutMs?: number
 }
 
 export interface AgentRunResult {
   text: string
-  usage: { inputTokens: number; outputTokens: number; cacheReadTokens?: number }
+  finishReason: LanguageModelV4GenerateResult['finishReason']['unified']
+  rawFinishReason?: string
+  usage: { inputTokens: number | null; outputTokens: number | null; cacheReadTokens?: number | null }
+  observations?: UsageObservation[]
   modelId?: string
   listPriceUsd?: number
 }
 
 export interface AgentRunner {
   run(request: AgentRunRequest): Promise<AgentRunResult>
-  preflight(): Promise<void>
+  preflight(control?: ExecutionControlOptions): Promise<void>
 }
 
 function instructionsOf(prompt: LanguageModelV4Prompt): string {
@@ -48,6 +56,9 @@ function toRequest(provider: string, modelId: string | undefined, options: Langu
   if (format?.type !== 'json' || !format.schema) {
     throw new Error(`Provider "${provider}" only supports JSON output with a schema`)
   }
+  const control = options.providerOptions?.lexaflow
+  const deadlineAt = control?.deadlineAt
+  const shutdownTimeoutMs = control?.shutdownTimeoutMs
   return {
     instructions: instructionsOf(options.prompt),
     prompt: userTextOf(options.prompt),
@@ -55,28 +66,59 @@ function toRequest(provider: string, modelId: string | undefined, options: Langu
     ...(modelId === undefined ? {} : { model: modelId }),
     reasoning: options.reasoning ?? 'provider-default',
     ...(options.abortSignal === undefined ? {} : { abortSignal: options.abortSignal }),
+    ...(typeof deadlineAt === 'number' && Number.isFinite(deadlineAt) ? { deadlineAt } : {}),
+    ...(typeof shutdownTimeoutMs === 'number' && Number.isInteger(shutdownTimeoutMs) && shutdownTimeoutMs > 0 ? { shutdownTimeoutMs } : {}),
   }
 }
 
+export function unknownAgentUsage(): UsageObservation {
+  return { inputTokens: null, outputTokens: null, cacheReadTokens: null }
+}
+
+export function measuredAgentNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null
+}
+
+export function agentUsageOf(source: UsageObservation[]): Pick<AgentRunResult, 'usage' | 'observations' | 'modelId' | 'listPriceUsd'> {
+  const observations = source.length === 0 ? [unknownAgentUsage()] : source
+  const usage = observations.reduce<AgentRunResult['usage']>((total, observation) => ({
+    inputTokens: sumNullable(total.inputTokens, observation.inputTokens),
+    outputTokens: sumNullable(total.outputTokens, observation.outputTokens),
+    cacheReadTokens: sumNullable(total.cacheReadTokens ?? null, observation.cacheReadTokens ?? null),
+  }), { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 })
+  const listPriceUsd = observations.reduce<number | null>((total, observation) => sumNullable(total, observation.listPriceUsd ?? null), 0)
+  const modelIds = new Set(observations.map(observation => observation.modelId))
+  const modelId = modelIds.size === 1 ? observations[0]?.modelId : undefined
+  return { usage, observations, ...(modelId === undefined ? {} : { modelId }), ...(listPriceUsd === null ? {} : { listPriceUsd }) }
+}
+
 function toResult(result: AgentRunResult, fallbackModelId: string): LanguageModelV4GenerateResult {
-  const { inputTokens, outputTokens, cacheReadTokens = 0 } = result.usage
+  const { inputTokens, outputTokens, cacheReadTokens } = result.usage
+  const observations = result.observations?.length ? result.observations : [{
+    inputTokens, outputTokens, cacheReadTokens: cacheReadTokens ?? null,
+    ...(result.modelId === undefined ? {} : { modelId: result.modelId }),
+    ...(result.listPriceUsd === undefined ? {} : { listPriceUsd: result.listPriceUsd }),
+  }]
+  const noCacheTokens = observations.reduce<number | null>((total, observation) => sumNullable(total, observation.noCacheTokens ?? null), 0)
+  const cacheWriteTokens = observations.reduce<number | null>((total, observation) => sumNullable(total, observation.cacheWriteTokens ?? null), 0)
   return {
     content: [{ type: 'text', text: result.text }],
-    finishReason: { unified: 'stop', raw: 'stop' },
+    finishReason: { unified: result.finishReason ?? 'interrupted', raw: result.rawFinishReason },
     usage: {
       inputTokens: {
-        total: inputTokens,
-        noCache: inputTokens - cacheReadTokens,
-        cacheRead: cacheReadTokens,
-        cacheWrite: undefined,
+        total: inputTokens ?? undefined,
+        noCache: noCacheTokens ?? undefined,
+        cacheRead: cacheReadTokens ?? undefined,
+        cacheWrite: cacheWriteTokens ?? undefined,
       },
-      outputTokens: { total: outputTokens, text: outputTokens, reasoning: undefined },
+      outputTokens: { total: outputTokens ?? undefined, text: outputTokens ?? undefined, reasoning: undefined },
     },
     warnings: [],
     response: { modelId: result.modelId ?? fallbackModelId },
-    ...(result.listPriceUsd === undefined
-      ? {}
-      : { providerMetadata: { lexaflow: { listPriceUsd: result.listPriceUsd } } }),
+    providerMetadata: { lexaflow: {
+      usageObservations: observations.map(observation => ({ ...observation })),
+      ...(result.listPriceUsd === undefined ? {} : { listPriceUsd: result.listPriceUsd }),
+    } },
   }
 }
 
@@ -96,9 +138,8 @@ export function createAgentLanguageModel(
       try {
         return toResult(await runner.run(request), reportedModelId)
       } catch (error) {
-        // Empty text makes generateText raise NoObjectGeneratedError (retry, then split batch).
         if (error instanceof AgentError && error.kind === 'invalid-output') {
-          return toResult({ text: '', usage: { inputTokens: 0, outputTokens: 0 } }, reportedModelId)
+          return toResult({ text: '', finishReason: 'error', rawFinishReason: 'invalid-output', ...agentUsageOf([...(getUsageObservations(error) ?? [unknownAgentUsage()])]) }, reportedModelId)
         }
         throw error
       }

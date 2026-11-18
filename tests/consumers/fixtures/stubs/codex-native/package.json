@@ -1,0 +1,16 @@
+{
+  "name": "@openai/codex",
+  "version": "0.167.2",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./bin/codex.js": "./bin/codex.js",
+    "./package.json": "./package.json"
+  },
+  "bin": {
+    "codex": "./bin/codex.js"
+  },
+  "files": [
+    "bin"
+  ]
+}

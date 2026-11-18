@@ -8,7 +8,7 @@ import type { TranslateBatchRequest } from '../../../../src/types/adapter.js'
 import type { AiConfig, TranslationConfig } from '../../../../src/types/config.js'
 import { z } from 'zod'
 import { AgentError } from '../../../../src/adapters/ai/agent/errors.js'
-import type { AgentRunRequest, AgentRunResult } from '../../../../src/adapters/ai/agent/language-model.js'
+import type { AgentRunner, AgentRunRequest, AgentRunResult } from '../../../../src/adapters/ai/agent/language-model.js'
 import { estimateAiRequest } from '../../../../src/adapters/ai/estimate.js'
 import { createSubscriptionDefinition } from '../../../../src/adapters/ai/providers/subscription.js'
 import type { PriceLookup } from '../../../../src/adapters/ai/usage.js'
@@ -47,6 +47,7 @@ function output(...texts: string[]): { json: unknown } {
 function corrections(...texts: string[]): { json: unknown } {
   return {
     json: {
+      confirmedIds: [],
       corrections: texts.map((text, index) => ({ id: String(index + 1), text, reason: 'Improved' })),
     },
   }
@@ -179,7 +180,7 @@ describe('AiAdapter', () => {
       texts: [{ id: 'app::days', key: 'days', value: 'Rad | Räder', pipePluralForms: 2 }],
     })).resolves.toMatchObject({ translations: [{ id: 'app::days', translatedValue: 'den | dny' }] })
     expect(model.doGenerateCalls).toHaveLength(2)
-    expect(JSON.stringify(model.doGenerateCalls[1]!.prompt)).toContain("literal {'{'} is not in the source")
+    expect(JSON.stringify(model.doGenerateCalls[1]!.prompt)).toContain("literal {'{'} extra")
   })
 
   it.each([
@@ -232,7 +233,7 @@ describe('AiAdapter', () => {
   it('sends a term note only with the translate and review requests of batches that contain the term', async () => {
     const termNotes = { Mouse: 'the pointing device, never the animal' }
     const model = scriptedModel([output('Bewege die Maus'), output('Baum pflanzen')])
-    const reviewModel = scriptedModel([corrections(), corrections()])
+    const reviewModel = scriptedModel([{ json: { corrections: [], confirmedIds: ['1'] } }, { json: { corrections: [], confirmedIds: ['1'] } }])
     const adapter = new AiAdapter(config('google', { termNotes, batchSize: 1, review: true, reviewModel: 'gemini-2.5-pro' }), translation, { model, reviewModel })
 
     await expect(adapter.translateBatch(request(['Move the mouse', 'Plant a tree']))).resolves.toMatchObject({
@@ -388,7 +389,7 @@ describe('AiAdapter', () => {
 
     await expect(adapter.translateBatch(request())).resolves.toMatchObject({
       translations: [{ id: 'app::key0', translatedValue: 'Speichern' }],
-      usage: { requests: 2, inputTokens: 20, outputTokens: 10, model: 'google/review-dated' },
+      usage: { requests: 2, inputTokens: 20, outputTokens: 10, model: 'multiple' },
     })
     expect(reviewModel.doGenerateCalls[0]).toMatchObject({
       reasoning: 'low',
@@ -502,7 +503,7 @@ describe('AiAdapter', () => {
 
     await expect(pending).resolves.toMatchObject({
       translations: [{ translatedValue: 'Hallo' }],
-      usage: { requests: 1 },
+      usage: { requests: 4, inputTokens: null, outputTokens: null },
     })
     expect(reviewModel.doGenerateCalls).toHaveLength(3)
     expect(loggerMocks.warn).toHaveBeenCalledWith('de: review skipped for batch 1/1 (unavailable)')
@@ -880,7 +881,7 @@ describe('AiAdapter', () => {
       budget: { maxCostUsd: 1, spentUsd: 0 },
     })).resolves.toMatchObject({
       translations: [],
-      usage: { requests: 0, paidEquivalentUsd: null },
+      usage: { requests: 0, paidEquivalentUsd: 0 },
       aborted: {
         reason: 'budget',
         message: 'Cannot enforce maxCost: no price data for google/unknown',
@@ -1154,7 +1155,7 @@ describe('AiAdapter with a subscription provider', () => {
   }
 
   function result(text: string, extra: Partial<AgentRunResult> = {}): AgentRunResult {
-    return { text, usage: { inputTokens: 100, outputTokens: 20 }, ...extra }
+    return { text, finishReason: 'stop', usage: { inputTokens: 100, outputTokens: 20 }, ...extra }
   }
 
   function subscription(
@@ -1187,7 +1188,7 @@ describe('AiAdapter with a subscription provider', () => {
   it('translates and reviews through the agent runner with subscription billing and list price', async () => {
     const { adapter, runner } = subscription('claude-code', [
       result(itemsText('Hallo'), { modelId: 'claude-haiku-5-5', listPriceUsd: 0.002 }),
-      result(JSON.stringify({ corrections: [{ id: '1', text: 'Hallo!', reason: 'Tone' }] }), { listPriceUsd: 0.001 }),
+      result(JSON.stringify({ confirmedIds: [], corrections: [{ id: '1', text: 'Hallo!', reason: 'Tone' }] }), { listPriceUsd: 0.001 }),
     ], { overrides: { review: true } })
 
     const translated = await adapter.translateBatch(request())
@@ -1426,9 +1427,9 @@ describe('AiAdapter with a subscription provider', () => {
     })
 
     it.each([
-      ['sdk-missing', 'AI_SDK_MISSING: provider "claude-code" needs x. Install it: pnpm add -D x', /^AI_SDK_MISSING: provider "claude-code" needs x\. Install it/],
-      ['cli-missing', 'Codex CLI binary not found', /^AI_CLI_MISSING: Codex CLI binary not found/],
-      ['auth', 'AI_NOT_LOGGED_IN: Claude Code is not logged in. Run "claude"', /^AI_NOT_LOGGED_IN: Claude Code is not logged in\. Run "claude"/],
+      ['sdk-missing', 'AI_SDK_MISSING: untrusted-sdk-message', /^AI_SDK_MISSING: Install the optional SDK/],
+      ['cli-missing', 'untrusted-cli-message', /^AI_CLI_MISSING: Install the native CLI/],
+      ['auth', 'AI_NOT_LOGGED_IN: untrusted-auth-message', /^AI_NOT_LOGGED_IN: Sign in/],
     ] as const)('turns %s into a ConfigError', async (kind, message, expected) => {
       const { adapter, runner } = subscription('claude-code', [], {
         preflight: async () => {
@@ -1438,6 +1439,7 @@ describe('AiAdapter with a subscription provider', () => {
       const error = await adapter.translateBatch(request()).catch((caught: unknown) => caught)
       expect(error).toBeInstanceOf(ConfigError)
       expect(error instanceof Error && error.message).toMatch(expected)
+      expect(error instanceof Error && error.message).not.toContain('untrusted-')
       expect(runner.run).not.toHaveBeenCalled()
     })
 
@@ -1467,5 +1469,129 @@ describe('AiAdapter with a subscription provider', () => {
     expect(agent.requests).toBe(plain.requests)
     expect(agent.inputTokens - plain.inputTokens).toBe(plain.requests * 1300)
     expect(agent).toMatchObject({ billing: 'subscription', costUsd: 0 })
+  })
+})
+
+describe('AiAdapter execution control', () => {
+  it('cancels a held API request without retrying or starting queued batches', async () => {
+    const entered = Promise.withResolvers<AbortSignal | undefined>()
+    const held = Promise.withResolvers<void>()
+    const model = scriptedModel([output('Hallo')])
+    const original = model.doGenerate.bind(model)
+    const send = vi.spyOn(model, 'doGenerate').mockImplementation(async options => {
+      entered.resolve(options.abortSignal)
+      await held.promise
+      return original(options)
+    })
+    const adapter = new AiAdapter(config('anthropic', { batchSize: 1 }), { ...translation, concurrency: 1 }, { model })
+    const controller = new AbortController()
+    const running = adapter.translateBatch({ ...request(['Hello', 'Goodbye']), signal: controller.signal })
+    const native = await entered.promise
+    controller.abort()
+    await expect(running).rejects.toMatchObject({ code: 'CANCELLED' })
+    expect(native?.aborted).toBe(true)
+    expect(send).toHaveBeenCalledOnce()
+    held.resolve()
+  })
+
+  it('interrupts a held review request at its original deadline', async () => {
+    vi.useFakeTimers()
+    const entered = Promise.withResolvers<AbortSignal | undefined>()
+    const held = Promise.withResolvers<void>()
+    const model = scriptedModel([corrections('Guten Tag')])
+    const original = model.doGenerate.bind(model)
+    const send = vi.spyOn(model, 'doGenerate').mockImplementation(async options => {
+      entered.resolve(options.abortSignal)
+      await held.promise
+      return original(options)
+    })
+    const adapter = new AiAdapter(config('anthropic'), translation, { model, reviewModel: model })
+    const running = adapter.review({
+      ...request(), deadlineAt: Date.now() + 100,
+      texts: [{ ...request().texts[0]!, translation: 'Hallo', flags: ['glossary: use term'] }],
+    })
+    const outcome = expect(running).rejects.toMatchObject({ code: 'DEADLINE_EXCEEDED' })
+    const native = await entered.promise
+    await vi.advanceTimersByTimeAsync(100)
+    await outcome
+    expect(native?.aborted).toBe(true)
+    expect(send).toHaveBeenCalledOnce()
+    held.resolve()
+  })
+
+  it('keeps the original deadline while waiting to retry a transient API failure', async () => {
+    vi.useFakeTimers()
+    const entered = Promise.withResolvers<void>()
+    const model = scriptedModel([
+      new APICallError({ message: 'temporary', url: 'https://provider.test', requestBodyValues: {}, statusCode: 500, isRetryable: true }),
+      output('Hallo'),
+    ])
+    const original = model.doGenerate.bind(model)
+    const send = vi.spyOn(model, 'doGenerate').mockImplementation(options => { entered.resolve(); return original(options) })
+    const adapter = new AiAdapter(config('anthropic'), translation, { model })
+    const running = adapter.translateBatch({ ...request(), deadlineAt: Date.now() + 100 })
+    const outcome = expect(running).rejects.toMatchObject({ code: 'DEADLINE_EXCEEDED' })
+    await entered.promise
+    await vi.advanceTimersByTimeAsync(100)
+    await outcome
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(send).toHaveBeenCalledOnce()
+  })
+
+  it('does not share a cancelled readiness flight with an independent caller', async () => {
+    const entered = Promise.withResolvers<void>()
+    const firstReady = Promise.withResolvers<void>()
+    const secondReady = Promise.withResolvers<void>()
+    const preflight = vi.fn<AgentRunner['preflight']>()
+      .mockImplementationOnce(() => firstReady.promise)
+      .mockImplementationOnce(() => { entered.resolve(); return secondReady.promise })
+    const ai = AiConfigSchema.parse({ provider: 'claude-code', review: false })
+    const model = scriptedModel([output('Hallo')])
+    const meta = createSubscriptionDefinition('claude-code', { preflight, run: vi.fn() }, 'low').meta
+    const adapter = new AiAdapter(ai, translation, { model, meta })
+    const controller = new AbortController()
+    const first = adapter.translateBatch({ ...request(), signal: controller.signal })
+    const firstOutcome = expect(first).rejects.toMatchObject({ code: 'CANCELLED' })
+    const second = adapter.translateBatch(request())
+    await entered.promise
+    controller.abort()
+    secondReady.resolve()
+    await expect(second).resolves.toMatchObject({ translations: [{ translatedValue: 'Hallo' }] })
+    expect(preflight).toHaveBeenCalledTimes(2)
+    firstReady.resolve()
+    await firstOutcome
+  })
+
+  it('resets interrupted readiness and preserves deadline metadata through the agent bridge', async () => {
+    const entered = Promise.withResolvers<{ signal?: AbortSignal; deadlineAt?: number } | undefined>()
+    const held = Promise.withResolvers<void>()
+    const preflight = vi.fn<AgentRunner['preflight']>()
+      .mockImplementationOnce(control => { entered.resolve(control); return held.promise })
+      .mockResolvedValue(undefined)
+    const calls: AgentRunRequest[] = []
+    const provider = createSubscriptionDefinition('claude-code', {
+      preflight,
+      run: async req => {
+        calls.push(req)
+        return { text: JSON.stringify({ items: [{ id: '1', text: 'Hallo' }] }), finishReason: 'stop', usage: { inputTokens: 10, outputTokens: 5 } }
+      },
+    }, 'low')
+    const ai = AiConfigSchema.parse({ provider: 'claude-code', review: false })
+    const adapter = new AiAdapter(ai, translation, { model: provider.createModel(ai, undefined), meta: provider.meta })
+    const controller = new AbortController()
+    const deadlineAt = Date.now() + 60_000
+    const running = adapter.translateBatch({ ...request(), signal: controller.signal, deadlineAt })
+    const control = await entered.promise
+    expect(control?.deadlineAt).toBe(deadlineAt)
+    controller.abort()
+    expect(control?.signal?.aborted).toBe(true)
+    expect(calls).toHaveLength(0)
+    held.resolve()
+    await expect(running).rejects.toMatchObject({ code: 'CANCELLED' })
+    await expect(adapter.translateBatch({ ...request(), deadlineAt })).resolves.toMatchObject({ translations: [{ translatedValue: 'Hallo' }] })
+    expect(preflight).toHaveBeenCalledTimes(2)
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.deadlineAt).toBe(deadlineAt)
+    expect(calls[0]?.abortSignal).toBeInstanceOf(AbortSignal)
   })
 })

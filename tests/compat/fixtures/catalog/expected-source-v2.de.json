@@ -1,0 +1,38 @@
+{
+  "brand.name": "Moonbeam",
+  "empty.message": "",
+  "links.workshop.message": "Öffne @:workshop.title",
+  "nav.open.action": "Werkstatt öffnen",
+  "profile": {
+    "form": {
+      "name": "Anzeigename",
+      "save": "Profil speichern"
+    },
+    "numericKeys": {
+      "0": "Fach null",
+      "1": "Fach eins"
+    },
+    "role": {
+      "female": "Gestalterin",
+      "male": "Gestalter",
+      "neutral": "Teammitglied"
+    },
+    "steps": [
+      "Papier wählen",
+      {
+        "tips": ["Kante glätten", "Noch einmal prüfen"],
+        "title": "Form falten"
+      }
+    ]
+  },
+  "symbols.message": "Kontakt team{'@'}moonbeam.test {'|'} {'{'}code{'}'}",
+  "welcome.message": "Hallo {name}, willkommen bei {name}.",
+  "workshop.members.message": {
+    "female": "{count} Gestalterin | {count} Gestalterinnen im Team",
+    "male": "{count} Gestalter | {count} Gestalter im Team",
+    "neutral": "{count} Teammitglied | {count} Teammitglieder"
+  },
+  "workshop.reference.message": "Siehe @.upper:workshop.title und @:{'workshop.title'}",
+  "workshop.sheets.message": "Keine Blätter | {count} Blatt | {count} Blätter",
+  "workshop.title": "Papierwerkstatt"
+}

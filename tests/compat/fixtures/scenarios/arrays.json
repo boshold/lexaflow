@@ -1,0 +1,67 @@
+{
+  "initial": {
+    "steps": [
+      "Keep",
+      {
+        "title": "Fold",
+        "tips": [
+          "Press"
+        ]
+      }
+    ],
+    "numericKeys": {
+      "0": "Zero"
+    }
+  },
+  "candidate": {
+    "steps": [
+      "Keep",
+      {
+        "title": "Fold again",
+        "tips": [
+          "Press",
+          "Check"
+        ]
+      },
+      "Finish"
+    ],
+    "numericKeys": {
+      "0": "Zero"
+    }
+  },
+  "cases": [
+    {
+      "id": "creation-failure",
+      "initial": {},
+      "failedPath": [
+        "steps",
+        1,
+        "title"
+      ],
+      "expected": {},
+      "assertion": "Withhold entire new steps container."
+    },
+    {
+      "id": "append-failure",
+      "failedPath": [
+        "steps",
+        2
+      ],
+      "assertion": "Retain original array length and existing values."
+    },
+    {
+      "id": "append-complete",
+      "assertion": "Commit complete extension and all corresponding target states together."
+    },
+    {
+      "id": "prune-shape",
+      "assertion": "Explicit scoped prune commits complete changed container; no index shift from partial writes."
+    }
+  ],
+  "assertions": [
+    "Array indexes are numbers; object numeric keys are strings.",
+    "No holes, null placeholders, renumbering or source substitutions.",
+    "Flat-key output retains array containers.",
+    "tm/rt renders nested array strings."
+  ]
+}

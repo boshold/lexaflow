@@ -2,7 +2,7 @@ import { localeLanguage } from './echo.js'
 import type { AdapterEstimate, AdapterUsage, TranslateBatchRequest, TranslationAdapter } from '../types/adapter.js'
 import type { TranslationEntry } from '../types/entry.js'
 import { compareCodeUnits } from '../utils/compare.js'
-import { sumEstimate, sumUsage } from './usage.js'
+import { getErrorUsage, withUsage, priorSpend, sumEstimate, sumUsage } from './usage.js'
 
 export type Glossary = Record<string, Record<string, string>>
 export type GlossaryReferenceMode = 'hint' | 'pivot' | 'none'
@@ -49,7 +49,8 @@ export interface SuggestGlossaryContext {
   entries: TranslationEntry[]
   /** `ai.glossary` from the config */
   glossary: Glossary
-  getAdapter: () => TranslationAdapter
+  getAdapter: () => TranslationAdapter | Promise<TranslationAdapter>
+  estimateOffline?: (request: TranslateBatchRequest) => Promise<AdapterEstimate | undefined>
 }
 
 export const DEFAULT_MAX_TERMS = 50
@@ -205,12 +206,14 @@ export async function suggestGlossary(
   if (requests.length === 0) return result
 
   if (options.dry || options.maxCost !== undefined) {
-    const adapter = ctx.getAdapter()
-    if (adapter.estimate) {
+    const adapter = ctx.estimateOffline === undefined ? await ctx.getAdapter() : undefined
+    const estimateRequest = ctx.estimateOffline ?? adapter?.estimate?.bind(adapter)
+    if (estimateRequest) {
       const perLocale: Record<string, AdapterEstimate> = {}
       let total: AdapterEstimate | undefined
       for (const { locale, request } of requests) {
-        const estimate = await adapter.estimate(request)
+        const estimate = await estimateRequest(request)
+        if (estimate === undefined) continue
         perLocale[locale] = estimate
         total = total ? sumEstimate(total, estimate) : estimate
       }
@@ -229,17 +232,33 @@ export async function suggestGlossary(
     if (message !== undefined) return { ...result, stopped: { reason: 'budget', message, pending } }
   }
 
-  const adapter = ctx.getAdapter()
+  const adapter = await ctx.getAdapter()
   const usagePerLocale: Record<string, AdapterUsage> = {}
   let totalUsage: AdapterUsage | undefined
   let remaining = pending
   for (const { locale, request, terms: localeTerms } of requests) {
-    const batch = await adapter.translateBatch({
-      ...request,
-      ...(options.maxCost !== undefined
-        ? { budget: { maxCostUsd: options.maxCost, spentUsd: totalUsage?.paidEquivalentUsd ?? 0 } }
-        : {}),
-    })
+    const previousSpend = priorSpend(totalUsage)
+    if (options.maxCost !== undefined && previousSpend === null && totalUsage?.billing !== 'subscription') {
+      result.stopped = { reason: 'budget', message: 'Cannot enforce maxCost: previous usage is unknown', pending: remaining }
+      break
+    }
+    if (options.maxCost !== undefined && previousSpend === null) result.warnings.push('Cannot enforce maxCost: previous usage is unknown; continuing (subscription run)')
+    let batch: Awaited<ReturnType<TranslationAdapter['translateBatch']>>
+    try {
+      batch = await adapter.translateBatch({
+        ...request,
+        ...(options.maxCost !== undefined
+          ? { budget: { maxCostUsd: options.maxCost, spentUsd: previousSpend ?? 0 } }
+          : {}),
+      })
+    } catch (error) {
+      const usage = getErrorUsage(error)
+      if (usage) {
+        usagePerLocale[locale] = usage
+        totalUsage = totalUsage ? sumUsage(totalUsage, usage) : usage
+      }
+      throw totalUsage === undefined ? error : withUsage(error, totalUsage)
+    }
     const termById = new Map(request.texts.map((text, index) => [text.id, localeTerms[index]!]))
     const added: Record<string, string> = {}
     for (const translation of batch.translations) {
@@ -268,8 +287,8 @@ export async function suggestGlossary(
   }
   result.pending = remaining
   if (reference !== undefined && options.fromGlossary !== undefined) {
-    result.warnings = copiedReferenceLocales(result.added, reference, options.fromGlossary)
-      .map(locale => `${locale}: most suggestions equal the ${options.fromGlossary} reference; review them, or suggest again with reference mode none`)
+    result.warnings.push(...copiedReferenceLocales(result.added, reference, options.fromGlossary)
+      .map(locale => `${locale}: most suggestions equal the ${options.fromGlossary} reference; review them, or suggest again with reference mode none`))
   }
   if (totalUsage) result.usage = { perLocale: usagePerLocale, total: totalUsage }
   return result

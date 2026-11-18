@@ -1,0 +1,655 @@
+import { createHash } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import { resolve } from 'node:path'
+import { z } from 'zod'
+import { renderGroupedMessage, renderSourceGroupedMessage } from '../emitters/grouped.js'
+import { escapeVueI18nLiteral } from '../emitters/utils.js'
+import { canonicalWriteResource, withWriteResources, type WriteLease } from '../lock/coordinator.js'
+import { recoverPendingTransaction } from '../lock/recovery.js'
+import { commitGroupTransaction, isReservedTransactionResource, transactionJournalPath, TransactionError, type GroupTransactionPlan, type TransactionOutput, type TransactionSnapshot } from '../lock/transaction.js'
+import { emptyGroupLock } from '../lock/v8-codec.js'
+import type { TargetState } from '../lock/v8-schema.js'
+import type { AdapterEstimate, TranslationAdapter, TranslateBatchRequest } from '../types/adapter.js'
+import { GroupConfigSchema, type GroupConfig, type GroupEngineServices, type GroupTranslateOptions, type GroupTranslateResult } from '../types/group-engine.js'
+import type { RuntimeGroup } from '../types/runtime-group.js'
+import type { QaCheck } from '../types/qa.js'
+import type { OutputSnapshot } from './output-snapshot.js'
+import type { MessageWorkPlan, OrphanGroup } from '../types/work-planner.js'
+import { createEntryId, parseGroupId } from '../utils/identity.js'
+import { acceptedGroupChecks, reviewPolicyHash, withAcceptedGroupChecks } from '../lock/review-policy.js'
+import { resolveGroupReviewPolicy } from '../api/group-engine.js'
+import { OUTPUT_PATH_PRESETS, renderPathPattern } from '../utils/path-pattern.js'
+import { createLogger } from '../utils/logger.js'
+import { providerSetupDiagnostic, RunStoppedError } from './errors.js'
+import { createExecutionControl, isExecutionStopped, type ExecutionControl, type ExecutionControlOptions } from './execution-control.js'
+import { captureGroupedCleanup, finishGroupedCleanup, type GroupedCleanupState } from './grouped-cleanup.js'
+import { readInspectionSnapshot } from './inspection-snapshot.js'
+import { pluralProfileForGroup, validateCandidateGroup } from './message-gate.js'
+import { buildRuntimeGroups, buildSourceRuntimeGroups, groupInputHash } from './runtime-groups.js'
+import { planSourceArtifacts } from './source-artifacts.js'
+import { collapseEqualPipeForms, detokenize, splitPipePluralForms, tokenize } from './tokenizer.js'
+import { consistencyIndexForLocale, leftoverIndexForLocale, unchangedInOtherLocales } from './qa.js'
+import { localeLanguage } from './locale-language.js'
+import { REVIEW_CHECKS } from './review-memory.js'
+import { planMessageWork } from './work-planner.js'
+import { getOperationUsage, getErrorUsage, priorSpend, sumEstimate, sumUsage } from './usage.js'
+
+export interface GroupedPipelineContext {
+  config: unknown
+  sources: readonly { file: string; namespace: string }[]
+  cwd?: string
+  configFiles?: readonly string[]
+  createAdapter?: (config: GroupConfig, control?: ExecutionControlOptions) => TranslationAdapter | Promise<TranslationAdapter>
+  adapter?: TranslationAdapter
+  estimateOffline?: (request: TranslateBatchRequest, config: GroupConfig) => Promise<AdapterEstimate>
+  transactionBarrier?: GroupTransactionPlan['barrier']
+}
+
+const hash = (bytes: Uint8Array | string) => createHash('sha256').update(bytes).digest('hex')
+const logger = createLogger('engine')
+const pair = (group: { id: string; locale: string }) => JSON.stringify([group.id, group.locale])
+const EstimateSchema = z.object({
+  requests: z.number().int().nonnegative(), inputTokens: z.number().nonnegative().nullable(), outputTokens: z.number().nonnegative().nullable(),
+  costUsd: z.number().nonnegative().nullable(), paidEquivalentUsd: z.number().nonnegative().nullable(), model: z.string(),
+  billing: z.enum(['free', 'paid', 'subscription']).optional(),
+})
+const ResponseSchema = z.object({
+  translations: z.array(z.object({ id: z.string(), translatedValue: z.string() })),
+  errors: z.array(z.object({ id: z.string(), error: z.string() })).optional(),
+  acceptedEchoes: z.number().int().nonnegative().optional(),
+  acceptedEchoIds: z.array(z.string()).optional(),
+  reviewFlagged: z.object({ flagged: z.number().int().nonnegative(), total: z.number().int().nonnegative() }).optional(),
+  reviewAccepted: z.array(z.object({ id: z.string(), checks: z.array(z.string()) })).optional(),
+  batchSizeChanges: z.array(z.object({ afterBatch: z.number().int().nonnegative(), from: z.number().positive(), to: z.number().positive() })).optional(),
+})
+const ReviewCheckSchema = z.enum(REVIEW_CHECKS)
+const snapshotOf = (file: string, bytes: Uint8Array | null): TransactionSnapshot => ({ file, hash: bytes === null ? null : hash(bytes) })
+async function bytesAt(file: string): Promise<Uint8Array | null> {
+  try { return await readFile(file) }
+  catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return null
+    throw error
+  }
+}
+function outputPath(config: GroupConfig, locale: string, namespace: string): string {
+  return resolve(renderPathPattern(config.output.path ?? OUTPUT_PATH_PRESETS[config.output.namespaceMode], { outputDir: config.outputDir, locale, namespace }))
+}
+function requestFor(groups: readonly RuntimeGroup[], config: GroupConfig, skipReview: boolean, control?: ExecutionControlOptions): TranslateBatchRequest {
+  const texts = new Map<string, TranslateBatchRequest['texts'][number]>()
+  for (const group of groups) for (const member of group.members) {
+    const entry = member.entry
+    const value = tokenize(entry.value, config.interpolation, { protectVueI18nSyntax: group.render.format !== 'i18next' }).tokenized
+    texts.set(member.id, {
+      id: member.id, key: entry.key, value,
+      ...(group.render.format === 'i18next' ? {} : {
+        pluralProfile: pluralProfileForGroup(group), countVariables: group.render.countVariables,
+        ...(entry.pluralForm === undefined ? {} : { pluralFormIndex: group.members.indexOf(member) }),
+      }),
+      ...(entry.context === undefined ? {} : { context: entry.context }),
+      ...(entry.example === undefined ? {} : { example: entry.example }),
+      ...(entry.note === undefined ? {} : { note: entry.note }),
+      ...(entry.maxLength === undefined ? {} : { maxLength: entry.maxLength }),
+      ...(entry.pluralForm === undefined ? {} : { pluralForm: entry.pluralForm }),
+      ...(entry.contextVariant === undefined ? {} : { contextVariant: entry.contextVariant }),
+      ...(member.recipe === 'clone-other' ? { generated: true } : {}),
+      ...(entry.pluralForm !== undefined || group.render.format === 'i18next' ? {} : {
+        pipePluralForms: group.render.targetForms,
+        ...(group.requiredForms.length ? { pipePluralCategories: group.requiredForms } : {}),
+        ...(group.countMessage ? { countMessage: true } : {}),
+      }),
+    })
+  }
+  const targetPluralForms = [...new Set(groups.flatMap(group => group.requiredForms))]
+  return { texts: [...texts.values()], sourceLocale: config.sourceLocale, targetLocale: groups[0]?.locale ?? '', skipReview,
+    ...(control === undefined ? {} : { signal: control.signal, deadlineAt: control.deadlineAt, shutdownTimeoutMs: control.shutdownTimeoutMs }),
+    ...(targetPluralForms.length ? { targetPluralForms } : {}) }
+}
+
+function memberOutputValues(group: RuntimeGroup, value: string): Map<string, string> {
+  if (group.members.length === 1) return new Map(group.members.map(member => [member.id, value]))
+  const parts = splitPipePluralForms(value)
+  if (parts.length !== group.members.length && !(parts.length === 1 && group.countMessage)) return new Map()
+  return new Map(group.members.flatMap((member, index) => {
+    const part = parts[parts.length === 1 ? 0 : index]
+    return part === undefined ? [] : [[member.id, part.trim()]]
+  }))
+}
+
+function restoreMember(group: RuntimeGroup, member: RuntimeGroup['members'][number], value: string): string {
+  const source = tokenize(member.entry.value, group.render.sourceInterpolation, { protectVueI18nSyntax: group.render.format !== 'i18next' })
+  return detokenize(value, { ...group.render.interpolation,
+    ...(group.render.format === 'i18next' ? {} : { escapeLiteral: escapeVueI18nLiteral }) }, source.variableSpacing)
+}
+
+function inlineReviewCatalogs(config: GroupConfig, groups: readonly RuntimeGroup[], outputs: readonly OutputSnapshot[]) {
+  const observed = new Map(outputs.flatMap(output => output.groups.map(group => [pair(group), group] as const)))
+  return new Map(config.targetLocales.map(locale => {
+    const definitions = groups.filter(group => group.locale === locale)
+    const entries = definitions.flatMap(group => group.members.map(member => member.entry))
+    const values = new Map<string, string>()
+    for (const group of definitions) {
+      const value = observed.get(pair(group))?.observedValue
+      if (value !== undefined) for (const [id, member] of memberOutputValues(group, value)) values.set(id, member)
+    }
+    const byId = new Map(definitions.flatMap(group => group.members.map(member => [member.id, { group, member }] as const)))
+    return [locale, { entries, values, byId }] as const
+  }))
+}
+
+function addInlineReviewEvidence(request: TranslateBatchRequest, config: GroupConfig, catalogs: ReturnType<typeof inlineReviewCatalogs>, target: (group: RuntimeGroup) => TargetState | undefined): void {
+  if (config.ai?.review !== 'flagged' || request.skipReview) return
+  const catalog = catalogs.get(request.targetLocale)
+  if (!catalog) return
+  const output = { ...(config.outputFormat === 'i18next' ? { prefix: '{{', suffix: '}}' } : { prefix: '{', suffix: '}' }),
+    pipePlurals: config.outputFormat !== 'i18next', protectVueI18nSyntax: config.outputFormat !== 'i18next', escapeLiteral: escapeVueI18nLiteral }
+  const ctx = { sourceLocale: config.sourceLocale, targetLocale: request.targetLocale, sourceInterpolation: config.interpolation,
+    output, glossary: config.ai.glossary, qa: config.qa ?? {}, entryIdentity: createEntryId }
+  const otherTargets = (id: string) => [...catalogs].flatMap(([locale, other]) => locale === request.targetLocale
+    || localeLanguage(locale) === localeLanguage(config.sourceLocale) ? [] : other.values.get(id) ?? [])
+  if (localeLanguage(request.targetLocale) !== localeLanguage(config.sourceLocale) && config.qa?.severity?.leftover !== 'off') {
+    request.leftover = { index: leftoverIndexForLocale(catalog.entries, catalog.values, ctx), otherTargets }
+  }
+  if (config.qa?.severity?.inconsistent !== 'off' || config.qa?.severity?.unchanged !== 'off') {
+    request.consistency = consistencyIndexForLocale(catalog.entries, catalog.values, ctx)
+  }
+  if (config.qa?.severity?.unchanged !== 'off') request.unchangedElsewhere = id => {
+    const entry = catalog.byId.get(id)?.member.entry
+    return entry === undefined ? { unchanged: 0, total: 0 } : unchangedInOtherLocales(entry, otherTargets(id), ctx)
+  }
+  const policyHash = reviewPolicyHash(resolveGroupReviewPolicy(config, request.targetLocale))
+  request.reviewedChecks = (id, translation) => {
+    const item = catalog.byId.get(id)
+    if (!item || item.group.members.length !== 1) return new Set()
+    let candidate = renderGroupedMessage(item.group, new Map([[id, restoreMember(item.group, item.member, translation)]]))
+    if (item.group.countMessage && item.group.render.sourceForms === 1) candidate = collapseEqualPipeForms(candidate)
+    const gate = validateCandidateGroup(item.group, candidate, { producer: 'existing', htmlMessages: config.validation.htmlMessages })
+    return acceptedGroupChecks(target(item.group), { valueHash: hash(candidate), inputHash: groupInputHash(item.group), policyHash, structurallyValid: gate.accepted })
+  }
+}
+
+export function createGroupedTranslationService(context: GroupedPipelineContext): GroupEngineServices['translate'] {
+  return options => runGroupedPipeline(context, options)
+}
+
+/** Internal v8 orchestration. Public engine selection stays independent. */
+export async function runGroupedPipeline(context: GroupedPipelineContext, options: GroupTranslateOptions = {}): Promise<GroupTranslateResult> {
+  const control = createExecutionControl(options)
+  const cleanup: GroupedCleanupState<GroupTranslateResult> = {}
+  let failure: { error: unknown } | undefined
+  try {
+    const result = await runControlledPipeline(context, options, control, cleanup)
+    cleanup.result = result
+    return result
+  } catch (error) { failure = { error }; throw error }
+  finally {
+    try { await finishGroupedCleanup(control, cleanup, failure) }
+    finally { control.dispose() }
+  }
+}
+
+async function runControlledPipeline(context: GroupedPipelineContext, options: GroupTranslateOptions, control: ExecutionControl, cleanup: GroupedCleanupState<GroupTranslateResult>): Promise<GroupTranslateResult> {
+  control.throwIfStopped()
+  const started = Date.now()
+  const cwd = resolve(context.cwd ?? process.cwd())
+  const parsed = GroupConfigSchema.parse(context.config)
+  const config = { ...parsed, outputDir: resolve(cwd, parsed.outputDir), lockFile: resolve(cwd, parsed.lockFile) }
+  const { sources, lockFile, configFiles, resources } = await groupedWriteResources(context, config, cwd)
+  let partial: GroupTranslateResult | undefined
+
+  const execute = async (lease?: WriteLease): Promise<GroupTranslateResult> => {
+    if (lease !== undefined) await recoverPendingTransaction({ anchor: lockFile, projectLockPath: lockFile, resources, lease })
+    const inspection = await readInspectionSnapshot({ config, sources, cwd, mode: options.resetLock ? 'lock-independent-validation' : 'require-current-lock', policy: { htmlMessages: config.validation.htmlMessages } })
+    const originalLock = 'value' in inspection.lock ? inspection.lock.value : undefined
+    const planningLock = originalLock ?? emptyGroupLock()
+    const configSnapshots = await Promise.all(configFiles.map(async file => snapshotOf(file, await bytesAt(file))))
+    const entries = inspection.sources.flatMap(source => source.catalog.entries)
+    const trees = new Map(inspection.sources.map(source => [source.catalog.file, source.catalog.tree]))
+    const groups = await Promise.all(buildRuntimeGroups(entries, trees, config).map(async group => ({ ...group, outputPath: await canonicalWriteResource(group.outputPath) })))
+    const invalidSources = new Set(groups.filter(group => !validateCandidateGroup(group, renderSourceGroupedMessage(group), {
+      producer: 'source', htmlMessages: config.validation.htmlMessages,
+    }).accepted).map(pair))
+    const sourceGroups = await Promise.all(buildSourceRuntimeGroups(entries, trees, config).map(async group => ({ ...group, outputPath: await canonicalWriteResource(group.outputPath) })))
+    const artifacts = await planSourceArtifacts(sourceGroups, inspection.sources.map(source => source.catalog), config)
+    const canonicalResources = new Map(resources.map(file => [file, file]))
+    for (const source of sources) canonicalResources.set(source.file, source.file)
+    const orphans: OrphanGroup[] = []
+    const active = new Set(groups.map(pair))
+    for (const [id, state] of Object.entries(planningLock.groups)) {
+      const [namespace, path] = parseGroupId(id)
+      for (const locale of Object.keys(state.targets)) {
+        if (active.has(pair({ id, locale }))) continue
+        const file = await canonicalWriteResource(outputPath(config, locale, namespace))
+        // Historical locales/namespaces outside this loaded composition remain untouched.
+        if (!inspection.outputs.some(output => output.file === file)) continue
+        canonicalResources.set(file, file)
+        orphans.push({ id, locale, file, path })
+      }
+    }
+    const plan = planMessageWork({ lock: planningLock, lockFile, outputs: inspection.outputs,
+      sourceFiles: sources.map(source => source.file), canonicalResources, sourceArtifacts: artifacts, orphans }, groups, {
+      mode: options.mode ?? config.translation.mode, humanEdits: options.includeAdopted ? options.humanEdits : options.humanEdits ?? config.translation.humanEdits,
+      force: options.force, includeAdopted: options.includeAdopted, prune: options.prune, resetLock: options.resetLock,
+      check: options.check, dry: options.dry, locales: options.locales, keys: options.keys, handWrittenLocales: config.handWrittenLocales,
+    })
+    const result: GroupTranslateResult = {
+      translated: 0, pending: plan.metrics.pending, skipped: plan.metrics.skipped, failed: 0, errors: [], duration: 0,
+      toTranslate: plan.metrics.toTranslate, protected: plan.metrics.protected, untracked: plan.metrics.untracked,
+      invalid: plan.metrics.invalid, sourceFilesWritten: 0, diagnostics: plan.diagnostics,
+      countPending: plan.metrics.countPending, handWritten: config.handWrittenLocales,
+    }
+    partial = result
+    cleanup.result = result
+    const stop = () => {
+      if (result.cancelled || result.deadlineExceeded) return true
+      try { control.throwIfStopped() }
+      catch (error) {
+        if (!isExecutionStopped(error)) throw error
+        if (error.code === 'CANCELLED') result.cancelled = true
+        else result.deadlineExceeded = true
+        return true
+      }
+      return false
+    }
+    if (stop()) return { ...result, duration: Date.now() - started }
+    const maxCostUsd = options.maxCost ?? config.translation.maxCost
+    if (!options.check && (options.dry || maxCostUsd !== undefined)) {
+      const suppliedEstimate = context.estimateOffline === undefined ? context.adapter?.estimate?.bind(context.adapter) : undefined
+      const estimateOffline: GroupedPipelineContext['estimateOffline'] = context.estimateOffline
+        ?? (suppliedEstimate === undefined ? undefined : request => suppliedEstimate(request))
+      if (estimateOffline !== undefined) {
+        const estimates: Record<string, AdapterEstimate> = {}
+        for (const locale of config.targetLocales) {
+          const work = plan.actions.filter(action => action.kind === 'translate' && action.group.locale === locale && !authoredBlank(action.group)).map(action => action.group)
+          if (work.length) {
+            try {
+              control.throwIfStopped()
+              estimates[locale] = EstimateSchema.parse(await control.wait(estimateOffline(requestFor(work, config, config.handWrittenLocales.includes(locale), control), config)))
+            } catch (error) {
+              if (isExecutionStopped(error)) throw error
+              control.throwIfStopped()
+              throw new Error('Offline translation estimate failed')
+            }
+          }
+        }
+        const first = Object.values(estimates)[0]
+        if (first) result.estimate = { perLocale: estimates, total: Object.values(estimates).reduce(sumEstimate, { ...first, requests: 0, inputTokens: 0, outputTokens: 0, costUsd: 0, paidEquivalentUsd: 0 }) }
+      }
+      const estimate = result.estimate?.total
+      if (maxCostUsd !== undefined && estimate !== undefined) {
+        if (estimate.paidEquivalentUsd === null) {
+          const unpriced = Object.values(result.estimate?.perLocale ?? {}).filter(value => value.paidEquivalentUsd === null)
+          const message = `Cannot enforce maxCost: no price data for ${estimate.model}`
+          if (unpriced.every(value => value.billing === 'subscription')) logger.warn(`${message}; continuing (subscription run)`)
+          else result.stopped = { reason: 'budget', message, pending: result.pending }
+        } else if (estimate.paidEquivalentUsd > maxCostUsd) {
+          result.stopped = { reason: 'budget', message: `Estimate $${estimate.paidEquivalentUsd.toFixed(2)} exceeds budget $${maxCostUsd.toFixed(2)}; nothing sent`, pending: result.pending }
+        }
+      }
+    }
+    if (options.check || options.dry || result.stopped !== undefined) {
+      stop()
+      return { ...result, duration: Date.now() - started }
+    }
+    if (lease === undefined) throw new Error('Mutating pipeline requires a write lease')
+    const values = new Map<string, string>()
+    const attemptedGroups = new Set<string>()
+    const committedGroups = new Set<string>()
+    const failedGroups = new Set<string>()
+    const fail = (group: RuntimeGroup, message: string) => {
+      if (!attemptedGroups.has(pair(group))) return
+      if (failedGroups.has(pair(group))) return
+      failedGroups.add(pair(group))
+      result.errors.push({ key: group.runtimeKey.map(String).join('.'), locale: group.locale, error: message })
+    }
+    let adapter: TranslationAdapter | undefined
+    const echoMembers = new Map<string, ReadonlySet<string>>()
+    const unidentifiedEchoCounts = new Map<string, number>()
+    const reviewCatalogs = config.ai?.review === 'flagged' ? inlineReviewCatalogs(config, groups, inspection.outputs) : undefined
+    const acceptedReviews = new Map<string, Map<string, QaCheck[]>>()
+    let fatalToolUse = false
+    let fatalLocale: string | undefined
+    for (const locale of config.targetLocales) {
+      if (stop()) break
+      const work = plan.actions.filter(action => (action.kind === 'translate' || action.kind === 'raw') && action.group.locale === locale)
+      const generated: RuntimeGroup[] = []
+      for (const action of work) {
+        if (action.kind === 'raw' || authoredBlank(action.group)) {
+          attemptedGroups.add(pair(action.group))
+          const candidate = renderSourceGroupedMessage(action.group)
+          const gate = validateCandidateGroup(action.group, candidate, { producer: 'raw', htmlMessages: config.validation.htmlMessages })
+          result.diagnostics.push(...gate.diagnostics)
+          if (gate.accepted) values.set(pair(action.group), gate.value)
+          else fail(action.group, 'Candidate refused by structural gate')
+        } else if (invalidSources.has(pair(action.group))) {
+          attemptedGroups.add(pair(action.group))
+          fail(action.group, 'Source message is structurally invalid')
+        } else generated.push(action.group)
+      }
+      if (generated.length === 0) continue
+      let dispatched = false
+      let operation: Promise<Awaited<ReturnType<TranslationAdapter['translateBatch']>>> | undefined
+      let usageConsumed = false
+      try {
+        control.throwIfStopped()
+        if (adapter === undefined) {
+          adapter = context.adapter ?? await control.wait(Promise.resolve(context.createAdapter?.(config, control)))
+          if (adapter === undefined) throw new Error('Eligible translation work requires an adapter factory')
+          control.throwIfStopped()
+          const status = await control.wait(adapter.checkStatus(control))
+          if (!status.available) throw new Error('Translation adapter unavailable')
+        }
+        if (stop()) break
+        const request = requestFor(generated, config, config.handWrittenLocales.includes(locale), control)
+        if (reviewCatalogs !== undefined) addInlineReviewEvidence(request, config, reviewCatalogs,
+          group => options.resetLock ? undefined : planningLock.groups[group.id]?.targets[group.locale])
+        const previousSpend = priorSpend(result.usage?.total)
+        if (maxCostUsd !== undefined && previousSpend === null && result.usage?.total.billing !== 'subscription') {
+          result.stopped = { reason: 'budget', message: 'Cannot enforce maxCost: previous usage is unknown', pending: result.pending }
+          break
+        }
+        if (maxCostUsd !== undefined && previousSpend === null) logger.warn('Cannot enforce maxCost: previous usage is unknown; continuing (subscription run)')
+        if (maxCostUsd !== undefined) request.budget = { maxCostUsd, spentUsd: previousSpend ?? 0 }
+        dispatched = true
+        for (const group of generated) attemptedGroups.add(pair(group))
+        control.throwIfStopped()
+        operation = adapter.translateBatch(request)
+        const response = await control.wait(operation)
+        if (response.usage) {
+          const previous = result.usage?.total
+          result.usage = { perLocale: { ...result.usage?.perLocale, [locale]: response.usage }, total: previous === undefined ? response.usage : sumUsage(previous, response.usage) }
+        }
+        usageConsumed = true
+        const checked = ResponseSchema.parse(response)
+        const expected = new Set(request.texts.map(text => text.id))
+        if (checked.acceptedEchoIds !== undefined) echoMembers.set(locale, new Set(checked.acceptedEchoIds.filter(id => expected.has(id))))
+        else if (checked.acceptedEchoes !== undefined) unidentifiedEchoCounts.set(locale, checked.acceptedEchoes)
+        if (checked.reviewFlagged !== undefined) result.reviewFlagged = { ...result.reviewFlagged, [locale]: checked.reviewFlagged }
+        if (checked.batchSizeChanges !== undefined) result.batchSizeChanges = { ...result.batchSizeChanges, [locale]: checked.batchSizeChanges }
+        const seen = new Set<string>()
+        const duplicates = new Set<string>()
+        let unknown = false
+        for (const item of [...checked.translations, ...(checked.errors ?? [])]) {
+          if (!expected.has(item.id)) unknown = true
+          if (seen.has(item.id)) duplicates.add(item.id)
+          seen.add(item.id)
+        }
+        const translations = new Map(checked.translations.filter(item => !duplicates.has(item.id)).map(item => [item.id, item.translatedValue]))
+        if (config.ai?.review === 'flagged' && !request.skipReview) {
+          const accepted = new Map<string, QaCheck[]>()
+          const seenReviews = new Set<string>()
+          for (const item of checked.reviewAccepted ?? []) {
+            if (seenReviews.has(item.id)) { accepted.delete(item.id); continue }
+            seenReviews.add(item.id)
+            if (!expected.has(item.id) || !translations.has(item.id)) continue
+            accepted.set(item.id, item.checks.flatMap(check => {
+              const known = ReviewCheckSchema.safeParse(check)
+              return known.success ? [known.data] : []
+            }))
+          }
+          if (!unknown) acceptedReviews.set(locale, accepted)
+        }
+        for (const group of generated) {
+          if (response.aborted && !unknown && group.members.every(member => !seen.has(member.id))) {
+            attemptedGroups.delete(pair(group))
+            continue
+          }
+          if (unknown || group.members.some(member => !translations.has(member.id))) { fail(group, 'Invalid, duplicate or missing response member ID'); continue }
+          const restored = new Map<string, string>()
+          for (const member of group.members) {
+            const translated = translations.get(member.id)
+            if (translated === undefined) continue
+            restored.set(member.id, restoreMember(group, member, translated))
+          }
+          let candidate = renderGroupedMessage(group, restored)
+          if (group.countMessage && group.render.sourceForms === 1) candidate = collapseEqualPipeForms(candidate)
+          const gate = validateCandidateGroup(group, candidate, { producer: 'translation', htmlMessages: config.validation.htmlMessages, qa: config.qa })
+          result.diagnostics.push(...gate.diagnostics)
+          if (gate.accepted) values.set(pair(group), gate.value)
+          else fail(group, 'Candidate refused by mandatory gate')
+        }
+        if (response.aborted) { result.stopped = { reason: response.aborted.reason, message: `Translation stopped by ${response.aborted.reason}`, pending: result.pending }; break }
+      } catch (error) {
+        await captureGroupedCleanup(control, cleanup)
+        const usage = usageConsumed ? undefined : getErrorUsage(error) ?? getOperationUsage(operation)
+        if (usage) result.usage = { perLocale: { ...result.usage?.perLocale, [locale]: usage }, total: result.usage ? sumUsage(result.usage.total, usage) : usage }
+        if (isExecutionStopped(error) || stop()) {
+          if (isExecutionStopped(error)) {
+            if (error.code === 'CANCELLED') result.cancelled = true
+            else result.deadlineExceeded = true
+          }
+          for (const group of generated) attemptedGroups.delete(pair(group))
+          break
+        }
+        if (!dispatched) throw error
+        const setup = providerSetupDiagnostic(error, locale)
+        if (setup) result.diagnostics.push(setup)
+        fatalToolUse = error instanceof Error && error.message.startsWith('AI_AGENT_TOOL_USE')
+        for (const group of generated) fail(group, setup?.message ?? (fatalToolUse ? 'AI_AGENT_TOOL_USE' : 'Adapter request failed or returned an invalid response'))
+        if (fatalToolUse) {
+          fatalLocale = locale
+          for (const action of work) values.delete(pair(action.group))
+          result.diagnostics.push({ code: 'AI_AGENT_TOOL_USE', locale, severity: 'error', message: 'AI_AGENT_TOOL_USE' })
+          break
+        }
+      }
+      if (config.translation.failureMode === 'abort' && result.errors.length) break
+    }
+    const sourcesBefore = inspection.sources.map(source => ({ file: source.snapshot.file, hash: source.snapshot.hash }))
+    let lockSnapshot = snapshotOf(lockFile, inspection.lock.bytes)
+    let revision: number | null = originalLock?.revision ?? (inspection.lock.bytes === null ? 0 : null)
+    let resetPending = options.resetLock === true
+    const outputsBefore = new Map(inspection.outputs.map(output => [output.file, { file: output.file, hash: output.hash ?? null }]))
+    const changed = async (snapshot: TransactionSnapshot) => snapshotOf(snapshot.file, await bytesAt(snapshot.file)).hash !== snapshot.hash
+    const changedSources = new Set<string>()
+    for (const snapshot of [...sourcesBefore, ...configSnapshots]) if (await changed(snapshot)) {
+      changedSources.add(snapshot.file)
+      result.diagnostics.push({ code: 'SOURCE_CHANGED', file: snapshot.file, severity: 'error', message: 'Planning input changed during translation' })
+    }
+    const changedOutputs = new Set<string>()
+    for (const snapshot of [...outputsBefore.values(), ...plan.sourceArtifacts.map(artifact => snapshotOf(artifact.file, artifact.originalBytes))]) if (await changed(snapshot)) {
+      changedOutputs.add(snapshot.file)
+      result.diagnostics.push({ code: 'OUTPUT_CHANGED', file: snapshot.file, severity: 'error', message: 'Output changed during translation' })
+    }
+    const lockChanged = await changed(lockSnapshot)
+    const globalChange = configSnapshots.some(snapshot => changedSources.has(snapshot.file)) || lockChanged
+    if (lockChanged) result.diagnostics.push({ code: 'LOCK_CHANGED', file: lockFile, severity: 'error', message: 'Project state changed during translation' })
+    const affected = (group: RuntimeGroup) => globalChange || changedOutputs.has(group.outputPath) || group.sourceMembers.some(member => changedSources.has(member.entry.file))
+    for (const action of plan.actions) if (affected(action.group)) {
+      values.delete(pair(action.group))
+      if (action.kind === 'translate' || action.kind === 'raw') fail(action.group, lockChanged ? 'LOCK_CHANGED' : changedOutputs.has(action.group.outputPath) ? 'OUTPUT_CHANGED' : 'SOURCE_CHANGED')
+    }
+    const beforeArrays = new Set(values.keys())
+    withholdIncompleteArrays(plan, values)
+    for (const action of plan.actions) if (beforeArrays.has(pair(action.group)) && !values.has(pair(action.group))) fail(action.group, 'ARRAY_WORK_INCOMPLETE')
+    const dependencies = (work: readonly RuntimeGroup[]) => {
+      const files = new Set(work.flatMap(group => group.sourceMembers.map(member => member.entry.file)))
+      return [...configSnapshots, ...sourcesBefore.filter(snapshot => files.has(snapshot.file))]
+    }
+    const artifactDependencies = new Map<string, TransactionSnapshot[]>()
+    for (const artifact of plan.sourceArtifacts) {
+      const files = new Set<string>()
+      for (const source of inspection.sources) {
+        if (await canonicalWriteResource(outputPath(config, config.sourceLocale, source.catalog.namespace)) === artifact.file) files.add(source.snapshot.file)
+      }
+      artifactDependencies.set(artifact.file, [...configSnapshots, ...sourcesBefore.filter(snapshot => files.has(snapshot.file))])
+    }
+    let recoveryRequired = false
+    for (const locale of config.targetLocales) {
+      if (locale === fatalLocale) break
+      if (options.locales !== undefined && !options.locales.includes(locale)) continue
+      const stopped = stop()
+      const actions = plan.actions.filter(action => action.group.locale === locale && !affected(action.group)
+        && (!stopped || values.has(pair(action.group))))
+      const patches: { id: string; target?: TargetState }[] = []
+      const outputs: TransactionOutput[] = []
+      const completed: RuntimeGroup[] = []
+      for (const action of actions) {
+        const candidate = values.get(pair(action.group))
+        if ((action.kind === 'translate' || action.kind === 'raw') && candidate !== undefined) {
+          let target: TargetState = { inputHash: action.inputHash, valueHash: hash(candidate), origin: 'machine', ...(action.group.countMessage ? { count: true } : {}) }
+          if (action.kind === 'translate' && !action.skipReview && config.ai?.review === 'flagged') {
+            const current = { inputHash: action.inputHash, valueHash: target.valueHash, policyHash: reviewPolicyHash(resolveGroupReviewPolicy(config, locale)), structurallyValid: true }
+            const previous = acceptedGroupChecks(options.resetLock ? undefined : planningLock.groups[action.group.id]?.targets[locale], current)
+            const accepted = acceptedReviews.get(locale)
+            const checks = action.group.members.every(member => accepted?.has(member.id))
+              ? (accepted?.get(action.group.members[0]?.id ?? '') ?? []).filter(check => action.group.members.every(member => accepted?.get(member.id)?.includes(check))) : []
+            target = withAcceptedGroupChecks(target, current, [...new Set([...previous, ...checks])])
+          }
+          patches.push({ id: action.group.id, target })
+          completed.push(action.group)
+        } else if (action.kind === 'accept' || action.kind === 'record-drift') patches.push({ id: action.group.id, target: action.state })
+      }
+      const prunes = plan.prunes.filter(prune => !stopped && !globalChange && !changedOutputs.has(prune.file) && changedSources.size === 0
+        && prune.groups.every(group => group.locale === locale) && prune.required.every(group => values.has(pair(group))))
+      for (const prune of prunes) for (const group of prune.groups) patches.push({ id: group.id })
+      const files = new Set([...completed.map(group => group.outputPath), ...prunes.map(prune => prune.file)])
+      for (const file of files) {
+        const snapshot = outputsBefore.get(file)
+        if (!snapshot) throw new Error(`Missing original output snapshot: ${file}`)
+        outputs.push({ kind: 'runtime', snapshot, groups: groups.filter(group => group.outputPath === file && group.locale === locale),
+          values: new Map(completed.filter(group => group.outputPath === file).map(group => [group.id, values.get(pair(group)) ?? ''])),
+          prunes: prunes.filter(prune => prune.file === file).map(prune => prune.prune) })
+      }
+      if (patches.length === 0 && outputs.length === 0 && (!resetPending || stopped)) continue
+      // Acceptance without an output mutation still compares the observed output.
+      const acceptanceSnapshots = actions.filter(action => action.kind === 'accept' || action.kind === 'record-drift').flatMap(action => {
+        const snapshot = outputsBefore.get(action.group.outputPath)
+        return snapshot === undefined || files.has(action.group.outputPath) ? [] : [snapshot]
+      })
+      let durableCommit = false
+      let accounted = false
+      const accountCommit = () => {
+        if (accounted) return
+        accounted = true
+        result.translated += completed.length
+        for (const group of completed) committedGroups.add(pair(group))
+        const acceptedMembers = echoMembers.get(locale)
+        if (acceptedMembers !== undefined) {
+          const ids = completed.filter(group => group.members.some(member => acceptedMembers.has(member.id))).map(group => group.id)
+          result.acceptedEchoIds = { ...result.acceptedEchoIds, [locale]: [...new Set(ids)] }
+          result.acceptedEchoes = { ...result.acceptedEchoes, [locale]: new Set(ids).size }
+        } else {
+          const count = unidentifiedEchoCounts.get(locale)
+          const generated = actions.filter(action => action.kind === 'translate' && !authoredBlank(action.group))
+          const requested = plan.actions.filter(action => action.kind === 'translate' && action.group.locale === locale && !authoredBlank(action.group))
+          if (count !== undefined && generated.length === requested.length && generated.every(action => action.group.members.length === 1 && completed.some(group => group.id === action.group.id))) {
+            result.acceptedEchoes = { ...result.acceptedEchoes, [locale]: Math.min(count, generated.length) }
+          }
+        }
+        const satisfied = new Set([...completed.map(pair), ...actions.filter(action => action.kind === 'accept').map(action => pair(action.group))])
+        result.pending -= plan.pending.filter(group => satisfied.has(pair(group))).length
+      }
+      try {
+        const committed = await commitGroupTransaction({ locale, sources: [...dependencies(actions.map(action => action.group)), ...acceptanceSnapshots,
+          ...(prunes.length || resetPending ? sourcesBefore : [])], outputs,
+          project: { snapshot: lockSnapshot, expectedRevision: revision, patches, ...(resetPending ? { resetLock: true } : {}) }, lease,
+          barrier: async (point, journal) => {
+            if (point === 'committed') {
+              // P2 has persisted the final lock and committed journal at this boundary.
+              durableCommit = true
+              if (journal.afterRevision !== null) revision = journal.afterRevision
+              for (const resource of journal.resources) {
+                if (resource.path === lockFile) lockSnapshot = { file: lockFile, hash: resource.afterHash }
+                else outputsBefore.set(resource.path, { file: resource.path, hash: resource.afterHash })
+              }
+            }
+            await context.transactionBarrier?.(point, journal)
+          } })
+        if (committed.revision !== null) revision = committed.revision
+        resetPending = false
+        accountCommit()
+      } catch (error) {
+        const conflict = error instanceof TransactionError && ['SOURCE_CHANGED', 'OUTPUT_CHANGED', 'LOCK_CHANGED'].includes(error.code)
+        recoveryRequired = durableCommit || await bytesAt(transactionJournalPath(lockFile)) !== null
+        if (!conflict && !recoveryRequired) throw error
+        const code = recoveryRequired ? 'RECOVERY_REQUIRED' : error instanceof TransactionError ? error.code : 'TRANSACTION_FAILED'
+        if (durableCommit) accountCommit()
+        else for (const group of completed) fail(group, code)
+        result.diagnostics.push({ code, file: error instanceof TransactionError ? error.file : lockFile, severity: 'error', message: code })
+        if (recoveryRequired) break
+      }
+    }
+    for (const artifact of plan.sourceArtifacts) {
+      if (recoveryRequired || fatalToolUse || stop()) break
+      const artifactGroups = sourceGroups.filter(group => group.outputPath === artifact.file)
+      const inputs = artifactDependencies.get(artifact.file) ?? []
+      if (globalChange || changedOutputs.has(artifact.file) || artifactGroups.some(affected) || inputs.some(input => changedSources.has(input.file))) continue
+      let durableCommit = false
+      try {
+        const committed = await commitGroupTransaction({ locale: null, sources: inputs,
+          outputs: [{ kind: 'authoring', snapshot: snapshotOf(artifact.file, artifact.originalBytes), bytes: artifact.desiredBytes }],
+          project: { snapshot: lockSnapshot, expectedRevision: revision }, lease,
+          barrier: async (point, journal) => {
+            if (point === 'committed') {
+              durableCommit = true
+              if (journal.afterRevision !== null) revision = journal.afterRevision
+              const lock = journal.resources.find(resource => resource.path === lockFile)
+              if (lock) lockSnapshot = { file: lockFile, hash: lock.afterHash }
+            }
+            await context.transactionBarrier?.(point, journal)
+          } })
+        if (committed.revision !== null) revision = committed.revision
+        result.sourceFilesWritten += Number(committed.changed)
+      } catch (error) {
+        if (durableCommit) result.sourceFilesWritten++
+        recoveryRequired = durableCommit || await bytesAt(transactionJournalPath(lockFile)) !== null
+        if (recoveryRequired) result.diagnostics.push({ code: 'RECOVERY_REQUIRED', file: lockFile, severity: 'error', message: 'Source artifact transaction requires recovery' })
+        else if (error instanceof TransactionError && ['SOURCE_CHANGED', 'OUTPUT_CHANGED', 'LOCK_CHANGED'].includes(error.code)) result.diagnostics.push({ code: error.code, file: error.file, severity: 'error', message: error.message })
+        else throw error
+      }
+    }
+    stop()
+    result.toTranslate = plan.actions.filter(action => action.kind === 'translate' && !committedGroups.has(pair(action.group))).length
+    result.failed = failedGroups.size
+    if (result.stopped) result.stopped.pending = result.pending
+    return { ...result, duration: Date.now() - started }
+  }
+  let result: GroupTranslateResult
+  try {
+    result = await (options.check || options.dry ? execute() : withWriteResources(resources, execute, { signal: control.signal }))
+    control.throwIfStopped()
+  }
+  catch (error) {
+    let stopped = isExecutionStopped(error) ? error : undefined
+    if (stopped === undefined) {
+      try { control.throwIfStopped() } catch (reason) { if (isExecutionStopped(reason)) stopped = reason; else throw reason }
+    }
+    if (stopped === undefined) throw error
+    if (partial === undefined) throw stopped
+    result = { ...partial, duration: Date.now() - started, ...(stopped.code === 'CANCELLED' ? { cancelled: true } : { deadlineExceeded: true }) }
+  }
+  if (options.ci && result.stopped !== undefined) throw new RunStoppedError(result)
+  if (options.ci && !options.check && !options.dry && (result.translated > 0 || result.failed > 0)) {
+    throw new RunStoppedError(result, `CI mode: ${result.translated} translations needed, ${result.failed} failed`)
+  }
+  return result
+}
+
+export async function groupedWriteResources(context: Pick<GroupedPipelineContext, 'sources' | 'configFiles'>, config: GroupConfig, cwd: string) {
+  const sources = await Promise.all(context.sources.map(async source => ({ ...source, file: await canonicalWriteResource(resolve(cwd, source.file)) })))
+  const lockFile = await canonicalWriteResource(config.lockFile)
+  const configFiles = await Promise.all((context.configFiles ?? []).map(file => canonicalWriteResource(resolve(cwd, file))))
+  const destinations = await Promise.all(sources.flatMap(source => [...config.targetLocales, config.sourceLocale].map(locale => canonicalWriteResource(outputPath(config, locale, source.namespace)))))
+  const resources = [...new Set([lockFile, ...destinations])]
+  const forbidden = new Set([lockFile, ...configFiles])
+  if (configFiles.includes(lockFile) || [...resources, ...sources.map(source => source.file), ...configFiles].some(isReservedTransactionResource) || sources.some(source => forbidden.has(source.file))
+    || destinations.some(file => forbidden.has(file))) throw new Error('Output, source, config and lock resource roles collide')
+
+  const targetDestinations = await Promise.all(sources.flatMap(source => config.targetLocales.map(locale => canonicalWriteResource(outputPath(config, locale, source.namespace)))))
+  if (targetDestinations.some(file => sources.some(source => source.file === file))) throw new Error('Output aliases source; resource roles collide')
+  return { sources, lockFile, configFiles, resources }
+}
+
+function authoredBlank(group: RuntimeGroup): boolean {
+  return group.render.targetForms === 1 && group.members.length === 1 && group.members[0]?.entry.pluralForm === undefined && group.members[0]?.entry.value.trim() === ''
+}
+function withholdIncompleteArrays(plan: MessageWorkPlan, values: Map<string, string>): void {
+  let changed = true
+  while (changed) {
+    changed = false
+    for (const array of plan.arrays) {
+      if (array.required.every(group => values.has(pair(group)))) continue
+      for (const group of array.required) if (values.delete(pair(group))) changed = true
+    }
+  }
+}

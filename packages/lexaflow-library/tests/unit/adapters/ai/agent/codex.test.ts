@@ -1,4 +1,6 @@
 import { existsSync } from 'node:fs'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   buildCodexEnv,
@@ -8,8 +10,12 @@ import {
   createCodexRunner,
   parseResetAt,
   resolveCodexBinary,
+  type CommandOutcome,
 } from '../../../../../src/adapters/ai/agent/codex.js'
 import { AgentError } from '../../../../../src/adapters/ai/agent/errors.js'
+import { getUsageObservations } from '../../../../../src/adapters/ai/usage.js'
+import { BudgetExhaustedError, QuotaExhaustedError } from '../../../../../src/adapters/ai/errors.js'
+import { ExecutionStoppedError } from '../../../../../src/core/execution-control.js'
 import type { AgentRunRequest } from '../../../../../src/adapters/ai/agent/language-model.js'
 
 interface CodexCall {
@@ -22,6 +28,8 @@ const sdk = vi.hoisted(() => ({
   results: [] as (unknown[] | Error)[],
   cwdExistedDuringRun: false,
   eventsAfterAbort: 0,
+  beforeEvents: vi.fn<(signal?: AbortSignal) => Promise<void>>(),
+  afterEvent: vi.fn<(event: unknown) => Promise<void>>(),
 }))
 
 vi.mock('@openai/codex-sdk', async () => {
@@ -44,9 +52,11 @@ vi.mock('@openai/codex-sdk', async () => {
           if (result instanceof Error) throw result
           const scripted = result
           async function* events() {
+            await sdk.beforeEvents(turn.signal)
             for (const event of scripted) {
               if (turn.signal?.aborted) sdk.eventsAfterAbort++
               yield event
+              await sdk.afterEvent(event)
             }
           }
           return { events: events() }
@@ -110,13 +120,17 @@ function lastThread(): CodexCall['threads'][number] {
 }
 
 beforeEach(() => {
+  vi.stubEnv('HOME', '/synthetic-codex-unit-home')
   sdk.calls.length = 0
   sdk.results = []
   sdk.cwdExistedDuringRun = false
   sdk.eventsAfterAbort = 0
+  sdk.beforeEvents.mockReset()
+  sdk.afterEvent.mockReset()
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllEnvs()
 })
 
@@ -138,8 +152,84 @@ describe('codex runner run()', () => {
     expect(result).toEqual({
       text: FINAL,
       usage: { inputTokens: 12_000, outputTokens: 50, cacheReadTokens: 11_000 },
-      modelId: 'gpt-6-luna',
+      observations: [{ inputTokens: 12000, outputTokens: 50, cacheReadTokens: 11000 }],
+      finishReason: 'stop',
+      rawFinishReason: 'turn.completed',
     })
+  })
+
+  it('keeps missing turn measurements unknown and requested model unobserved', async () => {
+    sdk.results = [turn({ usage: null })]
+    const result = await createCodexRunner().run(request())
+    expect(result.usage).toEqual({ inputTokens: null, outputTokens: null, cacheReadTokens: null })
+    expect(result).not.toHaveProperty('modelId')
+    expect(result.observations).toEqual([{ inputTokens: null, outputTokens: null, cacheReadTokens: null }])
+  })
+
+  it('keeps known zero and partial turn measurements distinct', async () => {
+    sdk.results = [turn({ usage: { input_tokens: 0, output_tokens: 0, cached_input_tokens: 0 } })]
+    await expect(createCodexRunner().run(request())).resolves.toMatchObject({ usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 } })
+    sdk.results = [turn({ usage: { input_tokens: 9 } })]
+    await expect(createCodexRunner().run(request())).resolves.toMatchObject({ usage: { inputTokens: 9, outputTokens: null, cacheReadTokens: null } })
+  })
+
+  it('retains prior turn measurements on later error and marks the unmeasured turn unknown', async () => {
+    sdk.results = [[...turn(), { type: 'turn.started' }, { type: 'turn.failed', error: { message: 'stream disconnected' } }]]
+    const error: unknown = await createCodexRunner().run(request()).catch((caught: unknown) => caught)
+    expect(error).toMatchObject({ kind: 'transient' })
+    expect({ observations: getUsageObservations(error) }).toMatchObject({ observations: [
+      { inputTokens: 12000, outputTokens: 50, cacheReadTokens: 11000 },
+      { inputTokens: null, outputTokens: null, cacheReadTokens: null },
+    ] })
+  })
+
+  it('retains completion usage when empty output is rejected', async () => {
+    sdk.results = [turn({ finalResponse: '' })]
+    const error: unknown = await createCodexRunner().run(request()).catch((caught: unknown) => caught)
+    expect(error).toMatchObject({ kind: 'invalid-output' })
+    expect(getUsageObservations(error)).toEqual([{ inputTokens: 12000, outputTokens: 50, cacheReadTokens: 11000 }])
+  })
+
+  it('does not count duplicate completion frames twice', async () => {
+    sdk.results = [[...turn(), { type: 'turn.completed', usage: USAGE }]]
+    const result = await createCodexRunner().run(request())
+    expect(result.usage).toEqual({ inputTokens: 12000, outputTokens: 50, cacheReadTokens: 11000 })
+    expect(result.observations).toHaveLength(1)
+  })
+
+  it('retains usage on cancellation without mutating the shared stop reason', async () => {
+    const controller = new AbortController()
+    const original = new ExecutionStoppedError('CANCELLED')
+    sdk.results = [turn()]
+    sdk.afterEvent.mockImplementation(async event => {
+      if (typeof event === 'object' && event !== null && 'type' in event && event.type === 'turn.completed') controller.abort(original)
+    })
+    const error: unknown = await createCodexRunner().run(request({ abortSignal: controller.signal })).catch((caught: unknown) => caught)
+    expect(error).toBeInstanceOf(ExecutionStoppedError)
+    expect({ error, observations: getUsageObservations(error) }).toMatchObject({ error: { code: 'CANCELLED', stoppedAt: original.stoppedAt }, observations: [{ inputTokens: 12000, outputTokens: 50, cacheReadTokens: 11000 }] })
+    expect(original).not.toHaveProperty('observations')
+  })
+
+  it('retains both completed turns while aggregating one runner call', async () => {
+    sdk.results = [[...turn(), ...turn({ usage: { input_tokens: 3, output_tokens: 2, cached_input_tokens: 0 } })]]
+    const result = await createCodexRunner().run(request())
+    expect(result.usage).toEqual({ inputTokens: 12003, outputTokens: 52, cacheReadTokens: 11000 })
+    expect(result.observations).toHaveLength(2)
+  })
+
+  it('retains unknown usage from a failed minimal-effort dispatch before fallback succeeds', async () => {
+    sdk.results = [new Error("Unsupported value: 'minimal' is not supported for reasoning.effort with this model."), turn()]
+    const result = await createCodexRunner().run(request({ reasoning: 'none' }))
+    expect(result.usage).toEqual({ inputTokens: null, outputTokens: null, cacheReadTokens: null })
+    expect(result.observations).toEqual([{ inputTokens: null, outputTokens: null, cacheReadTokens: null }, { inputTokens: 12000, outputTokens: 50, cacheReadTokens: 11000 }])
+  })
+
+  it('keeps prior completed usage but marks uncompleted late output unknown', async () => {
+    sdk.results = [[...turn(), completed({ id: 'late', type: 'agent_message', text: FINAL })]]
+    const result = await createCodexRunner().run(request())
+    expect(result.finishReason).toBe('interrupted')
+    expect(result.usage).toEqual({ inputTokens: null, outputTokens: null, cacheReadTokens: null })
+    expect(result.observations).toEqual([{ inputTokens: 12000, outputTokens: 50, cacheReadTokens: 11000 }, { inputTokens: null, outputTokens: null, cacheReadTokens: null }])
   })
 
   it('passes the exact lockdown config and thread options', async () => {
@@ -151,11 +241,12 @@ describe('codex runner run()', () => {
       features: Object.fromEntries(CODEX_DISABLED_FEATURES.map(name => [name, false])),
       agents: { enabled: false },
       allow_login_shell: false,
+      forced_login_method: 'chatgpt',
       notify: [],
       web_search: 'disabled',
       developer_instructions: 'Translate.',
     })
-    expect(Object.keys(options).sort()).toEqual(['config', 'env'])
+    expect(Object.keys(options).sort()).toEqual(['codexPathOverride', 'config', 'env'])
     const thread = lastThread()
     const { workingDirectory, ...rest } = thread.options
     expect(rest).toEqual({
@@ -183,18 +274,19 @@ describe('codex runner run()', () => {
     await createCodexRunner({ beforeCleanup: cwd => void seen.push({ cwd, existed: existsSync(cwd) }) })
       .run(request())
       .catch(() => undefined)
-    expect(seen).toEqual([{ cwd: lastThread().options.workingDirectory, existed: true }])
+    expect(seen).toEqual([{ cwd: dirname(lastThread().options.workingDirectory), existed: true }])
     expect(existsSync(seen[0]?.cwd ?? '')).toBe(false)
   })
 
-  it('builds the env from scratch and forwards CODEX_HOME', async () => {
+  it('isolates startup homes and excludes API credentials', async () => {
     vi.stubEnv('OPENAI_API_KEY', 'sk-secret')
     vi.stubEnv('CODEX_API_KEY', 'sk-secret')
     vi.stubEnv('CODEX_HOME', '/elsewhere')
     sdk.results = [turn()]
     await createCodexRunner().run(request())
     const env = lastCall().options.env
-    expect(env).toMatchObject({ CODEX_HOME: '/elsewhere' })
+    expect(env.CODEX_HOME).toContain(lastThread().options.workingDirectory)
+    expect(env.CODEX_HOME).not.toBe('/elsewhere')
     expect(env).not.toHaveProperty('OPENAI_API_KEY')
     expect(env).not.toHaveProperty('CODEX_API_KEY')
   })
@@ -207,10 +299,40 @@ describe('codex runner run()', () => {
     expect(lastThread().options).not.toHaveProperty('modelReasoningEffort')
   })
 
-  it('maps null usage to zeros', async () => {
+  it('retains interrupted completion when the terminal event is absent', async () => {
     sdk.results = [turn({ usage: null })]
     const result = await createCodexRunner().run(request({ model: undefined }))
-    expect(result).toEqual({ text: FINAL, usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 } })
+    expect(result).toEqual({ text: FINAL, usage: { inputTokens: null, outputTokens: null, cacheReadTokens: null }, observations: [{ inputTokens: null, outputTokens: null, cacheReadTokens: null }], finishReason: 'interrupted' })
+  })
+
+  it.each(['item.started', 'item.updated', 'item.completed'])('does not accept a late %s response after completion', async type => {
+    sdk.results = [[completed({ id: 'm', type: 'agent_message', text: FINAL }), { type: 'turn.completed', usage: USAGE }, { type, item: { id: 'late', type: 'agent_message', text: FINAL } }]]
+    await expect(createCodexRunner().run(request())).resolves.toMatchObject({ finishReason: 'interrupted', text: FINAL })
+  })
+
+  it('cannot borrow the prior turn response when a new completed turn has no response', async () => {
+    sdk.results = [[...turn(), { type: 'turn.started' }, { type: 'turn.completed', usage: USAGE }]]
+    await expect(createCodexRunner().run(request())).rejects.toMatchObject({ kind: 'invalid-output' })
+  })
+
+  it.each([
+    new BudgetExhaustedError('budget'),
+    new QuotaExhaustedError('quota', 'daily'),
+    new ExecutionStoppedError('CANCELLED'),
+    new ExecutionStoppedError('DEADLINE_EXCEEDED'),
+  ])('preserves typed stop objects through runner catches: $name', async error => {
+    sdk.results = [error]
+    await expect(createCodexRunner().run(request())).rejects.toBe(error)
+  })
+
+  it('rejects a fatal stream error after a valid-looking response', async () => {
+    sdk.results = [[completed({ id: 'm', type: 'agent_message', text: FINAL }), { type: 'error', message: 'stream interrupted' }]]
+    await expect(createCodexRunner().run(request())).rejects.toMatchObject({ kind: 'transient' })
+  })
+
+  it('rejects a failed turn after a valid-looking response', async () => {
+    sdk.results = [[completed({ id: 'm', type: 'agent_message', text: FINAL }), { type: 'turn.failed', error: { message: 'stream interrupted' } }]]
+    await expect(createCodexRunner().run(request())).rejects.toMatchObject({ kind: 'transient' })
   })
 
   it.each([
@@ -243,6 +365,13 @@ describe('codex runner run()', () => {
       ],
     ]
     await expect(createCodexRunner().run(request())).rejects.toMatchObject({ kind: 'tool-use' })
+  })
+
+  it('refuses unknown native item types without echoing native data', async () => {
+    sdk.results = [[{ type: 'item.started', item: { id: 'x', type: 'secret-future-tool-type' } }]]
+    const error: unknown = await createCodexRunner().run(request()).catch((caught: unknown) => caught)
+    expect(error).toMatchObject({ kind: 'tool-use' })
+    expect(String(error)).not.toContain('secret-future-tool-type')
   })
 
   it('maps a failed turn to a classified error', async () => {
@@ -292,12 +421,46 @@ describe('codex runner run()', () => {
     await expect(createCodexRunner().run(request())).rejects.toMatchObject({ kind: 'transient' })
   })
 
-  it('rethrows the original error when the request was aborted', async () => {
+  it('refuses an already cancelled request before SDK dispatch', async () => {
     const controller = new AbortController()
     controller.abort()
-    const aborted = new Error('aborted')
-    sdk.results = [aborted]
-    await expect(createCodexRunner().run(request({ abortSignal: controller.signal }))).rejects.toBe(aborted)
+    await expect(createCodexRunner().run(request({ abortSignal: controller.signal }))).rejects.toMatchObject({ code: 'CANCELLED' })
+    expect(sdk.calls).toHaveLength(0)
+  })
+
+  it('cancels an active SDK turn without fallback dispatch', async () => {
+    const entered = Promise.withResolvers<AbortSignal | undefined>()
+    sdk.results = [turn()]
+    sdk.beforeEvents.mockImplementation(signal => {
+      entered.resolve(signal)
+      return new Promise<void>(resolve => signal?.addEventListener('abort', () => resolve(), { once: true }))
+    })
+    const controller = new AbortController()
+    const running = createCodexRunner().run(request({ abortSignal: controller.signal }))
+    const native = await entered.promise
+    controller.abort()
+    await expect(running).rejects.toMatchObject({ code: 'CANCELLED' })
+    expect(native?.aborted).toBe(true)
+    expect(sdk.calls).toHaveLength(1)
+    expect(sdk.calls[0]?.threads).toHaveLength(1)
+    expect(existsSync(sdk.calls[0]?.threads[0]?.options.workingDirectory ?? '')).toBe(false)
+  })
+
+  it('bounds a non-cooperative stream drain within the original shutdown budget', async () => {
+    vi.useFakeTimers()
+    const entered = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<void>()
+    sdk.results = [turn()]
+    sdk.beforeEvents.mockImplementation(() => { entered.resolve(); return held.promise })
+    const controller = new AbortController()
+    const running = createCodexRunner().run(request({ abortSignal: controller.signal, shutdownTimeoutMs: 20 }))
+    const outcome = expect(running).rejects.toMatchObject({ code: 'CANCELLED' })
+    await entered.promise
+    controller.abort()
+    await vi.advanceTimersByTimeAsync(20)
+    await outcome
+    held.resolve()
+    expect(sdk.calls).toHaveLength(1)
   })
 
   it('retries once with low effort when minimal is rejected', async () => {
@@ -314,12 +477,34 @@ describe('codex runner run()', () => {
     expect(error instanceof Error && error.message).toContain('pnpm add -D @openai/codex-sdk')
     await expect(runner.preflight()).rejects.toMatchObject({ kind: 'sdk-missing' })
   })
+
+  it('does not classify unrelated missing dependencies as missing Codex native startup', async () => {
+    sdk.results = [new Error('Missing optional dependency @other/tool-linux-x64. Reinstall Codex: pnpm add -g @openai/codex@latest')]
+    await expect(createCodexRunner().run(request())).rejects.toMatchObject({ kind: 'transient' })
+  })
 })
 
 describe('codex runner preflight()', () => {
   it('passes for a ChatGPT login', async () => {
     const runner = createCodexRunner({ loginStatus: async () => ({ exitCode: 0, output: 'Logged in using ChatGPT\n' }) })
     await expect(runner.preflight()).resolves.toBeUndefined()
+  })
+
+  it('cancels held login readiness and permits a later independent check', async () => {
+    const entered = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<{ exitCode: number; output: string }>()
+    const loginStatus = vi.fn<() => Promise<CommandOutcome>>()
+      .mockImplementationOnce(() => { entered.resolve(); return held.promise })
+      .mockResolvedValue({ exitCode: 0, output: 'Logged in using ChatGPT' })
+    const runner = createCodexRunner({ loginStatus })
+    const controller = new AbortController()
+    const running = runner.preflight({ signal: controller.signal })
+    await entered.promise
+    controller.abort()
+    await expect(running).rejects.toMatchObject({ code: 'CANCELLED' })
+    await expect(runner.preflight()).resolves.toBeUndefined()
+    expect(loginStatus).toHaveBeenCalledTimes(2)
+    held.resolve({ exitCode: 0, output: 'Logged in using ChatGPT' })
   })
 
   it.each([
@@ -329,6 +514,30 @@ describe('codex runner preflight()', () => {
   ])('fails with auth for %o', async outcome => {
     const runner = createCodexRunner({ loginStatus: async () => outcome })
     await expect(runner.preflight()).rejects.toMatchObject({ kind: 'auth' })
+  })
+
+  it('force-terminates an owned login child that ignores graceful cancellation', async () => {
+    const fixtureRoot = join(process.cwd(), 'tests', '.tmp')
+    await mkdir(fixtureRoot, { recursive: true })
+    const fixture = await mkdtemp(join(fixtureRoot, 'codex-stop-'))
+    const ready = join(fixture, 'ready')
+    const binary = join(fixture, 'fake-codex.mjs')
+    await writeFile(binary, `import {writeFileSync} from 'node:fs'; process.on('SIGTERM',()=>{}); writeFileSync(${JSON.stringify(ready)},String(process.pid)); setInterval(()=>{},1000);`)
+    const controller = new AbortController()
+    const running = createCodexRunner({ resolveBinary: () => binary }).preflight({ signal: controller.signal, shutdownTimeoutMs: 600 })
+    const outcome = expect(running).rejects.toMatchObject({ code: 'CANCELLED' })
+    try {
+      await vi.waitFor(() => expect(existsSync(ready)).toBe(true))
+      const pid = Number(await readFile(ready, 'utf8'))
+      expect(Number.isSafeInteger(pid) && pid > 0).toBe(true)
+      controller.abort()
+      await outcome
+      expect(() => process.kill(pid, 0)).toThrow()
+    } finally {
+      controller.abort()
+      await running.catch(() => undefined)
+      await rm(fixture, { recursive: true, force: true })
+    }
   })
 
   it('treats a killed status command as transient', () => {
@@ -345,22 +554,18 @@ describe('codex runner preflight()', () => {
 })
 
 describe('buildCodexEnv', () => {
-  it('copies the login location and network settings, never API keys', () => {
+  it('copies only login locations and basic process settings', () => {
     expect(buildCodexEnv({
       PATH: '/bin',
       HOME: '/h',
       OPENAI_API_KEY: 'x',
       CODEX_API_KEY: 'y',
       CODEX_HOME: '/c',
-      HTTPS_PROXY: 'http://proxy:3128',
-      NODE_EXTRA_CA_CERTS: '/ca.pem',
       LANG: 'de_DE.UTF-8',
     })).toEqual({
       PATH: '/bin',
       HOME: '/h',
       CODEX_HOME: '/c',
-      HTTPS_PROXY: 'http://proxy:3128',
-      NODE_EXTRA_CA_CERTS: '/ca.pem',
       LANG: 'de_DE.UTF-8',
     })
   })

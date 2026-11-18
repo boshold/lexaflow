@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
+import { ConfigError } from '../../../src/core/errors.js'
+import { getErrorUsage, withUsage } from '../../../src/core/usage.js'
 import { extractGlossaryTerms, suggestGlossary } from '../../../src/core/glossary.js'
 import type { SuggestGlossaryContext } from '../../../src/core/glossary.js'
 import type { AdapterEstimate, TranslateBatchRequest, TranslateBatchResult, TranslationAdapter } from '../../../src/types/adapter.js'
@@ -171,6 +173,27 @@ describe('suggestGlossary', () => {
     expect(result.estimate?.total).toMatchObject({ requests: 2, paidEquivalentUsd: 0.06 })
     expect(result.pending).toBe(6)
     expect(result.added).toEqual({})
+  })
+
+  it('retains previous locale and thrown usage without changing fatal error identity', async () => {
+    const failure = new ConfigError('Fatal provider configuration')
+    const adapter = mockAdapter(request => {
+      if (request.targetLocale === 'fr') throw withUsage(failure, { ...estimate(1, null), inputTokens: null })
+      return { translations: request.texts.map(text => ({ id: text.id, translatedValue: 'Translated' })), usage: estimate(1, 0.1) }
+    })
+    const error: unknown = await suggestGlossary(context(adapter), { locales: ['es', 'fr'] }).catch((caught: unknown) => caught)
+    expect(error).toBeInstanceOf(ConfigError)
+    expect(getErrorUsage(error)).toMatchObject({ requests: 2, inputTokens: null, costUsd: null })
+    expect(getErrorUsage(failure)).toBeUndefined()
+    expect(adapter.translateBatch).toHaveBeenCalledTimes(2)
+  })
+
+  it('stops paid admission after a locale reports unknown spend', async () => {
+    const adapter = mockAdapter(request => ({ translations: request.texts.map(text => ({ id: text.id, translatedValue: 'Translated' })), usage: { ...estimate(1, null), inputTokens: null } }))
+    const result = await suggestGlossary(context(adapter), { locales: ['es', 'fr'], maxCost: 1 })
+    expect(adapter.translateBatch).toHaveBeenCalledTimes(1)
+    expect(result.usage?.total).toMatchObject({ requests: 1, inputTokens: null, costUsd: null })
+    expect(result.stopped?.reason).toBe('budget')
   })
 
   it('stops before sending when the estimate exceeds --max-cost, and passes the budget otherwise', async () => {

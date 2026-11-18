@@ -92,33 +92,23 @@ export function detokenize(
   targetConfig: InterpolationConfig & { escapeLiteral?: (text: string) => string },
   variableSpacing?: ReadonlyMap<string, VariableSpacing>,
 ): string {
-  // Step 1: Replace XML tokens with unique placeholders
-  const placeholders = new Map<string, string>()
-  let result = tokenized.replace(TOKEN_PATTERN, (_match, id: string, content: string) => {
-    const placeholder = `__LEXAFLOW_${id}__`
-    // Variable tokens get the target syntax; protected tokens carry their raw text
+  const parts: string[] = []
+  const restoreText = (text: string) => {
+    const decoded = unescapeXml(text)
+    return targetConfig.escapeLiteral ? targetConfig.escapeLiteral(decoded) : decoded
+  }
+  let start = 0
+  for (const match of tokenized.matchAll(TOKEN_PATTERN)) {
+    const content = match[2]!
+    parts.push(restoreText(tokenized.slice(start, match.index)))
     const spacing = variableSpacing?.get(content)
-    placeholders.set(placeholder, VARIABLE_NAME.test(content)
+    parts.push(VARIABLE_NAME.test(content)
       ? `${targetConfig.prefix}${spacing?.before ?? ''}${content}${spacing?.after ?? ''}${targetConfig.suffix}`
       : unescapeXml(content))
-    return placeholder
-  })
-
-  // Step 2: Unescape XML entities
-  result = unescapeXml(result)
-
-  // Step 3: Escape literal braces (before restoring interpolation tokens)
-  if (targetConfig.escapeLiteral) {
-    result = targetConfig.escapeLiteral(result)
+    start = match.index + match[0].length
   }
-
-  // Step 4: Restore interpolation tokens
-  for (const [placeholder, interpolation] of placeholders) {
-    // A token id can repeat (CLDR pipe plural forms that the source does not have)
-    result = result.split(placeholder).join(interpolation)
-  }
-
-  return result
+  parts.push(restoreText(tokenized.slice(start)))
+  return parts.join('')
 }
 
 const PIPE_IGNORED = new RegExp(`<x id="\\d+">[^<]*</x>|${VUE_LITERAL}`, 'g')

@@ -8,8 +8,8 @@ describe('AI response schemas', () => {
   })
 
   it('accepts review corrections', () => {
-    expect(ReviewResponseSchema.parse({ corrections: [{ id: '1', text: 'Hallo', reason: 'More natural' }] }))
-      .toEqual({ corrections: [{ id: '1', text: 'Hallo', reason: 'More natural' }] })
+    expect(ReviewResponseSchema.parse({ confirmedIds: [], corrections: [{ id: '1', text: 'Hallo', reason: 'More natural' }] }))
+      .toEqual({ confirmedIds: [], corrections: [{ id: '1', text: 'Hallo', reason: 'More natural' }] })
   })
 
   it('rejects incomplete response items', () => {

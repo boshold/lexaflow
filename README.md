@@ -1,10 +1,12 @@
 # lexaflow
 
-lexaflow translates source locale files with DeepL or an AI model from Google, Mistral, Anthropic, or OpenAI. It can also run your own logged-in Claude Code or Codex CLI (experimental). It supports JSON, JSON5, and YAML sources and emits vue-i18n, i18next, or nuxt-i18n JSON.
+lexaflow translates JSON, JSON5, and YAML source catalogs into Vue i18n, Nuxt i18n, or i18next JSON. Use Anthropic API or your logged-in Claude Code or Codex subscription; Google, Mistral, OpenAI, and DeepL are also supported.
+
+Version 0.8.0 introduces grouped lock v8, strict missing-only translation and human-edit preservation. Version 0.7.0 uses the older lock format. Follow the [v8 migration guide](docs/migration.md) when upgrading, and read the [release notes](CHANGELOG.md) for breaking changes.
 
 ## Install
 
-Node.js 22.18 or newer is required.
+Supported Node.js versions are `^22.22.0`, `^24.11.0`, or `>=26.0.0`.
 
 The packages are published to the npm registry. Point the `@bosdev` scope at that registry in `.npmrc` and authenticate with a token that can read packages:
 
@@ -16,7 +18,7 @@ pnpm add -D @bosdev/lexaflow @bosdev/lexaflow-library
 pnpm exec lexaflow init
 ```
 
-`init` creates `lexaflow.config.ts` and `locales/source/common.json`. The config contains commented examples for all AI providers. In a git repo, `init` also adds `lexaflow.config.local.*` to `.gitignore`. It does not create or change an environment file.
+`init` creates `lexaflow.config.ts` and `locales/source/common.json`. The config contains commented examples for all AI providers. In a git repo, `init` also ignores `lexaflow.config.local.*` and private transaction artifacts, and registers the local lock merge driver. It does not create or change an environment file.
 
 ## CLI basics
 
@@ -33,48 +35,97 @@ pnpm exec lexaflow review --locales de --dry
 pnpm exec lexaflow adopt --locales de
 ```
 
-`translate` also accepts `--force`, `--include-adopted`, `--reset-lock`, `--prune`, `--provider <name>` (adapter), `--ai-provider <name>`, `--ai-model <id>`, `--max-cost <usd>`, `--check`, `--non-interactive`, `--ci`, `--verbose`, `--quiet`, and `--config <path>`.
+`translate` also accepts `--mode incremental|missing`, `--human-edits preserve|replace`, `--json`, `--force`, `--include-adopted`, `--reset-lock`, `--prune`, `--provider <name>` (adapter), `--ai-provider <name>`, `--ai-model <id>`, `--max-cost <usd>`, `--check`, `--non-interactive`, `--ci`, `--verbose`, `--quiet`, and `--config <path>`.
 
-Every command finds its config file in this order: its own `--config <path>`, a global `--config <path>` before the command name (`lexaflow --config i18n/lexaflow.config.ts qa`), the `LEXAFLOW_CONFIG` environment variable, then the default lookup (`lexaflow.config.*` in the working directory). An explicit path (flag or variable) that does not exist stops with `Config file not found` and exit code 2. In a monorepo, set `LEXAFLOW_CONFIG` once in the script instead of repeating the flag:
+Config-backed commands find their config file in this order: its own `--config <path>`, a global `--config <path>` before the command name (`lexaflow --config i18n/lexaflow.config.ts qa`), the `LEXAFLOW_CONFIG` environment variable, then the default lookup (`lexaflow.config.*` in the working directory). An explicit path (flag or variable) that does not exist stops with a configuration error and exit code 2. In a monorepo, set `LEXAFLOW_CONFIG` once in the script instead of repeating the flag:
 
 ```json
 { "scripts": { "i18n": "LEXAFLOW_CONFIG=i18n/lexaflow.config.ts lexaflow" } }
 ```
 
-`defineConfig` accepts the config as written in the file: nested fields with a default (such as `output.namespaceMode` or `interpolation.suffix`) may be left out. `provider` chooses or lists AI providers. `lock merge` copies older lock files into the current one (see "Namespaces and file layout"). `import` imports an existing vue-i18n, i18next, or nuxt-i18n file and writes JSON, JSON5 or YAML depending on the `--output` extension.
+`defineConfig` accepts the config as written in the file: nested fields with a default (such as `output.namespaceMode` or `interpolation.suffix`) may be left out. `provider` chooses or lists AI providers. `lock merge` copies supported v8 group states into the current lock under selected namespaces (see [Namespaces and file layout](#namespaces-and-file-layout)). `import` converts an existing runtime file into JSON, JSON5, or YAML source without loading project config or creating a translation lock:
+
+```sh
+pnpm exec lexaflow import --format vue-i18n --input existing/en.json --output locales/source/common.json5 --locale en
+```
+
+Import preserves runtime strings and dense arrays, not lost DSL context or translator intent. Conversion that would lose runtime content is refused.
 
 For CI:
 
-- `--check` translates and writes nothing. It exits with code 3 when any translation is pending, and 0 otherwise. It needs no provider or API key. Use it for an "are all translations up to date?" job.
-- `--non-interactive` never shows a prompt, also in a terminal. Without a terminal there is no prompt anyway. Use it in a job that translates and commits the result.
+- `--check` translates and writes nothing. It exits with code 3 when work is unresolved in the selected mode, and 0 otherwise. It needs no provider, estimate, or API key. Missing mode checks absence only; incremental mode also reports stale, invalid, untracked, drifted, or count-incomplete work, including protected values.
+- `--non-interactive` never shows a prompt, also in a terminal. Without a terminal there is no prompt anyway. Use it in a job that translates; saving or committing the result is the consumer workflow's choice.
 - `--ci` is kept for existing setups: no prompts, and the command exits with an error after translating when anything was translated or failed.
 
-`translate` needs a provider and API key only when something is pending. A run where nothing needs translation, for example `--keys` that match nothing, regenerates the output without them. Run `pnpm exec lexaflow --help` or `pnpm exec lexaflow <command> --help` for the full syntax.
+`translate` constructs a provider only for eligible live work. Protected pending values need no key. A no-work run can still synchronize provider-free source-locale artifacts; unchanged output and lock bytes stay unchanged. Run `pnpm exec lexaflow --help` or `pnpm exec lexaflow <command> --help` for the full syntax.
+
+## Translation selection and CI
+
+`translation.mode` defaults to `incremental`; `translation.humanEdits` defaults to `preserve`. CLI flags override the config for one run:
+
+```ts
+translation: { mode: 'incremental', humanEdits: 'preserve' }
+```
+
+| Mode or flag | Behavior |
+| --- | --- |
+| `--mode missing` | Translate only absent emitted target messages. Preserve every present value and its lock state, including empty, invalid, stale, human-edited, untracked, and count-incomplete values |
+| `--mode incremental` | Translate missing or changed eligible messages. Protected unresolved values remain visible as pending |
+| `--human-edits preserve` | Protect human/baseline values, observed drift, and present untracked output |
+| `--human-edits replace` | Permit replacement within incremental selection. It never overrides missing mode's presence filter |
+| `--force` | Refresh selected eligible messages; still preserve protected values by default |
+| `--force --include-adopted` | Explicitly replace protected values in the selected scope. An explicit `--human-edits preserve` conflicts |
+| `--prune` | Explicitly remove selected orphan target leaves in incremental mode. Other locales and namespaces remain untouched |
+
+Missing mode rejects `--force`, `--prune`, and `--reset-lock` before side effects. `--include-adopted` requires `--force`. Unknown target keys remain in every locale unless explicitly pruned. An unreadable or malformed output file fails before provider requests; it is never treated as an empty catalog.
+
+For example, German source `{ "save": "Speichern", "cancel": "Abbrechen" }` and English output `{ "save": "Save changes" }` become `{ "save": "Save changes", "cancel": "Cancel" }` in missing mode. A later German edit does not replace the present English wording. A present `"cancel": ""` stays empty and is reported by QA.
+
+The [CI guide and inactive workflow templates](docs/ci-translation.md) cover trusted secrets, budgets and partial-result artifacts. Both CI recipes below fill missing messages only. Configure `sourceLocale: 'de'` and the intended `targetLocales`, inject `ANTHROPIC_API_KEY` through the CI secret mechanism, then run:
+
+```sh
+# PR: German to missing English messages
+pnpm exec lexaflow translate --provider ai --ai-provider anthropic --locales en --mode missing --human-edits preserve --non-interactive --max-cost 2 --json > translation.json
+pnpm exec lexaflow translate --locales en --mode missing --check
+pnpm exec lexaflow qa --locales en
+
+# Dedicated run: German to missing messages in every configured target, including English
+pnpm exec lexaflow translate --provider ai --ai-provider anthropic --mode missing --human-edits preserve --non-interactive --max-cost 2 --json > translation.json
+pnpm exec lexaflow translate --mode missing --check
+pnpm exec lexaflow qa
+```
+
+The budget is an example estimated admission threshold, not a guaranteed vendor charge ceiling. Run secret-bearing jobs only for trusted code. These commands do not install a workflow, commit or push changes, or trigger a remote job. Capture nonzero exits and retain coherent partial output, lock, report, and recovery evidence instead of hiding failure. Presence or staleness alone does not fail missing-only translation. Mandatory structural error diagnostics can still return a nonzero exit while preserving the existing value; run QA separately for the full quality gate.
+
+A mutating translation may also synchronize the German source-locale runtime artifact, reported as `sourceFilesWritten`; target locale filters do not suppress it. `--dry` and `--check` write nothing, including source artifacts. Untouched target files stay byte-identical; adding a key can reserialize the selected file while retaining its existing values.
+
+Array indices are typed paths, not object keys. A new array or append commits only when all required new descendants pass validation; failed or unselected siblings withhold the extension, retaining the old length without holes, null fillers, or shifted values. Partial plural or gender output never commits half a runtime message. For i18next, put structured plural/gender variants under a named key inside an array item, rather than directly at an array index.
+
+For deliberate refresh outside these CI recipes:
+
+```sh
+pnpm exec lexaflow translate --mode incremental --locales fr --keys 'checkout.*' --force --human-edits preserve
+pnpm exec lexaflow translate --mode incremental --locales fr --keys 'checkout.*' --force --human-edits replace
+```
 
 ## Adopting existing translations
 
-`translate` treats every key without a lock entry as new and every output value that differs from the lock as drift, and translates both. To keep translations you already have, or hand edits made later, run `adopt` first:
+Present output without a target lock state is untracked and protected by default. A changed tracked value is treated as a human edit. Incremental translation reports unresolved protected values instead of replacing them or silently declaring them current. Inspect the wording, then accept it explicitly:
 
 ```sh
-pnpm exec lexaflow adopt --locales en
 pnpm exec lexaflow adopt --locales en --dry
+pnpm exec lexaflow adopt --locales en
 ```
 
-`adopt` reads the current output files for the given locales and writes only the lock file. For each source key that has a value in the output:
+`adopt` validates selected present values and updates only lock state; it never rewrites their wording. Unrecorded values become `baseline`, and accepted changes to existing state become `human`. Missing leaves stay missing, invalid leaves stay unaccepted, and unrelated locales retain their state. The command reports adopted, hand-edited, unchanged, missing, and invalid counts; invalid values make it exit nonzero.
 
-- no lock entry, or a different target hash: the value is accepted as translated for the current source text
-- target hash already matches: the entry stays as it is, so a key whose source text changed is still retranslated
-- keys without a value in the output are left alone and get translated by the next `translate`
+Accepting unchanged wording after a source change advances its input baseline. A value is unchanged only when both its value and current input already match. Adoption therefore trusts the maintainer's freshness judgment and cannot reconstruct when or how an old translation was produced. Do not run unconditional adoption before every CI translation: that would accept stale wording without review.
 
-When `adopt` accepts a value for a key whose source text changed, the targets of the other locales of that key are removed from the lock, so they get retranslated too. [Hand-written locales](#hand-written-locales) keep theirs, marked as `outdated`.
-
-The command prints one line per locale with the number of adopted, unchanged and missing keys. `--dry` prints the same counts and writes nothing. `adopt` never needs an AI provider or API key. Running it before each `translate` makes hand edits permanent.
-
-A value that replaces a translation already recorded in the lock is a hand edit. The lock marks it as adopted for that locale, and `translate --force` keeps it. Pass `--include-adopted` together with `--force` to retranslate hand edits too. Adopting onto an empty lock, or for a locale without a recorded translation, creates a baseline and marks nothing. When the source text of a key changes and `translate` translates it for one locale, the marks and the recorded translations of all other locales of that key are dropped, so every locale is retranslated, hand edits included.
+Human and baseline values remain protected even with `--force`. Explicit replacement needs `--human-edits replace`, or `--force --include-adopted`. Ordinary adoption needs a supported v8 lock; legacy v6/v7 rebuilding requires the explicit [snapshot and reset procedure](docs/migration.md).
 
 ## Hand-written locales
 
-Some projects keep one target locale written by people, for example English next to a German source, and let the AI translate the others. List such locales in `handWrittenLocales`; every entry must also be in `targetLocales`:
+Some projects keep English written by people next to German source and let AI maintain other targets. Every `handWrittenLocales` entry must also appear in `targetLocales`:
 
 ```ts
 export default defineConfig({
@@ -84,86 +135,62 @@ export default defineConfig({
 })
 ```
 
-For a hand-written locale, `translate` decides from the output file what to do:
+During a mutating incremental run, a hand-written locale:
 
-- a key without a value in the output file is translated
-- a key whose source text changed is retranslated only while its value still equals the value recorded in the lock
-- a value without a lock record, and a value that differs from the lock (a hand edit), is kept as it is and recorded in the lock the way `adopt` records it; when that moves the source hash of a key, the other locales of the key are retranslated
-- when another locale is translated (or adopted) for a changed source text first, the recorded translation of the hand-written locale is kept and listed as `outdated` in the lock; the value is retranslated while it still equals that record, and kept as a hand edit once it was edited
+- Translates absent messages.
+- Refreshes stale messages only while their valid current value still matches the recorded value.
+- Accepts valid untracked or edited values for current input without changing wording.
+- Preserves invalid present values without accepting them; reports them as invalid and unresolved.
 
-Nothing else touches these locales: no drift retranslation, no [count message](#count-messages) rule, no review (neither `lexaflow review`, also with `--locales`, nor the review pass of `translate`). `--force` and `--include-adopted` do not apply: a plain `--force` prints an info line and `--force --locales en` a warning, and in both cases only missing and source-changed values are translated. `translate --check` counts only missing and source-changed values, `status` marks the locale as hand-written, and `review` reports the values as `skipped.handWritten`. `qa` checks the locale as before, and its values still count as an existing translation for count message detection. `--dry` and `--check` write nothing, also no lock record.
+This policy overrides force, human replacement, and automatic count expansion. Both standalone and inline review skip the locale; `review` reports `skipped.handWritten`. Status retains `handWritten` and a terminal marker. Hand-written reports keep their existing fields, with per-target input hashes replacing legacy entry-wide `outdated` markers.
 
-A value that is present in the file counts as present whatever its shape: a plural value with another number of forms than the source or the locale's full set, a plain string where the source has variants, a number or null. It is kept byte for byte, never sent, and `translate` reports it in one info line; `qa` reports plural values with an unexpected number of forms as `pipe-plurals`. A hand-written file that is not valid JSON stops `translate` with an error instead of being rewritten.
+Missing mode translates only absence and never accepts present values. Dry/check runs never write acceptance. Invalid present strings, wrong plural layouts, numbers, and null stay untouched; QA/validation expose the defects, and malformed JSON stops the command. Orphans remain until explicit incremental `--prune`, just as in other locales.
 
-Keys in the files of a hand-written locale that are not in the source are kept when the file is written, in the configured key order, and `translate` reports them in one line (`en: 2 key(s) not in the source, kept; remove them by hand or with --prune`). `--prune` removes them. In other locales such keys are dropped whenever the file is written, as before.
-
-To hand a locale to the AI, remove it from the list. Its values are then treated like AI values again: values with a plain baseline are retranslated by `--force`, can be queued by the count message rule and are sent by `review`; only hand edits keep the `adopted` marker. Values listed as `outdated` are retranslated.
-
-Difference to `adopt`: `adopt` is a one-off command that accepts the current files; a hand edit made after it is drift again until `adopt` runs once more, and a value accepted as a baseline is retranslated by `--force` and sent by `review`. `handWrittenLocales` applies those rules on every `translate`, so running `adopt` before `translate` is no longer needed for these locales (it stays harmless).
+Removing a locale from the list restores ordinary mode/human policy. Existing human/baseline origin remains protected under preserve; stale values do not become an implicit authorization to replace them. `adopt` remains a deliberate one-off acceptance; the configured policy performs its valid incremental acceptance on each mutating run.
 
 ## Lock file
 
-The lock file records a hash of each source text and of each translation. It is written in a fixed layout so that branches merge cleanly:
-
-- entries sorted by id (code-unit order), one line per entry, with a trailing newline
-- no timestamps, so a run that changes nothing leaves the file untouched
-- adopted hand edits are listed per entry in `adopted`
-- locales whose value was written as a count message (see [Count messages](#count-messages)) are listed in `count`
-- values of [hand-written locales](#hand-written-locales) whose recorded translation belongs to an older source text (another locale was translated for the new text first) are listed in `outdated`
-- values the reviewer accepted (see [Review memory](#review-memory)) are listed in `reviewed`: per locale a short hash of the value and the accepted check names (`"de":"a1b2c3d4e5f6:glossary,unchanged"`), so the lock grows by about 30 to 50 bytes per reviewed value and locale
-- a fixed last line `"~": null`, so every entry line ends with a comma and adding an entry never changes another line
+Grouped lock v8 records one state per emitted runtime message and target locale. A Vue pipe string counts once, even when it has several plural forms. A GroupId is canonical JSON `[namespace, typedRuntimeKey]`; string keys and numeric array indices remain distinct. Hashes are portable SHA-256 values, independent of checkout paths.
 
 ```json
 {
-  "version": 7,
-  "entries": {
-    "common::nav.home::::": {"sourceHash":"a1b2c3d4e5f6","targets":{"de":"f1a2b3c4d5e6","fr":"0a1b2c3d4e5f"},"adopted":["fr"]},
+  "version": 8,
+  "revision": 1,
+  "groups": {
+    "[\"common\",[\"nav\",\"home\"]]": {"targets":{"en":{"valueHash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","inputHash":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","origin":"machine"}}},
     "~": null
   }
 }
 ```
 
-A line-based git merge conflicts when two branches add entries at the same place or edit neighboring entries. Register the lexaflow merge driver once per clone, from the project root (where the config lives), to merge the lock per entry instead:
+Each target state holds `valueHash`, `inputHash`, and `origin: 'machine' | 'human' | 'baseline'`, plus optional `count` and policy-bound `reviewed` memory. There is no entry-wide source hash, adopted list, or outdated list. Source changes and adoption in one locale never clear another locale's state. The sorted one-group-per-line layout, `"~": null` sentinel, trailing newline, and lack of timestamps keep unchanged bytes stable. Changed project transactions advance `revision`; no-op runs do not.
+
+Register the Git merge driver once per clone from the project root:
 
 ```sh
 pnpm exec lexaflow lock setup-git
 ```
 
-It adds `<lock file> merge=lexaflow` to `.gitattributes` (commit it) and sets `merge.lexaflow.driver` to `npx --no-install lexaflow lock merge-driver %O %A %B` in the local git config (`--command 'pnpm exec lexaflow'` changes the command). `lexaflow init` does this for new projects. Git config is not shared, so every clone runs `lock setup-git` once, for example from a `prepare` script.
+It adds `<lock file> merge=lexaflow` to `.gitattributes` and sets the local driver to `pnpm exec lexaflow lock merge-driver %O %A %B`. `--command '<command>'` overrides the invocation. Commit `.gitattributes`; local Git configuration is not shared. `init` performs the same setup in a Git repository.
 
-The driver reads the three versions of the lock and merges each entry: additions, deletions and edits from either side are kept, and when both sides kept an entry's source hash, their target hashes, `adopted` and `outdated` markers and `reviewed` hashes are merged per locale and their `count` lists are joined. A `reviewed` memory changed on both sides joins the accepted checks when both are for the same value, and otherwise keeps ours, without a conflict: at worst one value is reviewed once more. When both sides changed the same entry differently, it keeps ours, prints the id and exits with 1, so git reports a conflict in a file that is still valid JSON. Check such an entry of a [hand-written locale](#hand-written-locales) by hand: the kept side can record an old value, and the value in the file then counts as a hand edit. Check the listed ids, run `lexaflow status` (and `translate` if it reports changes), then `git add` the lock. Without the driver, git falls back to its text merge, which reports such cases as ordinary conflicts.
+The driver merges complete group/locale states. Disjoint locale changes can merge; divergent changes to the same target state conflict rather than combine incompatible provenance. It retains ours for conflicts, prints their IDs, and exits 1 with valid JSON for inspection. A changed merge uses the maximum applicable input revision plus one; a no-op keeps destination bytes and revision. Inspect output and lock together, then use status/QA and resolve the conflict deliberately. Text merging remains Git's fallback without the driver.
 
-The end line `"~": null` keeps every entry line ending with a comma, so adding an entry changes one line in the diff.
+All older locks, including entry-based v6 and v7, are refused. There is no automatic converter or reset. Back up matching package/config/source/output/lock files, validate offline independently of the old lock, then explicitly `adopt --reset-lock --locales <targets>` as described in the [migration guide](docs/migration.md). Never delete a lock merely because a command cannot read it.
 
-Lock files from earlier versions (v1 to v6) are read and rewritten as v7 on the next write. Lexaflow 0.6.0 stops on a v7 lock with a message that asks for an upgrade; 0.5.0 and older report it as "not a valid lock at version" and suggest deleting it. Do not delete it; upgrade every developer and CI job to the new version together. A lock with a version newer than the installed Lexaflow knows fails with a message that names both versions. A lock file that exists but cannot be read, for example because of unresolved merge conflict markers, stops `translate` and `adopt` with exit code 2 and names the file. Resolve the conflict, or pass `--reset-lock` to start from an empty lock on purpose (with `adopt`, that accepts every current output value as the baseline).
+Writes use scoped local writer guards and recoverable output/lock journals. Interrupted work can require recovery before another mutation; preserve recovery evidence. Read-only commands do not repair it. Recovery targets process interruption on supported local filesystems, not unconditional power-loss survival, network filesystems, or atomic writes across arbitrary applications.
 
-## DeepL
+Existing projects should ignore exactly these private artifacts; `init` and `lock setup-git` add them explicitly:
 
-Put the key in `.env`:
-
-```dotenv
-DEEPL_API_KEY=your-key
+```gitignore
+*.lexaflow-transaction.json
+*.lexaflow-transaction.json.*.stage
+*.lexaflow-????????-????-????-????-????????????.stage
+*.lexaflow-????????-????-????-????-????????????.backup
+*.lexaflow-write/
+*.lexaflow-write.????????-????-????-????-????????????.stage
 ```
 
-Configure the adapter:
-
-```ts
-import { defineConfig } from '@bosdev/lexaflow-library'
-
-export default defineConfig({
-  sourceLocale: 'en',
-  targetLocales: ['de', 'fr'],
-  sourceFiles: ['locales/source/**/*.json'],
-  outputFormat: 'i18next',
-  outputDir: 'locales',
-  adapter: 'deepl',
-  deepl: {
-    apiKey: '$DEEPL_API_KEY',
-  },
-})
-```
-
-The DeepL adapter also supports `freeApi`, `modelType`, `formality`, `formalityPerLocale`, `splitSentences`, `glossaryIds`, `customInstructions`, `batchSize`, and `includeKeyContext`.
+Keep the normal translation lock and source/output artifacts tracked. Ignoring recovery files is not permission to delete them during recovery.
 
 ## AI quick start
 
@@ -178,10 +205,10 @@ The `ai` adapter can use six providers. Four call a vendor API with your API key
 | `claude-code` | Subscription | Claude Code login (Claude subscription) | `claude-haiku-5-5` | `pnpm add -D @anthropic-ai/claude-agent-sdk` |
 | `codex` | Subscription | Codex login (ChatGPT subscription) | `gpt-6-luna` | `pnpm add -D @openai/codex-sdk` |
 
-For Google Gemini, put the key in `.env`:
+For Anthropic, put the key in `.env`:
 
 ```dotenv
-GOOGLE_AI_TOKEN=your-key
+ANTHROPIC_API_KEY=your-key
 ```
 
 Then use this config:
@@ -190,15 +217,15 @@ Then use this config:
 import { defineConfig } from '@bosdev/lexaflow-library'
 
 export default defineConfig({
-  sourceLocale: 'en',
-  targetLocales: ['de', 'fr'],
+  sourceLocale: 'de',
+  targetLocales: ['en', 'fr'],
   sourceFiles: ['locales/source/**/*.json'],
-  outputFormat: 'i18next',
+  outputFormat: 'nuxt-i18n',
   outputDir: 'locales',
   adapter: 'ai',
   ai: {
-    provider: 'google',
-    apiKey: '$GOOGLE_AI_TOKEN',
+    provider: 'anthropic',
+    apiKey: '$ANTHROPIC_API_KEY',
   },
 })
 ```
@@ -207,11 +234,11 @@ Run `pnpm exec lexaflow translate --dry` to inspect the request, token, and list
 
 `adapter` defaults to `'ai'` when the config has an `ai` section and no `deepl` section; otherwise it defaults to `'deepl'`.
 
-The estimate counts tokens offline with the `o200k_base` encoding, adds the JSON the model returns around each item, and prices every request on its own, so a long-prompt price tier only applies when a single request exceeds it. For Anthropic it also multiplies the counts by a calibrated factor (1.08) and adds a fixed 1,300 input tokens per request. It is an approximation; the usage summary after the run shows the measured numbers.
+The estimate counts tokens offline with the `o200k_base` encoding, adds the JSON the model returns around each item, and prices every request on its own, so a long-prompt price tier only applies when a single request exceeds it. For Anthropic it also multiplies the counts by a calibrated factor (1.08) and adds a fixed 1,300 input tokens per request. It is an approximation. The usage summary after a run shows available measurements and marks missing measurements as unknown.
 
-The other API providers work the same way. Set the provider's variable from the table and change `provider` and `apiKey`, for example `provider: 'anthropic'` with `apiKey: '$ANTHROPIC_API_KEY'`. If you leave `apiKey` out, lexaflow reads the provider's variable from the environment.
+The other API providers work the same way. Set the provider's variable from the table and change `provider` and `apiKey`, for example `provider: 'openai'` with `apiKey: '$OPENAI_API_KEY'`. If you leave `apiKey` out, lexaflow reads the provider's variable from the environment.
 
-Environment references must match `$NAME`. An unset reference is a config error. Use `$$NAME` when the literal value must be `$NAME`.
+Environment references must match `$NAME`. An unset provider-key reference is a config error when eligible live work resolves that provider. Offline commands and no-work runs need no key. Use `$$NAME` when the literal value must be `$NAME`.
 
 ### Settings per provider
 
@@ -279,7 +306,7 @@ pnpm exec lexaflow provider --list --json
 
 Without a terminal, or with `--non-interactive`, `--check` or `--ci`, there is no picker. If nothing selects a provider and something needs translation, the run fails with `AI_PROVIDER_UNRESOLVED` and exit code 2. In CI, set `LEXAFLOW_AI_PROVIDER` or pass `--ai-provider`, and use an API provider. `status` and `validate` never need a provider.
 
-Switching providers does not retranslate existing strings. The lock file tracks source text, not which provider translated it.
+Switching providers does not retranslate existing strings. Freshness tracks source/render input, not provider choice or guidance policy.
 
 ### Subscription providers (experimental)
 
@@ -300,11 +327,11 @@ Your translation content goes to Anthropic or OpenAI under your own account's te
 - Claude Code: https://code.claude.com/docs/en/legal-and-compliance
 - Codex: https://learn.chatgpt.com/docs/auth
 
-The agent runs locked down. All tools are disabled and it works in a new, empty temporary directory. Claude Code loads no project settings, hooks, MCP servers or memory files. Codex runs with a read-only sandbox and no network or web search. Both CLIs get a clean environment with only `PATH`, `HOME`, `LANG` and, for Claude Code, a few fixed switches, so no API key or other shell variable reaches them. If a response still contains tool activity, the run aborts with `AI_AGENT_TOOL_USE` and nothing from that batch is used.
+Subscription runners currently require POSIX process groups on Linux or macOS; Windows fails before native startup. Both use an empty temporary working directory and exclude API keys, Node startup code and ambient proxy/CA overrides from child environments. Claude disables user/project setting sources, hooks, plugins, skills, MCP and ordinary tools, while retaining the SDK's structured-output helper. It verifies subscription account information before sending the prompt. Codex starts in the temporary directory with a temporary `HOME` and `CODEX_HOME`; only `auth.json` links to the configured vendor auth location. This requires file-backed Codex authentication; keyring-only logins are unsupported and fail authentication rather than falling back to API access. For a keyring-only setup, configure the vendor option `cli_auth_credentials_store = "file"` and sign in explicitly with `codex login` before rerunning Lexaflow. Lexaflow never extracts keyring credentials or runs login automatically. Its read-only sandbox disables tool network access and web search; the subscription service still needs network access. The login method is forced to ChatGPT. Unexpected tool events abort the batch.
 
-Subscription runs send at most two requests at a time. The usage report shows `tier: subscription` and a cost of $0, with the list price of the same tokens next to it when lexaflow has a price for the model (otherwise `n/a`). `--max-cost` and `translation.maxCost` still apply to that list price when lexaflow has a price for the model. Without a price, lexaflow warns once and runs without the cap. Codex adds a fixed overhead of about 12,000 input tokens to every request, so `codex` uses batches of 80 items by default. When the plan's usage limit is reached, the run stops like a quota stop: completed translations are saved and the command exits with code 4.
+Lexaflow owns the native process handles and POSIX groups. Shutdown sends SIGTERM, escalates to SIGKILL within the original shutdown interval, and awaits native exit. Codex uses the pinned SDK's public executable override through a temporary byte bridge; cleanup also observes that bridge's exit. Controlled fake executables under the actual pinned SDKs test startup settings, cancellation, failures and noncooperative children without vendor generation. These tests do not certify every vendor configuration. Managed administrator settings/hooks, processes that detach from the owned group and uninterruptible OS processes remain outside this boundary. Claude can use its vendor auth/config storage; Codex auth refresh can reach the linked auth file. Vendor diagnostics and managed state outside the working directory may persist. This is not a universal OS sandbox or a zero-persistence mode. Recheck these controls and process tests on each SDK upgrade.
 
-If you have Claude Max, Ultra, or Team, your plan's monthly API credits work with the `anthropic` provider and a Console API key. See https://support.claude.com/en/articles/17154008-monthly-api-credits-for-max-ultra-and-team-plans.
+Subscription runs send at most two requests at a time. The usage report shows `tier: subscription` and incremental cost of $0 independently from the API list-price equivalent. The equivalent uses an independently reported list price or sufficient token measurements and model pricing data; otherwise it is unknown. `--max-cost` and `translation.maxCost` still apply to the estimated list price when lexaflow has a price for the model. Without a price, lexaflow warns once and runs without the cap. Codex adds a fixed overhead of about 12,000 input tokens to every estimated request, so `codex` uses batches of 80 items by default. When the plan's usage limit is reached, the run stops like a quota stop: completed translations are saved and the command exits with code 4.
 
 ### AI settings
 
@@ -364,7 +391,7 @@ translation: {
 },
 ```
 
-Besides placeholders, literals, plural forms and length, a fresh translation fails its checks when it has a certain `encoding` finding or a letter of a script the target locale does not use that is neither in the source nor in a `qa.script.allow` entry (a word that mixes Latin and Cyrillic letters is only reported by `qa`). An `encoding` finding is certain when it comes from a code page of another script, is a control character or U+FFFD, covers three or more bytes, or is a chain of three or more adjacent pairs of the locale's own code page (`Р”Р°Р№`). Shorter own-script findings (one pair after a lower-case letter, two adjacent pairs, the two-pair rule) are reported by `qa` but not rejected, because rare real words have the same shape. It is retried with the problem named; a review correction with such characters is dropped. Setting `qa.severity.encoding` or `qa.severity.script` to `'off'` turns the rejection off too. Hand-written locales are not changed by this: only their missing and outdated values are translated, and those are checked like any other translation.
+Besides placeholders, literals, plural forms and length, a fresh translation fails its checks when it has a certain `encoding` finding or a letter of a script the target locale does not use that is neither in the source nor in a `qa.script.allow` entry (a word that mixes Latin and Cyrillic letters is only reported by `qa`). An `encoding` finding is certain when it comes from a code page of another script, is a control character or U+FFFD, covers three or more bytes, or is a chain of three or more adjacent pairs of the locale's own code page (`Р”Р°Р№`). Shorter own-script findings (one pair after a lower-case letter, two adjacent pairs, the two-pair rule) are reported by `qa` but not rejected, because rare real words have the same shape. It is retried with the problem named; a review correction with such characters is dropped. Setting `qa.severity.encoding` or `qa.severity.script` to `'off'` turns the rejection off too. Hand-written locales are not changed by this: only their missing and valid stale still-matching values are translated, and those are checked like any other translation.
 
 With `failureMode: 'continue'`, a value that fails its checks after all retries keeps its previous output and lock entry; a new key stays out of the output. Both are reported and the run exits with 3.
 
@@ -412,7 +439,13 @@ A note and a glossary entry for the same term are both sent: the glossary fixes 
 
 Each matching note adds about 20 to 25 tokens to a batch, and the rule about 27 more once per batch. `customInstructions` go into every request. Prefer a note over a long list of definitions in `customInstructions`.
 
-Adding or changing a note does not make values pending, so existing translations stay as they are. `lexaflow review` does not apply it either: it checks only values with a qa finding and skips values in the review memory unless `--recheck` is set. To apply a note to every value that contains the term, translate those keys again with `lexaflow translate --force --keys <pattern>`. Find the keys by searching the source files for the term and its forms (for example `grep -rin 'schloss' i18n/source`). `--keys` takes one glob pattern; list several keys with braces, for example `--keys '{door.lock,bike.lock_*}'`.
+Adding or changing notes, glossary, style instructions, or formality never makes translations pending. In v8, those edits invalidate relevant policy-bound review acceptance automatically; legacy v7 memory needed explicit `--recheck`. Review still selects QA findings only, so an unflagged meaning/style refresh requires deliberate scoped translation:
+
+```sh
+pnpm exec lexaflow translate --mode incremental --locales en --force --keys '{door.lock,bike.lock_*}' --human-edits preserve
+```
+
+Find the keys with `rg -ni 'schloss' i18n/source`. `--keys` takes one glob, including brace alternatives. Force preserves human/baseline values unless replacement is explicitly authorized. `review --recheck` remains available to bypass otherwise valid memory; it does not make review select unflagged values. Source DSL `$context`, `$note`, and `$example` edits do change actual input freshness.
 
 ### Drafting a glossary
 
@@ -500,7 +533,13 @@ The built-in limits are approximate. Current free-tier defaults are 5 RPM and 25
 
 When a daily quota, persistent rate limit, or budget stops a run, lexaflow writes completed translations and its lock file. It leaves unfinished items pending. Run the same command later to continue. A stopped run exits with code 4. In `--ci` mode it still exits with code 4.
 
-Set `translation.maxCost` or pass `--max-cost <usd>` to cap a run. The CLI flag overrides the config value. The cap always uses provider list price, including on the free tier. If price data is missing, lexaflow stops instead of running without a cap. Subscription runs are the exception, see [Subscription providers](#subscription-providers-experimental). `--dry` compares its offline estimate with the same cap.
+Set `translation.maxCost` or pass `--max-cost <usd>` for estimated request admission at provider list price, including on the free tier. The CLI flag overrides the config value. Estimates, reservations and measured list-price totals guide admission; this is not a guaranteed final invoice ceiling. If price data is missing, lexaflow stops instead of running without the threshold. Subscription runs are the exception, see [Subscription providers](#subscription-providers-experimental). `--dry` compares its offline estimate with the same threshold.
+
+Usage counts dispatched attempts, including failed requests, retries and requests stopped after dispatch. Setup checks and unsent requests do not count. Available measurements survive invalid output, truncation and partial stops. `inputTokens`, `outputTokens` and `cacheReadTokens` can be unknown independently, so an unknown contribution makes that aggregate component unknown while per-attempt evidence retains known values. Measured zero stays zero. CLI tables print `unknown`; JSON and library results retain `null`.
+
+`AdapterUsage` and `AdapterEstimate` input/output token fields now allow `null`; usage also has optional nullable `cacheReadTokens`. Numeric consumers must check each field before formatting or adding it. Do not use `value ?? 0` when totaling attempted usage. Built-in usage can include `attempts` with individual observations, preserving actual model identity where the provider reports it. A configured model used for pricing does not prove which model ran, and mixed-model totals display `multiple models`.
+
+With `maxCost` set, unknown prior paid-equivalent spend stops further paid-provider admission rather than resetting the spent amount to zero. The subscription exception for unavailable model prices still applies.
 
 ### Source hints
 
@@ -522,107 +561,65 @@ The AI adapter checks placeholders, linked messages, empty output, length limits
 
 ### Plural generation
 
-The AI adapter can create the plural forms required by each target locale. `translation.fillPluralForms` defaults to `true` for i18next and `false` for vue-i18n and nuxt-i18n. DeepL does not generate plural forms.
+Use structured `$zero`, `$one`, `$two`, `$few`, `$many`, and `$other` source forms when the source needs grammatical alternatives. Gender/context variants can contain plural forms; all members of one emitted message must pass before it commits. DeepL translates supplied forms but does not generate missing target forms.
 
-For vue-i18n or nuxt-i18n, enable it only when the app supplies matching `pluralRules`. lexaflow writes pipe forms in CLDR order: `zero`, `one`, `two`, `few`, `many`, `other`, with categories that do not apply to the locale omitted. Polish therefore uses `one | few | many | other`.
-
-```ts
-const polishOrder = ['one', 'few', 'many', 'other']
-
-export default defineI18nConfig(() => ({
-  pluralRules: {
-    pl: (choice: number, choicesLength: number) => {
-      const category = new Intl.PluralRules('pl').select(choice)
-      const index = polishOrder.findIndex(form => form === category)
-      return index < 0 ? choicesLength - 1 : Math.min(index, choicesLength - 1)
-    },
-  },
-}))
-```
+`translation.fillPluralForms` defaults to `true` for i18next and `false` for Vue/Nuxt. Vue/Nuxt expansion beyond a source-count profile requires explicit CLDR mode and matching runtime rules. A named two/few/many layout or unsupported opaque pipe width fails before provider work instead of guessing a mapping.
 
 ### vue-i18n pipe plurals
 
-With vue-i18n or nuxt-i18n output, a value like `Crane | Cranes` is a pipe plural. By default (`output.pipePlurals: 'source'`) every translation keeps the number of forms of the source, which matches vue-i18n's default rules: 2 forms are `one | other`, 3 forms are `zero | one | other`.
+A raw `|` is the Vue plural operator. Write a literal pipe as `{'|'}`. With the default `output.pipePlurals: 'source'`, ordinary pipe messages retain source-count layouts: one form, `one | other`, or `zero | one | other`. A structured sparse zero/other source gains an other-anchored one form. Source mode accepts zero/one/other categories; use CLDR mode for other named categories.
 
-Apps that set `pluralRules` for languages with more forms use `output.pipePlurals: 'cldr'`. A source with as many forms as the source locale has (2 for English or German) then gets one form per plural category of the target locale. A source with one form more keeps its leading zero form. The model returns these forms as a list keyed by category (`forms: [{ category, text }]`), not as one string with ` | ` between them, and Lexaflow joins them in the locale's category order, so a form cannot land in the wrong place. Each form must be the complete message for its count. A missing, duplicate or unknown category, an empty form or a form with a raw pipe fails verification and is retried, like a piped string in place of the list. Values with `output.pipePlurals: 'source'` and i18next keep the plain string.
+`output.pipePlurals: 'cldr'` maps source categories to the target locale's categories. An extra leading zero is retained. Every category contains a complete message, not a fragment. The model returns `forms: [{ category, text }]`; Lexaflow assembles them in the requested order. Missing, duplicate, unknown, blank, or raw-pipe-containing categories fail verification. Plain source-count responses and i18next remain strings.
 
-The mode assumes the app applies CLDR plural rules (`pluralRules`) to every target locale. A target locale that still runs on vue-i18n's default rule picks the last form for 0, so its forms do not match the categories Lexaflow writes and checks, and `qa` reports `plural-forms` findings about the 0 case. Give that locale the forms its rule actually picks with `output.pluralForms` (for example `pluralForms: { cs: ['zero', 'one', 'other'] }` for three forms under the default rule: 0, 1, everything else), or lower the check with `qa.severity: { 'plural-forms': 'info' }` (or `'off'`).
+With `output.pluralDecimals: 'last'`, the default, ordinary integer categories are used and fractional counts fall back to the final form:
 
-| Target | 2-form source | 3-form source (`zero \| one \| other`) |
+| Target | Two-form source | Three-form source |
 | --- | --- | --- |
-| en, de, es, ... | `one \| other` | `zero \| one \| other` |
+| en, de, es | `one \| other` | `zero \| one \| other` |
 | cs, sk | `one \| few \| other` | `zero \| one \| few \| other` |
 | pl, ru, uk | `one \| few \| many` | `zero \| one \| few \| many` |
 
-The categories are those that the counts 0 to 200 reach, in CLDR order. Categories only used for decimals are left out (`many` in Czech and Slovak, `other` in Polish and Russian), and so is the `many` that Spanish, French, Italian and Portuguese use only for round millions. `output.pluralForms` sets the list per locale instead:
+Default integer profiles omit decimal-only categories and categories used only for round millions. `output.pluralForms` overrides the category list per locale. Zero is placed first; other configured categories keep their order. A category omitted by an override falls back to the final actual form. Use a matching runtime helper rather than an independent hand-written index rule:
 
 ```ts
+// lexaflow.config.ts
 output: {
   pipePlurals: 'cldr',
+  pluralDecimals: 'last',
   pluralForms: { fr: ['one', 'many', 'other'] },
 }
-```
 
-Values with structured `$one` / `$few` keys are not affected; they follow `translation.fillPluralForms` (see above).
-
-The app needs matching rules. This one maps each count to its category's form, maps decimals to the last form and handles a leading zero form (`choicesLength` one larger than the number of categories). The decimal mapping is an approximation: grammatically, decimals are `other` in Russian and Polish (closer to the `few` form) and `many` in Czech and Slovak, and neither has its own form here:
-
-```ts
-const pipeForms: Record<string, string[]> = {
-  cs: ['one', 'few', 'other'],
-  sk: ['one', 'few', 'other'],
-  pl: ['one', 'few', 'many'],
-  ru: ['one', 'few', 'many'],
-}
-
-function pipePluralRule(locale: string) {
-  const forms = pipeForms[locale]!
-  const rules = new Intl.PluralRules(locale)
-  return (choice: number, choicesLength: number) => {
-    const offset = choicesLength === forms.length + 1 ? 1 : 0
-    if (offset === 1 && choice === 0) return 0
-    if (!Number.isInteger(choice)) return choicesLength - 1
-    const index = forms.indexOf(rules.select(choice))
-    return Math.min(offset + (index < 0 ? forms.length - 1 : index), choicesLength - 1)
-  }
-}
+// i18n.config.ts
+import { pluralRulesFor } from '@bosdev/lexaflow-library/plural-rules'
 
 export default defineI18nConfig(() => ({
-  pluralRules: Object.fromEntries(Object.keys(pipeForms).map(locale => [locale, pipePluralRule(locale)])),
+  pluralRules: pluralRulesFor(
+    ['cs', 'pl', 'ru', 'sk', 'fr'],
+    { fr: ['one', 'many', 'other'] },
+    { mode: 'cldr', decimals: 'last' },
+  ),
 }))
 ```
 
+The browser-safe helper has no Node imports. Its optional third argument must match emitted mode and decimal policy. For source-count layouts, use `{ mode: 'source', decimals: 'last' }`. Existing one- or two-argument calls keep CLDR/decimal-CLDR defaults; they do not match a default `'last'` output profile automatically. Runtime selection uses the absolute count. Proven singleton slots may omit a count token only when the shared gate proves no other count can select that slot; ordinary repeated tokens, links, and literals still require exact parity.
+
 #### Count messages
 
-Whether a translation needs plural forms depends on the target language, not on the source. German `{count} Dateien ausgewählt` has one form, English needs `{count} file selected | {count} files selected`, Czech three forms. With `output.pipePlurals: 'cldr'`, such an entry is a count message: every target gets one form per plural category of its locale, like a source with pipe forms. The model must return the full set; when all forms are equal (Turkish or Japanese wording that does not change with the count), one form is written.
-
-An entry without `$one` / `$other` keys is a count message when one of these holds:
-
-1. The source has two or more pipe forms.
-2. The source has one form with a placeholder named in `output.countVariables` (default `['count', 'n']`). vue-i18n picks the form from a named `count` or `n` value. Set your own names, or `[]` to turn this signal off.
-3. An existing output value of any target locale has two or more forms and exactly as many as that locale's plural set. A plural written once by hand, in any target locale, marks the key for all locales. All target locales are read, also in a run limited with `--locales`.
-4. The lock lists a locale in `count` for this source text (memory of 2 and 3).
+A single-form German source such as `{count} Dateien ausgewählt` can need multiple English or Czech forms. In CLDR mode, a message is count-aware when it has plural source forms, a placeholder named in `output.countVariables` (default `['count', 'n']`), a valid full plural set in another target, or matching lock count memory. All target outputs are inspected even with `--locales`.
 
 ```ts
-output: {
-  pipePlurals: 'cldr',
-  countVariables: ['count', 'n', 'total'],
-}
+output: { pipePlurals: 'cldr', countVariables: ['count', 'n', 'total'] }
 ```
 
-`qa` (`pipe-plurals`) accepts the full set or one form for a count message whose source has one form, and reports anything else, for example `expected 1 or 3 plural form(s) (one | few | other), got 2`. A value with a stray pipe (two parts in a locale with three forms) does not make the key a count message; it is still reported. A `review` correction may have the full set, or one entry with category `other`, which means one wording for every count and is written as one form. Entries that are not count messages keep the rule that a translation must not contain a raw pipe. `output.pipePlurals: 'source'` and i18next are unchanged.
+The provider must supply the target set; equal forms may collapse to one wording. A structurally valid one-form value alone does not prove expansion was fulfilled. Matching `count` state or explicit adoption records that acceptance. Missing mode never expands a present value; protected human/baseline and hand-written values also retain their policy. Status exposes `countPending` for ordinary locales.
 
-Not detected: a key without a count placeholder whose code passes a count (`t('files', { count })` with a source like `Dateien ausgewählt`), as long as no locale has plural forms yet. Write the plural once in any target locale (for example the hand-written English) and accept it with `adopt`; the key is then a count message for every locale.
+A stray pipe does not establish count intent. A count used only by application code cannot be inferred when there is no placeholder, plural source, valid target set, or lock hint; use structured source forms or `countVariables`. No source-code extraction is performed. To remove old count intent, change source and outputs deliberately and rebuild their accepted state; do not edit internal lock fields as a routine migration.
 
-Removing the count from a source: while any locale still has a full plural set for the key, the key stays a count message (signal 3), so its retranslation gets the full set again. For a text without a count the model normally writes equal forms, which are collapsed to one form, so the output looks the same. To turn a key back into a plain message by hand, give every locale one form (edit the output files and `adopt` them, or retranslate) and remove `count` from the key's lock entry.
-
-Upgrading from 0.5.0: values translated before were written with one form. `translate --check` and `--dry` report each count message whose value still has one form in a locale with more plural forms as pending, with a line `N count message(s) need plural forms`, and the next `translate` gives them their forms and records the locale in `count`. This happens once. Adopted values are never retranslated for this; values that already have the full set are recorded in `count` the next time the locale is written. `--keys` limits the run as usual.
+QA accepts a supported collapsed count value structurally while completeness can remain unresolved. Review corrections may use a supported single `other` wording for every count; category validation still rejects unrelated unknown forms. Wrong partial plural sets remain invalid. `$raw` skips translation but still passes runtime syntax and layout safety.
 
 #### Decimal plural forms
 
-With `output.pluralDecimals: 'cldr'` (default `'last'`), decimals get their grammatical form too: the categories that only decimals select become forms of their own, in CLDR order. Czech, Slovak, Polish and Russian then have 4 forms (`one | few | many | other`); other languages are unchanged. The verifier and `qa` (`pipe-plurals`) expect the same list, and `output.pluralForms` still overrides it per locale.
-
-`pluralRulesFor(locales)` from `@bosdev/lexaflow-library/plural-rules` (no Node.js imports, safe in app code) returns vue-i18n `pluralRules` whose index matches these forms for integers and decimals, including a leading zero form. Use it only together with `pluralDecimals: 'cldr'`; with the default `'last'` the messages have one form less, and the rules would pick the wrong one:
+With `output.pluralDecimals: 'cldr'`, decimal-only categories receive their own forms. Czech, Slovak, Polish, and Russian commonly use `one | few | many | other`; explicit `pluralForms` still overrides the list. Configure the browser helper with the same profile:
 
 ```ts
 // lexaflow.config.ts
@@ -632,15 +629,41 @@ output: { pipePlurals: 'cldr', pluralDecimals: 'cldr' }
 import { pluralRulesFor } from '@bosdev/lexaflow-library/plural-rules'
 
 export default defineI18nConfig(() => ({
-  pluralRules: pluralRulesFor(['cs', 'pl', 'ru', 'sk']),
+  pluralRules: pluralRulesFor(['cs', 'pl', 'ru', 'sk'], undefined, { mode: 'cldr', decimals: 'cldr' }),
 }))
 ```
 
-For Polish, `{count} plik | {count} pliki | {count} plików | {count} pliku` then picks `pliki` for 2, `plików` for 5 and `pliku` for 1.5. Pass the same `output.pluralForms` as the second argument when you override forms.
+Polish `{count} plik | {count} pliki | {count} plików | {count} pliku` then selects the second form for 2, third for 5, and fourth for 1.5. Changing render profiles changes v8 input freshness; update runtime rules and artifacts together, inspect status, and deliberately refresh or adopt protected wording.
 
-Switching an existing project to `'cldr'` does not change source hashes, so existing translations are not retranslated on their own. Rerun the pipe plurals after the switch, for example `lexaflow translate --locales cs,pl,ru,sk --force --keys '<plural keys>'` (`--force` keeps hand edits accepted with `adopt`; add `--include-adopted` to redo those too).
+Vue syntax protection preserves placeholders, literal interpolations, and linked messages such as `@:common.date-format`. An emitter can restore plain-text `@` as `{'@'}`. Malformed syntax, changed token multiplicity, and altered literals or links are refused by the shared gate. `validation.htmlMessages` defaults to rejection for Nuxt and allowance with a diagnostic for Vue; explicit HTML allowance must match the application's compiler settings. Static missing-link/cycle diagnostics are advisory because source globs cannot prove loaded namespaces, local/root scope, lazy loading, or the full Vue fallback chain. `validation.linkFallbackLocales` supplies analysis hints only.
 
-With vue-i18n syntax protection, literals such as `{'@'}` and linked messages such as `@:common.date-format` are sent as protected tokens. Braces and `@` in plain text (`info@example.com`) are written as literals (`info{'@'}example.com`), so the vue-i18n compiler renders them as written. A translation that adds a literal of its own (for example `{'{'}count{'}'}`) fails the check and is retried.
+## DeepL
+
+Put the key in `.env`:
+
+```dotenv
+DEEPL_API_KEY=your-key
+```
+
+Configure the adapter:
+
+```ts
+import { defineConfig } from '@bosdev/lexaflow-library'
+
+export default defineConfig({
+  sourceLocale: 'en',
+  targetLocales: ['de', 'fr'],
+  sourceFiles: ['locales/source/**/*.json'],
+  outputFormat: 'i18next',
+  outputDir: 'locales',
+  adapter: 'deepl',
+  deepl: {
+    apiKey: '$DEEPL_API_KEY',
+  },
+})
+```
+
+The DeepL adapter also supports `freeApi`, `modelType`, `formality`, `formalityPerLocale`, `splitSentences`, `glossaryIds`, `customInstructions`, `batchSize`, and `includeKeyContext`.
 
 ## Checking the output
 
@@ -675,7 +698,7 @@ pnpm exec lexaflow qa --since origin/main
 
 Severities are `error`, `warning` and `info`. `info` findings are listed but never fail a run.
 
-Values that have no output yet are counted but not checked (`status` reports them), and `$raw` values are skipped. The text output starts with a summary of finding counts per locale and check, then lists at most 20 findings per check (`--limit <n>` changes the number, `--all` lists every finding):
+Values without output are counted but not linguistically checked (`status` reports them). `$raw` skips linguistic QA, but structural syntax/layout validation still applies. The text output starts with a summary of finding counts per locale and check, then lists at most 20 findings per check (`--limit <n>` changes the number, `--all` lists every finding):
 
 ```text
         placeholders  glossary  capitalization  length
@@ -690,7 +713,7 @@ placeholders (error, 1)
 glossary (warning, 23)
   ...
   ... 3 more (--all lists them)
-QA: 1840 value(s) checked, 0 without output, 1 error(s), 28 warning(s), 78 info
+1 errors, 28 warnings, 78 info
 ```
 
 With `leftover` findings, the summary is followed by the ten most frequent leftover words. Inflected forms count as one word (`Lieferung` and `Lieferungen`), shown as first seen:
@@ -704,7 +727,7 @@ Most frequent leftover words (add a glossary term or a qa.leftover.ignore entry)
 
 One word behind many findings is usually a missing glossary term: add it to `ai.glossary` so the next translation uses it (and `lexaflow review` can repair the existing values), or to `qa.leftover.ignore` when the word is correct in those languages. With `--baseline`, the list counts only new findings.
 
-`--json` prints `{ findings, checked, missing, errors, warnings, infos, reviewed, leftoverWords }` with every finding; each finding has `locale`, `namespace`, `key`, `id` (with plural form and variant), `check`, `severity`, `message`, `source` and `target`, `leftover` findings also have `words`, and findings accepted by review have `reviewed: true`. `leftoverWords` lists every word as `{ word, findings, locales }`, sorted like the text list. For example, rerun the keys with glossary warnings:
+`--json` retains `{ findings, checked, missing, errors, warnings, infos, reviewed, leftoverWords }` and adds `diagnostics` with every finding; each finding has `locale`, `namespace`, `key`, `id` (portable runtime GroupId), `check`, `severity`, `message`, `source` and `target`, `leftover` findings also have `words`, and findings accepted by review have `reviewed: true`. `leftoverWords` lists every word as `{ word, findings, locales }`, sorted like the text list. For example, rerun the keys with glossary warnings:
 
 ```sh
 pnpm exec lexaflow qa --locales es --json | jq -r '[.findings[] | select(.check == "glossary") | .key] | unique | join(",")'
@@ -712,11 +735,11 @@ pnpm exec lexaflow qa --locales es --json | jq -r '[.findings[] | select(.check 
 
 The command exits with 1 when there are errors and 0 when there are only warnings.
 
-Findings that `lexaflow review` already accepted (see [Review memory](#review-memory)) are hidden: they are not listed, not counted in `errors`, `warnings` and `infos`, and never fail `--baseline` or `--since`. The text output ends with `N finding(s) accepted by review (show with --include-reviewed)`; `--include-reviewed` lists them again. This applies only to warnings and infos of the reviewed checks (`glossary`, `unchanged`, `length`, `capitalization`, `encoding`, `script`, `leftover`, `inconsistent`, `plural-forms`) whose check the reviewer accepted for the current value, with an unchanged source. Errors are never hidden. `--json` always contains them, with `reviewed: true`, and counts them in `reviewed`.
+Findings that `lexaflow review` already accepted (see [Review memory](#review-memory)) are hidden: they are not listed, not counted in `errors`, `warnings` and `infos`, and never fail `--baseline` or `--since`. `--include-reviewed` lists them in terminal output again; JSON retains their count in `reviewed`. This applies only to warnings and infos of the reviewed checks (`glossary`, `unchanged`, `length`, `capitalization`, `encoding`, `script`, `leftover`, `inconsistent`, `plural-forms`) whose check the reviewer accepted for the same whole value, current input, and guidance/QA policy. Errors are never hidden. `--json` always contains them, with `reviewed: true`, and counts them in `reviewed`.
 
-A baseline lets CI fail only on new findings. `--write-baseline <file>` writes one line per finding (locale, check, a hash of the output value and the entry id, tab separated, sorted), so the file diffs well in git. `--baseline <file>` then hides the known findings and exits with 1 when a new error or warning appears. A changed output value counts as new. Write the baseline again after you fixed or accepted findings. `--write-baseline` writes the file before any comparison and always exits with 0; together with `--baseline` on the same file, every finding is therefore known. With `--json` and `--baseline`, the output has an extra `newFindings` array next to the full `findings`.
+A baseline lets CI fail only on new findings. `--write-baseline <file>` writes one line per finding (locale, check, a hash of the output value and the GroupId, tab separated, sorted), so the file diffs well in git. `--baseline <file>` then hides the known findings and exits with 1 when a new error or warning appears. A changed output value counts as new. Write the baseline again after you fixed or accepted findings. `--write-baseline` writes the requested baseline before comparison and suppresses ordinary finding failures for that run. Structural error diagnostics still fail, even with a baseline written or loaded from the same path. With `--json` and `--baseline`, the output has an extra `newFindings` array next to the full `findings`.
 
-`--since <git-ref>` gates on changed values without a baseline file. For every output file of the checked locales, `qa` reads the file as it was at the ref (`git show <ref>:<path>`) and keeps only findings whose value is new or differs from the value at the ref. A key that did not exist at the ref, or an output file that did not exist, counts as changed. All checks still run on every value (the `leftover` word set needs them); only the list and the exit code are filtered. As with `--baseline`, the command exits with 1 when a kept finding is an error or a warning, and the summary says how many older findings are not shown. `--json` adds `since` and `newFindings`. An error on a value that did not change is not reported, so run plain `qa` too for the full error gate.
+`--since <git-ref>` gates on changed values without a baseline file. For every output file of the checked locales, `qa` reads the file as it was at the ref (`git show <ref>:<path>`) and keeps only findings whose value is new or differs from the value at the ref. A key that did not exist at the ref, or an output file that did not exist, counts as changed. All checks still run on every value (the `leftover` word set needs them); only the list and the exit code are filtered. As with `--baseline`, the command exits with 1 when a kept finding is an error or a warning, and the summary says how many older findings are not shown. `--json` adds `since` and `newFindings`. Ordinary findings on unchanged values are filtered, but structural error diagnostics still fail. Baseline, since-ref, and review acceptance never waive mandatory syntax/token/layout safety.
 
 `--since` exits with 2 outside a git repository, for an unknown ref, and together with `--baseline` or `--write-baseline`. CI checkouts are often shallow and have only the current commit; fetch the ref first (`git fetch origin main`, or `fetch-depth: 0` in `actions/checkout`).
 
@@ -777,7 +800,7 @@ The check is a hint, not a proof, so its default severity is `info`: names that 
 
 The word set always comes from every entry of the locale, also with `--keys`, so a baseline written with or without `--keys` holds the same `leftover` findings for the same keys. Adding or changing other entries can still add or remove `leftover` findings for unchanged values, because the set changes.
 
-On 100,000 values the whole `qa` run, including this check, takes about 3 seconds.
+QA runtime depends on catalog size and execution environment; the compatibility fixtures retain the performance checks separately from linguistic results.
 
 ### Unchanged values
 
@@ -804,7 +827,7 @@ The flagged review pass in `translate` also flags a new translation that differs
 
 ### Working through qa findings
 
-1. Errors (`placeholders`, `literal`, `pipe-plurals`, `max-length`, `empty`): fix them with `translate --force --keys <pattern>`.
+1. Structural errors (`placeholders`, `literal`, `pipe-plurals`, `max-length`, `empty`): repair and adopt intentional human wording, or deliberately use scoped `translate --mode incremental --force --keys <pattern>`. Force preserves human/baseline values unless replacement is explicit.
 2. `unchanged` warnings: likely untranslated values. Add real names and codes to `qa.unchangedAllowlist`, then check the cost with `lexaflow review --checks unchanged --min-severity warning --dry` and run it without `--dry`. `--min-severity warning` leaves out the international words (`info`).
 3. `leftover`: add missing glossary terms or `qa.leftover.ignore` entries (see the word list after the summary), then `lexaflow review --checks leftover`.
 4. `glossary`: `lexaflow review --checks glossary` inserts the terms.
@@ -830,7 +853,7 @@ pnpm exec lexaflow review --baseline qa-baseline.txt --json
 | `--checks <list>` | Only findings of these checks (default: all reviewed checks, see below) |
 | `--baseline <file>` | Skip findings in a `qa --write-baseline` file |
 | `--dry` | Count the values per locale and estimate the cost; send nothing, write nothing |
-| `--max-cost <usd>` | Cost cap; `translation.maxCost` applies without it |
+| `--max-cost <usd>` | Estimated list-price admission threshold; `translation.maxCost` applies without it |
 | `--recheck` | Ignore the [review memory](#review-memory) and send values an earlier review accepted |
 | `--min-severity <info\|warning>` | Lowest severity to send (default `info`: named checks and `leftover` from `info`, the others from `warning`); `warning` sends only warnings and errors |
 | `--json` | Print the result as JSON: the counts below per locale, usage or estimate, and `correctedIds` per locale |
@@ -843,9 +866,11 @@ What is sent:
 - `--min-severity warning` sends only findings of severity `warning` or `error`, also for named checks and for `leftover`. `review --checks unchanged --min-severity warning` reviews the likely untranslated values without the international words.
 - Values with a `placeholders`, `literal` or `pipe-plurals` finding are never sent: review cannot repair them safely. Rerun them with `translate --force --keys`. They are counted as `structural`, as are values whose placeholders do not match the source.
 - Never values of a [hand-written locale](#hand-written-locales); they are counted as `handWritten`.
-- Only values that are up to date: the lock has the entry with the current source and the hash of the value in the file. Pending values (new or changed source) and drifted values (the file differs from the lock) are skipped and counted, because `translate` translates them again anyway. Hand edits accepted with `adopt` are skipped and counted too, as with `translate --force`.
+- Only current, structurally safe, unprotected groups: the target lock state must match current input and the whole observed value. Pending groups, drift, and human/baseline/adopted values are skipped and counted. Preserve mode leaves these unresolved until deliberate acceptance or replacement; translation does not automatically overwrite them.
 
-The review model gets the flagged review prompt whatever `ai.review` is set to: a flag can be a false positive, and only what a real flag points to may change. Values with the same source and context but different existing translations are reviewed as separate items. A correction must keep every placeholder, literal, linked message and plural form and must not repeat the source; otherwise it is dropped and the old value stays. Placeholders keep their place also when the existing value orders them differently from the source.
+The review model gets the flagged review prompt whatever `ai.review` is set to: a flag can be a false positive, and only what a real flag points to may change. Values with the same source and context but different existing translations are reviewed as separate items. Corrections preserve placeholder multiplicity, literals, linked messages and required plural forms. Only runtime-proven singleton count slots may omit their count token; a collapsed wording for every count retains it. Invalid or source-echoing corrections are dropped and the old value stays. Placeholders keep their place also when the existing value orders them differently from the source.
+
+The built-in AI protocol explicitly confirms unchanged IDs. Missing, duplicate or conflicting response IDs never create acceptance, and truncated/refused/interrupted responses are withheld even when their JSON looks complete. If you inject a custom model, return both `corrections` and `confirmedIds`, with every requested review ID appearing exactly once across those lists.
 
 A correction is written to the output file, and the lock gets the hash of the new value, so `translate --check` stays at 0 pending and the next `translate` does not translate the value again. Files without a correction are not written.
 
@@ -853,24 +878,24 @@ The report lists per locale the values with findings, reviewed, corrected, uncha
 
 ### Review memory
 
-The lock remembers what the reviewer accepted, so a second `review` run does not send the same values again. Per locale, the lock entry stores a hash of the value and the checks the reviewer accepted for it (`reviewed`). A value the reviewer left unchanged gets the checks of the flags it was sent with. A corrected value gets the checks that still find something in the corrected text. Values whose correction was dropped, values in a failed request and values not sent get no entry. A later review of the same value adds its checks, so `review --checks unchanged` followed by `review --checks glossary` accepts both; a review of a changed value replaces the entry. With `--baseline`, only the checks that were sent are accepted.
+The lock remembers what the reviewer accepted, so a second `review` run does not send the same values again. Per group and locale, target `reviewed` state stores a whole-value hash, policy hash, and accepted checks; the target input hash must also match current input. A value the reviewer left unchanged gets the checks of the flags it was sent with. A corrected value gets the checks that still find something in the corrected text. Values whose correction was dropped, values in a failed request and values not sent get no entry. A later review of the same value adds its checks, so `review --checks unchanged` followed by `review --checks glossary` accepts both; a review of a changed value replaces the entry. With `--baseline`, only the checks that were sent are accepted.
 
 The next `review` skips a value when the reviewer already accepted every selected check for the current value, and counts it as `skipped.reviewed`. Otherwise it sends only the flags of the checks that are not accepted yet. A hand edit, a new finding of another check (for example after a glossary change or a stricter `qa.severity`), a changed source or a different new translation makes the value eligible again. `--recheck` ignores the memory and sends every flag, and a dry run reads it but writes nothing.
 
 The flagged review in `translate` (`review: 'flagged'`) uses the same memory: it does not send flags the reviewer already accepted for the new translation, and it writes what the reviewer confirms or corrects. So a value it flagged and confirmed does not fail `qa --since` afterwards. `qa` hides warnings the reviewer accepted, see [Checking the output](#checking-the-output).
 
-Delete the `reviewed` field of an entry, or run `review --recheck`, to have values judged again.
+Use `review --recheck` to bypass valid acceptance for selected QA findings. Guidance/QA policy changes invalidate relevant v8 acceptance automatically without scheduling translation. Unflagged values still need deliberate scoped force for a style refresh.
 
 When to use which:
 
 - `review` for values that `qa` flags: a glossary term, a word left in the source language, wrong capitalization. Good values stay byte-identical.
 - `translate --force --keys <pattern>` for structural problems (placeholders, plural forms) or when you want new translations of a whole area. It translates from scratch and rewords values that were fine.
 
-Cost: one review request per `batchSize` reviewed values with the review model (`ai.reviewModel`, else `ai.model`). Only reviewed values are paid. `--dry` reports the exact number of values a run would send (`toReview`); the cost is an estimate from the real payload. A stronger review model costs more per value but sends far fewer values than a forced retranslation. The run stops before sending when the estimate exceeds the cap (exit code 4); a cap reached during the run keeps the corrections written so far. Only the `ai` adapter can review; with `deepl` the command exits with code 2.
+Cost: one review request per `batchSize` reviewed values with the review model (`ai.reviewModel`, else `ai.model`). Requests, including failed attempts, can incur charges. `--dry` reports the exact number of values a run would send (`toReview`); the cost is an estimate from the real payload. A stronger review model costs more per value but sends far fewer values than a forced retranslation. The run stops before sending when the estimate exceeds the cap (exit code 4); a cap reached during the run keeps the corrections written so far. Only the `ai` adapter can review; with `deepl` the command exits with code 2.
 
 ## Namespaces and file layout
 
-Each source file is one namespace. Entry ids in the lock carry the namespace (`shop::cart.title::::`), so one lock file serves all namespaces of a config.
+Each source file is one namespace. Runtime GroupIds carry namespace and typed key path, for example `["shop",["cart","title"]]`, so one lock file serves every namespace of a config. Namespace names do not automatically become Vue message prefixes.
 
 By default the namespace is the file basename (`locales/source/common.json` is `common`), and `output.namespaceMode` picks one of two output layouts:
 
@@ -905,17 +930,35 @@ All namespaces go through one run: one request set per locale, one usage summary
 
 ### Moving from one config per namespace
 
-Before `output.path`, a layout like the one above needed one config and one lock file per folder, and every namespace was named after the file (`de`). In a single config the ids change (`de::save` becomes `::save`, `shop::cart`). Two ways to carry the old locks over:
+Namespace changes also change GroupIds. For supported v8 input locks, merge complete states under explicit replacement namespaces:
 
-- `lexaflow lock merge <old lock>=<namespace> ...` copies each old lock into the new one and renames the namespace of its entries. Source hashes, translation hashes and adopted hand edits are kept, so a changed source is still retranslated and `--force` still keeps hand edits. Use an empty namespace for the root (`main.lock.json=`). Each old lock should hold one namespace: all its entries get the namespace given for it, so entries from different namespaces in one lock would end up under the same one. Entries already in the new lock are kept and reported as conflicts. `--dry` prints the counts only.
+```sh
+pnpm exec lexaflow lock merge i18n/main.lock.json= i18n/admin.lock.json=admin i18n/shop.lock.json=shop --dry
+pnpm exec lexaflow lock merge i18n/main.lock.json= i18n/admin.lock.json=admin i18n/shop.lock.json=shop
+```
 
-  ```sh
-  pnpm exec lexaflow lock merge i18n/main.lock.json= i18n/admin.lock.json=admin i18n/shop.lock.json=shop
-  ```
+Each source should contain one intended namespace; remapping several source namespaces to the same destination can conflict. Existing destination states are kept and conflicts reported. No-op merges leave bytes and revision unchanged. Merge never converts v6/v7 state or combines fields from incompatible target fingerprints.
 
-- `lexaflow adopt --locales ...` accepts the current output as a baseline instead. Nothing is marked as a hand edit, and a value whose source changed since its last translation is accepted as up to date.
+Alternatively, inspect current output and explicitly adopt it under the new config. That accepts current wording for current input and loses historical provenance. Keep a matched local snapshot until validation is complete; follow the [migration guide](docs/migration.md) for legacy rebuilds rather than deleting old configs or locks.
 
-Delete the old configs and locks afterwards.
+## Library use
+
+The library exposes the same selection and ownership policy as the CLI:
+
+```ts
+import { createEngine, loadLexaflowConfig } from '@bosdev/lexaflow-library'
+
+const projectRoot = process.cwd()
+const config = await loadLexaflowConfig({ cwd: projectRoot, requireAiProvider: false })
+const engine = createEngine(config)
+const plan = await engine.translate({ locales: ['en'], mode: 'missing', check: true })
+```
+
+An explicit `createEngine(config, { cwd: projectRoot })` wins over the loader's project root. Otherwise a config retaining loader provenance uses that root; other input resolves from the process working directory. The loader-to-engine chain preserves provider-specific defaults and deferred credentials while honoring explicit config edits. Offline/no-work operations do not construct a provider. `validate`, `status`, `qa`, `adopt`, `review`, `suggestGlossary`, `mergeLocks`, `watch`, and `stopWatch` remain engine methods.
+
+`await engine.watch(options)` returns a `WatchSession` once the filesystem watcher is ready. Await `session.closed` to observe its lifetime and background errors. Both `await session.stop()` and `await engine.stopWatch()` wait for cleanup; stopping an inactive watcher is safe. Normal stop resolves `closed`, while a fatal background error or deadline rejects it. Watch starts without translating existing files; source add, change and unlink events trigger serialized, debounced cycles with the original options, signal and deadline. Repeated starts reuse the active session and its original options.
+
+Translation and review accept `signal`, an absolute epoch-millisecond `deadlineAt`, and a positive `shutdownTimeoutMs` with a 10000 ms default. The same deadline applies to readiness, queues, requests and retries. Stops preserve completed work and leave unfinished work pending. The CLI handles SIGINT for translation, watch and review, returning 130 after cleanup. Watch commands remain active until the session closes. DeepL's SDK has no native abort option; cancellation stops waiting and prevents further requests, but cannot retract an HTTP request already sent.
 
 ## Nuxt module
 
@@ -925,7 +968,7 @@ Install the module and library:
 pnpm add -D @bosdev/lexaflow-nuxt @bosdev/lexaflow-library
 ```
 
-Configure it in `nuxt.config.ts`. Nuxt loads `.env`; lexaflow resolves the API key when it creates the engine.
+Configure it in `nuxt.config.ts`. Nuxt loads `.env`; provider credentials resolve only when eligible live work needs the adapter.
 
 ```ts
 export default defineNuxtConfig({
@@ -938,15 +981,30 @@ export default defineNuxtConfig({
     outputDir: 'locales',
     adapter: 'ai',
     ai: {
-      provider: 'google',
-      apiKey: '$GOOGLE_AI_TOKEN',
+      provider: 'anthropic',
+      apiKey: '$ANTHROPIC_API_KEY',
     },
-    watchOnDev: true,
+    watchOnDev: false,
+    translateOnBuild: false,
   },
 })
 ```
 
-Development mode watches source files when `watchOnDev` is true. Production builds translate with CI checks. A quota or budget stop throws an error and fails the build, while completed translations remain saved.
+Both options default to false. Normal development starts no translation watcher. Production builds validate config, source and present-output structure offline; missing, stale or protected messages alone do not fail the build. Run a separate scoped `lexaflow translate --check` when CI must enforce completeness or freshness.
+
+Set `watchOnDev: true` to watch source edits during development, or `translateOnBuild: true` to translate before production builds. Successful translation permits the build; unresolved selected messages, provider failures, cancellation, deadlines and quota or budget stops fail it. Completed translations remain saved. Watch startup waits for readiness, and `nuxt.close()` awaits cleanup of queued and active work. Background failures produce one safe diagnostic per session.
+
+The tested Nuxt 4.5.1 CLI uses `@nuxt/cli` 3.37.0 and Listhen 1.10.1, whose SIGINT/SIGTERM handlers exit without awaiting Nuxt close hooks. An OS stop of stock `nuxt dev` can therefore interrupt active watch work. When managing Nuxt programmatically, await `nuxt.close()` before terminating the process.
+
+Relative source, output and lock paths resolve from the Nuxt project root, even when the caller runs elsewhere. The module does not discover `lexaflow.config.ts`; import a shared configuration object into both that file and the Nuxt `lexaflow` options to keep CLI and module settings aligned.
+
+## Release validation
+
+Installed-package tests cover ESM/CJS exports and declarations, CLI JSON/exit behavior, Nuxt builds and SSR, browser hydration, lazy resources, watch shutdown and both missing-only CI recipes. Exact minimum checks use Node 22.22.0 and 24.11.0 alongside Node 26. The pinned Nuxt consumer uses Nuxt 4.5.1, Nuxt i18n 10.2.3, Vue 3.5.40 and Vue i18n/compiler 11.1.11; a separate Vue 3.5.45/i18n 11.4.20 profile is also tested.
+
+An actual Anthropic API run produced 72 sample candidates across EN, PL and JA, all passing both runtime profiles. Runtime validity does not establish language quality. Independent linguistic judging and complete Claude/Codex live validation remain incomplete, so subscription providers remain experimental. Controlled SDK/native tests establish specific startup and cleanup behavior, not compatibility with every vendor setting or quota.
+
+The corrected live-validation pricing guards have fake-transport coverage but have not been rerun with paid traffic. There is no complete live competitor comparison or general translation-quality guarantee in this release.
 
 ## Privacy
 
@@ -958,7 +1016,19 @@ lexaflow sends source strings and prompt context to the selected provider. API k
 | --- | --- |
 | 0 | Success |
 | 1 | `qa` found errors; CI error result (translation failures use code 3) |
-| 2 | Invalid config, unset environment reference, invalid `--max-cost`, no or unknown AI provider, missing API key, or a subscription setup error (`AI_SDK_MISSING`, `AI_CLI_MISSING`, `AI_NOT_LOGGED_IN`) |
-| 3 | Translation or command failed; `--check` with pending translations; `review` requests that failed |
+| 2 | Invalid config/options/source/output, unsupported or invalid lock, unresolved required environment reference, invalid budget, missing provider/key, or subscription setup failure |
+| 3 | Failed/unresolved selected work, including protected pending values in incremental mode; check with pending work; deadline exceeded; partial review/adopt/merge or persistence failure |
 | 4 | Run stopped by quota, plan limit, or budget, including an estimate over budget or missing price data with a cap |
-| 130 | Provider picker cancelled |
+| 130 | Provider picker cancelled or translation, watch or review interrupted by SIGINT |
+
+Dry pending work alone is not failure. Missing-only success does not certify existing values as valid or fresh; run QA separately. Status is descriptive and exits successfully despite missing or stale values. Validate is lock-independent and exits 2 for invalid source/config/present-output structure. Cancellation and deadline results retain partial counters; pre-result stops use safe `CANCELLED` or `DEADLINE_EXCEEDED` errors. Watch shutdown cancels queued work and awaits active requests and watcher cleanup; subscription process limits are described above.
+
+`--json` emits one result object on stdout for translate, status, QA, review, adopt, validate, import, and lock merge. Logs go to stderr. A fatal pre-result failure, including unknown flags or malformed config, emits one object such as:
+
+```json
+{"error":{"code":"INVALID_OPTIONS","message":"Unknown command option."}}
+```
+
+When work partially completes, the normal result carries safe errors/diagnostics and a nonzero exit; a second error object is not appended. Provider listing retains its own established shape. `--json --watch` is refused until an event protocol exists.
+
+Runtime action/status counters and IDs now count emitted groups; provider translation requests keep source EntryIds. Translate adds `toTranslate`, `protected`, `untracked`, `invalid`, `sourceFilesWritten`, and `diagnostics`; status retains `totalKeys`/`locales` with additive counters/diagnostics. `reviewFlagged` and `batchSizeChanges` remain provider-row telemetry, not fabricated group counts. Review uses one complete runtime group per standalone request item and returns GroupIds in `correctedIds`. Consumers should tolerate additive fields and preserve unknown monetary measurements rather than treating them as zero.

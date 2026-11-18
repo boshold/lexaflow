@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { AiAdapter } from '../../src/adapters/ai/adapter.js'
 import { AiConfigSchema } from '../../src/adapters/ai/schema.js'
 import { runPipeline } from '../../src/core/engine.js'
-import { I18nextEmitter } from '../../src/emitters/i18next.js'
 import type { AiConfig, LexaflowConfig } from '../../src/types/config.js'
 import { scriptedModel } from '../unit/adapters/ai/mock-model.js'
 
@@ -16,7 +15,12 @@ afterEach(() => {
 })
 
 const translation = { concurrency: 1, retries: 0, failureMode: 'continue' } as const
-const emitter = new I18nextEmitter({ namespaceMode: 'merge' })
+const sources = [{ file: 'common.json', namespace: 'common' }]
+function readyAdapter(ai: AiConfig, model: ReturnType<typeof scriptedModel>): AiAdapter {
+  const adapter = new AiAdapter(ai, translation, { model })
+  adapter.checkStatus = async () => ({ available: true })
+  return adapter
+}
 
 function setup(termNotes: Record<string, string>): { dir: string; config: LexaflowConfig; ai: AiConfig } {
   const dir = mkdtempSync(join(tmpdir(), 'lexaflow-term-notes-'))
@@ -46,17 +50,17 @@ describe('term notes', () => {
   it('a new note does not make translated values pending; --force with --keys applies it', async () => {
     const first = setup({})
     const model = scriptedModel([{ json: { items: [{ id: '1', text: 'Maus' }, { id: '2', text: 'Wasser' }] } }])
-    await runPipeline({ config: first.config, adapter: new AiAdapter(first.ai, translation, { model }), emitter, cwd: first.dir })
+    await runPipeline({ config: first.config, adapter: readyAdapter(first.ai, model), sources, cwd: first.dir })
 
     const ai = AiConfigSchema.parse({ provider: 'google', apiKey: 'not-a-real-key', review: false, termNotes: { Mouse: 'the pointing device, never the animal' } })
     const config = { ...first.config, ai }
     const idle = scriptedModel([])
-    const unchanged = await runPipeline({ config, adapter: new AiAdapter(ai, translation, { model: idle }), emitter, cwd: first.dir })
+    const unchanged = await runPipeline({ config, adapter: readyAdapter(ai, idle), sources, cwd: first.dir })
     expect(unchanged).toMatchObject({ translated: 0 })
     expect(idle.doGenerateCalls).toHaveLength(0)
 
     const forced = scriptedModel([{ json: { items: [{ id: '1', text: 'Maus' }] } }])
-    await runPipeline({ config, adapter: new AiAdapter(ai, translation, { model: forced }), emitter, cwd: first.dir }, { force: true, keys: ['pointer'] })
+    await runPipeline({ config, adapter: readyAdapter(ai, forced), sources, cwd: first.dir }, { force: true, keys: 'pointer' })
     expect(forced.doGenerateCalls).toHaveLength(1)
     expect(JSON.stringify(forced.doGenerateCalls[0]?.prompt)).toContain('the pointing device, never the animal')
   })

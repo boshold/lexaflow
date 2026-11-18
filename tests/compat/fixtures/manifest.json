@@ -1,0 +1,511 @@
+{
+  "schemaVersion": 1,
+  "corpusId": "moonbeam-workshop-v2",
+  "purpose": "Invented deterministic regression inputs and expected contracts. Planned expectations are not passing benchmark results.",
+  "sourceLocale": "de",
+  "targetLocales": [
+    "en",
+    "pl",
+    "ja"
+  ],
+  "liveCallsAllowed": false,
+  "pathBase": "manifest-directory",
+  "defaultOutput": {
+    "format": "vue-i18n",
+    "namespaceMode": "merge",
+    "flatKeys": false,
+    "pipePlurals": "source",
+    "interpolation": {
+      "prefix": "{{",
+      "suffix": "}}"
+    }
+  },
+  "cases": [
+    {
+      "fixtureId": "C01-catalog",
+      "category": "metadata",
+      "outputOverrides": {
+        "pipePlurals": "cldr"
+      },
+      "features": [
+        "root-namespace",
+        "two-namespaces",
+        "flat",
+        "nested",
+        "mixed",
+        "context",
+        "context-override",
+        "example",
+        "note",
+        "max-length",
+        "raw",
+        "all-cldr-forms",
+        "gender-plural",
+        "arrays"
+      ],
+      "inputs": [
+        {
+          "path": "catalog/lexaflow.de.json",
+          "namespace": ""
+        },
+        {
+          "path": "catalog/workshop.de.json5",
+          "namespace": "workshop"
+        },
+        {
+          "path": "catalog/account.de.yaml",
+          "namespace": "account"
+        }
+      ],
+      "expectedFiles": [
+        "catalog/expected-source-v2.de.json"
+      ],
+      "ownerTasks": [
+        "P01-T03",
+        "P01-T04",
+        "P01-T06"
+      ],
+      "evidenceStatus": "planned",
+      "compatibility": {
+        "fixture": {
+          "mapping": "neutral-adapter",
+          "reason": "Lexaflow metadata DSL is not a native Vue resource. Convert values/render forms and report guidance fields without an equivalent as unsupported; never drop them silently."
+        }
+      },
+      "liveCallsAllowed": false
+    },
+    {
+      "fixtureId": "C02-formats",
+      "category": "layout",
+      "features": [
+        "json",
+        "json5",
+        "yaml",
+        "equivalent-normalization"
+      ],
+      "inputs": [
+        {
+          "path": "formats/equivalent.de.json",
+          "namespace": "panel"
+        },
+        {
+          "path": "formats/equivalent.de.json5",
+          "namespace": "panel"
+        },
+        {
+          "path": "formats/equivalent.de.yaml",
+          "namespace": "panel"
+        }
+      ],
+      "expectedFiles": [
+        "formats/expected.entries.json"
+      ],
+      "ownerTasks": [
+        "P01-T03"
+      ],
+      "evidenceStatus": "planned",
+      "compatibility": {
+        "fixture": {
+          "mapping": "neutral-adapter",
+          "reason": "Read JSON5/YAML through neutral parsing for Vue JSON input. This does not establish native JSON5 support or format-preserving parity."
+        }
+      },
+      "liveCallsAllowed": false
+    },
+    {
+      "fixtureId": "C03-vue-syntax",
+      "category": "syntax",
+      "features": [
+        "named",
+        "list",
+        "duplicate-placeholders",
+        "literal-braces",
+        "literal-at",
+        "literal-pipe",
+        "links",
+        "quoted-links",
+        "modifiers",
+        "compact-pipes",
+        "newline-tab-profile"
+      ],
+      "inputs": [
+        {
+          "path": "runtime/vue.de.json",
+          "namespace": ""
+        }
+      ],
+      "expectedFiles": [
+        "runtime/expected.json"
+      ],
+      "ownerTasks": [
+        "P01-T07",
+        "P05-T02",
+        "P05-T04"
+      ],
+      "evidenceStatus": "baseline-covered-subset",
+      "compatibility": {
+        "fixture": {
+          "mapping": "direct",
+          "reason": "fixture Vue adapter tests cover single-brace/list/repeated placeholders, linked strings and bare pipes. Actual installed rendering and parser-profile outcomes remain unrun."
+        }
+      },
+      "liveCallsAllowed": false
+    },
+    {
+      "fixtureId": "C04-plurals",
+      "category": "plural",
+      "features": [
+        "zero",
+        "two",
+        "leading-zero",
+        "override-fallback",
+        "equal-forms",
+        "decimals",
+        "locale-variant",
+        "call-site-limit"
+      ],
+      "inputs": [
+        {
+          "path": "scenarios/plurals.json"
+        }
+      ],
+      "expectedFiles": [
+        "scenarios/plurals.json"
+      ],
+      "ownerTasks": [
+        "P01-T05",
+        "P05-T02"
+      ],
+      "evidenceStatus": "baseline-covered-subset",
+      "compatibility": {
+        "fixture": {
+          "mapping": "neutral-adapter",
+          "reason": "Compare semantic inputs/outcomes without copying either tool state format."
+        }
+      },
+      "liveCallsAllowed": false
+    },
+    {
+      "fixtureId": "C05-invalid-source",
+      "category": "failure",
+      "features": [
+        "null",
+        "non-string",
+        "sparse-array",
+        "unknown-directive",
+        "metadata-type",
+        "collision",
+        "nested-gender-rejection"
+      ],
+      "inputs": [
+        {
+          "path": "scenarios/invalid-source.json"
+        }
+      ],
+      "expectedFiles": [
+        "scenarios/invalid-source.json"
+      ],
+      "ownerTasks": [
+        "P01-T03"
+      ],
+      "evidenceStatus": "planned",
+      "compatibility": {
+        "fixture": {
+          "mapping": "neutral-adapter",
+          "reason": "Compare semantic inputs/outcomes without copying either tool state format."
+        }
+      },
+      "liveCallsAllowed": false
+    },
+    {
+      "fixtureId": "C06-selection",
+      "category": "workflow",
+      "features": [
+        "missing-only",
+        "human-preserve",
+        "manual-drift",
+        "stale-lock",
+        "no-lock",
+        "subsets",
+        "unknown-keys",
+        "adopt",
+        "prune",
+        "legacy-lock"
+      ],
+      "inputs": [
+        {
+          "path": "scenarios/selection.json"
+        }
+      ],
+      "expectedFiles": [
+        "scenarios/selection.json"
+      ],
+      "ownerTasks": [
+        "P02-T01",
+        "P03-T01",
+        "P03-T02",
+        "P03-T03",
+        "P03-T04",
+        "P03-T07"
+      ],
+      "evidenceStatus": "planned",
+      "compatibility": {
+        "fixture": {
+          "mapping": "neutral-adapter",
+          "reason": "Compare semantic inputs/outcomes without copying either tool state format."
+        }
+      },
+      "liveCallsAllowed": false
+    },
+    {
+      "fixtureId": "C07-arrays",
+      "category": "layout",
+      "features": [
+        "dense-recursive-arrays",
+        "numeric-object-keys",
+        "atomic-create",
+        "atomic-append",
+        "atomic-prune",
+        "tm-rt"
+      ],
+      "inputs": [
+        {
+          "path": "scenarios/arrays.json"
+        }
+      ],
+      "expectedFiles": [
+        "scenarios/arrays.json"
+      ],
+      "ownerTasks": [
+        "P01-T03",
+        "P01-T06",
+        "P02-T04",
+        "P03-T02",
+        "P05-T04"
+      ],
+      "evidenceStatus": "planned",
+      "compatibility": {
+        "fixture": {
+          "mapping": "neutral-adapter",
+          "reason": "Compare semantic inputs/outcomes without copying either tool state format."
+        }
+      },
+      "liveCallsAllowed": false
+    },
+    {
+      "fixtureId": "C08-recovery",
+      "category": "failure",
+      "features": [
+        "interrupted-work",
+        "concurrent-writers",
+        "external-edits",
+        "coherent-reads",
+        "no-op"
+      ],
+      "inputs": [
+        {
+          "path": "scenarios/recovery.json"
+        }
+      ],
+      "expectedFiles": [
+        "scenarios/recovery.json"
+      ],
+      "ownerTasks": [
+        "P02-T03",
+        "P02-T04",
+        "P02-T05",
+        "P02-T06",
+        "P04-T05"
+      ],
+      "evidenceStatus": "planned",
+      "compatibility": {
+        "fixture": {
+          "mapping": "neutral-adapter",
+          "reason": "Compare semantic inputs/outcomes without copying either tool state format."
+        }
+      },
+      "liveCallsAllowed": false
+    },
+    {
+      "fixtureId": "C09-provider-failures",
+      "category": "provider",
+      "features": [
+        "response-ids",
+        "invalid-json",
+        "truncation",
+        "blank",
+        "token-corruption",
+        "rate-limit",
+        "auth",
+        "quota",
+        "deadline",
+        "cancel",
+        "tool-activity",
+        "failed-usage"
+      ],
+      "inputs": [
+        {
+          "path": "scenarios/provider-failures.json"
+        }
+      ],
+      "expectedFiles": [
+        "scenarios/provider-failures.json"
+      ],
+      "ownerTasks": [
+        "P04-T01",
+        "P04-T02",
+        "P04-T03",
+        "P04-T04"
+      ],
+      "evidenceStatus": "planned",
+      "compatibility": {
+        "fixture": {
+          "mapping": "neutral-adapter",
+          "reason": "Compare semantic inputs/outcomes without copying either tool state format."
+        }
+      },
+      "liveCallsAllowed": false
+    },
+    {
+      "fixtureId": "C10-policy",
+      "category": "workflow",
+      "features": [
+        "all-twelve-qa-checks",
+        "severity",
+        "locale-exception",
+        "baseline",
+        "since",
+        "review-modes",
+        "review-memory",
+        "glossary-reference",
+        "explicit-guidance-refresh"
+      ],
+      "inputs": [
+        {
+          "path": "scenarios/policy.json"
+        }
+      ],
+      "expectedFiles": [
+        "scenarios/policy.json"
+      ],
+      "ownerTasks": [
+        "P02-T01",
+        "P03-T04",
+        "P03-T05"
+      ],
+      "evidenceStatus": "planned",
+      "compatibility": {
+        "fixture": {
+          "mapping": "neutral-adapter",
+          "reason": "Compare observable acceptance/protection behavior. Exact Lexaflow QA IDs, review memory and glossary modes require explicit unsupported accounting where no equivalent exists."
+        }
+      },
+      "liveCallsAllowed": false
+    },
+    {
+      "fixtureId": "C11-runtime-policy",
+      "category": "runtime",
+      "features": [
+        "raw-syntax",
+        "html-policy",
+        "external-links",
+        "cycles",
+        "ordered-files",
+        "lazy",
+        "implicit-fallback",
+        "decision-map",
+        "scope"
+      ],
+      "inputs": [
+        {
+          "path": "scenarios/runtime-policy.json"
+        }
+      ],
+      "expectedFiles": [
+        "scenarios/runtime-policy.json"
+      ],
+      "ownerTasks": [
+        "P01-T07",
+        "P05-T02",
+        "P05-T03",
+        "P05-T04"
+      ],
+      "evidenceStatus": "planned",
+      "compatibility": {
+        "fixture": {
+          "mapping": "neutral-adapter",
+          "reason": "Compare semantic inputs/outcomes without copying either tool state format."
+        }
+      },
+      "liveCallsAllowed": false
+    },
+    {
+      "fixtureId": "C12-baseline-observations",
+      "category": "failure",
+      "features": [
+        "array-container-loss",
+        "gender-plural-overwrite",
+        "invalid-leaf-discard"
+      ],
+      "inputs": [
+        {
+          "path": "scenarios/baseline-observations.json"
+        }
+      ],
+      "expectedFiles": [
+        "scenarios/baseline-observations.json"
+      ],
+      "ownerTasks": [
+        "P01-T03",
+        "P01-T04",
+        "P01-T06"
+      ],
+      "evidenceStatus": "reproduced-defect",
+      "compatibility": {
+        "fixture": {
+          "mapping": "unsupported",
+          "reason": "Historical Lexaflow-specific helper observations are evidence, not a comparative tool result. Compare the corrected semantic cases C01/C05/C07 instead."
+        }
+      },
+      "liveCallsAllowed": false
+    },
+    {
+      "fixtureId": "C13-hand-written-locales",
+      "category": "workflow",
+      "features": [
+        "hand-written-locales",
+        "automatic-incremental-acceptance",
+        "force-protection",
+        "no-review",
+        "strict-missing",
+        "invalid-preservation",
+        "subset-freshness"
+      ],
+      "inputs": [
+        {
+          "path": "scenarios/hand-written-locales.json"
+        }
+      ],
+      "expectedFiles": [
+        "scenarios/hand-written-locales.json"
+      ],
+      "ownerTasks": [
+        "P02-T08",
+        "P03-T01",
+        "P03-T02",
+        "P03-T04",
+        "P03-T05",
+        "P03-T07",
+        "P03-T08"
+      ],
+      "evidenceStatus": "baseline-covered-subset",
+      "compatibility": {
+        "fixture": {
+          "mapping": "unsupported",
+          "reason": "No equivalent locale-level automatic acceptance policy has been established. Preserve the observable values and report unsupported policy rather than inventing a mapping."
+        }
+      },
+      "liveCallsAllowed": false
+    }
+  ]
+}

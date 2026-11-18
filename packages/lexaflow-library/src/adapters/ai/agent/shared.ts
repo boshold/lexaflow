@@ -1,24 +1,14 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { executionShutdownDeadline, waitForExecution, type ExecutionControlOptions } from '../../../core/execution-control.js'
 import { installHint } from '../../../utils/package-manager.js'
 import { AgentError, isModuleNotFound } from './errors.js'
 
-const NETWORK_ENV = [
-  'HTTPS_PROXY',
-  'HTTP_PROXY',
-  'NO_PROXY',
-  'https_proxy',
-  'http_proxy',
-  'no_proxy',
-  'NODE_EXTRA_CA_CERTS',
-  'SSL_CERT_FILE',
-] as const
-
-/** Base child env: PATH, HOME, LANG, proxy/CA settings and the given non-secret names. Never API keys. */
+/** Explicit subscription environment. No ambient keys, startup code or network overrides. */
 export function baseAgentEnv(source: NodeJS.ProcessEnv, names: readonly string[]): Record<string, string> {
   const env: Record<string, string> = {}
-  for (const name of ['PATH', 'HOME', ...names, ...NETWORK_ENV]) {
+  for (const name of ['PATH', 'HOME', ...names]) {
     const value = source[name]
     if (value !== undefined) env[name] = value
   }
@@ -59,15 +49,28 @@ export async function withTempDir<T>(
   prefix: string,
   run: (cwd: string) => Promise<T>,
   beforeCleanup?: WorkingDirectoryHook,
+  control: ExecutionControlOptions = {},
 ): Promise<T> {
   const cwd = await mkdtemp(join(tmpdir(), prefix))
+  let failed = false
+  let failure: unknown
   try {
     return await run(cwd)
+  } catch (error) {
+    failed = true
+    failure = error
+    throw error
   } finally {
+    const deadlineAt = executionShutdownDeadline(control)
     try {
-      await beforeCleanup?.(cwd)
-    } finally {
-      await rm(cwd, { recursive: true, force: true })
+      try {
+        await waitForExecution(Promise.resolve(beforeCleanup?.(cwd)), { deadlineAt })
+      } finally {
+        await waitForExecution(rm(cwd, { recursive: true, force: true }), { deadlineAt })
+      }
+    } catch (error) {
+      if (failed) throw failure
+      throw error
     }
   }
 }

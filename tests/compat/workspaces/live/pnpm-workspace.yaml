@@ -1,0 +1,8 @@
+packages: []
+minimumReleaseAgeExclude:
+  - "@bosdev/lexaflow-library@0.7.0"
+overrides:
+  ai: 7.0.170
+  "@ai-sdk/anthropic": 4.0.102
+  "@anthropic-ai/sdk": 1.8.0
+  "@bosdev/lexaflow-library": file:../../../consumers/.work/artifacts/library.tgz

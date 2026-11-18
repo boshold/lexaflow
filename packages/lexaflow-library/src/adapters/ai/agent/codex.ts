@@ -1,18 +1,22 @@
-import { spawn } from 'node:child_process'
+import { createExecutionControl, executionShutdownDeadline, isExecutionStopped, resumeExecutionAfterCleanup, waitForExecution, type ExecutionControl, type ExecutionControlOptions } from '../../../core/execution-control.js'
 import { existsSync, realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
+import { mkdtemp } from 'node:fs/promises'
 import type {
   CodexOptions,
   ModelReasoningEffort,
   ThreadEvent,
   ThreadItem,
   ThreadOptions,
-  Usage,
 } from '@openai/codex-sdk'
 import { AgentError, type AgentErrorKind } from './errors.js'
-import type { AgentReasoning, AgentRunner, AgentRunRequest, AgentRunResult } from './language-model.js'
+import { BudgetExhaustedError, QuotaExhaustedError } from '../errors.js'
+import { agentUsageOf, measuredAgentNumber, unknownAgentUsage, type AgentReasoning, type AgentRunner, type AgentRunRequest, type AgentRunResult } from './language-model.js'
+import { observeUsageError, type UsageObservation } from '../usage.js'
 import { baseAgentEnv, messageOf, sdkLoader, sdkMissingError, withTempDir, type WorkingDirectoryHook } from './shared.js'
+import { createCodexEnvironment, createCodexProcess } from './codex-process.js'
+import { createOwnedProcesses } from './owned-process.js'
 
 type CodexSdk = typeof import('@openai/codex-sdk')
 type SdkImporter = () => Promise<CodexSdk>
@@ -25,6 +29,7 @@ const TOOL_ITEM_TYPES: ReadonlySet<ThreadItem['type']> = new Set([
   'mcp_tool_call',
   'web_search',
 ])
+const PASSIVE_ITEM_TYPES: ReadonlySet<string> = new Set(['agent_message', 'reasoning', 'error', 'todo_list'])
 
 // Tied to Codex 0.167: re-check with the lockdown contract test on every SDK bump.
 export const CODEX_DISABLED_FEATURES: readonly string[] = Object.freeze([
@@ -101,6 +106,7 @@ export function buildCodexOptions(instructions: string): CodexOptions {
       features: Object.fromEntries(CODEX_DISABLED_FEATURES.map(name => [name, false])),
       agents: { enabled: false },
       allow_login_shell: false,
+      forced_login_method: 'chatgpt',
       notify: [],
       web_search: 'disabled',
       ...(instructions === '' ? {} : { developer_instructions: instructions }),
@@ -131,6 +137,7 @@ const AUTH_TEXT =
 const MODEL_TEXT = /model.{0,80}(not found|does not exist|not supported)|model_not_found/i
 const UNSUPPORTED_MINIMAL_TEXT = /minimal/i
 const REASONING_TEXT = /reasoning|effort/i
+const MISSING_NATIVE_TEXT = /(?:^|\n|: )(?:Error: )?Missing optional dependency @openai\/codex-(?:linux|darwin|win32)-(?:x64|arm64)\. Reinstall Codex: (?:bun install -g|pnpm add -g|vp install -g|npm install -g) @openai\/codex@latest(?:\s|$)/
 const RETRY_AT_TEXT = /try again at ([^\n]+?)\.?\s*$/im
 const CLOCK_TEXT = /^(\d{1,2}):(\d{2})\s*([ap]m)?$/i
 
@@ -164,25 +171,24 @@ function classify(text: string): AgentErrorKind {
   return 'transient'
 }
 
-export function mapCodexError(error: unknown): AgentError {
-  if (error instanceof AgentError) return error
+export function mapCodexError(error: unknown): Error {
+  if (error instanceof AgentError || error instanceof BudgetExhaustedError || error instanceof QuotaExhaustedError || isExecutionStopped(error)) return error
   const text = messageOf(error)
+  if (MISSING_NATIVE_TEXT.test(text)) return missingCliError()
   const kind = classify(text)
   if (kind === 'plan-limit') {
     const resetAt = parseResetAt(text)
-    return new AgentError('plan-limit', text, {
-      cause: error,
+    return new AgentError('plan-limit', 'Codex subscription usage limit reached', {
       ...(resetAt === undefined ? {} : { resetAt }),
     })
   }
   if (kind === 'model') {
     return new AgentError(
       'model',
-      `Codex rejected the model. Set a different one in ai.providers.codex.model: ${text}`,
-      { cause: error },
+      'Codex rejected the model. Set a different one in ai.providers.codex.model.',
     )
   }
-  return new AgentError(kind, `Codex request failed: ${text}`, { cause: error })
+  return new AgentError(kind, kind === 'auth' ? 'Codex subscription authentication failed. Run "codex login".' : 'Codex request failed')
 }
 
 function isUnsupportedMinimal(error: unknown): boolean {
@@ -192,53 +198,74 @@ function isUnsupportedMinimal(error: unknown): boolean {
 
 interface CollectedTurn {
   finalResponse: string
-  usage: Usage | null
+  observations: UsageObservation[]
+  currentObservation?: UsageObservation
+  completed: boolean
 }
 
-function toolUseError(item: ThreadItem): AgentError {
-  return new AgentError('tool-use', `AI_AGENT_TOOL_USE: Codex attempted tool activity "${item.type}"`)
+function toolUseError(): AgentError {
+  return new AgentError('tool-use', 'AI_AGENT_TOOL_USE: Codex attempted unsupported tool activity')
 }
 
 // Error items (e.g. "Code Mode is unavailable") are expected with the lockdown flags and ignored.
-async function collectTurn(events: AsyncGenerator<ThreadEvent>, abort: () => void): Promise<CollectedTurn> {
-  let finalResponse = ''
-  let usage: Usage | null = null
+async function collectTurn(events: AsyncGenerator<ThreadEvent>, abort: () => void, turn: CollectedTurn): Promise<CollectedTurn> {
   for await (const event of events) {
     switch (event.type) {
       case 'item.started':
       case 'item.updated':
       case 'item.completed':
-        if (TOOL_ITEM_TYPES.has(event.item.type)) {
+        if (TOOL_ITEM_TYPES.has(event.item.type) || !PASSIVE_ITEM_TYPES.has(event.item.type)) {
           abort()
-          throw toolUseError(event.item)
+          throw toolUseError()
         }
-        if (event.type === 'item.completed' && event.item.type === 'agent_message') finalResponse = event.item.text
+        if (event.item.type === 'agent_message') {
+          if (turn.completed) {
+            if (turn.currentObservation !== undefined) turn.observations.push(turn.currentObservation)
+            turn.currentObservation = unknownAgentUsage()
+          }
+          if (event.type === 'item.completed') turn.finalResponse = event.item.text
+          turn.completed = false
+        }
+        break
+      case 'turn.started':
+        if (turn.currentObservation !== undefined) turn.observations.push(turn.currentObservation)
+        turn.currentObservation = unknownAgentUsage()
+        turn.finalResponse = ''
+        turn.completed = false
         break
       case 'turn.completed':
-        usage = event.usage
+        turn.currentObservation = {
+          inputTokens: measuredAgentNumber(event.usage?.input_tokens),
+          outputTokens: measuredAgentNumber(event.usage?.output_tokens),
+          cacheReadTokens: measuredAgentNumber(event.usage?.cached_input_tokens),
+        }
+        turn.completed = true
         break
       case 'turn.failed':
         throw new Error(event.error.message)
+      case 'error':
+        throw new Error(event.message)
       default:
         break
     }
   }
-  return { finalResponse, usage }
+  return turn
 }
 
-function toRunResult(turn: CollectedTurn, modelId: string | undefined): AgentRunResult {
+function turnObservations(turn: CollectedTurn): UsageObservation[] {
+  return [...turn.observations, ...(turn.currentObservation === undefined ? [] : [turn.currentObservation])]
+}
+
+function toRunResult(turn: CollectedTurn): AgentRunResult {
   if (turn.finalResponse.trim() === '') {
     throw new AgentError('invalid-output', 'Codex returned an empty response')
   }
-  const usage = turn.usage
+  const observations = turnObservations(turn)
   return {
     text: turn.finalResponse,
-    usage: {
-      inputTokens: usage?.input_tokens ?? 0,
-      outputTokens: usage?.output_tokens ?? 0,
-      cacheReadTokens: usage?.cached_input_tokens ?? 0,
-    },
-    ...(modelId === undefined ? {} : { modelId }),
+    finishReason: turn.completed ? 'stop' : 'interrupted',
+    ...(turn.completed ? { rawFinishReason: 'turn.completed' } : {}),
+    ...agentUsageOf(observations.length === 0 ? [unknownAgentUsage()] : observations),
   }
 }
 
@@ -262,25 +289,37 @@ export interface CommandOutcome {
   output: string
 }
 
-function runLoginStatus(binary: string, cwd: string): Promise<CommandOutcome> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [binary, 'login', 'status'], {
-      cwd,
-      env: buildCodexEnv(),
-      stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: PREFLIGHT_TIMEOUT_MS,
-    })
+function missingCliError(): AgentError {
+  return new AgentError('cli-missing', 'AI_CLI_MISSING: Codex executable is unavailable. Reinstall @openai/codex-sdk with optional dependencies.')
+}
+
+async function runLoginStatus(binary: string, cwd: string, control: ExecutionControl, source: NodeJS.ProcessEnv): Promise<CommandOutcome> {
+  control.throwIfStopped()
+  if (!existsSync(binary)) throw missingCliError()
+  const env = await createCodexEnvironment(cwd, source)
+  const owner = createOwnedProcesses(control)
+  try {
+    const child = owner.spawn(process.execPath, [binary, 'login', 'status'], { cwd, env })
     const chunks: Buffer[] = []
     child.stdout.on('data', (chunk: Buffer) => chunks.push(chunk))
     child.stderr.on('data', (chunk: Buffer) => chunks.push(chunk))
-    child.once('error', reject)
-    child.once('close', exitCode => resolve({ exitCode, output: Buffer.concat(chunks).toString('utf8') }))
-  })
+    return await new Promise<CommandOutcome>((resolve, reject) => {
+      child.once('error', () => reject(new AgentError('cli-missing', 'Codex login status executable could not start')))
+      child.once('close', exitCode => {
+        try { control.throwIfStopped() }
+        catch (error) { reject(error); return }
+        resolve({ exitCode, output: Buffer.concat(chunks).toString('utf8') })
+      })
+    })
+  } finally {
+    await owner.close()
+  }
 }
 
 export function checkLoginStatus(outcome: CommandOutcome): void {
   if (outcome.exitCode === null) throw new AgentError('transient', 'codex login status did not finish')
   if (outcome.exitCode === 0 && /chatgpt/i.test(outcome.output) && !/api key/i.test(outcome.output)) return
+  if (outcome.exitCode !== 0 && MISSING_NATIVE_TEXT.test(outcome.output)) throw missingCliError()
   const reason = /api key/i.test(outcome.output)
     ? 'Codex is configured with an API key, not a ChatGPT subscription'
     : 'Codex is not logged in with ChatGPT'
@@ -290,63 +329,119 @@ export function checkLoginStatus(outcome: CommandOutcome): void {
 export interface CodexRunnerOptions {
   importSdk?: SdkImporter
   loginStatus?: () => Promise<CommandOutcome>
+  resolveBinary?: () => string
+  executable?: string
+  env?: NodeJS.ProcessEnv
+  onProcess?: (pid: number, kind: 'native' | 'bridge') => void
   // Test seam: inspect the temp working directory after a run, before it is removed.
   beforeCleanup?: WorkingDirectoryHook
 }
 
 export function createCodexRunner(options: CodexRunnerOptions = {}): AgentRunner {
   const loadSdk = sdkLoader(SDK_PACKAGE, 'codex', options.importSdk ?? importSdk)
+  const environment = buildCodexEnv(options.env)
+  const executable = options.executable
+  const onProcess = options.onProcess
+  const resolveBinary = options.resolveBinary ?? resolveCodexBinary
+  const loginStatus = options.loginStatus
+  const beforeCleanup = options.beforeCleanup
 
   async function runTurn(
     sdk: CodexSdk,
     request: AgentRunRequest,
     cwd: string,
     effort: ModelReasoningEffort | undefined,
+    control: ExecutionControl,
+    turn: CollectedTurn,
   ): Promise<CollectedTurn> {
+    control.throwIfStopped()
     const controller = new AbortController()
+    let events: AsyncGenerator<ThreadEvent> | undefined
     const onAbort = (): void => controller.abort(request.abortSignal?.reason)
+    const processRoot = await mkdtemp(join(cwd, 'turn-'))
+    const owned = await createCodexProcess(processRoot, control, {
+      executable: executable ?? resolveCodexBinary(), nodeScript: executable === undefined,
+      env: environment, ...(onProcess === undefined ? {} : { onProcess }),
+    })
     request.abortSignal?.addEventListener('abort', onAbort, { once: true })
     if (request.abortSignal?.aborted) onAbort()
     try {
-      const codex = new sdk.Codex(buildCodexOptions(request.instructions))
-      const thread = codex.startThread(buildThreadOptions(request, cwd, effort))
-      const { events } = await thread.runStreamed(request.prompt, {
-        outputSchema: request.jsonSchema,
-        signal: controller.signal,
-      })
-      return await collectTurn(events, () => controller.abort())
+      const codex = new sdk.Codex({ ...buildCodexOptions(request.instructions), env: owned.env, codexPathOverride: owned.path })
+      const thread = codex.startThread(buildThreadOptions(request, processRoot, effort))
+      const streamed = await control.wait(thread.runStreamed(request.prompt, {
+        outputSchema: request.jsonSchema, signal: controller.signal,
+      }))
+      events = streamed.events
+      return await control.wait(collectTurn(events, () => controller.abort(), turn))
+    } catch (error) {
+      throw owned.error() ?? error
     } finally {
       request.abortSignal?.removeEventListener('abort', onAbort)
+      if (control.signal.aborted) controller.abort(control.signal.reason)
+      try {
+        await owned.close()
+      } finally {
+        if (events !== undefined) {
+          await waitForExecution(events.return(undefined), { deadlineAt: executionShutdownDeadline(control) }).catch(error => {
+            if (!control.signal.aborted) throw error
+          })
+        }
+      }
     }
   }
 
   return {
     async run(request) {
-      const sdk = await loadSdk()
-      return withTempDir('lexaflow-codex-', async cwd => {
-        const effort = codexReasoningEffort(request.reasoning)
-        try {
-          let turn: CollectedTurn
+      const control = createExecutionControl({ ...request, signal: request.abortSignal })
+      const state: CollectedTurn = { finalResponse: '', completed: false, observations: [] }
+      try {
+        control.throwIfStopped()
+        const input = { ...request, jsonSchema: structuredClone(request.jsonSchema) }
+        const sdk = await control.wait(loadSdk())
+        const controlled = { ...input, abortSignal: control.signal }
+        return await withTempDir('lexaflow-codex-', async cwd => {
+          const effort = codexReasoningEffort(input.reasoning)
           try {
-            turn = await runTurn(sdk, request, cwd, effort)
+            let turn: CollectedTurn
+            try {
+              turn = await runTurn(sdk, controlled, cwd, effort, control, state)
+            } catch (error) {
+              control.throwIfStopped()
+              if (effort !== 'minimal' || !isUnsupportedMinimal(error)) throw error
+              resumeExecutionAfterCleanup(control)
+              if (turnObservations(state).length === 0) state.observations.push(unknownAgentUsage())
+              turn = await runTurn(sdk, controlled, cwd, 'low', control, state)
+            }
+            return toRunResult(turn)
           } catch (error) {
-            if (effort !== 'minimal' || !isUnsupportedMinimal(error)) throw error
-            turn = await runTurn(sdk, request, cwd, 'low')
+            control.throwIfStopped()
+            throw mapCodexError(error)
           }
-          return toRunResult(turn, request.model)
-        } catch (error) {
-          if (request.abortSignal?.aborted) throw error
-          throw mapCodexError(error)
-        }
-      }, options.beforeCleanup)
+        }, beforeCleanup, control)
+      } catch (error) {
+        const observations = turnObservations(state)
+        throw observations.length === 0 ? error : observeUsageError(error, observations)
+      } finally {
+        control.dispose()
+      }
     },
 
-    async preflight() {
-      await loadSdk()
-      const outcome = await (options.loginStatus
-        ? options.loginStatus()
-        : withTempDir('lexaflow-codex-', cwd => runLoginStatus(resolveCodexBinary(), cwd)))
-      checkLoginStatus(outcome)
+    async preflight(optionsControl: ExecutionControlOptions = {}) {
+      const control = createExecutionControl({
+        ...optionsControl,
+        deadlineAt: Math.min(optionsControl.deadlineAt ?? Number.POSITIVE_INFINITY, Date.now() + PREFLIGHT_TIMEOUT_MS),
+      })
+      try {
+        control.throwIfStopped()
+        await control.wait(loadSdk())
+        const outcome = await (loginStatus
+          ? control.wait(loginStatus())
+          : withTempDir('lexaflow-codex-', cwd => runLoginStatus(resolveBinary(), cwd, control, environment), undefined, control))
+        control.throwIfStopped()
+        checkLoginStatus(outcome)
+      } finally {
+        control.dispose()
+      }
     },
   }
 }

@@ -243,83 +243,19 @@ describe('DeepLConfigSchema — edge cases', () => {
   })
 })
 
-describe('TranslationLockSchema — edge cases', () => {
-  it('accepts empty entries object', () => {
-    const result = TranslationLockSchema.parse({
-      version: 7,
-      entries: {},
-    })
-    expect(Object.keys(result.entries)).toHaveLength(0)
+describe('TranslationLockSchema grouped edge cases', () => {
+  it('accepts an empty grouped lock', () => {
+    expect(TranslationLockSchema.parse({ version: 8, revision: 0, groups: {} })).toEqual({ version: 8, revision: 0, groups: {} })
   })
 
-  it('accepts entry with empty targets', () => {
-    const result = TranslationLockSchema.parse({
-      version: 7,
-      entries: {
-        'ns::key::::': {
-          sourceHash: 'abc',
-          targets: {},
-        },
-      },
-    })
-    expect(Object.keys(result.entries['ns::key::::']!.targets)).toHaveLength(0)
-  })
-
-  it('rejects entry missing sourceHash', () => {
-    const result = TranslationLockSchema.safeParse({
-      version: 7,
-      entries: {
-        'ns::key': {
-          targets: {},
-        },
-      },
-    })
-    expect(result.success).toBe(false)
-  })
-
-  it('rejects targets with non-string values', () => {
-    const result = TranslationLockSchema.safeParse({
-      version: 7,
-      entries: {
-        'ns::key': {
-          sourceHash: 'abc',
-          targets: { de: { hash: 'def', value: 'val' } },
-        },
-      },
-    })
-    expect(result.success).toBe(false)
-  })
-
-  it('rejects version 0', () => {
-    const result = TranslationLockSchema.safeParse({
-      version: 0,
-      entries: {},
-    })
-    expect(result.success).toBe(false)
-  })
-
-  it('rejects a v3 lock with timestamps', () => {
-    const result = TranslationLockSchema.safeParse({
-      version: 3,
-      generatedAt: '2025-01-01T00:00:00Z',
-      entries: {},
-    })
-    expect(result.success).toBe(false)
-  })
-
-  it('accepts adopted locales', () => {
-    const result = TranslationLockSchema.parse({
-      version: 7,
-      entries: { 'ns::key::::': { sourceHash: 'abc', targets: { de: 'def' }, adopted: ['de'] } },
-    })
-    expect(result.entries['ns::key::::']!.adopted).toEqual(['de'])
-  })
-
-  it('rejects missing entries field', () => {
-    const result = TranslationLockSchema.safeParse({
-      version: 7,
-    })
-    expect(result.success).toBe(false)
+  it.each([
+    { version: 8, groups: {} },
+    { version: 8, revision: -1, groups: {} },
+    { version: 8, revision: 0 },
+    { version: 7, entries: {} },
+    { version: 8, revision: 0, groups: { invalid: { targets: {} } } },
+  ])('rejects malformed grouped state %j', value => {
+    expect(TranslationLockSchema.safeParse(value).success).toBe(false)
   })
 })
 

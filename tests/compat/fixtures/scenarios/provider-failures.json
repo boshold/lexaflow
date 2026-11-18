@@ -1,0 +1,101 @@
+{
+  "requested": [
+    {
+      "id": "row-a",
+      "value": "Hallo <x id=\"1\">name</x>"
+    },
+    {
+      "id": "row-b",
+      "value": "Papierfach"
+    }
+  ],
+  "cases": [
+    {
+      "id": "duplicate-id",
+      "response": [
+        {
+          "id": "row-a",
+          "translatedValue": "Hello"
+        },
+        {
+          "id": "row-a",
+          "translatedValue": "Again"
+        }
+      ]
+    },
+    {
+      "id": "unknown-id",
+      "response": [
+        {
+          "id": "foreign",
+          "translatedValue": "Foreign"
+        }
+      ]
+    },
+    {
+      "id": "missing-id",
+      "response": [
+        {
+          "id": "row-a",
+          "translatedValue": "Hello <x id=\"1\">name</x>"
+        }
+      ]
+    },
+    {
+      "id": "blank",
+      "response": [
+        {
+          "id": "row-a",
+          "translatedValue": ""
+        }
+      ]
+    },
+    {
+      "id": "token-corruption",
+      "response": [
+        {
+          "id": "row-a",
+          "translatedValue": "Hello <x id=\"2\">name</x>"
+        }
+      ]
+    },
+    {
+      "id": "invalid-json",
+      "raw": "{ incomplete"
+    },
+    {
+      "id": "truncation",
+      "finishReason": "length"
+    },
+    {
+      "id": "rate-limit",
+      "status": 429
+    },
+    {
+      "id": "auth",
+      "status": 401
+    },
+    {
+      "id": "quota",
+      "stop": "quota"
+    },
+    {
+      "id": "timeout",
+      "stop": "deadline"
+    },
+    {
+      "id": "cancel",
+      "stop": "abort"
+    },
+    {
+      "id": "tool-activity",
+      "event": "tool_call"
+    }
+  ],
+  "assertions": [
+    "Never commit an incomplete or structurally invalid group.",
+    "Keep valid previously committed groups.",
+    "Retain known failed-attempt usage; unknown monetary fields remain null.",
+    "Cancellation and deadline stop scheduling and terminate subscription child processes."
+  ]
+}

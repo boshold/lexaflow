@@ -1,0 +1,224 @@
+import { baseCompile, detectHtmlTag, type MessageNode } from '@intlify/message-compiler'
+import { z } from 'zod'
+import { renderSourceGroupedMessage } from '../emitters/grouped.js'
+import { CandidateGateResultSchema, MessagePolicySchema, type CandidateGateResult, type MessageDiagnostic, type MessagePolicy } from '../types/message-gate.js'
+import { ObservedRuntimeGroupSchema, RuntimeGroupSchema, type RuntimeGroup } from '../types/runtime-group.js'
+import { generatedTextFailures } from './generated-text.js'
+import { localeListFor } from './locale-list.js'
+import { singletonMagnitudeForProfile, type ResolvedPluralProfile } from './plural-profile.js'
+import { detectLinkedMessages, detokenize, parseTokens, splitPipePluralForms, tokenize } from './tokenizer.js'
+
+export { CandidateGateResultSchema, MessagePolicySchema } from '../types/message-gate.js'
+export type { CandidateGateResult, MessageDiagnostic, MessagePolicy } from '../types/message-gate.js'
+
+interface MessageForm {
+  placeholders: Map<string, number>
+  literals: string[]
+  links: { raw: string; key?: string }[]
+}
+
+// Compiler NodeTypes is a declaration-only const enum.
+const PLURAL_NODE = 1
+const NAMED_NODE = 4
+const LIST_NODE = 5
+const LINKED_NODE = 6
+const LINKED_KEY_NODE = 7
+const LITERAL_NODE = 9
+const GateGroupSchema = z.union([RuntimeGroupSchema, ObservedRuntimeGroupSchema])
+  .transform(group => RuntimeGroupSchema.strip().parse(group))
+
+function add(counts: Map<string, number>, key: string): void {
+  counts.set(key, (counts.get(key) ?? 0) + 1)
+}
+
+function rawNode(value: string, node: { start?: number; end?: number }): string {
+  if (node.start === undefined || node.end === undefined) throw new Error('Compiler did not retain message locations')
+  return value.slice(node.start, node.end)
+}
+
+function vueForm(value: string, message: MessageNode): MessageForm {
+  const form: MessageForm = { placeholders: new Map(), literals: [], links: [] }
+  for (const item of message.items) {
+    switch (item.type) {
+      case NAMED_NODE: add(form.placeholders, `n:${item.key}`); break
+      case LIST_NODE: add(form.placeholders, `l:${item.index}`); break
+      case LITERAL_NODE: form.literals.push(rawNode(value, item)); break
+      case LINKED_NODE: {
+        const key = item.key.type === LINKED_KEY_NODE || item.key.type === LITERAL_NODE ? item.key.value : undefined
+        form.links.push({ raw: rawNode(value, item), ...(key === undefined ? {} : { key }) })
+        break
+      }
+    }
+  }
+  return form
+}
+
+function sameValues(left: readonly string[], right: readonly string[]): boolean {
+  if (left.length !== right.length) return false
+  const sorted = [...right].sort()
+  return [...left].sort().every((value, index) => value === sorted[index])
+}
+
+export function pluralProfileForGroup(group: RuntimeGroup): ResolvedPluralProfile {
+  return {
+    mode: group.render.pipePlurals ?? 'source', locale: group.locale,
+    decimals: group.render.pluralDecimals, forms: group.render.targetForms,
+    ...(group.requiredForms.length ? { categories: group.requiredForms } : {}),
+    leadingZero: group.requiredForms[0] === 'zero',
+    ...(group.render.sourceFormIndices === null ? {} : { sourceFormIndices: group.render.sourceFormIndices }),
+  }
+}
+
+function hasCycle(start: string, edges: readonly { from: string; to: string }[]): boolean {
+  const adjacency = new Map<string, string[]>()
+  for (const edge of edges) {
+    const targets = adjacency.get(edge.from) ?? []
+    targets.push(edge.to)
+    adjacency.set(edge.from, targets)
+  }
+  const active = new Set<string>()
+  const done = new Set<string>()
+  const stack = [{ key: start, closing: false }]
+  while (stack.length) {
+    const entry = stack.pop()
+    if (!entry) break
+    if (entry.closing) {
+      active.delete(entry.key)
+      done.add(entry.key)
+      continue
+    }
+    if (active.has(entry.key)) return true
+    if (done.has(entry.key)) continue
+    active.add(entry.key)
+    stack.push({ key: entry.key, closing: true })
+    for (const key of adjacency.get(entry.key) ?? []) stack.push({ key, closing: false })
+  }
+  return false
+}
+
+export function validateCandidateGroup(input: RuntimeGroup, candidate: string, inputPolicy: MessagePolicy): CandidateGateResult {
+  const diagnostics: MessageDiagnostic[] = []
+  const groupInput = GateGroupSchema.safeParse(input)
+  const policyInput = MessagePolicySchema.safeParse(inputPolicy)
+  if (!groupInput.success || !policyInput.success || typeof candidate !== 'string') {
+    return { accepted: false, diagnostics: [{ code: 'MESSAGE_INPUT_INVALID', severity: 'error', message: 'Invalid runtime group, message policy or candidate' }] }
+  }
+  const group = groupInput.data
+  const policy = policyInput.data
+  const diagnostic = (code: string, message: string, severity: MessageDiagnostic['severity'] = 'error', form?: number) => {
+    diagnostics.push({ code, message, severity, id: group.id, locale: group.locale, key: group.runtimeKey.map(String).join('.'), ...(form === undefined ? {} : { form }) })
+  }
+  const finish = (): CandidateGateResult => CandidateGateResultSchema.parse(diagnostics.some(item => item.severity === 'error')
+    ? { accepted: false, diagnostics }
+    : { accepted: true, value: candidate, diagnostics })
+  if (group.locale !== group.render.targetLocale || group.requiredForms.length > 0 && group.requiredForms.length !== group.render.targetForms
+    || new Set(group.requiredForms).size !== group.requiredForms.length) {
+    diagnostic('MESSAGE_INPUT_INVALID', 'Runtime group and render requirements disagree')
+    return finish()
+  }
+  let source: string
+  try { source = renderSourceGroupedMessage(group) }
+  catch {
+    diagnostic('SOURCE_MESSAGE_INVALID', 'Source message cannot be rendered with this group profile')
+    return finish()
+  }
+  const vue = group.render.format !== 'i18next'
+  const emptySourceBranch = group.sourceMembers.some(({ entry }) => entry.pluralForm !== undefined
+    ? entry.value.trim().length === 0
+    : vue && group.render.sourceForms > 1 && splitPipePluralForms(tokenize(entry.value, group.render.sourceInterpolation,
+      { protectVueI18nSyntax: true }).tokenized).some(part => part.trim().length === 0))
+  if (emptySourceBranch) diagnostic('SOURCE_MESSAGE_INVALID', 'Authored plural branches must not be blank')
+  const parse = (value: string, sourceMessage: boolean): MessageForm[] | undefined => {
+    if (!vue) {
+      const tokens = tokenize(value, group.render.interpolation)
+      const placeholders = new Map<string, number>()
+      for (const token of parseTokens(tokens.tokenized)) add(placeholders, `n:${token.name}`)
+      return [{ placeholders, literals: [], links: detectLinkedMessages(value).map(link => ({ raw: link.raw, key: link.key })) }]
+    }
+    // The compiler silently drops a dangling opening brace with no placeholder token.
+    if (/\{\s*$/.test(value)) {
+      diagnostic(sourceMessage ? 'SOURCE_MESSAGE_INVALID' : 'MESSAGE_SYNTAX_INVALID', 'Unterminated closing brace')
+      return undefined
+    }
+    let invalid = false
+    const result = baseCompile(value, {
+      jit: true, optimize: false, location: true,
+      onError: (error) => {
+        invalid = true
+        diagnostic(sourceMessage ? 'SOURCE_MESSAGE_INVALID' : 'MESSAGE_SYNTAX_INVALID', error.message)
+      },
+    })
+    if (invalid) return undefined
+    const messages = result.ast.body.type === PLURAL_NODE ? result.ast.body.cases : [result.ast.body]
+    return messages.map(message => vueForm(value, message))
+  }
+  const sourceForms = parse(source, true)
+  const candidateForms = parse(candidate, false)
+  if (!sourceForms || !candidateForms) return finish()
+  const expectedCount = vue ? group.render.targetForms : 1
+  if (sourceForms.length !== expectedCount) diagnostic('SOURCE_MESSAGE_INVALID', 'Rendered source does not fulfill its required form count')
+  const collapsed = expectedCount > 1 && candidateForms.length === 1 && group.countMessage
+  if (candidateForms.length !== expectedCount && !collapsed) diagnostic('MESSAGE_FORMS_INVALID', `Expected ${expectedCount} message form(s), received ${candidateForms.length}`)
+  const authoredBlank = expectedCount === 1 && group.render.sourceForms === 1 && group.sourceMembers.length === 1
+    && group.sourceMembers[0]?.entry.pluralForm === undefined && source.trim().length === 0 && candidate === source
+  if (vue && candidateForms.length > 1 && splitPipePluralForms(candidate).some(part => part.trim().length === 0)) {
+    diagnostic('MESSAGE_EMPTY', 'Plural message forms must not be blank')
+  }
+  if (candidate.trim().length === 0 && !authoredBlank) diagnostic('MESSAGE_EMPTY', 'Blank output is not the exact authored standalone source value')
+  if (vue && detectHtmlTag(candidate)) {
+    const html = policy.htmlMessages ?? (group.render.format === 'nuxt-i18n' ? 'reject' : 'allow')
+    diagnostic(html === 'reject' ? 'HTML_MESSAGE_REJECTED' : 'HTML_MESSAGE_ALLOWED', html === 'reject'
+      ? 'HTML messages require an explicit policy matching the consumer strictMessage setting'
+      : 'HTML is allowed; the consumer strictMessage setting must agree', html === 'reject' ? 'error' : 'warning')
+  }
+  if (candidateForms.length !== expectedCount && !collapsed || sourceForms.length !== expectedCount) return finish()
+  const profile = pluralProfileForGroup(group)
+  const knownCounts = new Set(sourceForms.flatMap(form => [...form.placeholders.keys()])
+    .filter(key => group.render.countVariables.includes(key.slice(2))))
+  const rawParts = vue && candidateForms.length > 1 ? splitPipePluralForms(candidate).map(part => part.trim()) : [candidate]
+  for (const [index, expected] of sourceForms.entries()) {
+    const actual = candidateForms[collapsed ? 0 : index]
+    if (!actual) continue
+    const singleton = !collapsed && group.render.pipePlurals === 'cldr'
+      && singletonMagnitudeForProfile(profile, index, candidateForms.length) !== undefined
+    for (const key of new Set([...expected.placeholders.keys(), ...actual.placeholders.keys()])) {
+      const wanted = expected.placeholders.get(key) ?? 0
+      const got = actual.placeholders.get(key) ?? 0
+      const optionalCount = singleton && group.render.countVariables.includes(key.slice(2)) && wanted > 0 && got === 0
+      const sharedCount = group.render.pipePlurals === 'cldr' && wanted === 0 && got === 1 && knownCounts.has(key)
+      if (wanted !== got && !optionalCount && !sharedCount) diagnostic('MESSAGE_PLACEHOLDERS_INVALID', `Placeholder ${key.slice(2)} requires multiplicity ${wanted}, received ${got}`, 'error', index)
+    }
+    if (!sameValues(expected.literals, actual.literals)) diagnostic('MESSAGE_LITERALS_INVALID', 'Protected literal tokens must remain exact', 'error', index)
+    if (!sameValues(expected.links.map(link => link.raw), actual.links.map(link => link.raw))) diagnostic('MESSAGE_LINKS_INVALID', 'Linked-message tokens and modifiers must remain exact', 'error', index)
+    const member = group.members[index] ?? group.members[0]
+    if (member?.entry.maxLength !== undefined && (rawParts[collapsed ? 0 : index]?.length ?? 0) > member.entry.maxLength) {
+      diagnostic('MESSAGE_MAX_LENGTH', `Message form exceeds its ${member.entry.maxLength} character limit`, 'error', index)
+    }
+  }
+  if (policy.producer === 'translation' || policy.producer === 'review') {
+    const plainProtected = (value: string): string => {
+      const tokenized = tokenize(value, group.render.interpolation, { protectVueI18nSyntax: vue }).tokenized
+      const withoutTokens = parseTokens(tokenized).reduce((text, token) => text.replace(`<x id="${token.id}">${token.name}</x>`, ' '), tokenized)
+      return detokenize(withoutTokens, group.render.interpolation)
+    }
+    for (const failure of generatedTextFailures(plainProtected(source), plainProtected(candidate), {
+      targetLocale: group.locale,
+      encoding: policy.qa?.severity?.encoding !== 'off',
+      script: policy.qa?.severity?.script !== 'off',
+      allow: localeListFor(policy.qa?.script?.allow, group.locale),
+    })) diagnostic(failure.code === 'encoding' ? 'MESSAGE_ENCODING_INVALID' : 'MESSAGE_SCRIPT_INVALID', failure.reason)
+  }
+  const links = candidateForms.flatMap(form => form.links)
+  const snapshot = policy.linkSnapshot
+  for (const link of new Map(links.map(link => [link.raw, link])).values()) {
+    if (!snapshot || link.key === undefined || snapshot.locale !== group.locale) {
+      diagnostic('LINK_EXTERNAL_UNRESOLVED', `Static composition cannot establish availability of ${link.raw}`, 'warning')
+    } else if (!snapshot.ownedKeys.some(path => path.map(String).join('.') === link.key)) {
+      diagnostic('LINK_TARGET_MISSING', `${link.raw} is absent from the supplied static hints; runtime loading or fallback may resolve it`, 'warning')
+    }
+  }
+  if (snapshot && hasCycle(JSON.stringify([group.locale, group.runtimeKey]), snapshot.edges)) {
+    diagnostic('LINK_CYCLE', 'The supplied static hints contain a reachable cycle; actual runtime composition must be checked separately', 'warning')
+  }
+  return finish()
+}

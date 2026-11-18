@@ -1,0 +1,15 @@
+{
+  'brand.name': { $value: 'Moonbeam', $raw: true },
+  'welcome.message': { $value: 'Hallo {{name}}, willkommen bei {{name}}.', $context: 'Repeated visitor name', $example: 'Hallo Ada, willkommen bei Ada.' },
+  'symbols.message': "Kontakt team{'@'}moonbeam.test {'|'} {'{'}code{'}'}",
+  'links.workshop.message': 'Öffne @:workshop.title',
+  'links.quoted.message': "Siehe @.upper:workshop.title und @:{'workshop.title'}",
+  'overlay.message': 'Gemeinsame Ebene',
+  'region.message': 'Deutsche Region',
+  'slot.message': 'Hallo {{name}}, öffne {{link}}.',
+  'slotPlural.message': {
+    $zero: 'Keine Nachrichten für {{name}}',
+    $one: '{{count}} Nachricht für {{name}}',
+    $other: '{{count}} Nachrichten für {{name}}',
+  },
+}

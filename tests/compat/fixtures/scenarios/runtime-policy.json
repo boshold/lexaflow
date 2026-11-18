@@ -1,0 +1,53 @@
+{
+  "cases": [
+    {
+      "id": "invalid-raw",
+      "source": {
+        "message": {
+          "$value": "Broken {",
+          "$raw": true
+        }
+      },
+      "expected": "reject-before-write"
+    },
+    {
+      "id": "html-strict",
+      "source": {
+        "message": "<b>Paper</b>"
+      },
+      "outputFormat": "nuxt-i18n",
+      "expected": "reject-before-write"
+    },
+    {
+      "id": "html-allow",
+      "source": {
+        "message": "<b>Paper</b>"
+      },
+      "htmlMessages": "allow",
+      "consumerStrictMessage": false,
+      "expected": "allow-with-diagnostic"
+    },
+    {
+      "id": "external-link",
+      "source": {
+        "message": "@:external.title"
+      },
+      "expected": "static-warning"
+    },
+    {
+      "id": "cycle",
+      "source": {
+        "first": "@:second",
+        "second": "@:first"
+      },
+      "expected": "static-warning-runtime-fixture-required"
+    }
+  ],
+  "runtimeCompositions": [
+    "ordered-namespace-files",
+    "lazy-locale-switch",
+    "implicit-locale-fallback",
+    "decision-map-fallback",
+    "local-root-scope"
+  ]
+}

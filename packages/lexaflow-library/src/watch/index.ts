@@ -1,3 +1,5 @@
 export { createWatcher } from './watcher.js'
 export type { WatcherOptions } from './watcher.js'
 export { createDebounce } from './debounce.js'
+export type { Debounce } from './debounce.js'
+export type { WatchSession } from '../types/group-engine.js'

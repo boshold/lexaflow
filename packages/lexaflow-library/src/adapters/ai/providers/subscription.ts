@@ -35,7 +35,7 @@ export function createSubscriptionDefinition(
   return {
     createModel: (_config, model) => createAgentLanguageModel(provider, model ?? info.defaultModel, runner),
     meta: {
-      preflight: () => runner.preflight(),
+      preflight: control => runner.preflight(control),
       shouldRetry: error => {
         const agent = agentError(error)
         return agent ? agent.kind === 'transient' : undefined

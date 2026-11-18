@@ -1,0 +1,14 @@
+{
+  'workshop.title': { $value: 'Papierwerkstatt', $context: 'Workshop name' },
+  'overlay.message': 'Werkstatt Ebene',
+  'sheets.message': { $zero: 'Keine Blätter', $one: '{{count}} Blatt', $other: '{{count}} Blätter' },
+  'amount.message': { $zero: 'Keine Auswahl', $one: '{{amount}} Auswahl', $other: '{{amount}} Auswahlen' },
+  'members.message': {
+    '$male.$one': '{{count}} männliches Teammitglied',
+    '$male.$other': '{{count}} männliche Teammitglieder',
+    '$female.$one': '{{count}} weibliches Teammitglied',
+    '$female.$other': '{{count}} weibliche Teammitglieder',
+    '$neutral.$one': '{{count}} Teammitglied',
+    '$neutral.$other': '{{count}} Teammitglieder',
+  },
+}

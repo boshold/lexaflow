@@ -1,14 +1,35 @@
 import type { ConsistencyIndex } from '../core/consistency.js'
 import type { LeftoverIndex } from '../core/leftover.js'
 import type { ContextVariant, PluralForm } from './entry.js'
+import type { ExecutionControlOptions } from '../core/execution-control.js'
+import type { ResolvedPluralProfile } from '../core/plural-profile.js'
 
 export type UsageBilling = 'free' | 'paid' | 'subscription'
 
+export interface UsageObservationEvidence {
+  cacheWrite5mTokens?: number | null
+  cacheWrite1hTokens?: number | null
+  noCacheTokens?: number | null
+  cacheWriteTokens?: number | null
+  inputTokens: number | null
+  outputTokens: number | null
+  cacheReadTokens?: number | null
+  model?: string
+  pricingModel: string
+  costUsd: number | null
+  paidEquivalentUsd: number | null
+}
+
+export interface AdapterUsageAttempt {
+  observations: UsageObservationEvidence[]
+}
+
 export interface AdapterUsage {
+  attempts?: AdapterUsageAttempt[]
   requests: number
-  inputTokens: number
-  outputTokens: number
-  cacheReadTokens?: number
+  inputTokens: number | null
+  outputTokens: number | null
+  cacheReadTokens?: number | null
   costUsd: number | null
   paidEquivalentUsd: number | null
   model: string
@@ -17,8 +38,8 @@ export interface AdapterUsage {
 
 export interface AdapterEstimate {
   requests: number
-  inputTokens: number
-  outputTokens: number
+  inputTokens: number | null
+  outputTokens: number | null
   costUsd: number | null
   paidEquivalentUsd: number | null
   model: string
@@ -40,13 +61,13 @@ export interface TranslationAdapter {
   /** Reviews existing translations and returns verified corrections only */
   review?(request: ReviewRequest): Promise<ReviewResult>
   estimateReview?(request: ReviewRequest): Promise<AdapterEstimate>
-  checkStatus(): Promise<AdapterStatus>
+  checkStatus(control?: ExecutionControlOptions): Promise<AdapterStatus>
   validateConfig(config: unknown): void
 }
 
-export interface TranslateBatchRequest {
+export interface TranslateBatchRequest extends ExecutionControlOptions {
   texts: Array<{
-    /** `entryId(entry)` = `namespace::key::plural::variant`; unique within the request */
+    /** Opaque provider member ID, unique within the request; return unchanged */
     id: string
     /** full key path; used for `includeKeyContext` */
     key: string
@@ -64,6 +85,9 @@ export interface TranslateBatchRequest {
     pipePluralCategories?: PluralForm[]
     /** Count message with a one-form source: equal forms collapse to one; a review correction may have one form */
     countMessage?: boolean
+    pluralProfile?: ResolvedPluralProfile
+    pluralFormIndex?: number
+    countVariables?: readonly string[]
   }>
   sourceLocale: string
   targetLocale: string
@@ -91,7 +115,7 @@ export interface TranslateBatchRequest {
   }
 }
 
-export interface ReviewRequest {
+export interface ReviewRequest extends ExecutionControlOptions {
   /** Request texts with the existing translation (tokenized like `value`) and the reasons it was flagged */
   texts: Array<TranslateBatchRequest['texts'][number] & { translation: string; flags: string[] }>
   sourceLocale: string
@@ -128,7 +152,7 @@ export interface TranslateBatchResult {
     /** matches the request `id`; the field results are joined on */
     id: string
     translatedValue: string
-    /** @deprecated join by `id`; retained for legacy adapters that emit `key` only */
+    /** Optional display key; matching always uses the opaque id */
     key?: string
   }>
   billedCharacters?: number

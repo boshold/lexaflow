@@ -1,0 +1,27 @@
+$context: Fictional membership page
+profile:
+  $context: Member profile
+  form:
+    $contextOverride: Fictional profile edit form
+    name:
+      $value: Anzeigename
+      $context: Public name field
+      $example: Anzeigename
+      $note: Keep this label short
+      $maxLength: 24
+    save:
+      $value: Profil speichern
+      $example: Profil speichern
+  role:
+    $male: Gestalter
+    $female: Gestalterin
+    $neutral: Teammitglied
+  steps:
+    - Papier wählen
+    - title: Form falten
+      tips:
+        - Kante glätten
+        - Noch einmal prüfen
+  numericKeys:
+    "0": Fach null
+    "1": Fach eins

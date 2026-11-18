@@ -1,315 +1,199 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
+import { Writable } from 'node:stream'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createProgram, resolveConfigOption } from '../../src/cli/index.js'
+import type { GroupExecutionControl } from '@bosdev/lexaflow-library'
+import { createJsonReporter, runReportedCommand } from '../../src/cli/json-reporter.js'
+import { createFakeGroupEngine, translationResult } from '../helpers/group-engine.js'
 
-const cliMocks = vi.hoisted(() => ({
-  setLogLevel: vi.fn(),
-  translateHandler: vi.fn(async () => 0),
-  providerHandler: vi.fn(async () => 0),
-  adoptHandler: vi.fn(async () => 0),
-  lockMergeHandler: vi.fn(async () => 0),
-  glossarySuggestHandler: vi.fn(async () => 0),
-  qaHandler: vi.fn(async () => 1),
-  reviewHandler: vi.fn(async () => 0),
-  initHandler: vi.fn(async () => 0),
-}))
-
-vi.mock('@bosdev/lexaflow-library', () => ({
-  setLogLevel: cliMocks.setLogLevel,
-}))
-vi.mock('../../src/cli/commands/translate.js', () => ({
-  translateHandler: cliMocks.translateHandler,
-}))
-vi.mock('../../src/cli/commands/validate.js', () => ({ validateHandler: vi.fn() }))
-vi.mock('../../src/cli/commands/status.js', () => ({ statusHandler: vi.fn() }))
-vi.mock('../../src/cli/commands/adopt.js', () => ({ adoptHandler: cliMocks.adoptHandler }))
-vi.mock('../../src/cli/commands/lock.js', () => ({ lockMergeHandler: cliMocks.lockMergeHandler }))
-vi.mock('../../src/cli/commands/init.js', () => ({ initHandler: cliMocks.initHandler }))
-vi.mock('../../src/cli/commands/import.js', () => ({ importHandler: vi.fn() }))
-vi.mock('../../src/cli/commands/qa.js', () => ({ qaHandler: cliMocks.qaHandler }))
-vi.mock('../../src/cli/commands/review.js', () => ({ reviewHandler: cliMocks.reviewHandler }))
-vi.mock('../../src/cli/commands/glossary.js', () => ({ glossarySuggestHandler: cliMocks.glossarySuggestHandler }))
-vi.mock('../../src/cli/commands/provider.js', () => ({ providerHandler: cliMocks.providerHandler }))
-
-import { program } from '../../src/cli/index.js'
-
-describe('translate CLI logging', () => {
-  afterEach(() => {
-    vi.restoreAllMocks()
+function harness(options: { executionControl?: GroupExecutionControl; json?: boolean } = {}) {
+  let stdout = ''
+  let stderr = ''
+  const reporter = createJsonReporter({ json: options.json ?? true,
+    stdout: new Writable({ write(chunk: Buffer, _encoding, done) { stdout += chunk.toString(); done() } }),
+    stderr: new Writable({ write(chunk: Buffer, _encoding, done) { stderr += chunk.toString(); done() } }),
   })
+  const engine = createFakeGroupEngine()
+  const engineFactory = vi.fn(async () => ({ engine, sourceLocale: 'en' }))
+  const importCatalog = vi.fn(async () => ({ imported: 1, written: true, diagnostics: [] }))
+  const runtime = createProgram({ reporter, dependencies: { engineFactory, importCatalog }, ...options })
+  return { engine, engineFactory, importCatalog, stdout: () => stdout, json: () => JSON.parse(stdout), lines: () => stdout.trim().split('\n'), stderr: () => stderr,
+    run: (args: string[]) => runReportedCommand(runtime.program, args, reporter, runtime.actionExit),
+  }
+}
+afterEach(() => { vi.unstubAllEnvs(); vi.useRealTimers() })
 
-  it('enables debug logging before handling --verbose', async () => {
-    vi.spyOn(process, 'exit').mockImplementation((code) => {
-      throw new Error(`exit:${String(code)}`)
+describe('actual root grouped routing', () => {
+  it('keeps watch control alive until its closed promise and asynchronous cleanup complete', async () => {
+    const deadlineAt = Date.now() + 60_000
+    const test = harness({ json: false, executionControl: { deadlineAt, shutdownTimeoutMs: 300 } })
+    const before = process.listenerCount('SIGINT')
+    const ready = Promise.withResolvers<GroupExecutionControl>()
+    const closed = Promise.withResolvers<void>()
+    const stopping = Promise.withResolvers<void>()
+    const stopped = Promise.withResolvers<void>()
+    const stop = vi.fn(async () => { stopping.resolve(); await stopped.promise })
+    vi.mocked(test.engine.watch).mockImplementation(async options => {
+      if (options?.signal === undefined) throw new Error('Control signal missing')
+      options.signal.addEventListener('abort', () => closed.resolve(), { once: true })
+      ready.resolve(options)
+      return { closed: closed.promise, stop }
     })
-
-    await expect(
-      program.parseAsync(['node', 'lexaflow', 'translate', '--dry', '--verbose']),
-    ).rejects.toThrow('exit:0')
-
-    expect(cliMocks.setLogLevel).toHaveBeenCalledWith(4)
-    expect(cliMocks.translateHandler).toHaveBeenCalledWith(
-      expect.objectContaining({ dry: true, verbose: true }),
-    )
-    expect(cliMocks.setLogLevel.mock.invocationCallOrder[0]).toBeLessThan(
-      cliMocks.translateHandler.mock.invocationCallOrder[0]!,
-    )
+    let finished = false
+    const running = test.run(['translate', '--watch', '--mode', 'missing', '--human-edits', 'preserve', '--locales', 'de']).then(code => { finished = true; return code })
+    const control = await ready.promise
+    expect(control).toMatchObject({ deadlineAt, shutdownTimeoutMs: 300, mode: 'missing', humanEdits: 'preserve', locales: ['de'] })
+    expect(finished).toBe(false)
+    expect(process.listenerCount('SIGINT')).toBe(before + 1)
+    process.emit('SIGINT')
+    await stopping.promise
+    expect(finished).toBe(false)
+    expect(control.signal?.aborted).toBe(true)
+    expect(process.listenerCount('SIGINT')).toBe(before + 1)
+    stopped.resolve()
+    expect(await running).toBe(130)
+    expect(stop).toHaveBeenCalledOnce()
+    expect(test.engine.translate).not.toHaveBeenCalled()
+    expect(test.stdout()).toBe('')
+    expect(test.stderr()).toBe('Command cancelled.\n')
+    expect(process.listenerCount('SIGINT')).toBe(before)
   })
-  it('passes --ai-provider and --ai-model next to --provider', async () => {
-    vi.spyOn(process, 'exit').mockImplementation((code) => {
-      throw new Error(`exit:${String(code)}`)
+  it.each(['startup', 'background'] as const)('reports one safe fatal watch %s error and removes control listeners', async failure => {
+    const test = harness({ json: false })
+    const before = process.listenerCount('SIGINT')
+    const ready = Promise.withResolvers<void>()
+    const closed = Promise.withResolvers<void>()
+    const stop = vi.fn(async () => {})
+    vi.mocked(test.engine.watch).mockImplementation(async () => {
+      if (failure === 'startup') throw new Error('Private startup path or provider response')
+      ready.resolve()
+      return { closed: closed.promise, stop }
     })
-
-    await expect(program.parseAsync([
-      'node', 'lexaflow', 'translate', '--provider', 'ai', '--ai-provider', 'anthropic', '--ai-model', 'claude-x',
-    ])).rejects.toThrow('exit:0')
-
-    expect(cliMocks.translateHandler).toHaveBeenLastCalledWith(
-      expect.objectContaining({ provider: 'ai', aiProvider: 'anthropic', aiModel: 'claude-x' }),
-    )
+    const running = test.run(['translate', '--watch'])
+    if (failure === 'background') {
+      await ready.promise
+      closed.reject(new Error('Private background provider response'))
+    }
+    expect(await running).toBe(3)
+    expect(stop).toHaveBeenCalledTimes(failure === 'background' ? 1 : 0)
+    expect(test.stdout()).toBe('')
+    expect(test.stderr()).toBe('Command failed.\n')
+    expect(process.listenerCount('SIGINT')).toBe(before)
   })
-
-  it('passes --force, --include-adopted and --reset-lock to translate', async () => {
-    vi.spyOn(process, 'exit').mockImplementation((code) => {
-      throw new Error(`exit:${String(code)}`)
+  it('keeps the original watch deadline and reports it after session cleanup', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    const deadlineAt = Date.now() + 1_000
+    const test = harness({ json: false, executionControl: { deadlineAt } })
+    const before = process.listenerCount('SIGINT')
+    const ready = Promise.withResolvers<void>()
+    const closed = Promise.withResolvers<void>()
+    const stop = vi.fn(async () => {})
+    vi.mocked(test.engine.watch).mockImplementation(async options => {
+      expect(options?.deadlineAt).toBe(deadlineAt)
+      ready.resolve()
+      return { closed: closed.promise, stop }
     })
-
-    await expect(program.parseAsync([
-      'node', 'lexaflow', 'translate', '--force', '--include-adopted', '--reset-lock',
-    ])).rejects.toThrow('exit:0')
-
-    expect(cliMocks.translateHandler).toHaveBeenLastCalledWith(
-      expect.objectContaining({ force: true, includeAdopted: true, resetLock: true }),
-    )
+    const running = test.run(['translate', '--watch'])
+    await ready.promise
+    await vi.advanceTimersByTimeAsync(1_000)
+    closed.resolve()
+    expect(await running).toBe(3)
+    expect(stop).toHaveBeenCalledOnce()
+    expect(test.stderr()).toBe('Command deadline exceeded.\n')
+    expect(process.listenerCount('SIGINT')).toBe(before)
+    expect(vi.getTimerCount()).toBe(0)
   })
-
+  it('cancels actual translate routing on SIGINT and removes its listener after partial reporting', async () => {
+    const test = harness()
+    const before = process.listenerCount('SIGINT')
+    const started = Promise.withResolvers<AbortSignal>()
+    vi.mocked(test.engine.translate).mockImplementation(async options => {
+      if (options?.signal === undefined) throw new Error('Control signal missing')
+      const signal = options.signal
+      started.resolve(signal)
+      await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))
+      return translationResult({ translated: 1, pending: 2, cancelled: true })
+    })
+    const running = test.run(['translate', '--json'])
+    const signal = await started.promise
+    expect(process.listenerCount('SIGINT')).toBe(before + 1)
+    process.emit('SIGINT')
+    expect(await running).toBe(130)
+    expect(signal.aborted).toBe(true)
+    expect(test.json()).toMatchObject({ translated: 1, pending: 2, cancelled: true })
+    expect(test.lines()).toHaveLength(1)
+    expect(process.listenerCount('SIGINT')).toBe(before)
+  })
+  it('propagates configured absolute control to review and removes listeners after failure', async () => {
+    const controller = new AbortController()
+    const deadlineAt = Date.now() + 60_000
+    const test = harness({ executionControl: { signal: controller.signal, deadlineAt } })
+    const before = process.listenerCount('SIGINT')
+    vi.mocked(test.engine.review).mockImplementation(async options => {
+      expect(options?.deadlineAt).toBe(deadlineAt)
+      controller.abort()
+      expect(options?.signal?.aborted).toBe(true)
+      throw Object.assign(new Error('SDK secret must not escape'), { name: 'ExecutionStoppedError', code: 'DEADLINE_EXCEEDED' })
+    })
+    expect(await test.run(['review', '--json'])).toBe(3)
+    expect(test.json()).toEqual({ error: { code: 'DEADLINE_EXCEEDED', message: 'Command deadline exceeded.' } })
+    expect(test.lines()).toHaveLength(1)
+    expect(process.listenerCount('SIGINT')).toBe(before)
+  })
+  it('removes the one-shot signal listener when config loading fails', async () => {
+    const test = harness()
+    const before = process.listenerCount('SIGINT')
+    test.engineFactory.mockRejectedValue(new Error('Config failure'))
+    expect(await test.run(['translate', '--json'])).toBe(3)
+    expect(process.listenerCount('SIGINT')).toBe(before)
+    expect(test.lines()).toHaveLength(1)
+  })
+  it('routes policy, scoped filters, provider and legacy flags through the engine', async () => {
+    const test = harness()
+    expect(await test.run(['translate', '--json', '--mode', 'incremental', '--human-edits', 'replace', '--locales', 'fr,de', '--keys', 'app.*', '--provider', 'ai', '--ai-provider', 'openai', '--ai-model', 'fake', '--force', '--include-adopted', '--reset-lock', '--prune', '--max-cost', '0.5', '--ci'])).toBe(0)
+    expect(test.engine.translate).toHaveBeenCalledWith(expect.objectContaining({ mode: 'incremental', humanEdits: 'replace', locales: ['fr', 'de'], keys: 'app.*', force: true, includeAdopted: true, resetLock: true, prune: true, maxCost: 0.5, ci: false }))
+    expect(test.engineFactory).toHaveBeenCalledWith(expect.objectContaining({ provider: 'ai', aiProvider: 'openai', aiModel: 'fake', nonInteractive: true }))
+  })
   it.each([
-    ['picker cancel', 130],
-    ['unresolved provider', 2],
-  ])('exits with the handler code in watch mode on %s', async (_name, code) => {
-    const exit = vi.spyOn(process, 'exit').mockImplementation((value) => {
-      throw new Error(`exit:${String(value)}`)
-    })
-    cliMocks.translateHandler.mockResolvedValueOnce(code)
-
-    await expect(program.parseAsync(['node', 'lexaflow', 'translate', '--watch'])).rejects.toThrow(`exit:${code}`)
-    expect(exit).toHaveBeenCalledWith(code)
+    ['translate', '--json', '--unknown'], ['translate', '--json', '--mode'],
+    ['translate', '--json', '--mode', 'wrong'], ['translate', '--json', '--watch'],
+    ['translate', '--json', '--mode', 'missing', '--force'], ['adopt', '--json'],
+  ])('emits one safe error before engine loading: %j', async (...args) => {
+    const test = harness()
+    expect(await test.run(args)).toBe(2)
+    expect(test.engineFactory).not.toHaveBeenCalled()
+    expect(test.json()).toMatchObject({ error: { code: 'INVALID_OPTIONS' } })
+    expect(test.lines()).toHaveLength(1)
   })
-
-  it('keeps the process alive in watch mode when the watcher started', async () => {
-    const exit = vi.spyOn(process, 'exit').mockImplementation((value) => {
-      throw new Error(`exit:${String(value)}`)
-    })
-
-    await program.parseAsync(['node', 'lexaflow', 'translate', '--watch'])
-    expect(exit).not.toHaveBeenCalled()
-  })
-})
-
-describe('provider CLI command', () => {
-  afterEach(() => {
-    vi.restoreAllMocks()
-  })
-
-  it('passes --list, --json and --config and exits with the handler code', async () => {
-    vi.spyOn(process, 'exit').mockImplementation((code) => {
-      throw new Error(`exit:${String(code)}`)
-    })
-    cliMocks.providerHandler.mockResolvedValueOnce(2)
-
-    await expect(program.parseAsync([
-      'node', 'lexaflow', 'provider', '--list', '--json', '--config', 'package.json',
-    ])).rejects.toThrow('exit:2')
-
-    expect(cliMocks.providerHandler).toHaveBeenLastCalledWith(
-      expect.objectContaining({ list: true, json: true, config: 'package.json' }),
-    )
-  })
-})
-
-describe('adopt CLI', () => {
-  afterEach(() => {
-    vi.restoreAllMocks()
-  })
-
-  it('passes --locales, --config and --dry to the handler', async () => {
-    vi.spyOn(process, 'exit').mockImplementation((code) => {
-      throw new Error(`exit:${String(code)}`)
-    })
-
-    await expect(program.parseAsync([
-      'node', 'lexaflow', 'adopt', '--locales', 'en,fr', '--config', 'tsconfig.json', '--dry',
-    ])).rejects.toThrow('exit:0')
-
-    expect(cliMocks.adoptHandler).toHaveBeenLastCalledWith(
-      expect.objectContaining({ locales: 'en,fr', config: 'tsconfig.json', dry: true }),
-    )
-  })
-
-  it('leaves a missing --locales to the handler, which exits 2', async () => {
-    vi.spyOn(process, 'exit').mockImplementation((code) => {
-      throw new Error(`exit:${String(code)}`)
-    })
-    cliMocks.adoptHandler.mockClear()
-    cliMocks.adoptHandler.mockResolvedValueOnce(2)
-
-    await expect(program.parseAsync(['node', 'lexaflow', 'adopt'])).rejects.toThrow('exit:2')
-
-    expect(cliMocks.adoptHandler).toHaveBeenLastCalledWith(expect.not.objectContaining({ locales: expect.anything() }))
-  })
-
-  it('passes --reset-lock to the handler', async () => {
-    vi.spyOn(process, 'exit').mockImplementation((code) => {
-      throw new Error(`exit:${String(code)}`)
-    })
-
-    await expect(program.parseAsync(['node', 'lexaflow', 'adopt', '--locales', 'en', '--reset-lock'])).rejects.toThrow('exit:0')
-
-    expect(cliMocks.adoptHandler).toHaveBeenLastCalledWith(expect.objectContaining({ locales: 'en', resetLock: true }))
-  })
-})
-
-describe('lock merge CLI', () => {
-  afterEach(() => {
-    vi.restoreAllMocks()
-  })
-
-  it('passes the sources, --config and --dry to the handler', async () => {
-    vi.spyOn(process, 'exit').mockImplementation((code) => {
-      throw new Error(`exit:${String(code)}`)
-    })
-
-    await expect(program.parseAsync([
-      'node', 'lexaflow', 'lock', 'merge', 'main.lock.json=', 'shop.lock.json=shop', '--config', 'package.json', '--dry',
-    ])).rejects.toThrow('exit:0')
-
-    expect(cliMocks.lockMergeHandler).toHaveBeenLastCalledWith(expect.objectContaining({
-      sources: ['main.lock.json=', 'shop.lock.json=shop'],
-      config: 'package.json',
-      dry: true,
-    }))
-  })
-})
-
-describe('glossary suggest CLI', () => {
-  afterEach(() => {
-    vi.restoreAllMocks()
-  })
-
-  it('passes its options to the handler', async () => {
-    vi.spyOn(process, 'exit').mockImplementation((code) => {
-      throw new Error(`exit:${String(code)}`)
-    })
-
-    await expect(program.parseAsync([
-      'node', 'lexaflow', 'glossary', 'suggest', '--locales', 'es,fr', '--out', 'glossary.json', '--from-glossary', 'de', '--reference-mode', 'hint', '--max-cost', '0.5', '--dry',
-    ])).rejects.toThrow('exit:0')
-
-    expect(cliMocks.glossarySuggestHandler).toHaveBeenLastCalledWith(expect.objectContaining({
-      locales: 'es,fr',
-      out: 'glossary.json',
-      fromGlossary: 'de',
-      referenceMode: 'hint',
-      maxTerms: '50',
-      maxCost: '0.5',
-      dry: true,
-    }))
-  })
-})
-
-describe('qa CLI', () => {
-  afterEach(() => {
-    vi.restoreAllMocks()
-  })
-
-  it('passes its options to the handler and exits with its code', async () => {
-    vi.spyOn(process, 'exit').mockImplementation((code) => {
-      throw new Error(`exit:${String(code)}`)
-    })
-
-    await expect(program.parseAsync(['node', 'lexaflow', 'qa', '--locales', 'es', '--keys', 'orders.*', '--json'])).rejects.toThrow('exit:1')
-    expect(cliMocks.qaHandler).toHaveBeenLastCalledWith(expect.objectContaining({ locales: 'es', keys: 'orders.*', json: true }))
-  })
-})
-
-describe('config file resolution', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'lexaflow-cli-config-'))
-  const file = (name: string) => {
-    const path = join(dir, name)
-    writeFileSync(path, 'export default {}\n')
-    return path
-  }
-  const [globalFile, subFile, envFile] = [file('global.ts'), file('sub.ts'), file('env.ts')]
-
-  afterEach(() => {
-    vi.restoreAllMocks()
-    vi.unstubAllEnvs()
-  })
-  afterAll(() => rmSync(dir, { recursive: true, force: true }))
-
-  async function run(args: string[], env?: string): Promise<{ exit: string; options: unknown }> {
-    vi.stubEnv('LEXAFLOW_CONFIG', env ?? '')
-    vi.spyOn(process, 'exit').mockImplementation((code) => {
-      throw new Error(`exit:${String(code)}`)
-    })
-    cliMocks.qaHandler.mockClear()
-    cliMocks.translateHandler.mockClear()
-    const error = await program.parseAsync(['node', 'lexaflow', ...args]).then(() => undefined, (reason: unknown) => reason)
-    return { exit: error instanceof Error ? error.message : '', options: cliMocks.qaHandler.mock.lastCall?.[0] }
-  }
-
-  it('prefers the subcommand flag, then the global flag, then LEXAFLOW_CONFIG', async () => {
-    expect((await run(['--config', globalFile, 'qa', '--config', subFile], envFile)).options).toMatchObject({ config: subFile })
-    expect((await run(['--config', globalFile, 'qa'], envFile)).options).toMatchObject({ config: globalFile })
-    expect((await run(['qa'], envFile)).options).toMatchObject({ config: envFile })
-  })
-
-  it('leaves the config unset for the default lookup', async () => {
-    expect((await run(['qa'])).options).not.toHaveProperty('config')
-  })
-
-  it('exits 2 when an explicit config file does not exist', async () => {
-    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
-    for (const [args, env] of [[['qa', '--config', 'missing.ts']], [['--config', 'missing.ts', 'qa']], [['qa'], 'missing.ts']] as const) {
-      const result = await run([...args], env)
-      expect(result.exit).toBe('exit:2')
-      expect(result.options).toBeUndefined()
+  it('passes subcommand config before global and environment selection', async () => {
+    vi.stubEnv('LEXAFLOW_CONFIG', 'environment.json')
+    for (const [args, config] of [[['--config', 'global.json', 'status', '--config', 'command.json', '--json'], 'command.json'], [['--config', 'global.json', 'status', '--json'], 'global.json'], [['status', '--json'], 'environment.json']] satisfies Array<[string[], string]>) {
+      const test = harness()
+      expect(await test.run(args)).toBe(0)
+      expect(test.engineFactory).toHaveBeenCalledWith(expect.objectContaining({ config }))
     }
-    expect(error).toHaveBeenCalledWith('Config file not found: missing.ts')
+    expect(resolveConfigOption(undefined, '', 'config.json')).toBe('config.json')
   })
-
-  it('ignores a missing LEXAFLOW_CONFIG for commands without --config', async () => {
-    cliMocks.initHandler.mockClear()
-    expect((await run(['init'], 'missing.ts')).exit).toBe('exit:0')
-    expect(cliMocks.initHandler).toHaveBeenCalledWith(expect.not.objectContaining({ config: expect.anything() }))
+  it('routes default translate and keeps partial normal results with nonzero exits', async () => {
+    const test = harness()
+    vi.mocked(test.engine.translate).mockResolvedValue(translationResult({ pending: 1, failed: 1 }))
+    expect(await test.run(['--json', '--dry'])).toBe(3)
+    expect(test.json()).toMatchObject({ pending: 1, failed: 1 })
+    expect(test.lines()).toHaveLength(1)
   })
-
-  it('applies the global flag to the default translate command and nested commands', async () => {
-    expect((await run(['--config', globalFile, '--dry'])).exit).toBe('exit:0')
-    expect(cliMocks.translateHandler).toHaveBeenLastCalledWith(expect.objectContaining({ config: globalFile, dry: true }))
-    expect((await run(['--config', globalFile, 'glossary', 'suggest', '--locales', 'es', '--out', 'g.json'])).exit).toBe('exit:0')
-    expect(cliMocks.glossarySuggestHandler).toHaveBeenLastCalledWith(expect.objectContaining({ config: globalFile }))
+  it('imports despite invalid ambient/global/explicit config', async () => {
+    vi.stubEnv('LEXAFLOW_CONFIG', 'missing.json')
+    const test = harness()
+    expect(await test.run(['--config', 'also-missing.json', 'import', '--config', 'bad.json', '--format', 'i18next', '--input', 'in.json', '--output', 'out.json', '--json'])).toBe(0)
+    expect(test.engineFactory).not.toHaveBeenCalled()
+    expect(test.importCatalog).toHaveBeenCalledOnce()
+    expect(test.json()).toMatchObject({ imported: 1 })
   })
-})
-
-describe('review CLI', () => {
-  afterEach(() => {
-    vi.restoreAllMocks()
-  })
-
-  it('lists every option in --help', () => {
-    const help = program.commands.find(command => command.name() === 'review')!.helpInformation()
-    for (const option of ['--locales', '--keys', '--checks', '--baseline', '--dry', '--max-cost', '--json', '--non-interactive', '--config']) {
-      expect(help).toContain(option)
-    }
-  })
-
-  it('passes the options to the handler and exits with its code', async () => {
-    vi.spyOn(process, 'exit').mockImplementation((code) => {
-      throw new Error(`exit:${String(code)}`)
-    })
-    await expect(program.parseAsync(['node', 'lexaflow', 'review', '--locales', 'fr', '--checks', 'leftover', '--dry'])).rejects.toThrow('exit:0')
-    expect(cliMocks.reviewHandler).toHaveBeenCalledWith(expect.objectContaining({ locales: 'fr', checks: 'leftover', dry: true }))
+  it('retains existing review, QA, lock and source validation flags', async () => {
+    const cases = [
+      ['validate', '--json'], ['status', '--json', '--locales', 'fr'], ['adopt', '--json', '--locales', 'fr', '--reset-lock', '--dry'],
+      ['qa', '--json', '--since', 'HEAD', '--include-reviewed', '--all'], ['review', '--json', '--checks', 'script,plural-forms', '--recheck', '--min-severity', 'warning', '--dry'],
+      ['lock', 'merge', 'a=b.json=', '--json', '--dry'],
+    ]
+    for (const args of cases) { const test = harness(); expect(await test.run(args)).toBe(0); expect(test.lines()).toHaveLength(1) }
   })
 })

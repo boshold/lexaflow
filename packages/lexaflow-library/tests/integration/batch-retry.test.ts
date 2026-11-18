@@ -6,7 +6,6 @@ import { AiAdapter } from '../../src/adapters/ai/adapter.js'
 import { AiConfigSchema } from '../../src/adapters/ai/schema.js'
 import { runPipeline } from '../../src/core/engine.js'
 import { flagTranslation } from '../../src/core/qa.js'
-import { I18nextEmitter } from '../../src/emitters/i18next.js'
 import type { LexaflowConfig, TranslationConfig } from '../../src/types/config.js'
 import { translatorModel } from '../unit/adapters/ai/mock-model.js'
 import type { PromptItem } from '../unit/adapters/ai/mock-model.js'
@@ -84,16 +83,30 @@ async function run(
     ai,
   }
   const adapter = new AiAdapter(ai, translation, { model })
+  adapter.checkStatus = async () => ({ available: true })
   const result = await runPipeline({
     config,
     adapter,
-    emitter: new I18nextEmitter({ namespaceMode: 'merge' }),
+    sources: [{ file: 'common.json', namespace: 'common' }],
     cwd: dir,
   })
   return { result, model, dir, adapter }
 }
 
 describe('echo rejection in the engine', () => {
+  it('withholds a duplicated response ID without discarding unrelated valid batch members', async () => {
+    const { result, model, dir } = await run(items => {
+      const rows = translate(items)
+      const first = rows[0]
+      return first ? [...rows, { ...first, text: 'Ambiguous answer' }] : rows
+    }, { retries: 0, count: 10 })
+    expect(result).toMatchObject({ translated: 9, failed: 1, pending: 1 })
+    expect(requestSizes(model)).toEqual([10])
+    const output: unknown = JSON.parse(readFileSync(join(dir, 'output/es.json'), 'utf8'))
+    expect(output).not.toHaveProperty('key000')
+    expect(Object.keys(output ?? {})).toHaveLength(9)
+  })
+
   it('re-requests echoed items in halves until the provider translates them', async () => {
     const { result, model, dir } = await run(items => items.length > 1 ? echoSource(items) : translate(items))
 
@@ -127,7 +140,7 @@ describe('echo rejection in the engine', () => {
 
     expect(result).toMatchObject({ translated: 5, failed: 0, acceptedEchoes: { es: 5 } })
     expect(result.acceptedEchoIds).toEqual({
-      es: ['common::details::::', 'common::diesel::::', 'common::email::::', 'common::iban::::', 'common::status::::'],
+      es: ['details', 'diesel', 'email', 'iban', 'status'].map(key => JSON.stringify(['common', [key]])),
     })
     const single = model.doGenerateCalls.filter(call => itemCount(call) === 1)
     expect(single).toHaveLength(5)

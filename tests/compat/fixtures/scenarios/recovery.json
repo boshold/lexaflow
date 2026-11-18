@@ -1,0 +1,38 @@
+{
+  "source": {
+    "panel.title": "Neues Papierfach"
+  },
+  "before": {
+    "output": {
+      "panel": {
+        "title": "Old paper tray"
+      }
+    },
+    "revision": 7
+  },
+  "after": {
+    "output": {
+      "panel": {
+        "title": "New paper tray"
+      }
+    },
+    "revision": 8
+  },
+  "boundaries": [
+    "stage-output",
+    "stage-lock",
+    "flush-journal",
+    "replace-output",
+    "replace-lock",
+    "flush-committed-pair",
+    "remove-journal"
+  ],
+  "assertions": [
+    "Recovery produces a valid before/after output-state pair or refuses with RECOVERY_REQUIRED.",
+    "Concurrent cooperative writer cannot steal a live owner nonce.",
+    "External output/source edits after planning produce OUTPUT_CHANGED/SOURCE_CHANGED without overwriting the edit.",
+    "Coherent reads retry at most twice, then report CONCURRENT_MODIFICATION.",
+    "Unchanged rerun leaves output/lock bytes and revision unchanged."
+  ],
+  "note": "Fault injection recipe, not a production journal format or a claim of power-loss/network-filesystem atomicity."
+}

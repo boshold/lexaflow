@@ -41,11 +41,10 @@ describe('resolveConfig', () => {
     expect(resolve).toThrowError(/Invalid lexaflow config:\n  - translation\.maxCost:/)
   })
 
-  it('requires deepl config when the default adapter is used', () => {
+  it('allows provider-free configuration before eligible work', () => {
     const { adapter: _adapter, ...withoutAdapter } = baseConfig
     const resolve = () => resolveConfig(withoutAdapter)
-    expect(resolve).toThrowError(ConfigError)
-    expect(resolve).toThrowError(/  - deepl: Required when adapter is "deepl"/)
+    expect(resolve).not.toThrow()
   })
 
   it('reports missing environment variables with their config path', () => {

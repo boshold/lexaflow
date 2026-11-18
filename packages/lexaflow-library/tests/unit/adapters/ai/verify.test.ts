@@ -1,10 +1,16 @@
 import { describe, expect, it } from 'vitest'
-import { verifyItem } from '../../../../src/adapters/ai/verify.js'
+import { joinForms, verifyItem } from '../../../../src/adapters/ai/verify.js'
 import type { TextChecks } from '../../../../src/adapters/ai/verify.js'
 import type { EchoOptions } from '../../../../src/core/echo.js'
+import type { ResolvedPluralProfile } from '../../../../src/core/plural-profile.js'
 import type { InterpolationConfig } from '../../../../src/types/config.js'
+import type { ModelForms } from '../../../../src/adapters/ai/response.js'
 
 const interpolation: InterpolationConfig = { prefix: '{{', suffix: '}}' }
+
+const englishProfile: ResolvedPluralProfile = {
+  mode: 'cldr', locale: 'en', decimals: 'cldr', forms: 2, categories: ['one', 'other'], leadingZero: false,
+}
 
 function verify(source: string, translation: string, maxLength?: number) {
   return verifyItem({ source, translation, maxLength, interpolation })
@@ -110,6 +116,7 @@ describe('AI translation verifier', () => {
         ok: false,
         failures: [{ code: 'max_length', reason: 'text is 8 characters, limit is 7' }],
       })
+    expect(verify('Name', ' Name ', 4)).toMatchObject({ ok: false, failures: [{ code: 'max_length' }] })
   })
 })
 
@@ -164,6 +171,185 @@ describe('AI translation verifier with pipe plurals', () => {
 
   it('does not count pipes when no form count is given', () => {
     expect(verifyItem({ source: 'A', translation: 'A | B', interpolation }).ok).toBe(true)
+  })
+})
+
+describe('count review category collapse', () => {
+  it('accepts the explicit lone-other collapse when the override omits other', () => {
+    expect(verifyItem({
+      source: 'Total: <x id="1">count</x>', translation: '',
+      forms: [{ category: 'other', text: 'Suma: <x id="1">count</x>' }],
+      formCategories: ['one', 'few', 'many'], pipePluralForms: 3, pipePluralCategories: ['one', 'few', 'many'],
+      countMessage: true, acceptOneForm: true, interpolation,
+    })).toEqual({ ok: true, text: 'Suma: <x id="1">count</x>' })
+  })
+
+  const refused: Array<{ name: string; forms: ModelForms; oneFormValid: boolean }> = [
+    { name: 'ordinary translation', forms: [{ category: 'other', text: 'Suma' }], oneFormValid: false },
+    { name: 'unknown zero', forms: [{ category: 'zero', text: 'Suma' }], oneFormValid: true },
+    { name: 'mixed categories', forms: [{ category: 'other', text: 'Suma' }, { category: 'one', text: 'Suma' }], oneFormValid: true },
+    { name: 'duplicate other', forms: [{ category: 'other', text: 'Suma' }, { category: 'other', text: 'Suma' }], oneFormValid: true },
+    { name: 'blank form', forms: [{ category: 'other', text: ' ' }], oneFormValid: true },
+    { name: 'piped form', forms: [{ category: 'other', text: 'Suma | Suma' }], oneFormValid: true },
+  ]
+  it.each(refused)('refuses $name', ({ forms, oneFormValid }) => {
+    expect(joinForms(forms, ['one', 'few', 'many'], oneFormValid)).toHaveProperty('failure.code', 'plural_forms')
+  })
+
+  it('does not allow collapse to remove the count token', () => {
+    const result = verifyItem({
+      source: 'Total: <x id="1">count</x>', translation: '',
+      forms: [{ category: 'other', text: 'Suma' }], formCategories: ['one', 'few', 'many'],
+      pipePluralForms: 3, pipePluralCategories: ['one', 'few', 'many'], countMessage: true, acceptOneForm: true, interpolation,
+    })
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.failures).toContainEqual(expect.objectContaining({ code: 'tag_missing' }))
+  })
+})
+
+describe('proven plural slot token safety', () => {
+  function scalar(translation: string, pluralFormIndex: number, overrides: Partial<Parameters<typeof verifyItem>[0]> = {}) {
+    return verifyItem({
+      source: '<x id="1">count</x> items for <x id="2">name</x>', translation,
+      pluralProfile: englishProfile, countVariables: ['count'], pluralFormIndex, interpolation, ...overrides,
+    })
+  }
+
+  it('allows complete count omission only in a formally proven singleton scalar slot', () => {
+    expect(scalar('One item for <x id="2">name</x>', 0)).toEqual({ ok: true, text: 'One item for <x id="2">name</x>' })
+    expect(scalar('Items for <x id="2">name</x>', 1).ok).toBe(false)
+    expect(scalar('One item', 0).ok).toBe(false)
+    expect(scalar('<x id="1">count</x> items', 0).ok).toBe(false)
+  })
+
+  it('does not prove unknown, recurring, final or collapsed slots', () => {
+    for (const pluralProfile of [
+      { ...englishProfile, locale: 'ru' },
+      { ...englishProfile, locale: 'lv', categories: ['zero', 'other'], leadingZero: true },
+      { ...englishProfile, mode: 'source' },
+      { ...englishProfile, categories: ['other', 'one'] },
+    ] satisfies ResolvedPluralProfile[]) {
+      expect(scalar('One item for <x id="2">name</x>', 0, { pluralProfile }).ok).toBe(false)
+    }
+    expect(scalar('One item for <x id="2">name</x>', 0, { pluralProfile: undefined }).ok).toBe(false)
+    expect(scalar('One item for <x id="2">name</x>', 0, { countVariables: undefined }).ok).toBe(false)
+    expect(scalar('One item for <x id="2">name</x>', 1, { pluralProfile: { ...englishProfile, categories: ['other', 'one'] } }).ok).toBe(false)
+    expect(verifyItem({
+      source: '<x id="1">count</x> items', translation: 'Some items',
+      countMessage: true, acceptOneForm: true, pipePluralForms: 2, pipePluralCategories: ['one', 'other'],
+      pluralProfile: englishProfile, countVariables: ['count'], interpolation,
+    }).ok).toBe(false)
+  })
+
+  it.each(['en', 'de', 'cs', 'sk'])('uses the formal singleton proof for %s', (locale) => {
+    const pluralProfile: ResolvedPluralProfile = locale === 'cs' || locale === 'sk'
+      ? { ...englishProfile, locale, forms: 4, categories: ['one', 'few', 'many', 'other'] }
+      : { ...englishProfile, locale }
+    expect(scalar('One item for <x id="2">name</x>', 0, { pluralProfile }).ok).toBe(true)
+  })
+
+  it('allows only Arabic zero/one/two singleton slots', () => {
+    const pluralProfile: ResolvedPluralProfile = { ...englishProfile, locale: 'ar', forms: 6, categories: ['zero', 'one', 'two', 'few', 'many', 'other'], leadingZero: true }
+    for (const index of [0, 1, 2]) expect(scalar('Items for <x id="2">name</x>', index, { pluralProfile }).ok).toBe(true)
+    for (const index of [3, 4, 5]) expect(scalar('Items for <x id="2">name</x>', index, { pluralProfile }).ok).toBe(false)
+  })
+
+  it('proves an explicit extra zero slot without making fractional fallback optional', () => {
+    const input = {
+      source: '<x id="1">count</x> items | <x id="2">count</x> items | <x id="3">count</x> items',
+      pipePluralForms: 3, pipePluralCategories: ['zero', 'one', 'other'], pluralProfile: englishProfile,
+      countVariables: ['count'], interpolation,
+    }
+    expect(verifyItem({ ...input, translation: 'No items | One item | <x id="3">count</x> items' }).ok).toBe(true)
+    expect(verifyItem({ ...input, translation: 'No items | One item | Some items' }).ok).toBe(false)
+  })
+
+  it('never treats protected literals or links as count placeholders', () => {
+    for (const name of ["{'count'}", '@:count']) {
+      expect(verifyItem({
+        source: `<x id="1">${name}</x>`, translation: 'One', pluralProfile: englishProfile,
+        pluralFormIndex: 0, countVariables: [name], interpolation,
+      }).ok).toBe(false)
+    }
+  })
+
+  it('rejects partial removal of repeated count tokens and ordinary multiplicity changes', () => {
+    expect(scalar('<x id="1">count</x> items for <x id="2">name</x>', 0, {
+      source: '<x id="1">count</x> <x id="1">count</x> items for <x id="2">name</x>',
+    }).ok).toBe(false)
+    expect(scalar('One item for <x id="2">name</x>', 0, {
+      source: '<x id="1">count</x> items for <x id="2">name</x> and <x id="2">name</x>',
+    }).ok).toBe(false)
+  })
+
+  it('checks every target form and repairs cloned token IDs without losing multiplicity', () => {
+    const input = {
+      source: '<x id="1">count</x> for <x id="2">name</x> <x id="3">name</x> | <x id="4">count</x> for <x id="5">name</x> <x id="6">name</x>',
+      pipePluralForms: 2, pipePluralCategories: ['one', 'other'], pluralProfile: englishProfile,
+      countVariables: ['count'], interpolation,
+    }
+    expect(verifyItem({ ...input, translation: 'One for <x id="2">name</x> <x id="3">name</x> | <x id="4">count</x> for <x id="5">name</x> <x id="6">name</x>' }).ok).toBe(true)
+    expect(verifyItem({ ...input, translation: 'One for <x id="2">name</x> | <x id="4">count</x> for <x id="5">name</x> <x id="6">name</x>' }).ok).toBe(false)
+    expect(verifyItem({ ...input, translation: 'One for <x id="2">name</x> <x id="3">name</x> | Many for <x id="5">name</x> <x id="6">name</x>' }).ok).toBe(false)
+  })
+
+  it('preserves per-form literal and linked-message parity during count collapse', () => {
+    const input = {
+      source: '<x id="1">count</x> <x id="2">@:{\'unit\'}</x> <x id="3">{\'@\'}</x> | <x id="4">count</x> <x id="5">@:{\'unit\'}</x> <x id="6">{\'@\'}</x>',
+      countMessage: true, acceptOneForm: true, pipePluralForms: 2, pipePluralCategories: ['one', 'other'],
+      pluralProfile: englishProfile, countVariables: ['count'], protectVueI18nSyntax: true, interpolation,
+    }
+    expect(verifyItem({ ...input, translation: '<x id="1">count</x> <x id="2">@:{\'unit\'}</x> <x id="3">{\'@\'}</x>' }).ok).toBe(true)
+    expect(verifyItem({ ...input, pluralProfile: undefined, translation: '<x id="1">count</x> <x id="2">@:{\'unit\'}</x> <x id="3">{\'@\'}</x>' }).ok).toBe(true)
+    expect(verifyItem({ ...input, translation: '<x id="1">count</x> <x id="2">@:{\'other\'}</x> <x id="3">{\'@\'}</x>' })).toMatchObject({ ok: true })
+    expect(verifyItem({ ...input, translation: '<x id="1">count</x> <x id="3">{\'@\'}</x>' }).ok).toBe(false)
+  })
+
+  it('preserves raw links and literals per projected form during count collapse', () => {
+    const input = {
+      source: "<x id=\"1\">count</x> $t(unit) {'@'} | <x id=\"2\">count</x> $t(unit) {'@'}",
+      countMessage: true, acceptOneForm: true, pipePluralForms: 2, pipePluralCategories: ['one', 'other'],
+      pluralProfile: englishProfile, countVariables: ['count'], protectVueI18nSyntax: true, interpolation,
+    }
+    expect(verifyItem({ ...input, translation: "<x id=\"1\">count</x> $t(unit) {'@'}" }).ok).toBe(true)
+    expect(verifyItem({ ...input, pluralProfile: undefined, translation: "<x id=\"1\">count</x> $t(unit) {'@'}" }).ok).toBe(true)
+    expect(verifyItem({ ...input, translation: "<x id=\"1\">count</x> $t(other) {'@'}" }).ok).toBe(false)
+    expect(verifyItem({ ...input, translation: '<x id="1">count</x> $t(unit)' }).ok).toBe(false)
+  })
+
+  it('keeps common per-form multiplicity strict even without singleton proof metadata', () => {
+    const input = {
+      source: '<x id="1">count</x> <x id="2">count</x> | <x id="3">count</x> <x id="4">count</x>',
+      pipePluralForms: 3, pipePluralCategories: ['one', 'few', 'many'], interpolation,
+    }
+    expect(verifyItem({ ...input, translation: '<x id="1">count</x> | <x id="3">count</x> | <x id="3">count</x>' }).ok).toBe(false)
+    expect(verifyItem({ ...input, translation: '<x id="1">count</x> <x id="2">count</x> | <x id="3">count</x> <x id="4">count</x> | <x id="3">count</x> <x id="4">count</x>' }).ok).toBe(true)
+  })
+
+  it('refuses moving tokens or links between unambiguously mapped forms without profile metadata', () => {
+    expect(verifyItem({
+      source: '<x id="1">name</x> and <x id="2">name</x> | Nobody',
+      translation: '<x id="1">name</x> | <x id="2">name</x>', pipePluralForms: 2, interpolation,
+    }).ok).toBe(false)
+    expect(verifyItem({ source: '$t(one) | $t(other)', translation: '$t(other) | $t(one)', pipePluralForms: 2, interpolation }).ok).toBe(false)
+  })
+
+  it('maps unprojected source forms and checks markup in each added form', () => {
+    const pluralProfile: ResolvedPluralProfile = {
+      mode: 'cldr', locale: 'pl', decimals: 'last', forms: 3, categories: ['one', 'few', 'many'], leadingZero: false, sourceFormIndices: [0, 1, 1],
+    }
+    const input = {
+      source: '<b><x id="1">count</x> item</b> | <b><x id="2">count</x> items</b>',
+      pluralProfile, countVariables: ['count'], pipePluralForms: 3, pipePluralCategories: ['one', 'few', 'many'], interpolation,
+    }
+    expect(verifyItem({ ...input, translation: '<b><x id="1">count</x> rzecz</b> | <b><x id="2">count</x> rzeczy</b> | <b><x id="2">count</x> rzeczy</b>' }).ok).toBe(true)
+    expect(verifyItem({ ...input, translation: '<b><x id="1">count</x> rzecz</b> | <b><x id="2">count</x> rzeczy</b> | <strong><x id="2">count</x> rzeczy</strong>' }).ok).toBe(false)
+  })
+
+  it('measures each proven form against its length limit', () => {
+    const input = { source: 'item | items', pluralProfile: englishProfile, pipePluralForms: 2, interpolation, maxLength: 4 }
+    expect(verifyItem({ ...input, translation: 'One | Many' }).ok).toBe(true)
+    expect(verifyItem({ ...input, translation: 'One | Several' })).toMatchObject({ ok: false, failures: [{ code: 'max_length' }] })
   })
 })
 

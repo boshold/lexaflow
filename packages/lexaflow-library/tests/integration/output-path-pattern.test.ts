@@ -4,11 +4,14 @@ import { resolve, join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createEngine } from '../../src/api/engine.js'
 import { ConfigError } from '../../src/core/errors.js'
-import { hash } from '../../src/lock/hasher.js'
-import { TranslationLockSchema } from '../../src/lock/schema.js'
+import { createHash } from 'node:crypto'
+import { parseLock, serializeLock, emptyLock } from '../../src/lock/manager.js'
+import { createGroupId } from '../../src/utils/identity.js'
 import type { TranslationLock } from '../../src/lock/manager.js'
 import type { LexaflowConfig } from '../../src/types/config.js'
 import type { TranslateBatchRequest, TranslationAdapter } from '../../src/types/adapter.js'
+
+const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 
 let dir: string
 
@@ -63,7 +66,6 @@ function config(adapter: TranslationAdapter, overrides: Partial<LexaflowConfig> 
     sourceFiles: ['i18n/source/**/de.json5'],
     source: { path: 'i18n/source/{namespace}/{locale}.json5' },
     outputFormat: 'nuxt-i18n',
-    // Writes resolve against the real process cwd, so pass absolute paths
     outputDir: join(dir, 'i18n/locales'),
     lockFile: join(dir, 'i18n/lexaflow.lock.json'),
     interpolation: { prefix: '{', suffix: '}' },
@@ -82,7 +84,7 @@ function config(adapter: TranslationAdapter, overrides: Partial<LexaflowConfig> 
 }
 
 function lockFile(path = 'i18n/lexaflow.lock.json'): TranslationLock {
-  return TranslationLockSchema.parse(read(path))
+  return parseLock(readFileSync(join(dir, path), 'utf8'), path)
 }
 
 beforeEach(() => {
@@ -134,13 +136,13 @@ describe('output.path and source.path', () => {
     const engine = createEngine(config(adapter))
     await engine.translate()
 
-    expect(Object.keys(lockFile().entries).sort()).toEqual([
-      '::save::::',
-      '::title::::',
-      'admin::orders::::',
-      'admin::save::::',
-      'shop::cart::::',
-      'shop::checkout::::',
+    expect(Object.keys(lockFile().groups).sort()).toEqual([
+      createGroupId('', ['save']),
+      createGroupId('', ['title']),
+      createGroupId('admin', ['orders']),
+      createGroupId('admin', ['save']),
+      createGroupId('shop', ['cart']),
+      createGroupId('shop', ['checkout']),
     ])
     const before = readFileSync(join(dir, 'i18n/lexaflow.lock.json'), 'utf-8')
 
@@ -169,85 +171,62 @@ describe('output.path and source.path', () => {
     await expect(engine.translate()).rejects.toThrow('put the placeholder in its own path segment')
   })
 
-  it('merges all namespaces into one file with the merge preset instead of letting the last one win', async () => {
+  it('rejects colliding runtime leaves across namespaces in the merge preset', async () => {
     const adapter = mockAdapter()
-    await createEngine(config(adapter, {
+    await expect(createEngine(config(adapter, {
       output: { namespaceMode: 'merge', indent: 2, sortKeys: true, flatKeys: true },
-    })).translate()
-
-    expect(read('i18n/locales/en.json')).toEqual({
-      cart: '[en] Warenkorb',
-      checkout: '[en] Kasse',
-      orders: '[en] Aufträge',
-      save: '[en] Speichern',
-      title: '[en] Start',
-    })
-    expect(read('i18n/locales/de.json')).toEqual({ cart: 'Warenkorb', checkout: 'Kasse', orders: 'Aufträge', save: 'Speichern', title: 'Start' })
-
-    vi.mocked(adapter.translateBatch).mockClear()
-    const dry = await createEngine(config(adapter, {
-      output: { namespaceMode: 'merge', indent: 2, sortKeys: true, flatKeys: true },
-    })).translate({ dry: true })
-    expect(dry.pending).toBe(0)
+    })).translate()).rejects.toThrow(/collision/i)
+    expect(adapter.translateBatch).not.toHaveBeenCalled()
   })
+
 })
 
 describe('carrying over locks from one config per namespace', () => {
   const oldLocks = { '': 'i18n/lexaflow/main.lock.json', 'admin': 'i18n/lexaflow/admin.lock.json', shop: 'i18n/lexaflow/shop.lock.json' }
 
   function writeOldSetup(): void {
-    // Old setup: one config per folder, every namespace was the file basename "de"
-    for (const [namespace, values] of Object.entries(sources)) {
-      const entries = Object.fromEntries(Object.entries(values).map(([key, value]) => [
-        `de::${key}::::`,
-        { sourceHash: hash(value), translatedAt: '2026-01-01T00:00:00.000Z', targets: { en: hash(`old ${value}`) } },
-      ]))
-      write(oldLocks[namespace as keyof typeof oldLocks], JSON.stringify({ version: 3, generatedAt: '2026-01-01T00:00:00.000Z', entries }))
+    for (const [namespace, file] of Object.entries(oldLocks)) {
+      const values = namespace === 'admin' ? sources.admin : namespace === 'shop' ? sources.shop : sources['']
+      const lock = emptyLock()
+      for (const [key, value] of Object.entries(values)) lock.groups[createGroupId('de', [key])] = {
+        targets: { en: { inputHash: hash(value), valueHash: hash(`old ${value}`), origin: 'baseline' } },
+      }
+      write(file, serializeLock(lock))
       const output = Object.fromEntries(Object.entries(values).map(([key, value]) => [key, `old ${value}`]))
       write(namespace === '' ? 'i18n/locales/en.json' : `i18n/locales/${namespace}/en.json`, JSON.stringify(output))
     }
   }
 
-  it('lock merge renames the namespace of each old lock, so nothing is pending', async () => {
+  it('remaps grouped namespaces without inventing current input hashes; explicit adopt accepts them', async () => {
     writeOldSetup()
-    const adapter = mockAdapter()
-    const engine = createEngine(config(adapter))
-
-    const result = await engine.mergeLocks({
-      sources: Object.entries(oldLocks).map(([namespace, file]) => ({ file, namespace })),
-    })
-
-    expect(result).toEqual({ added: 6, unchanged: 0, conflicts: [], written: true })
-    expect(lockFile().entries['shop::cart::::']).toEqual({ sourceHash: hash('Warenkorb'), targets: { en: hash('old Warenkorb') } })
-    expect(lockFile().entries['::title::::']).toBeDefined()
-    const dry = await engine.translate({ dry: true })
-    expect(dry.pending).toBe(0)
+    const engine = createEngine(config(mockAdapter()))
+    const result = await engine.mergeLocks({ sources: Object.entries(oldLocks).map(([namespace, file]) => ({ file, namespace })) })
+    expect(result).toMatchObject({ added: 6, unchanged: 0, conflicts: [], written: true })
+    expect(lockFile().groups[createGroupId('shop', ['cart'])]?.targets.en).toEqual({ inputHash: hash('Warenkorb'), valueHash: hash('old Warenkorb'), origin: 'baseline' })
+    expect((await engine.translate({ dry: true })).pending).toBe(6)
+    expect((await engine.adopt({ locales: ['en'] })).locales[0]).toMatchObject({ adopted: 6 })
+    expect((await engine.translate({ dry: true })).pending).toBe(0)
   })
 
-  it('lock merge keeps adopted markers and reports conflicts without overwriting', async () => {
+  it('keeps whole human states and reports conflicts without overwriting', async () => {
     writeOldSetup()
-    write(oldLocks.shop, JSON.stringify({
-      version: 7,
-      entries: { 'de::cart::::': { sourceHash: hash('Warenkorb'), targets: { en: hash('Basket') }, adopted: ['en'] } },
-    }))
-    write('i18n/lexaflow.lock.json', JSON.stringify({
-      version: 7,
-      entries: { '::save::::': { sourceHash: hash('Speichern'), targets: { en: hash('Store') } } },
-    }))
+    const incoming = emptyLock()
+    incoming.groups[createGroupId('de', ['save'])] = { targets: { en: { inputHash: hash('Speichern'), valueHash: hash('Incoming'), origin: 'human' } } }
+    write(oldLocks[''], serializeLock(incoming))
+    const current = emptyLock()
+    current.groups[createGroupId('', ['save'])] = { targets: { en: { inputHash: hash('Speichern'), valueHash: hash('Store'), origin: 'machine' } } }
+    write('i18n/lexaflow.lock.json', serializeLock(current))
     const engine = createEngine(config(mockAdapter()))
-
     const result = await engine.mergeLocks({ sources: [{ file: oldLocks.shop, namespace: 'shop' }, { file: oldLocks[''], namespace: '' }] })
-
-    expect(result).toMatchObject({ added: 2, unchanged: 0, conflicts: ['::save::::'], written: true })
-    expect(lockFile().entries['shop::cart::::']!.adopted).toEqual(['en'])
-    expect(lockFile().entries['::save::::']!.targets.en).toBe(hash('Store'))
+    expect(result).toMatchObject({ added: 2, unchanged: 0, conflicts: [JSON.stringify([createGroupId('', ['save']), 'en'])], written: true })
+    expect(lockFile().groups[createGroupId('', ['save'])]?.targets.en?.valueHash).toBe(hash('Store'))
   })
 
   it('lock merge rejects a missing source lock and the own lock file', async () => {
     const engine = createEngine(config(mockAdapter()))
-    await expect(engine.mergeLocks({ sources: [{ file: 'missing.lock.json', namespace: 'shop' }] })).rejects.toThrow('does not exist')
-    write('i18n/lexaflow.lock.json', '{"version":4,"entries":{}}')
-    await expect(engine.mergeLocks({ sources: [{ file: 'i18n/lexaflow.lock.json', namespace: 'shop' }] })).rejects.toThrow('own lock file')
+    await expect(engine.mergeLocks({ sources: [{ file: 'missing.lock.json', namespace: 'shop' }] })).rejects.toThrow(/read|persist/i)
+    write('i18n/lexaflow.lock.json', serializeLock(emptyLock()))
+    await expect(engine.mergeLocks({ sources: [{ file: 'i18n/lexaflow.lock.json', namespace: 'shop' }] })).rejects.toThrow(/alias|destination/i)
   })
 
   it('alternatively, adopt accepts the existing output as an unmarked baseline', async () => {
@@ -257,7 +236,7 @@ describe('carrying over locks from one config per namespace', () => {
     const result = await engine.adopt({ locales: ['en'] })
 
     expect(result.locales[0]).toMatchObject({ adopted: 6, handEdited: 0, missing: 0 })
-    expect(Object.values(lockFile().entries).every(entry => entry.adopted === undefined)).toBe(true)
+    expect(Object.values(lockFile().groups).every(group => group.targets.en?.origin === 'baseline')).toBe(true)
     expect((await engine.translate({ dry: true })).pending).toBe(0)
   })
 })
