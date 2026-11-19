@@ -1,6 +1,6 @@
 {
   "name": "@bosdev/lexaflow-nuxt",
-  "version": "0.8.3",
+  "version": "0.8.4",
   "type": "module",
   "engines": {
     "node": "^22.22.0 || ^24.11.0 || >=26.0.0"
