@@ -384,7 +384,8 @@ describe('grouped standalone flagged review', () => {
 
   it('corrects and remembers an omitted-other count collapse through the real adapter and group gate', async () => {
     const ai = { provider: 'google', glossary: { pl: { Total: 'Suma' } } }
-    const f = await fixture({ total: 'Total: {{count}}' }, { targetLocales: ['pl'], output: { pipePlurals: 'cldr', pluralForms: { pl: ['one', 'few', 'many'] } },
+    // A display-only count label stays one form unless $countMessage marks it
+    const f = await fixture({ total: { $value: 'Total: {{count}}', $countMessage: true } }, { targetLocales: ['pl'], output: { pipePlurals: 'cldr', pluralForms: { pl: ['one', 'few', 'many'] } },
       ai })
     const model = scriptedModel([{ json: { confirmedIds: [], corrections: [{ id: '1', text: '',
       forms: [{ category: 'other', text: 'Suma: <x id="1">count</x>' }], reason: 'Use the glossary' }] } }])

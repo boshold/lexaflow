@@ -255,7 +255,7 @@ Run `pnpm exec lexaflow translate --dry` to inspect the request, token, and list
 
 `adapter` defaults to `'ai'` when the config has an `ai` section and no `deepl` section; otherwise it defaults to `'deepl'`.
 
-The estimate counts tokens offline with the `o200k_base` encoding, adds the JSON the model returns around each item, and prices every request on its own, so a long-prompt price tier only applies when a single request exceeds it. For Anthropic it also multiplies the counts by a calibrated factor (1.08) and adds a fixed 1,300 input tokens per request. It is an approximation. The usage summary after a run shows available measurements and marks missing measurements as unknown.
+The estimate counts tokens offline with the `o200k_base` encoding, adds the JSON the model returns around each item, and prices every request on its own, so a long-prompt price tier only applies when a single request exceeds it. For Anthropic it scales the counts to Claude's tokenizer and adds what the API adds per request, see [How the Anthropic estimate is calibrated](#how-the-anthropic-estimate-is-calibrated). It also adds collected retries for 1 percent of the items. It is an approximation. The usage summary after a run shows available measurements and marks missing measurements as unknown.
 
 The other API providers work the same way. Set the provider's variable from the table and change `provider` and `apiKey`, for example `provider: 'openai'` with `apiKey: '$OPENAI_API_KEY'`. If you leave `apiKey` out, lexaflow reads the provider's variable from the environment.
 
@@ -534,7 +534,7 @@ qa: {
 },
 ```
 
-The `qa` section applies: `lengthRatio`, `unchangedAllowlist`, and `severity` set to `'off'` to skip a check. The log reports per locale how many items were flagged and how many review requests were sent, and the usage report after `translate` prints `Review flagged es: 12 of 340 item(s)` (`reviewFlagged` in the result of `engine.translate()`). The `--dry` estimate cannot know the real share, so it assumes that 10 percent of the items are flagged and says so; the `leftover` trigger does not change that assumption.
+The `qa` section applies: `lengthRatio`, `unchangedAllowlist`, and `severity` set to `'off'` to skip a check. The log reports per locale how many items were flagged and how many review requests were sent, and the usage report after `translate` prints `Review flagged es: 12 of 340 item(s)` (`reviewFlagged` in the result of `engine.translate()`). The `--dry` estimate cannot know the real share, so it assumes that 2 percent of the items are flagged (`ai.reviewFlaggedShare`, a number from 0 to 1) and says so; the `leftover` trigger does not change that assumption. Set the share from the `Review flagged` lines of earlier runs.
 
 ### Echo rejection
 
@@ -581,13 +581,23 @@ Every translate and review request repeats the same prefix: the instructions (ru
 
 Anthropic ignores a marked prefix that is shorter than the model's minimum (512 tokens for most 5.x models, 1,024 for Claude Sonnet 5, 1,024 to 4,096 for older ones). lexaflow does not mark such a prefix. Set `promptCache: false` to send no marker at all.
 
-The run summary prices cache writes and reads from the usage the provider reports, and the `Cache read` column shows the tokens read from the cache. `--dry` and `--max-cost` assume the same: per locale and prefix, one write and then reads, as long as the model's minimum is known and reached. With an unknown model, the estimate assumes no caching. A run with long pauses (rate limits, a slow review model) can let entries expire and write them again, so the real cost can be a little higher than the estimate.
+The run summary prices cache writes and reads from the usage the provider reports, and the `Cache read` column shows the tokens read from the cache. `--dry` and `--max-cost` assume the same: per locale and prefix, one write and then reads, as long as the model's minimum is known and reached. With an unknown model, the estimate assumes no caching. A run with long pauses (rate limits, a slow review model) can let entries expire and write them again, so the real cost can be a little higher than the estimate. A prefix that only one planned request of a locale run uses (often the single flagged-review request) is sent without a marker, since its write would cost more than plain input and nothing would read it; the estimate does the same.
+
+#### How the Anthropic estimate is calibrated
+
+The estimate counts tokens with the `o200k_base` encoding offline. Claude's tokenizer counts more tokens for the same text, and more for non-English text than for English. The factors were measured with Anthropic's token counting endpoint (`count_tokens`, free) on real translate requests of a project with an English source and several target languages:
+
+- Prompt (instructions and items): between 1.4 and 1.8 times, more for the JSON items than for the instructions; lexaflow uses 1.58.
+- Answer: 1.5 to 1.8 times for the translated text, depending on the language; lexaflow uses 1.6.
+- Per request the API adds the output schema and its format prompt: 271 tokens for the plain schema and 447 for the plural schema; lexaflow adds 300.
+
+The estimate then adds retries for 1 percent of the items, collected into requests of 10, and assumes 2 percent flagged items for `review: 'flagged'` (`ai.reviewFlaggedShare`). With these values the estimate of one measured pilot run (Sonnet, several target languages) was 1 percent above its real cost with review and 3 percent below it for the translation requests alone. That is one run, not a guarantee. The numbers are estimates: other languages, longer notes or a different retry rate change the result, so compare the summary after a run with `--dry` before you set `--max-cost` close to it.
 
 For example, a locale run of 100 requests with a 2,000-token prefix on a model with a $3 per million input price spends $0.60 on the prefix without caching. With caching (reads at 0.1 times) it is one write (2,000 × 1.25) and 99 reads (2,000 × 0.1 each), about $0.07.
 
 ### Source hints
 
-`$note` gives the model context. `$maxLength` is a positive integer limit for the final translated text.
+`$note` gives the model context. `$maxLength` is a positive integer limit for the final translated text. `$countMessage` (`true` or `false`) decides whether a one-form value is a count message, see [Count messages](#count-messages).
 
 ```json
 {
@@ -601,7 +611,7 @@ For example, a locale run of 100 requests with a 2,000-token prefix on a model w
 }
 ```
 
-The AI adapter checks placeholders, linked messages, empty output, length limits, and required plural forms. It retries failed items separately.
+The AI adapter checks placeholders, linked messages, empty output, length limits, and required plural forms. Items that fail are retried after the locale's batches, collected into requests of up to 10 items, each with its earlier answer and the problem found. An item that fails again gets requests of its own until `translation.retries` is used up. Echoes keep their own path (see [Echo rejection](#echo-rejection)), and with `translation.failureMode: 'abort'` items are retried at once.
 
 ### Plural generation
 
@@ -649,10 +659,25 @@ The browser-safe helper has no Node imports. Its optional third argument must ma
 
 #### Count messages
 
-A single-form German source such as `{count} Dateien ausgewählt` can need multiple English or Czech forms. In CLDR mode (`vue-i18n` and `nuxt-i18n`), a message is count-aware when it has structured or pipe plural source forms, a placeholder named in `output.countVariables` (default `['count', 'n']`), or an existing value in any target locale with valid message syntax, at least two forms and exactly the plural forms of that locale (`pluralForms` and `pluralDecimals` applied). The last signal covers a source without a count placeholder whose count the application passes, for example `"Anhänge"` with a hand-written English `"Attachment | Attachments"`; it does not apply to `$raw` values or to the source-locale output. All target outputs are inspected even with `--locales`, so a run for one locale sees a plural written in another.
+A single-form German source such as `{count} Dateien ausgewählt` can need multiple English or Czech forms. In CLDR mode (`vue-i18n` and `nuxt-i18n`), a message is count-aware when it has structured or pipe plural source forms, a placeholder named in `output.countVariables` (default `['count', 'n']`) that is not a display-only count label (below), or an existing value in any target locale with valid message syntax, at least two forms and exactly the plural forms of that locale (`pluralForms` and `pluralDecimals` applied). The last signal covers a source without a count placeholder whose count the application passes, for example `"Anhänge"` with a hand-written English `"Attachment | Attachments"`; it does not apply to `$raw` values or to the source-locale output. All target outputs are inspected even with `--locales`, so a run for one locale sees a plural written in another.
 
 ```ts
 output: { pipePlurals: 'cldr', countVariables: ['count', 'n', 'total'] }
+```
+
+A display-only count label stays one form: a value whose count placeholders all stand in the parentheses at its end (`Loans ({count})`, `Loans ({count}):`, `Loans ({count}).`, `Results ({count}/{total})`) or after its last colon (`Loans: {count}`, `Loans: {count}.`), with no words in that part. Only a final `:` or `.` may follow the parentheses; `Loans ({count})!` or `Loans ({count}) today.` is no label (add `$countMessage: false` if it should stay one form). Such a label shows the number and nothing in it changes with the count. As a count message it would get plural forms, and in languages whose `one` form may omit the count (see above) it could render `Loan` for 1, without the number. `Cart ({count} items)`, `{count} items` and `Shelf {n}` stay count messages. An existing target with plural forms is no count hint for such a label.
+
+`$countMessage` overrides the rule for a one-form value: `false` keeps it one form (for example an index such as `Shelf {n}`), `true` makes it a count message although the rule would not (for example a label whose words change with the count in a target language, or a value without a count placeholder). `$countMessage: false` on a value with plural forms is a source error.
+
+After upgrading to 0.8.5, an existing target with plural forms of a value that is now a label is `MESSAGE_FORMS_INVALID`. A machine translation is rewritten as one form by the next `translate`. A protected target (adopted or hand-written) stays as it is and stays invalid until you choose: `translate --human-edits replace --keys <key>` replaces it with one form, or `$countMessage: true` on the source key keeps its plural forms valid.
+
+```json
+{
+  "library": {
+    "shelf": { "$value": "Shelf {n}", "$countMessage": false },
+    "renewals": { "$value": "Renewals ({count})", "$countMessage": true }
+  }
+}
 ```
 
 The provider must supply the target set; equal forms may collapse to one wording. A structurally valid one-form value alone does not prove expansion was fulfilled. Matching `count` state or explicit adoption records that acceptance. Missing mode never expands a present value; protected human/baseline and hand-written values also retain their policy. Status exposes `countPending` for ordinary locales.

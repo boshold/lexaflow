@@ -3,7 +3,7 @@ import type { AiConfig } from '../../types/config.js'
 import { buildBatches } from './batcher.js'
 import { effectiveTier, PROVIDER_INFO } from './provider-info.js'
 import type { AiBatch } from './batcher.js'
-import { buildInstructions, buildReviewInstructions, buildReviewPayload, buildUserPayload, formCategories, hasOptionalCountForms } from './prompt.js'
+import { buildInstructions, buildReviewInstructions, buildReviewPayload, buildUserPayload, formCategories } from './prompt.js'
 import { cacheMinimumTokens, promptCacheKey } from './prompt-cache.js'
 import type { InstructionOptions } from './prompt.js'
 import { countTokens } from './tokens.js'
@@ -13,8 +13,14 @@ import type { PriceLookup, UsageTokens } from './usage.js'
 const TRANSLATION_OUTPUT_FACTOR = 1.3
 export const REVIEW_OUTPUT_FACTOR = 0.1
 export const REVIEW_THINKING_ALLOWANCE = 256
-/** Assumed share of items the qa checks flag for `review: 'flagged'`; the real share is only known after translating */
-export const FLAGGED_REVIEW_SHARE = 0.1
+/** Default share of items the qa checks flag for `review: 'flagged'` (`ai.reviewFlaggedShare`); the real share is only known after translating */
+export const FLAGGED_REVIEW_SHARE = 0.02
+/** Share of items whose first answer fails verification and is retried (measured: about 1 %) */
+export const RETRY_SHARE = 0.01
+/** Items per collected retry request */
+export const RETRY_BATCH_SIZE = 10
+/** Retry hint per item: the problem the checks found */
+const RETRY_PROBLEM_TOKENS = 30
 
 export interface EstimateOptions {
   config: AiConfig
@@ -42,31 +48,49 @@ interface TokenTotals extends UsageTokens {
   requests: number
 }
 
+interface PlannedRequest extends TokenTotals {
+  /** Cached prefix (model, output schema, instructions); `followUp`: a retry that does not count as a planned use */
+  prefix?: { key: string; tokens: number; followUp?: boolean }
+}
+
+interface Measures {
+  input: TokenCounter
+  output: TokenCounter
+}
+
+function measuresFor(config: AiConfig, count: TokenCounter): Measures {
+  const info = PROVIDER_INFO[config.provider]
+  const scaled = (factor = 1): TokenCounter => async text => Math.ceil(await count(text) * factor)
+  return { input: scaled(info.inputTokenFactor), output: scaled(info.outputTokenFactor) }
+}
+
 /**
- * Prompt caching in the estimate: the first request of each prefix (model, output schema, instructions) writes it,
- * later ones read it. Only for a provider that needs an explicit marker, with caching on and a model whose minimum is
- * known and reached; the run is assumed to keep the 5-minute entries warm.
+ * Prompt caching in the estimate, like the adapter: a prefix that more than one planned request of the run uses is
+ * written by the first and read by the others (retries read it too); a prefix of a single planned request gets no
+ * marker. Only for a provider that needs an explicit marker, with caching on and a model whose minimum is known and
+ * reached; the run is assumed to keep the 5-minute entries warm.
  */
-class EstimateCache {
-  private readonly seen = new Set<string>()
-
-  constructor(private readonly model: string, private readonly overhead: number) {}
-
-  static for(config: AiConfig, model: string): EstimateCache | undefined {
-    const info = PROVIDER_INFO[config.provider]
-    if (!info.explicitPromptCache || config.promptCache === false || cacheMinimumTokens(model) === undefined) return undefined
-    return new EstimateCache(model, info.requestOverheadTokens ?? 0)
+function applyPromptCache(requests: PlannedRequest[], config: AiConfig, model: string): TokenTotals[] {
+  const info = PROVIDER_INFO[config.provider]
+  const minimum = cacheMinimumTokens(model)
+  const strip = ({ prefix: _prefix, ...totals }: PlannedRequest): TokenTotals => totals
+  if (!info.explicitPromptCache || config.promptCache === false || minimum === undefined) return requests.map(strip)
+  const uses = new Map<string, number>()
+  for (const { prefix } of requests) {
+    if (prefix && !prefix.followUp) uses.set(prefix.key, (uses.get(prefix.key) ?? 0) + 1)
   }
+  const written = new Set<string>()
+  return requests.map((request) => {
+    const { prefix } = request
+    if (!prefix || prefix.tokens < minimum || (uses.get(prefix.key) ?? 0) < 2) return strip(request)
+    if (written.has(prefix.key)) return { ...strip(request), cacheReadTokens: prefix.tokens, cacheWriteTokens: 0 }
+    written.add(prefix.key)
+    return { ...strip(request), cacheReadTokens: 0, cacheWriteTokens: prefix.tokens, cacheWrite5mTokens: prefix.tokens }
+  })
+}
 
-  /** Cache fields of one request whose scaled instructions are `instructionTokens` */
-  tokens(schema: string, instructions: string, instructionTokens: number): Pick<UsageTokens, 'cacheReadTokens' | 'cacheWriteTokens' | 'cacheWrite5mTokens'> {
-    const prefix = instructionTokens + this.overhead
-    if (prefix < (cacheMinimumTokens(this.model) ?? Infinity)) return {}
-    const key = promptCacheKey(this.model, schema, instructions)
-    if (this.seen.has(key)) return { cacheReadTokens: prefix, cacheWriteTokens: 0 }
-    this.seen.add(key)
-    return { cacheReadTokens: 0, cacheWriteTokens: prefix, cacheWrite5mTokens: prefix }
-  }
+function prefixOf(model: string, schema: string, instructions: string, instructionTokens: number, overhead: number): NonNullable<PlannedRequest['prefix']> {
+  return { key: promptCacheKey(model, schema, instructions), tokens: instructionTokens + overhead }
 }
 
 function isPluralBatch(batch: AiBatch): boolean {
@@ -84,21 +108,21 @@ export async function estimateAiRequest(
     countTokens: count,
   })
   const info = PROVIDER_INFO[options.config.provider]
-  const factor = info.tokenFactor ?? 1
-  const measure: TokenCounter = async text => Math.ceil(await count(text) * factor)
+  const measures = measuresFor(options.config, count)
   const overhead = info.requestOverheadTokens ?? 0
-  const translations = withOverhead(await estimateTranslations(batches, request, options.config, measure, options.instructionOptions,
-    EstimateCache.for(options.config, options.model)), overhead)
+  const reviewModel = options.reviewModel ?? options.model
+  const translations = applyPromptCache(withOverhead(await estimateTranslations(batches, request, options.config, options.model,
+    measures, overhead, options.instructionOptions), overhead), options.config, options.model)
   const review = request.skipReview ? false : options.config.review
   const reviewBatches = review === 'flagged'
-    ? await buildBatches(flaggedSample(request.texts), {
+    ? await buildBatches(flaggedSample(request.texts, options.config.reviewFlaggedShare ?? FLAGGED_REVIEW_SHARE), {
         batchSize: options.config.batchSize,
         maxTokens: Number.MAX_SAFE_INTEGER,
         countTokens: count,
       })
     : review ? batches : []
-  const reviews = withOverhead(await estimateReviews(reviewBatches, request, options.config, measure, options.instructionOptions,
-    EstimateCache.for(options.config, options.reviewModel ?? options.model)), overhead)
+  const reviews = applyPromptCache(withOverhead(await estimateReviews(reviewBatches, request, options.config, reviewModel,
+    measures, overhead, options.instructionOptions), overhead), options.config, reviewModel)
   const billing: UsageBilling = info.kind === 'subscription' ? 'subscription' : effectiveTier(options.config)
   const provider = {
     name: options.config.provider,
@@ -112,7 +136,7 @@ export async function estimateAiRequest(
   )
   const reviewMeter = new UsageMeter(
     provider,
-    options.reviewModel ?? options.model,
+    reviewModel,
     billing,
     options.priceLookup,
   )
@@ -147,14 +171,13 @@ export async function estimateAiReview(
     groupKey: text => translationById.get(text.id) ?? '',
   })
   const info = PROVIDER_INFO[options.config.provider]
-  const factor = info.tokenFactor ?? 1
-  const measure: TokenCounter = async text => Math.ceil(await count(text) * factor)
-  const requests: TokenTotals[] = []
-  const cache = EstimateCache.for(options.config, options.model)
+  const measures = measuresFor(options.config, count)
+  const overhead = info.requestOverheadTokens ?? 0
+  const planned: PlannedRequest[] = []
   for (const batch of batches) {
     const instructions = buildReviewInstructions(options.config, request.targetLocale, true,
-      options.instructionOptions?.pipePluralCategories ?? renderingFor(request.texts).pipePluralCategories, hasOptionalCountForms(batch.items))
-    const instructionTokens = await measure(instructions)
+      options.instructionOptions?.pipePluralCategories ?? renderingFor(request.texts).pipePluralCategories)
+    const instructionTokens = await measures.input(instructions)
     const firstId = (id: string): string => batch.idMap.get(id)?.[0] ?? id
     const payload = buildReviewPayload(batch, {
       sourceLocale: request.sourceLocale,
@@ -163,16 +186,16 @@ export async function estimateAiReview(
       config: options.config,
     }, new Map(batch.items.map(item => [item.id, translationById.get(firstId(item.id)) ?? ''])),
     new Map(batch.items.map(item => [item.id, flagsById.get(firstId(item.id)) ?? []])))
-    const itemTokens = await sumItemTokens(batch, measure)
-    requests.push({
+    planned.push({
       requests: 1,
-      ...cache?.tokens(isPluralBatch(batch) ? 'review-plural' : 'review', instructions, instructionTokens),
-      inputTokens: instructionTokens + await measure(payload) + (info.requestOverheadTokens ?? 0),
-      outputTokens: Math.ceil(itemTokens * REVIEW_OUTPUT_FACTOR)
-        + await reviewResponseOverhead(batch.items.map(item => item.id), measure)
+      prefix: prefixOf(options.model, isPluralBatch(batch) ? 'review-plural' : 'review', instructions, instructionTokens, overhead),
+      inputTokens: instructionTokens + await measures.input(payload) + overhead,
+      outputTokens: Math.ceil(await sumItemTokens(batch, measures.output) * REVIEW_OUTPUT_FACTOR)
+        + await reviewResponseOverhead(batch.items.map(item => item.id), measures.output)
         + (options.config.reviewReasoning === 'none' ? 0 : REVIEW_THINKING_ALLOWANCE),
     })
   }
+  const requests = applyPromptCache(planned, options.config, options.model)
   const billing: UsageBilling = info.kind === 'subscription' ? 'subscription' : effectiveTier(options.config)
   const meter = new UsageMeter({ name: options.config.provider, pricingProviderId: info.pricingProviderId }, options.model, billing, options.priceLookup)
   const listPrice = priceEach(requests, meter)
@@ -193,36 +216,56 @@ async function estimateTranslations(
   batches: AiBatch[],
   request: TranslateBatchRequest,
   config: AiConfig,
-  measure: TokenCounter,
+  model: string,
+  measures: Measures,
+  overhead: number,
   instructionOptions?: InstructionOptions,
-  cache?: EstimateCache,
-): Promise<TokenTotals[]> {
-  const requests: TokenTotals[] = []
-  const responseWrapperTokens = await measure(JSON.stringify({ items: [] }))
+): Promise<PlannedRequest[]> {
+  const requests: PlannedRequest[] = []
+  const responseWrapperTokens = await measures.output(JSON.stringify({ items: [] }))
+  const instructions = buildInstructions(config, { ...(instructionOptions ?? renderingFor(request.texts)), targetLocale: request.targetLocale })
+  const instructionTokens = await measures.input(instructions)
+  let items = 0
+  let itemInput = 0
+  let itemOutput = 0
   for (const batch of batches) {
-    const instructions = buildInstructions(config, { ...(instructionOptions ?? renderingFor(request.texts)), targetLocale: request.targetLocale, countOmission: hasOptionalCountForms(batch.items) })
-    const instructionTokens = await measure(instructions)
     const payload = buildUserPayload(batch, {
       sourceLocale: request.sourceLocale,
       targetLocale: request.targetLocale,
       targetPluralForms: request.targetPluralForms,
       config,
     })
-    const itemTokens = await sumItemTokens(batch, measure)
-    const itemOverhead = await sumResponseItemOverhead(batch, measure)
+    const payloadTokens = await measures.input(payload)
+    const outputTokens = Math.ceil(await sumItemTokens(batch, measures.output) * TRANSLATION_OUTPUT_FACTOR)
+      + await sumResponseItemOverhead(batch, measures.output)
+    items += batch.items.length
+    itemInput += payloadTokens
+    itemOutput += outputTokens
     requests.push({
       requests: 1,
-      ...cache?.tokens(isPluralBatch(batch) ? 'translation-plural' : 'translation', instructions, instructionTokens),
-      inputTokens: instructionTokens + await measure(payload),
-      outputTokens: Math.ceil(itemTokens * TRANSLATION_OUTPUT_FACTOR) + itemOverhead + responseWrapperTokens,
+      prefix: prefixOf(model, isPluralBatch(batch) ? 'translation-plural' : 'translation', instructions, instructionTokens, overhead),
+      inputTokens: instructionTokens + payloadTokens,
+      outputTokens: outputTokens + responseWrapperTokens,
+    })
+  }
+  // Retries: items whose answer failed verification, collected into requests of RETRY_BATCH_SIZE with the earlier attempt
+  const retried = Math.floor(items * RETRY_SHARE)
+  for (let left = retried; left > 0; left -= RETRY_BATCH_SIZE) {
+    const size = Math.min(left, RETRY_BATCH_SIZE)
+    const output = Math.ceil(itemOutput / items * size)
+    requests.push({
+      requests: 1,
+      prefix: { ...prefixOf(model, 'translation', instructions, instructionTokens, overhead), followUp: true },
+      inputTokens: instructionTokens + Math.ceil(itemInput / items * size) + output + RETRY_PROBLEM_TOKENS * size,
+      outputTokens: output + responseWrapperTokens,
     })
   }
   return requests
 }
 
-/** FLAGGED_REVIEW_SHARE of the texts (rounded up), spread evenly */
-function flaggedSample<T>(texts: readonly T[]): T[] {
-  const count = Math.ceil(Number((texts.length * FLAGGED_REVIEW_SHARE).toFixed(6)))
+/** `share` of the texts (rounded up), spread evenly */
+function flaggedSample<T>(texts: readonly T[], share: number): T[] {
+  const count = Math.ceil(Number((texts.length * share).toFixed(6)))
   return Array.from({ length: count }, (_, index) => texts[Math.floor(index * texts.length / count)]!)
 }
 
@@ -230,15 +273,16 @@ async function estimateReviews(
   batches: AiBatch[],
   request: TranslateBatchRequest,
   config: AiConfig,
-  measure: TokenCounter,
+  model: string,
+  measures: Measures,
+  overhead: number,
   instructionOptions?: InstructionOptions,
-  cache?: EstimateCache,
-): Promise<TokenTotals[]> {
-  const requests: TokenTotals[] = []
+): Promise<PlannedRequest[]> {
+  const requests: PlannedRequest[] = []
+  const instructions = buildReviewInstructions(config, request.targetLocale, config.review === 'flagged',
+    instructionOptions?.pipePluralCategories ?? renderingFor(request.texts).pipePluralCategories)
+  const instructionTokens = await measures.input(instructions)
   for (const batch of batches) {
-    const instructions = buildReviewInstructions(config, request.targetLocale, config.review === 'flagged',
-      instructionOptions?.pipePluralCategories ?? renderingFor(request.texts).pipePluralCategories, hasOptionalCountForms(batch.items))
-    const instructionTokens = await measure(instructions)
     const translations = new Map(batch.items.map(item => [item.id, item.value]))
     const payload = buildReviewPayload(batch, {
       sourceLocale: request.sourceLocale,
@@ -246,14 +290,13 @@ async function estimateReviews(
       targetPluralForms: request.targetPluralForms,
       config,
     }, translations)
-    const itemTokens = await sumItemTokens(batch, measure)
-    const translationGrowth = Math.ceil(itemTokens * (TRANSLATION_OUTPUT_FACTOR - 1))
+    const translationGrowth = Math.ceil(await sumItemTokens(batch, measures.input) * (TRANSLATION_OUTPUT_FACTOR - 1))
     requests.push({
       requests: 1,
-      ...cache?.tokens(isPluralBatch(batch) ? 'review-plural' : 'review', instructions, instructionTokens),
-      inputTokens: instructionTokens + await measure(payload) + translationGrowth,
-      outputTokens: Math.ceil(itemTokens * REVIEW_OUTPUT_FACTOR)
-        + await reviewResponseOverhead(batch.items.map(item => item.id), measure)
+      prefix: prefixOf(model, isPluralBatch(batch) ? 'review-plural' : 'review', instructions, instructionTokens, overhead),
+      inputTokens: instructionTokens + await measures.input(payload) + translationGrowth,
+      outputTokens: Math.ceil(await sumItemTokens(batch, measures.output) * REVIEW_OUTPUT_FACTOR)
+        + await reviewResponseOverhead(batch.items.map(item => item.id), measures.output)
         + (config.reviewReasoning === 'none' ? 0 : REVIEW_THINKING_ALLOWANCE),
     })
   }
@@ -274,7 +317,7 @@ async function sumItemTokens(
   return tokens.reduce((total, value) => total + value, 0)
 }
 
-function withOverhead(requests: TokenTotals[], overhead: number): TokenTotals[] {
+function withOverhead(requests: PlannedRequest[], overhead: number): PlannedRequest[] {
   return requests.map(totals => ({ ...totals, inputTokens: totals.inputTokens + overhead }))
 }
 

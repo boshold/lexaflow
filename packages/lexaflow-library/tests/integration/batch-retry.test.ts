@@ -181,9 +181,9 @@ describe('adaptive batch size', () => {
     const sizes = requestSizes(model)
     expect(sizeCounts(sizes)).toEqual({ 40: 2, 20: 6, 10: 16 })
     expect(sizes.slice(-4)).toEqual([10, 10, 10, 10])
-    // The estimate keeps using the configured size
+    // The estimate keeps using the configured size, plus one collected retry request (1 % of 160 items)
     const texts = Array.from({ length: 160 }, (_, index) => ({ id: `common::key${index}`, key: `key${index}`, value: `Kran Nummer ${index} bestellen` }))
-    await expect(adapter.estimate({ sourceLocale: 'de', targetLocale: 'es', texts })).resolves.toMatchObject({ requests: 4 })
+    await expect(adapter.estimate({ sourceLocale: 'de', targetLocale: 'es', texts })).resolves.toMatchObject({ requests: 5 })
   })
 
   it('keeps the configured size with adaptiveBatch: false', async () => {

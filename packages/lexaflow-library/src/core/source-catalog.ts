@@ -180,6 +180,7 @@ export function buildSourceCatalog(input: unknown, options: SourceCatalogOptions
       ...(own?.$note !== undefined && { note: own.$note }),
       ...(own?.$maxLength !== undefined && { maxLength: own.$maxLength }),
       ...(own?.$raw !== undefined && { isRaw: own.$raw }),
+      ...(own?.$countMessage !== undefined && { countMessage: own.$countMessage }),
     })
   })
   return { file, namespace: config.namespace, tree, entries }

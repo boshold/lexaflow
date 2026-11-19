@@ -11,9 +11,12 @@ export interface ProviderInfo {
   pricingProviderId: string
   maxConcurrency?: number
   defaultBatchSize?: number
+  /** Estimate only: tokens the API adds per request (output schema and format prompt) */
   requestOverheadTokens?: number
-  /** Estimate only: provider tokens per o200k_base token, calibrated from measured runs */
-  tokenFactor?: number
+  /** Estimate only: provider tokens per o200k_base token of the prompt, measured with the provider's token counter */
+  inputTokenFactor?: number
+  /** Estimate only: provider tokens per o200k_base token of the answer (target-language text) */
+  outputTokenFactor?: number
   /** Prompt caching needs an explicit `cache_control` marker on the instructions (Anthropic API) */
   explicitPromptCache?: boolean
 }
@@ -42,8 +45,9 @@ export const PROVIDER_INFO: Record<AiProvider, ProviderInfo> = {
     defaultTier: 'paid',
     defaultModel: 'claude-haiku-5-5',
     pricingProviderId: 'anthropic',
-    requestOverheadTokens: 1300,
-    tokenFactor: 1.08,
+    requestOverheadTokens: 300,
+    inputTokenFactor: 1.58,
+    outputTokenFactor: 1.6,
     explicitPromptCache: true,
   },
   openai: {

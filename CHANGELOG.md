@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.8.5
+
+### Added
+
+- `$countMessage` source hint (`true` or `false`): decides whether a one-form value is a count message, for example `false` for an index such as `Shelf {n}`. `$countMessage: false` on a value with plural forms is a source error. See [Count messages](README.md#count-messages).
+- `ai.reviewFlaggedShare` (0 to 1, default `0.02`): the share of flagged items the `--dry` estimate assumes for `review: 'flagged'`.
+
+### Changed
+
+- Display-only count labels stay one form: a one-form value whose count placeholders all stand in the parentheses at its end (`Loans ({count})`, also followed by `:` or `.`) or after its last colon (`Loans: {count}`), with no words in that part, is no count message any more. As a count message such a label got plural forms, and in languages whose `one` form may omit the count it rendered without the number for 1. An existing target with plural forms is no count hint for such a label.
+- Items that fail verification are retried after the locale's batches, collected into requests of up to 10 items, each with its earlier answer and the problem found. An item that fails again continues with requests of its own until `translation.retries` is used up, so the number of attempts per item is unchanged. Echoes keep their path (smaller batches, then a single-item request with the echo hint), and `translation.failureMode: 'abort'` still retries at once.
+- With `output.pipePlurals: 'cldr'` the rule on omitting count placeholders is always part of the translate and review instructions, not only for batches with such an item, so every request of a locale shares one cached prefix.
+- Anthropic prompt caching: a prefix that only one planned request of a locale run uses (often the single flagged-review request) is sent without a cache marker, since its write would cost more than plain input and nothing would read it.
+- The Anthropic estimate is calibrated against Claude's tokenizer, measured with Anthropic's token counting endpoint: prompt tokens 1.58 times and answer tokens 1.6 times the `o200k_base` count (was 1.08 for both), plus 300 tokens per request for the output schema (was 1,300). The cached prefix is the scaled instructions plus those 300 tokens. See [How the Anthropic estimate is calibrated](README.md#how-the-anthropic-estimate-is-calibrated).
+- The estimate adds collected retries for 1 percent of the items and assumes 2 percent flagged items for `review: 'flagged'` (was 10 percent). Both change `--dry` and `--max-cost` for every provider; the token factors and the request overhead above apply to Anthropic only.
+- `translation.retries: 0` fails an item at once, as before; only with at least one retry are failed items collected into a retry request.
+
+### Upgrading from 0.8.4
+
+- The lock format is unchanged (v8); no rebuild is needed.
+- Hashes change only for display-only count labels and for values with `$countMessage` that flips their count flag. Their group input hash covers the count flag and the required forms, so every target locale of such a key becomes stale once and is translated again as one form (protected values stay as they are and are reported as outdated). Their review acceptance is reset with it. No other input hash changes; adding `$countMessage` with the value the rule already gives changes nothing.
+- An existing target of such a label that has plural forms is invalid (`MESSAGE_FORMS_INVALID`; `validate`, `qa` and `translate --check` report it). A machine-translated one is rewritten as one form by the next `translate`; run it once after upgrading. A protected one (origin `baseline` from `adopt`, or `human`) is not replaced and stays invalid; the diagnostic names the two ways out: `translate --human-edits replace --keys <key>` to replace it with one form, or `$countMessage: true` on the source key to keep its plural forms. A collapsed one-form target of such a label is valid and no longer counts as pending count expansion (`countPending`).
+- Instruction text changes for CLDR projects (the omission rule is always present), and retry requests carry `previousAttempt` and `problem` per item; no hash depends on either.
+- `--dry` and `--max-cost` give higher Anthropic estimates than 0.8.4 (Claude counts more tokens than the old factor assumed). For every provider they add the retry allowance and give lower flagged-review estimates. Compare a run's usage summary with `--dry` before you set a cap close to it.
+
 ## 0.8.4
 
 ### Added

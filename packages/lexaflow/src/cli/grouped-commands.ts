@@ -327,7 +327,7 @@ function translationSummary(result: TranslateResult, config?: LexaflowConfig, ma
     for (const line of [renderReviewFlagged(result), renderAcceptedEchoes(result), renderBatchSizeChanges(result)]) if (line !== undefined) lines.push(line)
     if (result.estimate) {
       lines.push(renderEstimate(result.estimate, context))
-      if (config?.ai?.review === 'flagged') lines.push(`Review: flagged items only; the estimate assumes ${Math.round(FLAGGED_REVIEW_SHARE * 100)}% of the items are flagged`)
+      if (config?.ai?.review === 'flagged') lines.push(`Review: flagged items only; the estimate assumes ${Number(((config.ai.reviewFlaggedShare ?? FLAGGED_REVIEW_SHARE) * 100).toFixed(1))}% of the items are flagged`)
       if (maxCost !== undefined) {
         const line = renderBudgetLine(maxCost, result.estimate.total)
         if (line !== undefined) lines.push(line)

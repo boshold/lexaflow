@@ -211,7 +211,8 @@ describe('AI prompt builder', () => {
     const payload = z.object({ items: z.array(z.object({ optionalCountForms: z.array(z.object({ index: z.number(), variables: z.array(z.string()) })).optional() })) })
       .parse(JSON.parse(buildUserPayload(batch, { sourceLocale: 'de', targetLocale: locale, config: config() })))
     expect(payload.items[0]?.optionalCountForms).toEqual(locale === 'en' ? [{ index: 0, variables: ['count'] }] : undefined)
-    expect(buildInstructions(config(), { pipePlurals: true, pipePluralCategories: true, countOmission: true })).toContain('only tag-omission exception is item.optionalCountForms')
+    expect(buildInstructions(config(), { pipePlurals: true, pipePluralCategories: true })).toContain('only tag-omission exception is item.optionalCountForms')
+    expect(buildInstructions(config(), { pipePlurals: true })).not.toContain('only tag-omission exception')
   })
 
   it('explains target plural categories only with the cldr option', () => {
@@ -220,7 +221,6 @@ describe('AI prompt builder', () => {
     expect(cldr).toContain('return the forms in "forms", one entry {"category", "text"} for each listed plural category of the target language')
     expect(cldr).toContain('with every sentence of the source')
     expect(cldr).not.toContain('same order as the source')
-    expect(buildInstructions(resolved, { pipePluralCategories: true })).toBe(buildInstructions(resolved))
     expect(buildInstructions(resolved, { pipePlurals: true, pipePluralCategories: false })).toBe(buildInstructions(resolved, { pipePlurals: true }))
   })
 

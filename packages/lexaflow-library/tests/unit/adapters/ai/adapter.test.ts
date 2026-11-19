@@ -994,6 +994,68 @@ describe('AiAdapter', () => {
     expect(model.doGenerateCalls).toHaveLength(1)
   })
 
+  it('collects the retries of all batches into one request with each item\'s attempt and problem', async () => {
+    const model = scriptedModel([
+      output('Hallo'),
+      output('Tschüss'),
+      output('Einfach'),
+      output('Hallo <x id="1">name</x>', 'Tschüss'),
+      output('Tschüss <x id="1">name</x>'),
+    ])
+    const adapter = new AiAdapter(config('google', { batchSize: 1 }), { concurrency: 1, retries: 2, failureMode: 'continue' }, { model })
+    const result = await adapter.translateBatch(request(['Hello <x id="1">name</x>', 'Bye <x id="1">name</x>', 'Plain']))
+
+    expect(result.translations).toEqual(expect.arrayContaining([
+      { id: 'app::key0', translatedValue: 'Hallo <x id="1">name</x>' },
+      { id: 'app::key1', translatedValue: 'Tschüss <x id="1">name</x>' },
+      { id: 'app::key2', translatedValue: 'Einfach' },
+    ]))
+    expect(result.errors).toBeUndefined()
+    // 3 batches, one collected retry of 2 items, then the second item alone
+    expect(model.doGenerateCalls).toHaveLength(5)
+    const collected = z.object({ items: z.array(z.object({ id: z.string(), text: z.string(), previousAttempt: z.string(), problem: z.string() })) })
+      .parse(JSON.parse(model.doGenerateCalls[3]!.prompt.filter(message => message.role === 'user')
+        .flatMap(message => message.content).flatMap(part => part.type === 'text' ? [part.text] : []).join('')))
+    expect(collected.items.map(item => [item.id, item.text, item.previousAttempt])).toEqual([
+      ['1', 'Hello <x id="1">name</x>', 'Hallo'],
+      ['2', 'Bye <x id="1">name</x>', 'Tschüss'],
+    ])
+    expect(collected.items.every(item => item.problem.length > 0)).toBe(true)
+    expect(result.usage.requests).toBe(5)
+  })
+
+  it('stops retrying an item of a collected retry after the configured attempts', async () => {
+    const model = scriptedModel([output('Hallo'), output('Tschüss'), output('Hallo', 'Tschüss'), output('Hallo again'), output('Tschüss again')])
+    const adapter = new AiAdapter(config('google', { batchSize: 1 }), { concurrency: 1, retries: 2, failureMode: 'continue' }, { model })
+    const result = await adapter.translateBatch(request(['Hello <x id="1">name</x>', 'Bye <x id="1">name</x>']))
+
+    expect(result.translations).toEqual([])
+    expect(result.errors?.map(error => error.id).sort()).toEqual(['app::key0', 'app::key1'])
+    // 2 batches, 1 collected retry, then 1 more each: two retries per item as before
+    expect(model.doGenerateCalls).toHaveLength(5)
+  })
+
+  it('fails at once without a collected request when retries is 0', async () => {
+    const model = scriptedModel([output('Hallo', 'Tschüss')])
+    const adapter = new AiAdapter(config('google', { batchSize: 2 }), { concurrency: 1, retries: 0, failureMode: 'continue' }, { model })
+    const result = await adapter.translateBatch(request(['Hello <x id="1">name</x>', 'Bye <x id="1">name</x>']))
+
+    expect(result.translations).toEqual([])
+    expect(result.errors?.map(error => error.id).sort()).toEqual(['app::key0', 'app::key1'])
+    expect(model.doGenerateCalls).toHaveLength(1)
+  })
+
+  it('leaves collected retries without result when the budget stops before they are sent', async () => {
+    const model = scriptedModel([output('Hallo'), output('Tschüss'), output('Einfach'), output('Should not run')])
+    const fixedPrice = ({ inputTokens, outputTokens }: { inputTokens: number; outputTokens: number }) => inputTokens + outputTokens === 0 ? 0 : 0.6
+    const adapter = new AiAdapter(config('google', { batchSize: 1 }), { concurrency: 1, retries: 2, failureMode: 'continue' }, { model, priceLookup: fixedPrice })
+    const result = await adapter.translateBatch({ ...request(['Hello <x id="1">name</x>', 'Bye <x id="1">name</x>', 'Plain']), budget: { maxCostUsd: 2, spentUsd: 0 } })
+
+    expect(result).toMatchObject({ translations: [{ id: 'app::key2', translatedValue: 'Einfach' }], aborted: { reason: 'budget' } })
+    expect(result.errors).toBeUndefined()
+    expect(model.doGenerateCalls).toHaveLength(3)
+  })
+
   it('stops before starting another batch after an exhausted item in abort mode', async () => {
     const model = scriptedModel([
       output('Broken'),

@@ -15,6 +15,7 @@ import { canonicalJson, createEntryId, createGroupId } from '../utils/identity.j
 import { OUTPUT_PATH_PRESETS, renderPathPattern } from '../utils/path-pattern.js'
 import { DEFAULT_COUNT_VARIABLES, requiredPluralForms, resolvePluralProfile, type ResolvedPluralProfile } from './plurals.js'
 import { SourceCatalogError } from './source-catalog.js'
+import { isCountLabel } from './count-labels.js'
 import { countPipePluralForms, parseTokens, tokenize } from './tokenizer.js'
 
 const PLURAL_ORDER: PluralForm[] = ['zero', 'one', 'two', 'few', 'many', 'other']
@@ -188,9 +189,13 @@ function buildGroups(
     const countVariables = [...new Set(config.output.countVariables ?? DEFAULT_COUNT_VARIABLES)].sort(compareCodeUnits)
     const tokens = tokenize(first.entry.value, config.interpolation, { protectVueI18nSyntax: vue }).tokenized
     const sourceForms = structured ? family.length : vue ? countPipePluralForms(tokens) : 1
+    const override = first.entry.countMessage
+    if (override === false && (structured || sourceForms > 1)) fail(first.entry, '$countMessage: false needs a one-form value; this one has plural forms')
+    const countVariable = parseTokens(tokens).some(token => countVariables.includes(token.name))
+    const countLabel = countVariable && isCountLabel(tokens, countVariables)
     const countMessage = structured || (vue && pipeMode === 'cldr' && first.entry.isRaw !== true
-      && (sourceForms > 1 || parseTokens(tokens).some(token => countVariables.includes(token.name))
-        || !sourceOutput && countHints.has(createGroupId(first.entry.namespace, vueRuntimeKey(first, config)))))
+      && (sourceForms > 1 || (override ?? (countVariable && !countLabel
+        || !countVariable && !sourceOutput && countHints.has(createGroupId(first.entry.namespace, vueRuntimeKey(first, config)))))))
     const fill = !sourceOutput && (config.translation.fillPluralForms ?? !vue)
     const sourceCategories = family.flatMap(member => member.entry.pluralForm === undefined ? [] : [member.entry.pluralForm])
     const basePath = first.logicalPath

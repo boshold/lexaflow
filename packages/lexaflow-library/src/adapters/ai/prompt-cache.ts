@@ -114,6 +114,6 @@ export interface PromptCachePrefix {
  * Provider tokens of the cached prefix: the instructions, scaled like the estimate, plus the request overhead (the
  * output schema and the format prompt the API adds; both render before the marker and are cached with it)
  */
-export function cachedPrefixTokens(instructionTokens: number, info: { tokenFactor?: number; requestOverheadTokens?: number }): number {
-  return Math.ceil(instructionTokens * (info.tokenFactor ?? 1)) + (info.requestOverheadTokens ?? 0)
+export function cachedPrefixTokens(instructionTokens: number, info: { inputTokenFactor?: number; requestOverheadTokens?: number }): number {
+  return Math.ceil(instructionTokens * (info.inputTokenFactor ?? 1)) + (info.requestOverheadTokens ?? 0)
 }

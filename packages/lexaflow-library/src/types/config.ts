@@ -65,6 +65,8 @@ export interface AiConfig {
   adaptiveBatch: boolean
   /** Anthropic: mark the instructions as a cached prompt prefix (default true) */
   promptCache?: boolean
+  /** Estimate only: share of values the qa checks flag for `review: 'flagged'` (default 0.02) */
+  reviewFlaggedShare?: number
   rateLimit?: AiRateLimit
 }
 
@@ -120,6 +122,7 @@ export interface AiFileConfig {
   echoThreshold?: number
   adaptiveBatch?: boolean
   promptCache?: boolean
+  reviewFlaggedShare?: number
   rateLimit?: AiRateLimit
 }
 

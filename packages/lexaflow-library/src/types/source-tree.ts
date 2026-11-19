@@ -10,6 +10,7 @@ export const SourceMetadataSchema = z.strictObject({
   $note: z.string().optional(),
   $maxLength: z.number().int().positive().optional(),
   $raw: z.boolean().optional(),
+  $countMessage: z.boolean().optional(),
 })
 
 export type SourceMetadata = z.infer<typeof SourceMetadataSchema>
@@ -58,6 +59,7 @@ export const SourceEntrySchema = z.strictObject({
   contextVariant: z.enum(['male', 'female', 'neutral']).optional(),
   generated: z.literal(true).optional(),
   isRaw: z.boolean().optional(),
+  countMessage: z.boolean().optional(),
 })
 
 export type SourceEntry = z.infer<typeof SourceEntrySchema>

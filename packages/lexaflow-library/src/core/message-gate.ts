@@ -156,8 +156,12 @@ export function validateCandidateGroup(input: RuntimeGroup, candidate: string, i
   const collapsed = expectedCount > 1 && candidateForms.length === 1 && group.countMessage
   if (candidateForms.length !== expectedCount && !collapsed) {
     const expected = group.countMessage && expectedCount > 1 ? `1 or ${expectedCount}` : `${expectedCount}`
+    const countLabel = [...(sourceForms[0]?.placeholders.keys() ?? [])].some(key => group.render.countVariables.includes(key.slice(2)))
+    const existing = policy.producer === 'existing' || policy.producer === 'adopt'
     const hint = vue && expectedCount === 1 && group.render.sourceForms === 1 && candidateForms.length > 1
-      ? group.render.pipePlurals === 'cldr'
+      ? existing && countLabel
+        ? `; the source is a one-form count label. A machine translation is rewritten by the next translate; a protected (adopted or hand-written) value stays: replace it with \`translate --human-edits replace --keys '${group.runtimeKey.map(String).join('.')}'\` or keep its forms with \`$countMessage: true\` on the source key`
+        : group.render.pipePlurals === 'cldr'
         ? '; the source has one form: write the source as a plural, add a count placeholder, or write exactly the plural forms of the target locale'
         : '; the source has one form: write the source as a plural or remove the forms'
       : ''

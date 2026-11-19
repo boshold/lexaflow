@@ -10,6 +10,7 @@ const METADATA_KEYS = new Set<string>([
   '$note',
   '$maxLength',
   '$raw',
+  '$countMessage',
 ])
 
 function isKnownDollarKey(key: string): boolean {
@@ -104,6 +105,9 @@ function processNode(
   }
   if ('$maxLength' in node && maxLength === undefined) {
     errors.push(`Invalid $maxLength at "${fullKey}": expected positive integer`)
+  }
+  if ('$countMessage' in node && typeof node.$countMessage !== 'boolean') {
+    errors.push(`Invalid $countMessage at "${fullKey}": expected boolean`)
   }
 
   // Collect plural, variant, and combo keys

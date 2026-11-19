@@ -113,6 +113,7 @@ export const AiFileConfigSchema = z.object({
   echoThreshold: EchoThresholdSchema.optional(),
   adaptiveBatch: z.boolean().optional(),
   promptCache: z.boolean().optional(),
+  reviewFlaggedShare: z.number().min(0).max(1).optional(),
   rateLimit: RateLimitSchema.optional(),
 })
 
@@ -136,5 +137,6 @@ export const AiConfigSchema = z.object({
   echoThreshold: EchoThresholdSchema.default(DEFAULT_ECHO_THRESHOLD),
   adaptiveBatch: z.boolean().default(true),
   promptCache: z.boolean().default(true),
+  reviewFlaggedShare: z.number().min(0).max(1).optional(),
   rateLimit: RateLimitSchema.optional(),
 })

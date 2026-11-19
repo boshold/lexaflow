@@ -1,4 +1,5 @@
 import { APICallError, NoObjectGeneratedError, NoOutputGeneratedError, Output, RetryError, generateText, wrapLanguageModel } from 'ai'
+import { z } from 'zod'
 import { localeListFor } from '../../core/locale-list.js'
 import type { Instructions, LanguageModel, LanguageModelUsage, ProviderMetadata } from 'ai'
 import type {
@@ -25,12 +26,12 @@ import { withRetry } from '../../utils/retry.js'
 import { AdaptiveBatchSize, rechunk } from './adaptive-batch.js'
 import { buildBatches } from './batcher.js'
 import type { AiBatch, AiBatchItem } from './batcher.js'
-import { estimateAiRequest, estimateAiReview, reviewResponseOverhead, REVIEW_OUTPUT_FACTOR, REVIEW_THINKING_ALLOWANCE } from './estimate.js'
+import { estimateAiRequest, estimateAiReview, RETRY_BATCH_SIZE, reviewResponseOverhead, REVIEW_OUTPUT_FACTOR, REVIEW_THINKING_ALLOWANCE } from './estimate.js'
 import { cachedPrefixTokens, cacheReadsRateLimited, cachesPrefix, promptCacheKey, PromptCacheWarmup } from './prompt-cache.js'
 import type { PromptCachePrefix } from './prompt-cache.js'
 import type { AgentError } from './agent/errors.js'
 import { BudgetExhaustedError, QuotaExhaustedError } from './errors.js'
-import { buildInstructions, buildReviewInstructions, buildReviewPayload, buildUserPayload, formCategories, hasLocaleInstructions, hasOptionalCountForms } from './prompt.js'
+import { buildInstructions, buildReviewInstructions, buildReviewPayload, buildUserPayload, formCategories, hasLocaleInstructions } from './prompt.js'
 import type { InstructionOptions } from './prompt.js'
 import { acceptsTemperature, effectiveTier, PROVIDER_INFO } from './provider-info.js'
 import type { ProviderInfo } from './provider-info.js'
@@ -85,6 +86,23 @@ interface CallState {
   translationPricingModelId: string
   reviewPricingModelId: string
   fatalError?: Error
+  /** Single-item retries of this call, sent together after the batches */
+  retries: DeferredRetry[]
+  /** Planned requests per cached prefix key: a prefix of one request gets no cache marker */
+  prefixUses: Map<string, number>
+}
+
+interface EchoedItem {
+  item: AiBatchItem
+  attempt: ModelText
+  problem: string
+}
+
+interface DeferredRetry {
+  item: AiBatchItem
+  requestIds: string[]
+  attempt?: ModelText
+  problem: string
 }
 
 interface BatchResult {
@@ -103,12 +121,6 @@ interface RetryContext {
 /** Items of a top-level batch whose first answer was not accepted */
 interface BatchStats {
   troubled: number
-}
-
-interface EchoedItem {
-  item: AiBatchItem
-  attempt: ModelText
-  problem: string
 }
 
 class FatalAiError extends Error {}
@@ -169,6 +181,24 @@ function retryPayload(prompt: string, context: RetryContext): string {
     ...parsed,
     ...(context.previousAttempt !== undefined && { previousAttempt: context.previousAttempt }),
     problem: context.problem,
+  })
+}
+
+const RetryItemsPayloadSchema = z.looseObject({ items: z.array(z.looseObject({ id: z.string() })) })
+
+/** Retry context per item of a collected retry request */
+function retryItemsPayload(prompt: string, contexts: ReadonlyMap<string, RetryContext>): string {
+  const parsed = RetryItemsPayloadSchema.parse(JSON.parse(prompt))
+  return JSON.stringify({
+    ...parsed,
+    items: parsed.items.map((item) => {
+      const context = contexts.get(item.id)
+      return context === undefined ? item : {
+        ...item,
+        ...(context.previousAttempt !== undefined && { previousAttempt: context.previousAttempt }),
+        problem: context.problem,
+      }
+    }),
   })
 }
 
@@ -298,6 +328,8 @@ export class AiAdapter implements TranslationAdapter {
       reservedBudgetUsd: 0,
       translationPricingModelId: this.modelName,
       reviewPricingModelId: this.config.reviewModel ?? this.modelName,
+      retries: [],
+      prefixUses: new Map(),
     })
     if (this.quotaPause !== undefined && this.clock.now() < this.quotaPause.until) return this.quotaPause.message
     this.quotaPause = undefined
@@ -344,6 +376,7 @@ export class AiAdapter implements TranslationAdapter {
       batchSize: this.config.batchSize,
       maxTokens: Number.MAX_SAFE_INTEGER,
     })
+    this.planPrefixes(request, batches, request.targetLocale)
     const adaptive = this.config.adaptiveBatch ? new AdaptiveBatchSize(this.config.batchSize) : undefined
     const builtWith = new WeakMap<AiBatch, number>(batches.map(batch => [batch, this.config.batchSize]))
     let started = 0
@@ -397,6 +430,21 @@ export class AiAdapter implements TranslationAdapter {
       if (this.translationConfig.failureMode === 'abort') throw result.reason
       for (const requestIds of batches[index]!.idMap.values()) {
         for (const id of requestIds) errors.push({ id, error: errorMessage(result.reason) })
+      }
+    }
+
+    // Collected retries not sent after a budget or quota stop have no result: the caller keeps them pending
+    if (abortError) this.state(request).retries.length = 0
+    else {
+      try {
+        const retried = await this.retryCollected(request)
+        translations.push(...retried.translations)
+        errors.push(...retried.errors)
+        acceptedEchoIds.push(...retried.acceptedEchoIds ?? [])
+        abortError = retried.aborted
+      } catch (error) {
+        if (error instanceof QuotaExhaustedError || error instanceof BudgetExhaustedError) abortError = error
+        else throw this.state(request).fatalError ?? error
       }
     }
 
@@ -558,7 +606,7 @@ export class AiAdapter implements TranslationAdapter {
   private async requestBatch(
     batch: AiBatch,
     request: TranslateBatchRequest,
-    context?: RetryContext,
+    context?: RetryContext | Map<string, RetryContext>,
   ): Promise<TranslationOutput> {
     throwIfExecutionStopped(request)
     const start = Date.now()
@@ -568,8 +616,8 @@ export class AiAdapter implements TranslationAdapter {
       targetPluralForms: request.targetPluralForms,
       config: this.config,
     })
-    const prompt = context ? retryPayload(basePrompt, context) : basePrompt
-    const instructions = this.instructionsFor(request.targetLocale, hasOptionalCountForms(batch.items)).translation
+    const prompt = context === undefined ? basePrompt : context instanceof Map ? retryItemsPayload(basePrompt, context) : retryPayload(basePrompt, context)
+    const instructions = this.instructionsFor(request.targetLocale).translation
     logger.debug(`Request ${request.sourceLocale} → ${request.targetLocale}: ${batch.items.length} item(s)`)
     let result: Awaited<ReturnType<typeof generateText>>
     try {
@@ -579,7 +627,7 @@ export class AiAdapter implements TranslationAdapter {
         Promise.all(batch.items.map(item => countTokens(item.value))),
       ])
       const plural = batch.items.some(item => formCategories(item) !== undefined)
-      const cached = this.cachedInstructions(this.modelName, instructions, instructionTokens, plural ? 'translation-plural' : 'translation')
+      const cached = this.cachedInstructions(request, this.modelName, instructions, instructionTokens, plural ? 'translation-plural' : 'translation')
       result = await withRetry(
         () => this.send(
           'translation',
@@ -634,6 +682,7 @@ export class AiAdapter implements TranslationAdapter {
     initialAttempt: ModelText | undefined,
     initialProblem: string,
     initialEcho = false,
+    attempts = this.translationConfig.retries,
   ): Promise<BatchResult> {
     let previousAttempt = initialAttempt && attemptText(initialAttempt)
     let problem = initialProblem
@@ -641,7 +690,7 @@ export class AiAdapter implements TranslationAdapter {
     let echoHinted = initialEcho
     const batch: AiBatch = { items: [item], idMap: new Map([[item.id, requestIds]]) }
 
-    for (let attempt = 0; attempt < this.translationConfig.retries; attempt++) {
+    for (let attempt = 0; attempt < attempts; attempt++) {
       throwIfExecutionStopped(request)
       try {
         const response = await this.requestBatch(batch, request, { previousAttempt, problem })
@@ -729,7 +778,7 @@ export class AiAdapter implements TranslationAdapter {
     if (rows.unknown.length) {
       logger.warn('Ignored model output with an unknown id')
     }
-    // A single item is retried alone as before; echoes of a larger batch go to a smaller batch
+    // Echoes of a larger batch go to a smaller batch; a single item's echo gets a single-item request with the echo hint
     const echoed: EchoedItem[] | undefined = batch.items.length > 1 ? [] : undefined
     const process = (item: AiBatchItem): Promise<BatchResult> =>
       this.collectItem(item, batch.idMap.get(item.id) ?? [], request, rows.accepted.get(item.id), echoed, stats, rows.refused.get(item.id))
@@ -767,6 +816,10 @@ export class AiAdapter implements TranslationAdapter {
     }
   }
 
+  /**
+   * Accepts a verified answer. Echoes keep their own path (smaller batches, then a single-item request with the echo
+   * hint); any other item to retry goes to the call's collected retries (`retryCollected`).
+   */
   private async collectItem(
     item: AiBatchItem,
     requestIds: string[],
@@ -776,25 +829,82 @@ export class AiAdapter implements TranslationAdapter {
     stats?: BatchStats,
     responseProblem = 'id missing from model output',
   ): Promise<BatchResult> {
+    const deferred: BatchResult = { translations: [], errors: [] }
+    // Abort mode stops at the first item that fails all attempts, before another batch starts; no retries fail at once
+    const collectRetries = this.translationConfig.failureMode !== 'abort' && this.translationConfig.retries >= 1
     if (translated === undefined) {
       if (stats) stats.troubled++
-      return this.retryItem(item, requestIds, request, undefined, responseProblem)
+      if (!collectRetries) return this.retryItem(item, requestIds, request, undefined, responseProblem)
+      this.state(request).retries.push({ item, requestIds, problem: responseProblem })
+      return deferred
     }
     const verified = this.verify(item, translated, request)
     if (verified.ok) return this.fanOut(requestIds, verified.text)
     if (stats) stats.troubled++
-    if (echoed && verified.failures.some(failure => failure.code === 'echo')) {
-      echoed.push({ item, attempt: translated, problem: problemOf(verified.failures) })
-      return { translations: [], errors: [] }
+    const problem = problemOf(verified.failures)
+    if (verified.failures.some(failure => failure.code === 'echo')) {
+      if (echoed) {
+        echoed.push({ item, attempt: translated, problem })
+        return deferred
+      }
+      return this.retryItem(item, requestIds, request, translated, problem, true)
     }
-    return this.retryItem(
-      item,
-      requestIds,
-      request,
-      translated,
-      problemOf(verified.failures),
-      verified.failures.some(failure => failure.code === 'echo'),
-    )
+    if (!collectRetries) return this.retryItem(item, requestIds, request, translated, problem)
+    this.state(request).retries.push({ item, requestIds, attempt: translated, problem })
+    return deferred
+  }
+
+  /**
+   * Sends the call's collected retries, RETRY_BATCH_SIZE items per request, each item with its earlier attempt and
+   * problem. An item that fails again continues alone with the remaining attempts (`retryItem`); an echo is accepted
+   * only there, after a single-item request with the echo hint. Not in abort mode, which retries at once.
+   */
+  private async retryCollected(request: TranslateBatchRequest): Promise<BatchResult> {
+    const retries = this.state(request).retries.splice(0)
+    const groups: DeferredRetry[][] = []
+    for (let index = 0; index < retries.length; index += RETRY_BATCH_SIZE) groups.push(retries.slice(index, index + RETRY_BATCH_SIZE))
+    if (groups.length > 0) logger.debug(`${request.targetLocale}: ${retries.length} item(s) retried in ${groups.length} request(s)`)
+    return this.runSequentialOrSettled(groups, async (group) => {
+      const result = await this.retryGroup(group, request)
+      if (this.config.review !== true || request.skipReview || result.aborted) return result
+      const items = group.map((entry, index) => ({ ...entry.item, id: String(index + 1) }))
+      return this.applyReview({ items, idMap: new Map(items.map((item, index) => [item.id, group[index]!.requestIds])) }, request, result, 1, () => 1)
+    })
+  }
+
+  private async retryGroup(group: DeferredRetry[], request: TranslateBatchRequest): Promise<BatchResult> {
+    const alone = (entry: DeferredRetry, attempt: ModelText | undefined, problem: string, echo: boolean, attempts?: number) =>
+      this.retryItem(entry.item, entry.requestIds, request, attempt, problem, echo, attempts)
+    if (group.length === 1) {
+      const [entry] = group as [DeferredRetry]
+      return alone(entry, entry.attempt, entry.problem, false)
+    }
+    // Item ids are numbered per batch, so the collected request numbers its items again
+    const items = group.map((entry, index) => ({ ...entry.item, id: String(index + 1) }))
+    const batch: AiBatch = { items, idMap: new Map(items.map((item, index) => [item.id, group[index]!.requestIds])) }
+    const contexts = new Map(group.map((entry, index) => [String(index + 1), {
+      ...(entry.attempt !== undefined && { previousAttempt: attemptText(entry.attempt) }),
+      problem: entry.problem,
+    }]))
+    let output: TranslationOutput['items']
+    try {
+      output = (await this.requestBatch(batch, request, contexts)).items
+    } catch (error) {
+      if (NoObjectGeneratedError.isInstance(error) || NoOutputGeneratedError.isInstance(error)) {
+        return this.runSequentialOrSettled(group, entry => alone(entry, entry.attempt, entry.problem, false, this.translationConfig.retries - 1))
+      }
+      throw this.providerError(error)
+    }
+    const rows = reconcileRows(items.map(item => item.id), output)
+    if (rows.unknown.length) logger.warn('Ignored model output with an unknown id')
+    const remaining = this.translationConfig.retries - 1
+    return this.runSequentialOrSettled(group.map((entry, index) => ({ entry, id: String(index + 1) })), async ({ entry, id }) => {
+      const candidate = rows.accepted.get(id)
+      if (!candidate) return alone(entry, entry.attempt, rows.refused.get(id) ?? 'id missing from model output', false, remaining)
+      const verified = this.verify(entry.item, candidate, request)
+      if (verified.ok) return this.fanOut(entry.requestIds, verified.text)
+      return alone(entry, candidate, problemOf(verified.failures), verified.failures.some(failure => failure.code === 'echo'), remaining)
+    })
   }
 
   private verify(item: AiBatchItem, answer: ModelText, request: TranslateBatchRequest, checkEcho = true): VerifyResult {
@@ -1032,6 +1142,8 @@ export class AiAdapter implements TranslationAdapter {
       maxTokens: Number.MAX_SAFE_INTEGER,
       ...(options.groupKey && { groupKey: options.groupKey }),
     })
+    const reviewInstructions = this.instructionsFor(request.targetLocale).flaggedReview
+    this.planPrefix(request, this.config.reviewModel ?? this.modelName, batches, 'review', reviewInstructions)
     const line = options.describe?.(batches.length) ?? `review ${texts.length} item(s), ${batches.length} review request(s)`
     logger.info(`${request.targetLocale}: ${line}`)
     const run: ReviewRun = { corrected: new Map(), dropped: 0, failed: 0, notSent: 0, confirmed: [] }
@@ -1113,7 +1225,7 @@ export class AiAdapter implements TranslationAdapter {
       targetPluralForms: request.targetPluralForms,
       config: this.config,
     }, new Map(items.map(item => [item.item.id, item.translation])), new Map(items.flatMap(item => item.flags ? [[item.item.id, item.flags]] : [])))
-    const instructions = this.instructionsFor(request.targetLocale, hasOptionalCountForms(items.map(item => item.item)))
+    const instructions = this.instructionsFor(request.targetLocale)
     const reviewInstructions = flagged ? instructions.flaggedReview : instructions.review
     const [instructionTokens, promptTokens, itemTokens] = await Promise.all([
       countTokens(reviewInstructions),
@@ -1121,7 +1233,7 @@ export class AiAdapter implements TranslationAdapter {
       Promise.all(items.map(item => countTokens(item.item.value))),
     ])
     const plural = items.some(item => formCategories(item.item) !== undefined)
-    const cached = this.cachedInstructions(reviewModelName, reviewInstructions, instructionTokens, plural ? 'review-plural' : 'review')
+    const cached = this.cachedInstructions(request, reviewModelName, reviewInstructions, instructionTokens, plural ? 'review-plural' : 'review')
     const estimatedOutputTokens = Math.ceil(
       itemTokens.reduce((total, tokens) => total + tokens, 0) * REVIEW_OUTPUT_FACTOR,
     ) + await reviewResponseOverhead(items.map(item => item.item.id))
@@ -1186,28 +1298,47 @@ export class AiAdapter implements TranslationAdapter {
    * Instructions as a cached prompt prefix where the provider needs an explicit marker (Anthropic), caching is on and
    * the prefix reaches the model's minimum; `schema` names the output schema, which is part of the cached prefix.
    */
-  private cachedInstructions(model: string, instructions: string, instructionTokens: number, schema: string): { instructions: Instructions; cache?: PromptCachePrefix } {
+  private cachedInstructions(control: ExecutionControlOptions, model: string, instructions: string, instructionTokens: number, schema: string): { instructions: Instructions; cache?: PromptCachePrefix } {
     const tokens = cachedPrefixTokens(instructionTokens, this.info)
     if (!this.info.explicitPromptCache || this.config.promptCache === false || !cachesPrefix(model, tokens)) return { instructions }
+    const key = promptCacheKey(model, schema, instructions)
+    // Writing costs more than plain input; a prefix that no other planned request of this call reads is sent unmarked
+    if (this.state(control).prefixUses.get(key) === 1) return { instructions }
     return {
       instructions: { role: 'system', content: instructions, providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } } },
-      cache: { key: promptCacheKey(model, schema, instructions), tokens },
+      cache: { key, tokens },
     }
   }
 
-  private instructionsFor(locale: string, countOmission = false): LocaleInstructions {
-    if (!countOmission && !hasLocaleInstructions(this.config.customInstructions)) {
+  /** Planned translation requests of a call, and with `review: true` one review request per batch */
+  private planPrefixes(control: ExecutionControlOptions, batches: readonly AiBatch[], locale: string): void {
+    const instructions = this.instructionsFor(locale)
+    this.planPrefix(control, this.modelName, batches, 'translation', instructions.translation)
+    if (this.config.review === true) this.planPrefix(control, this.config.reviewModel ?? this.modelName, batches, 'review', instructions.review)
+  }
+
+  private planPrefix(control: ExecutionControlOptions, model: string, batches: readonly AiBatch[], kind: 'translation' | 'review', instructions: string): void {
+    if (!this.info.explicitPromptCache || this.config.promptCache === false) return
+    const uses = this.state(control).prefixUses
+    for (const batch of batches) {
+      const plural = batch.items.some(item => formCategories(item) !== undefined)
+      const key = promptCacheKey(model, plural ? `${kind}-plural` : kind, instructions)
+      uses.set(key, (uses.get(key) ?? 0) + 1)
+    }
+  }
+
+  private instructionsFor(locale: string): LocaleInstructions {
+    if (!hasLocaleInstructions(this.config.customInstructions)) {
       return { translation: this.instructions, review: this.reviewInstructions, flaggedReview: this.flaggedReviewInstructions }
     }
-    const cacheKey = JSON.stringify([locale, countOmission])
-    let built = this.localeInstructions.get(cacheKey)
+    let built = this.localeInstructions.get(locale)
     if (!built) {
       built = {
-        translation: buildInstructions(this.config, { ...this.instructionOptions, targetLocale: locale, countOmission }),
-        review: buildReviewInstructions(this.config, locale, false, this.instructionOptions.pipePluralCategories === true, countOmission),
-        flaggedReview: buildReviewInstructions(this.config, locale, true, this.instructionOptions.pipePluralCategories === true, countOmission),
+        translation: buildInstructions(this.config, { ...this.instructionOptions, targetLocale: locale }),
+        review: buildReviewInstructions(this.config, locale, false, this.instructionOptions.pipePluralCategories === true),
+        flaggedReview: buildReviewInstructions(this.config, locale, true, this.instructionOptions.pipePluralCategories === true),
       }
-      this.localeInstructions.set(cacheKey, built)
+      this.localeInstructions.set(locale, built)
     }
     return built
   }

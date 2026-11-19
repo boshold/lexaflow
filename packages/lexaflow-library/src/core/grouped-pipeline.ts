@@ -389,7 +389,8 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: G
           if (!unknown) acceptedReviews.set(locale, accepted)
         }
         for (const group of generated) {
-          if (response.aborted && !unknown && group.members.every(member => !seen.has(member.id))) {
+          // A group with a member that was never sent (also a collected retry after the stop) stays pending
+          if (response.aborted && !unknown && group.members.some(member => !seen.has(member.id))) {
             attemptedGroups.delete(pair(group))
             continue
           }

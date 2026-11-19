@@ -280,9 +280,14 @@ describe('normalizeSource', () => {
       [{ item: { $value: 'Item', $maxLength: 0 } }, 'Invalid $maxLength at "item": expected positive integer'],
       [{ item: { $value: 'Item', $maxLength: 1.5 } }, 'Invalid $maxLength at "item": expected positive integer'],
       [{ 'deep.item': 'Item', 'deep.item.$maxLength': 'short' }, 'Invalid $maxLength at "deep.item": expected positive integer'],
+      [{ item: { $value: 'Item ({count})', $countMessage: 'yes' } }, 'Invalid $countMessage at "item": expected boolean'],
     ])('reports invalid metadata with its path', (parsed, message) => {
       expect(() => normalizeSource(parsed, 'test')).toThrow(message)
     })
+  })
+
+  it('accepts a boolean $countMessage', () => {
+    expect(normalizeSource({ shelf: { $value: 'Shelf {n}', $countMessage: false } }, 'test')).toEqual([expect.objectContaining({ key: 'shelf', value: 'Shelf {n}' })])
   })
 
   describe('$raw flag', () => {

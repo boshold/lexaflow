@@ -96,7 +96,7 @@ describe('prompt cache minimums', () => {
   })
 
   it('marks only prefixes that reach the minimum, counting the request overhead', () => {
-    expect(cachedPrefixTokens(400, { tokenFactor: 1.08, requestOverheadTokens: 1300 })).toBe(1732)
+    expect(cachedPrefixTokens(400, { inputTokenFactor: 1.08, requestOverheadTokens: 1300 })).toBe(1732)
     expect(cachesPrefix('claude-haiku-4-5', 1732)).toBe(false)
     expect(cachesPrefix('claude-haiku-5-5', 1732)).toBe(true)
     expect(cachesPrefix('some-future-model', 10)).toBe(true)
@@ -197,6 +197,16 @@ describe('AiAdapter prompt caching', () => {
     expect(result.usage.paidEquivalentUsd).toBeCloseTo(write + read, 10)
   })
 
+  it('sends the only request of a prefix without a marker', async () => {
+    const { model, calls } = recordingModel()
+    const adapter = new AiAdapter(config('anthropic'), { concurrency: 1, retries: 0, failureMode: 'continue' }, { model })
+    await adapter.translateBatch(request(2))
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.system).toEqual(expect.not.objectContaining({ providerOptions: expect.anything() }))
+    const estimate = await estimateAiRequest(request(2), { config: config('anthropic'), model: 'claude-sonnet-5-5', priceLookup })
+    expect(estimate.cacheReadTokens).toBeUndefined()
+  })
+
   it('sends plain instructions with promptCache off and for other providers', async () => {
     for (const [provider, overrides] of [['anthropic', { promptCache: false }], ['google', { model: 'gemini-3.6-flash' }]] as const) {
       const { model, calls } = recordingModel()
@@ -218,7 +228,8 @@ describe('estimate with prompt caching', () => {
     expect(cached.inputTokens).toBe(plain.inputTokens)
     expect(plain.cacheReadTokens).toBeUndefined()
     const prefix = (cached.cacheReadTokens ?? 0) / 4
-    expect(prefix).toBeGreaterThan(1300)
+    // scaled instructions plus the 300 token request overhead
+    expect(prefix).toBeGreaterThan(300)
     // one write at 1.25x and four reads at 0.05x instead of five full-price prefixes
     const saved = prefix * (5 * 2 - (2.5 + 4 * 0.1)) / 1_000_000
     expect((plain.paidEquivalentUsd ?? 0) - (cached.paidEquivalentUsd ?? 0)).toBeCloseTo(saved, 10)

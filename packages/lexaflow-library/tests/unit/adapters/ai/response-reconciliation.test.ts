@@ -13,16 +13,16 @@ const texts = [{ id: 'first', key: 'first', value: 'Open settings' }, { id: 'sec
 const request: TranslateBatchRequest = { sourceLocale: 'en', targetLocale: 'de', texts }
 const reviewRequest: ReviewRequest = { ...request, texts: texts.map(item => ({ ...item, translation: item.id === 'first' ? 'Einstellungen öffnen' : 'Einstellungen schließen', flags: ['glossary: wording'] })) }
 
-function fixture(responses: ScriptedResponse[], retries = 0) {
+function fixture(responses: ScriptedResponse[], retries = 0, pipePluralCategories?: boolean) {
   const model = scriptedModel(responses)
   const adapter = new AiAdapter(AiConfigSchema.parse({ provider: 'anthropic', apiKey: 'fixture', review: false }),
-    { concurrency: 1, retries, failureMode: 'continue' }, { model, reviewModel: model })
+    { concurrency: 1, retries, failureMode: 'continue' }, { model, reviewModel: model, pipePlurals: true, pipePluralCategories })
   return { adapter, model }
 }
 
 describe('provider response identities', () => {
-  it.each(['cldr', 'source'] as const)('adds omission instructions only for an eligible %s request, then returns to the plain prompt', async mode => {
-    const { adapter, model } = fixture([{ json: { items: [{ id: '1', text: 'One file' }] } }, { json: { items: [{ id: '1', text: 'Ready' }] } }])
+  it.each(['cldr', 'source'] as const)('keeps the omission rule in every %s prompt only with cldr categories, one stable prefix', async mode => {
+    const { adapter, model } = fixture([{ json: { items: [{ id: '1', text: 'One file' }] } }, { json: { items: [{ id: '1', text: 'Ready' }] } }], 0, mode === 'cldr')
     const count = await adapter.translateBatch({ sourceLocale: 'de', targetLocale: 'en', texts: [{ id: 'count', key: 'count', value: '<x id="1">count</x> Datei',
       pluralForm: 'one', pluralFormIndex: 0, countVariables: ['count'], pluralProfile: { mode, locale: 'en', decimals: 'cldr', forms: 2, categories: ['one', 'other'], leadingZero: false } }] })
     expect(count.translations).toHaveLength(mode === 'cldr' ? 1 : 0)
@@ -31,7 +31,7 @@ describe('provider response identities', () => {
     const first = model.doGenerateCalls[0]?.prompt.find(message => message.role === 'system')?.content ?? ''
     const second = model.doGenerateCalls[1]?.prompt.find(message => message.role === 'system')?.content ?? ''
     expect(first.includes('only tag-omission exception')).toBe(mode === 'cldr')
-    expect(second).not.toContain('only tag-omission exception')
+    expect(second).toBe(first)
   })
 
   it('rejects duplicate input IDs before translation or review dispatch', async () => {

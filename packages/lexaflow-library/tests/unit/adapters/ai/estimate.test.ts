@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AiAdapter } from '../../../../src/adapters/ai/adapter.js'
-import { estimateAiRequest, FLAGGED_REVIEW_SHARE } from '../../../../src/adapters/ai/estimate.js'
+import { estimateAiRequest, estimateAiReview, FLAGGED_REVIEW_SHARE, RETRY_BATCH_SIZE, RETRY_SHARE } from '../../../../src/adapters/ai/estimate.js'
 import { AiConfigSchema } from '../../../../src/adapters/ai/schema.js'
 import type { TranslateBatchRequest } from '../../../../src/types/adapter.js'
 import type { AiConfig, TranslationConfig } from '../../../../src/types/config.js'
@@ -101,12 +101,29 @@ describe('estimateAiRequest', () => {
     const all = await estimateAiRequest(many, { ...options, config: config({ batchSize: 10, review: true }) })
     const flagged = await estimateAiRequest(many, { ...options, config: config({ batchSize: 10, review: 'flagged' }) })
 
-    expect(FLAGGED_REVIEW_SHARE).toBe(0.1)
-    // 4 translation batches; 10% of 40 items = 4 flagged items in one review batch
+    expect(FLAGGED_REVIEW_SHARE).toBe(0.02)
+    // 4 translation batches; 2% of 40 items, rounded up = 1 flagged item in one review batch
     expect(flagged.requests).toBe(without.requests + 1)
     expect(all.requests).toBe(without.requests * 2)
     expect(flagged.inputTokens).toBeGreaterThan(without.inputTokens)
     expect(flagged.inputTokens).toBeLessThan(all.inputTokens)
+    // ai.reviewFlaggedShare: 30% of 40 items = 12 flagged items in two review batches
+    const share = await estimateAiRequest(many, { ...options, config: config({ batchSize: 10, review: 'flagged', reviewFlaggedShare: 0.3 }) })
+    expect(share.requests).toBe(without.requests + 2)
+  })
+
+  it('adds collected retry requests for 1% of the items, RETRY_BATCH_SIZE per request', async () => {
+    const texts = Array.from({ length: 1500 }, (_, index) => ({ id: `app::k${index}`, key: `k${index}`, value: `Value ${index}` }))
+    const result = await estimateAiRequest({ sourceLocale: 'en', targetLocale: 'de', texts }, {
+      config: config({ batchSize: 100 }),
+      model: 'translation-model',
+      priceLookup: price,
+      countTokens: () => 10,
+    })
+    expect(RETRY_SHARE).toBe(0.01)
+    expect(RETRY_BATCH_SIZE).toBe(10)
+    // 15 batches; 15 retried items in requests of 10 and 5
+    expect(result.requests).toBe(15 + 2)
   })
 
   it('returns null costs when model pricing is unknown', async () => {
@@ -147,7 +164,7 @@ describe('estimateAiRequest', () => {
     expect(result.outputTokens).toBe(26 + 2 * 10 + 10)
   })
 
-  it('applies the anthropic token factor and request overhead', async () => {
+  it('applies the anthropic token factors and request overhead', async () => {
     const options = { model: 'claude-haiku-5-5', priceLookup: price, countTokens: () => 10 }
     const google = await estimateAiRequest(request(), { ...options, config: config() })
     const anthropic = await estimateAiRequest(request(), {
@@ -155,12 +172,12 @@ describe('estimateAiRequest', () => {
       config: AiConfigSchema.parse({ provider: 'anthropic', apiKey: 'not-a-real-key', review: false, batchSize: 2 }),
     })
 
-    // 2 requests; google: instructions 10 + payload 10; anthropic: ceil(10 * 1.08) = 11 each, plus 1300
+    // 2 requests; google: instructions 10 + payload 10; anthropic: input ceil(10 * 1.58) = 16 each, plus 300
     expect(google).toMatchObject({ requests: 2, inputTokens: 2 * 20 })
-    expect(anthropic).toMatchObject({ requests: 2, inputTokens: 2 * (22 + 1300) })
-    // output, 2 + 1 items: values ceil(20 * 1.3) + 2 * 10 + 10 and ceil(10 * 1.3) + 10 + 10
+    expect(anthropic).toMatchObject({ requests: 2, inputTokens: 2 * (32 + 300) })
+    // output, 2 + 1 items: values ceil(20 * 1.3) + 2 * 10 + 10 and ceil(10 * 1.3) + 10 + 10; anthropic: ceil(10 * 1.6) = 16
     expect(google.outputTokens).toBe(26 + 20 + 10 + 13 + 10 + 10)
-    expect(anthropic.outputTokens).toBe(Math.ceil(22 * 1.3) + 22 + 11 + Math.ceil(11 * 1.3) + 11 + 11)
+    expect(anthropic.outputTokens).toBe(Math.ceil(32 * 1.3) + 32 + 16 + Math.ceil(16 * 1.3) + 16 + 16)
   })
 
   it('estimates through the adapter without model or fetch calls', async () => {
@@ -192,5 +209,17 @@ describe('estimateAiRequest', () => {
     const matching = await estimateAiRequest(request(), options({ Dashboard: 'the screen with all panels at once' }))
     expect(unrelated.inputTokens).toBe(without.inputTokens)
     expect(matching.inputTokens).toBeGreaterThan(without.inputTokens)
+  })
+
+  it('plans review requests per source and translation, as the review sends them', async () => {
+    const texts = [
+      { id: 'app::a', key: 'a', value: 'Return', context: 'Button', flags: [] },
+      { id: 'app::b', key: 'b', value: 'Return', context: 'Button', flags: [] },
+    ]
+    const review = (second: string) => estimateAiReview({ sourceLocale: 'en', targetLocale: 'de', texts: [
+      { ...texts[0]!, translation: 'Zurückgeben' }, { ...texts[1]!, translation: second }] },
+    { config: config({ batchSize: 1 }), model: 'translation-model', countTokens: measure, priceLookup: price })
+    expect((await review('Zurückgeben')).requests).toBe(1)
+    expect((await review('Zurück')).requests).toBe(2)
   })
 })

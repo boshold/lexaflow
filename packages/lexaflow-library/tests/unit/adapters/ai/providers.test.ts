@@ -259,8 +259,9 @@ describe('Anthropic provider', () => {
       defaultTier: 'paid',
       defaultModel: 'claude-haiku-5-5',
       pricingProviderId: 'anthropic',
-      requestOverheadTokens: 1300,
-      tokenFactor: 1.08,
+      requestOverheadTokens: 300,
+      inputTokenFactor: 1.58,
+      outputTokenFactor: 1.6,
       explicitPromptCache: true,
     })
     expect(effectiveTier({ provider: 'anthropic' })).toBe('paid')
