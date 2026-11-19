@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.8.2
+
+### Added
+
+- `encoding` also re-encodes with Mac Roman and Mac Central European, so UTF-8 read as a Mac code page is found (`Caf√©` for `Café`, `ńĪ` for `ı`). Like other certain findings, a fresh translation with such characters is rejected and retried.
+- New `alphabet` qa check (warning): a letter outside the target language's alphabet inside a word, such as a look-alike from another Unicode block (`StraƟe`) or a garble no single code page explains (`maÃŪtre`). ASCII and Latin-1 letters are accepted for names and loanwords, and words of the source are not reported. Add other names to `qa.alphabet.allow`. Locales whose alphabet is not known are not checked. It is never rejected when written, but it flags the value for `review: 'flagged'`, and `review` can accept it. See the [check table](README.md#checking-the-output).
+
+### Upgrading from 0.8.1
+
+- The lock format is unchanged (v8); no rebuild is needed.
+- The review policy now includes `qa.alphabet.allow`, and its check revision moves to 5. Review acceptance recorded before is invalidated once: warnings that `review` had accepted show up in `qa` again until they are reviewed again. No translation work is created, and no value changes.
+- `qa` can report new `encoding` and `alphabet` warnings on existing values. Set `qa.severity.alphabet: 'off'` to turn the new check off.
+
 ## 0.8.1
 
 ### Added

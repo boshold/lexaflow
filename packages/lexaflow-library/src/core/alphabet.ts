@@ -6,8 +6,8 @@ const LATIN_BASE = 'A-Za-zªºÀ-ÖØ-öø-ÿ'
 
 /** Letters beyond {@link LATIN_BASE} in the alphabet of a Latin-script language; `''` for none */
 const LATIN_EXTRA: Record<string, string> = {
-  af: '', ca: 'ŀĿ', cy: 'ŴŵŶŷ', da: '', de: '', en: '', es: '', eu: '', fil: '', ga: '', gl: '', id: '', it: '',
-  lb: '', ms: '', nb: '', nl: '', nn: '', no: '', pt: '', sq: '', sv: '', sw: '', tl: '',
+  af: '', ca: 'ŀĿ', cy: 'ŴŵŶŷ', da: '', de: 'ẞ', en: '', es: '', eu: '', fil: '', ga: '', gl: '', id: '', it: '',
+  lb: '', ms: '', nb: '', nl: 'Ĳĳ', nn: '', no: '', pt: '', sq: '', sv: '', sw: '', tl: '',
   fr: 'ŒœŸ',
   cs: 'ČčĎďĚěŇňŘřŠšŤťŮůŽž',
   sk: 'ČčĎďĹĺĽľŇňŔŕŠšŤťŽž',
@@ -46,6 +46,8 @@ const CYRILLIC_EXTRA: Record<string, string> = {
 const GREEK = 'ΆΈ-ΊΌΎ-ΡΣ-ώ'
 
 const WORD = /[\p{L}\p{M}\p{N}]+/gu
+/** Text between spaces without punctuation at its ends; shown whole, so a garbled word keeps its symbols */
+const TOKEN = /[^\s\p{P}](?:\S*[^\s\p{P}])?/gu
 
 const outsidePatterns = new Map<string, RegExp | null>()
 
@@ -84,15 +86,18 @@ export function alphabetIssues(source: string, target: string, locale: string, a
   if (outside === null) return []
   const text = target.normalize('NFC')
   if (!outside.test(text)) return []
-  const sourceWords = new Set(Array.from(source.normalize('NFC').matchAll(WORD), match => match[0].toLowerCase()))
+  const sourceText = source.normalize('NFC')
+  const sourceWords = new Set([...sourceText.matchAll(WORD), ...sourceText.matchAll(TOKEN)].map(match => match[0].toLowerCase()))
   const allowed = new Set(allow.map(entry => entry.normalize('NFC').toLowerCase()))
   const allowedLetters = allow.join('').normalize('NFC')
+  const exempt = (word: string): boolean => sourceWords.has(word.toLowerCase()) || allowed.has(word.toLowerCase())
   const words = new Map<string, Set<string>>()
-  for (const [word] of text.matchAll(WORD)) {
-    const lower = word.toLowerCase()
-    if (sourceWords.has(lower) || allowed.has(lower)) continue
-    const letters = [...word].filter(char => outside.test(char) && !allowedLetters.includes(char))
-    if (letters.length > 0) words.set(word, new Set([...(words.get(word) ?? []), ...letters]))
+  for (const [token] of text.matchAll(TOKEN)) {
+    if (exempt(token)) continue
+    const letters = Array.from(token.matchAll(WORD), match => match[0])
+      .filter(word => !exempt(word))
+      .flatMap(word => [...word].filter(char => outside.test(char) && !allowedLetters.includes(char)))
+    if (letters.length > 0) words.set(token, new Set([...(words.get(token) ?? []), ...letters]))
   }
   if (words.size === 0) return []
   const quoted = [...words].map(([word, letters]) => `"${word}" (${[...letters].join(' ')})`).join(', ')
