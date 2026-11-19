@@ -10,6 +10,7 @@ import type { TranslationEntry } from '../../../src/types/entry.js'
 import { PLURAL_FORMS_CASES } from './plural-forms-cases.js'
 import { CLEAN_SENTENCES, ENCODING_CASES } from './encoding-cases.js'
 import { SCRIPT_CASES } from './script-cases.js'
+import { ALPHABET_CASES, MIXED_CORPUS } from './alphabet-cases.js'
 import { misDecodedFinding } from '../../../src/core/encoding.js'
 
 const vue = new VueI18nEmitter().getInterpolationConfig()
@@ -358,6 +359,29 @@ describe('checkValue', () => {
       .toEqual(reported === null ? [] : [`script: ${reported}`])
   })
 
+  it.each(ALPHABET_CASES)('alphabet: $name ($locale)', ({ locale, source, target, allow, reported }) => {
+    expect(only('alphabet', checks(source ?? 'Some text here', target, relaxed(locale, allow ? { alphabet: { allow } } : {}))))
+      .toEqual(reported === null ? [] : [`alphabet: ${reported}`])
+  })
+
+  it('alphabet: real sentences stay clean', () => {
+    for (const [targetLocale, texts] of Object.entries(CLEAN_SENTENCES)) {
+      for (const text of texts) expect(only('alphabet', checks('Some text here', text, relaxed(targetLocale)))).toEqual([])
+    }
+  })
+
+  it.each(Object.entries(MIXED_CORPUS))('alphabet and encoding: names and loanwords stay clean (%s)', (targetLocale, values) => {
+    for (const { source, target } of values) {
+      expect(checks(source, target, relaxed(targetLocale)).filter(finding => /^(alphabet|encoding|script):/.test(finding))).toEqual([])
+    }
+  })
+
+  it('alphabet: a mis-decoded value gets the encoding finding only, unless encoding is off', () => {
+    expect(only('alphabet', checks('Some text', 'Zralá hruĹˇka', relaxed('cs')))).toEqual([])
+    expect(only('alphabet', checks('Some text', 'Zralá hruĹˇka', relaxed('cs', { severity: { encoding: 'off' } }))))
+      .toEqual(['alphabet: letters outside the cs alphabet: "hruĹˇka" (Ĺ)'])
+  })
+
   it('script: real sentences stay clean', () => {
     for (const [targetLocale, texts] of Object.entries(CLEAN_SENTENCES)) {
       for (const text of texts) expect(only('script', checks('Some text here', text, relaxed(targetLocale)))).toEqual([])
@@ -425,6 +449,18 @@ describe('flagTranslation', () => {
       { check: 'encoding', message: 'mis-decoded characters "Ĺˇ"' },
     ])
     expect(flagTranslation('A ripe pear', 'Zralá hruška 梨', { ...base, qa: { severity: { script: 'off' } } })).toEqual([])
+  })
+
+  it('flags Mac code page and alphabet findings for the review pass', () => {
+    const base = { targetLocale: 'de', glossary: {} }
+    expect(flagTranslation('Open the <x id="1">name</x> café', 'Caf√© <x id="1">name</x> √∂ffnen', { ...base, qa: {} })).toEqual([
+      { check: 'encoding', message: 'mis-decoded characters "√©"' },
+    ])
+    expect(flagTranslation('The street is closed.', 'Die StraƟe ist gesperrt.', { ...base, qa: {} })).toEqual([
+      { check: 'alphabet', message: 'letters outside the de alphabet: "StraƟe" (Ɵ)' },
+    ])
+    expect(flagTranslation('Ask the composer', 'Frag Dvořák', { ...base, qa: { alphabet: { allow: ['Dvořák'] } } })).toEqual([])
+    expect(flagTranslation('The street is closed.', 'Die StraƟe ist gesperrt.', { ...base, qa: { severity: { alphabet: 'info' } } })).toEqual([])
   })
 
   it('skips checks with severity info or off', () => {

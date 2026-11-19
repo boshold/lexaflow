@@ -15,8 +15,8 @@ const target: TargetState = { valueHash: 'a'.repeat(64), inputHash: 'b'.repeat(6
 const context = { valueHash: target.valueHash, inputHash: target.inputHash, policyHash: reviewPolicyHash({}), structurallyValid: true }
 
 describe('group review policy', () => {
-  it('hashes canonical resolved policy and all fourteen QA checks', () => {
-    expect(QA_CHECKS).toHaveLength(14)
+  it('hashes canonical resolved policy and all fifteen QA checks', () => {
+    expect(QA_CHECKS).toHaveLength(15)
     expect(reviewPolicyHash({ glossary: { b: 'B', a: 'A' } })).toBe(reviewPolicyHash({ glossary: { a: 'A', b: 'B' } }))
     expect(reviewPolicyHash({})).toBe(reviewPolicyHash({
       qa: { severity: DEFAULT_SEVERITY, script: { allow: [] }, pluralForms: { minLengthRatio: 0.4 }, leftover: { minLength: 5, ignore: [] },
@@ -53,7 +53,7 @@ describe('group review policy', () => {
   })
 
   it('normalizes term notes with the shared AI schema', () => {
-    expect(REVIEW_CHECK_REVISION).toBe('4')
+    expect(REVIEW_CHECK_REVISION).toBe('5')
     expect(reviewPolicyHash({ termNotes: {} })).toBe(context.policyHash)
     expect(reviewPolicyHash({ termNotes: { paper: ' Product material ' } }))
       .toBe(reviewPolicyHash({ termNotes: { paper: { note: 'Product material' } } }))

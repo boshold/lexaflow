@@ -10,19 +10,41 @@ interface CodePage {
   script?: 'Cyrl' | 'Grek'
 }
 
-const CODE_PAGES: ReadonlyArray<{ name: string; script?: 'Cyrl' | 'Grek' }> = [
+// https://encoding.spec.whatwg.org/index-windows-1252.txt; ICU differs across Node versions.
+const WINDOWS_1252_C1 = '\u20AC\u0081\u201A\u0192\u201E\u2026\u2020\u2021\u02C6\u2030\u0160\u2039\u0152\u008D\u017D\u008F'
+  + '\u0090\u2018\u2019\u201C\u201D\u2022\u2013\u2014\u02DC\u2122\u0161\u203A\u0153\u009D\u017E\u0178'
+const WINDOWS_1252_HIGH = WINDOWS_1252_C1 + Array.from({ length: 0x60 }, (_, offset) => String.fromCharCode(0xA0 + offset)).join('')
+
+// Bytes 0x80 to 0xFF; TextDecoder has no Mac Central European and its macintosh table depends on ICU
+const MAC_ROMAN = '\u00C4\u00C5\u00C7\u00C9\u00D1\u00D6\u00DC\u00E1\u00E0\u00E2\u00E4\u00E3\u00E5\u00E7\u00E9\u00E8'
+  + '\u00EA\u00EB\u00ED\u00EC\u00EE\u00EF\u00F1\u00F3\u00F2\u00F4\u00F6\u00F5\u00FA\u00F9\u00FB\u00FC'
+  + '\u2020\u00B0\u00A2\u00A3\u00A7\u2022\u00B6\u00DF\u00AE\u00A9\u2122\u00B4\u00A8\u2260\u00C6\u00D8'
+  + '\u221E\u00B1\u2264\u2265\u00A5\u00B5\u2202\u2211\u220F\u03C0\u222B\u00AA\u00BA\u03A9\u00E6\u00F8'
+  + '\u00BF\u00A1\u00AC\u221A\u0192\u2248\u2206\u00AB\u00BB\u2026\u00A0\u00C0\u00C3\u00D5\u0152\u0153'
+  + '\u2013\u2014\u201C\u201D\u2018\u2019\u00F7\u25CA\u00FF\u0178\u2044\u20AC\u2039\u203A\uFB01\uFB02'
+  + '\u2021\u00B7\u201A\u201E\u2030\u00C2\u00CA\u00C1\u00CB\u00C8\u00CD\u00CE\u00CF\u00CC\u00D3\u00D4'
+  + '\uF8FF\u00D2\u00DA\u00DB\u00D9\u0131\u02C6\u02DC\u00AF\u02D8\u02D9\u02DA\u00B8\u02DD\u02DB\u02C7'
+const MAC_CENTRAL_EUROPEAN = '\u00C4\u0100\u0101\u00C9\u0104\u00D6\u00DC\u00E1\u0105\u010C\u00E4\u010D\u0106\u0107\u00E9\u0179'
+  + '\u017A\u010E\u00ED\u010F\u0112\u0113\u0116\u00F3\u0117\u00F4\u00F6\u00F5\u00FA\u011A\u011B\u00FC'
+  + '\u2020\u00B0\u0118\u00A3\u00A7\u2022\u00B6\u00DF\u00AE\u00A9\u2122\u0119\u00A8\u2260\u0123\u012E'
+  + '\u012F\u012A\u2264\u2265\u012B\u0136\u2202\u2211\u0142\u013B\u013C\u013D\u013E\u0139\u013A\u0145'
+  + '\u0146\u0143\u00AC\u221A\u0144\u0147\u2206\u00AB\u00BB\u2026\u00A0\u0148\u0150\u00D5\u0151\u014C'
+  + '\u2013\u2014\u201C\u201D\u2018\u2019\u00F7\u25CA\u014D\u0154\u0155\u0158\u2039\u203A\u0159\u0156'
+  + '\u0157\u0160\u201A\u201E\u0161\u015A\u015B\u00C1\u0164\u0165\u00CD\u017D\u017E\u016A\u00D3\u00D4'
+  + '\u016B\u016E\u00DA\u016F\u0170\u0171\u0172\u0173\u00DD\u00FD\u0137\u017B\u0141\u017C\u0122\u02C7'
+
+/** `table`: the characters of bytes 0x80 to 0xFF, else decoded with TextDecoder */
+const CODE_PAGES: ReadonlyArray<{ name: string; table?: string; script?: 'Cyrl' | 'Grek' }> = [
   // iso-8859-1 is windows-1252 in the Encoding Standard
-  { name: 'windows-1252' },
+  { name: 'windows-1252', table: WINDOWS_1252_HIGH },
   { name: 'windows-1250' },
   { name: 'iso-8859-2' },
   { name: 'windows-1251', script: 'Cyrl' },
   { name: 'windows-1253', script: 'Grek' },
   { name: 'iso-8859-7', script: 'Grek' },
+  { name: 'x-mac-roman', table: MAC_ROMAN },
+  { name: 'x-mac-ce', table: MAC_CENTRAL_EUROPEAN },
 ]
-
-// https://encoding.spec.whatwg.org/index-windows-1252.txt; ICU differs across Node versions.
-const WINDOWS_1252_C1 = '\u20AC\u0081\u201A\u0192\u201E\u2026\u2020\u2021\u02C6\u2030\u0160\u2039\u0152\u008D\u017D\u008F'
-  + '\u0090\u2018\u2019\u201C\u201D\u2022\u2013\u2014\u02DC\u2122\u0161\u203A\u0153\u009D\u017E\u0178'
 
 interface Tables {
   pages: CodePage[]
@@ -35,13 +57,11 @@ let tables: Tables | undefined
 function loadTables(): Tables {
   if (tables) return tables
   const continuation = new Set<string>()
-  const pages = CODE_PAGES.map(({ name, script }) => {
-    const decoder = name === 'windows-1252' ? undefined : new TextDecoder(name)
+  const pages = CODE_PAGES.map(({ name, table, script }) => {
+    const decoder = table === undefined ? new TextDecoder(name) : undefined
     const bytes = new Map<string, number>()
     for (let byte = 0x80; byte <= 0xFF; byte++) {
-      const char = decoder
-        ? decoder.decode(Uint8Array.of(byte))
-        : byte < 0xA0 ? WINDOWS_1252_C1.charAt(byte - 0x80) : String.fromCharCode(byte)
+      const char = decoder ? decoder.decode(Uint8Array.of(byte)) : table?.charAt(byte - 0x80) ?? ''
       if (char.length !== 1 || char < '\u00A0' || char === '\uFFFD' || bytes.has(char)) continue
       bytes.set(char, byte)
       if (byte <= 0xBF) continuation.add(char)

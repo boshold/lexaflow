@@ -9,6 +9,7 @@ import { entryId } from '../utils/composite-key.js'
 import { isExactEcho, localeLanguage } from './echo.js'
 import { misDecoded } from './encoding.js'
 import { scriptIssues } from './script.js'
+import { alphabetIssues } from './alphabet.js'
 import { LeftoverIndex, normalizeWord, stemWord } from './leftover.js'
 import { ConsistencyIndex } from './consistency.js'
 import type { OtherTranslation } from './consistency.js'
@@ -30,6 +31,7 @@ export const DEFAULT_SEVERITY: Record<QaCheck, QaSeverity> = {
   'capitalization': 'warning',
   'encoding': 'warning',
   'script': 'warning',
+  'alphabet': 'warning',
   'leftover': 'info',
   'inconsistent': 'info',
 }
@@ -171,7 +173,7 @@ function unchangedFinding(qa: QaConfig, evidence: UnchangedEvidence | undefined)
   return { check: 'unchanged', message: 'same as the source' }
 }
 
-/** The warning checks that only look at text: glossary, unchanged, length, capitalization, encoding, script. */
+/** The warning checks that only look at text: glossary, unchanged, length, capitalization, encoding, script, alphabet. */
 function textWarnings(
   sourceValue: string,
   /** Source as written in the source file, for `unchangedAllowlist` */
@@ -214,12 +216,15 @@ function textWarnings(
   }
 
   const garbled = misDecoded(target, ctx.targetLocale)
-  if (garbled !== undefined && misDecoded(sourceValue, ctx.targetLocale) === undefined) {
-    findings.push({ check: 'encoding', message: `mis-decoded characters "${garbled}"` })
-  }
+  const encoding = garbled !== undefined && misDecoded(sourceValue, ctx.targetLocale) === undefined
+  if (encoding) findings.push({ check: 'encoding', message: `mis-decoded characters "${garbled}"` })
 
   const scripts = scriptIssues(source.plain, output.plain, ctx.targetLocale, localeListFor(ctx.qa.script?.allow, ctx.targetLocale))
   if (scripts.length > 0) findings.push({ check: 'script', message: scripts.join('; ') })
+
+  // A mis-decoded value has letters outside the alphabet too; one finding is enough
+  const outside = encoding && ctx.qa.severity?.encoding !== 'off' ? [] : alphabetIssues(source.plain, output.plain, ctx.targetLocale, localeListFor(ctx.qa.alphabet?.allow, ctx.targetLocale))
+  if (outside.length > 0) findings.push({ check: 'alphabet', message: outside.join('; ') })
 
   return findings
 }

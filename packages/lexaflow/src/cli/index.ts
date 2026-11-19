@@ -170,7 +170,7 @@ program
   .description('Send values with qa findings to the review model and write back verified corrections only')
   .option('--locales <locales>', 'Comma-separated target locales (default: all)')
   .option('--keys <pattern>', 'Key glob filter')
-  .option('--checks <checks>', 'Comma-separated checks to review (default: glossary,unchanged,length,capitalization,encoding,leftover,inconsistent)')
+  .option('--checks <checks>', 'Comma-separated checks to review (default: glossary,unchanged,length,capitalization,encoding,script,alphabet,leftover,inconsistent,plural-forms)')
   .option('--baseline <file>', 'Skip findings in this qa baseline file')
   .option('--dry', 'Count the values and estimate the cost; send nothing, write nothing')
   .option('--max-cost <usd>', 'Maximum run cost in USD')

@@ -514,6 +514,15 @@ describe('AI translation verifier encoding and script checks', () => {
     expect(failures('A ripe pear', 'Zralá hruška 梨', checks('cs', { script: false }))).toEqual([])
   })
 
+  it('rejects UTF-8 read as a Mac code page, but not letters outside the alphabet', () => {
+    expect(failures('Open the café', 'Caf√© √∂ffnen', checks('de'))).toEqual([
+      'encoding: encoding: mis-decoded characters "√©"; write every character as proper Unicode text',
+    ])
+    expect(failures('Light', 'ńĪŇüńĪk', checks('tr'))).toHaveLength(1)
+    expect(failures('The street', 'Die StraƟe', checks('de'))).toEqual([])
+    expect(failures('The master', 'Le maÃŪtre', checks('fr'))).toEqual([])
+  })
+
   it('accepts a word that mixes Latin and Cyrillic letters', () => {
     expect(failures('Chest AxBxC', 'Сундук ЛxМxН', checks('ru'))).toEqual([])
   })

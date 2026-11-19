@@ -11,6 +11,7 @@ export const QA_CHECKS = [
   'capitalization',
   'encoding',
   'script',
+  'alphabet',
   'leftover',
   'inconsistent',
 ] as const
@@ -40,6 +41,8 @@ export interface QaConfig {
   pluralForms?: { minLengthRatio?: number }
   /** `script` check: words and letters that are not reported; a foreign letter inside any entry is allowed, also when a value is written */
   script?: { allow?: LocaleList }
+  /** `alphabet` check: words and letters that are not reported (names, loanwords) */
+  alphabet?: { allow?: LocaleList }
   /** Severity per check; `off` disables it */
   severity?: Partial<Record<QaCheck, QaSeverity | 'off'>>
 }

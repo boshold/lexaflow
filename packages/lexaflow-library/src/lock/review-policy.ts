@@ -12,7 +12,7 @@ import type { TargetState } from './v8-schema.js'
 import type { QaCheck } from '../types/qa.js'
 
 // Bump when check semantics change, even if their configuration is unchanged.
-export const REVIEW_CHECK_REVISION = '4'
+export const REVIEW_CHECK_REVISION = '5'
 
 export { ReviewTermNotesSchema } from '../config/term-notes-schema.js'
 
@@ -47,6 +47,7 @@ export function reviewPolicyHash(input: unknown): string {
       inconsistent: { minOccurrences: qa.inconsistent?.minOccurrences ?? DEFAULT_MIN_OCCURRENCES },
       pluralForms: { minLengthRatio: qa.pluralForms?.minLengthRatio ?? DEFAULT_PLURAL_FORMS_RATIO },
       script: { allow: qa.script?.allow ?? [] },
+      alphabet: { allow: qa.alphabet?.allow ?? [] },
       severity: { ...DEFAULT_SEVERITY, ...qa.severity },
     },
   })).digest('hex')

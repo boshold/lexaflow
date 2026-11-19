@@ -14,5 +14,6 @@ export const QaConfigSchema = z.object({
   inconsistent: z.object({ minOccurrences: z.number().int().min(2).optional() }).optional(),
   pluralForms: z.object({ minLengthRatio: z.number().gt(0).max(1).optional() }).optional(),
   script: z.object({ allow: LocaleListSchema.optional() }).optional(),
+  alphabet: z.object({ allow: LocaleListSchema.optional() }).optional(),
   severity: z.partialRecord(z.enum(QA_CHECKS), z.enum(['error', 'warning', 'info', 'off'])).optional(),
 }).optional()
