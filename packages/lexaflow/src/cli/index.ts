@@ -106,6 +106,13 @@ program
   .option('--reset-lock', 'Ignore the existing lock file and start from an empty lock')
   .option('--prune', 'Remove orphaned keys')
   .option('--watch', 'Watch mode')
+  .option('--batch', 'Anthropic: send the first pass as one Message Batch (half price, results within minutes to hours)')
+  .option('--no-batch', 'Translate synchronously although ai.batch is set')
+  .option('--batch-timeout <minutes>', 'Minutes to wait for the batch; it keeps running and the next run resumes it (default 1440)')
+  .option('--batch-cancel', 'Cancel the recorded batch and wait until it ended; translates nothing')
+  .option('--batch-discard', 'Cancel the recorded batch if it still runs, then drop its record; translates nothing')
+  .option('--batch-discard-pending', 'Drop only a recorded batch whose id was lost; batches with an id and their paid results stay')
+  .option('--batch-adopt <id>', 'Id of the submitted batch when a crash lost it before it was recorded')
   .action(async (opts: TranslateCliOptions) => {
     setLogLevel(toLogLevel(opts))
     const code = await withExecutionControl(control => handlersFor(opts, control).translate(opts))

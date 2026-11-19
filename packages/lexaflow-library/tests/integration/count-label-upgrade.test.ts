@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { z } from 'zod'
 import { adoptGroupedOutputs } from '../../src/core/grouped-adopt.js'
 import { runGroupedPipeline } from '../../src/core/grouped-pipeline.js'
 import { createGroupedInspectionServices } from '../../src/core/grouped-status.js'
@@ -30,7 +31,7 @@ async function adoptedPluralTarget() {
     translateBatch: vi.fn(async request => ({ translations: request.texts.map(text => ({ id: text.id, translatedValue: 'Préstamos (<x id="1">count</x>)' })) })) }
   const context = { cwd, config, sources, createAdapter: () => adapter }
   const validate = () => createGroupedInspectionServices({ cwd, config, sources }).validate()
-  const output = async () => JSON.parse(await readFile(join(cwd, 'out/es.json'), 'utf8')) as Record<string, string>
+  const output = async () => z.record(z.string(), z.string()).parse(JSON.parse(await readFile(join(cwd, 'out/es.json'), 'utf8')))
   return { cwd, adapter, context, validate, output }
 }
 

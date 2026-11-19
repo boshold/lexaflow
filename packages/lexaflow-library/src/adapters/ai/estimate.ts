@@ -7,7 +7,7 @@ import { buildInstructions, buildReviewInstructions, buildReviewPayload, buildUs
 import { cacheMinimumTokens, promptCacheKey } from './prompt-cache.js'
 import type { InstructionOptions } from './prompt.js'
 import { countTokens } from './tokens.js'
-import { UsageMeter } from './usage.js'
+import { BATCH_PRICE_FACTOR, UsageMeter } from './usage.js'
 import type { PriceLookup, UsageTokens } from './usage.js'
 
 const TRANSLATION_OUTPUT_FACTOR = 1.3
@@ -46,6 +46,8 @@ export function reviewResponseOverhead(ids: readonly string[], measure: TokenCou
 
 interface TokenTotals extends UsageTokens {
   requests: number
+  /** Sent as a Message Batch: priced at batch prices */
+  batch?: boolean
 }
 
 interface PlannedRequest extends TokenTotals {
@@ -111,8 +113,10 @@ export async function estimateAiRequest(
   const measures = measuresFor(options.config, count)
   const overhead = info.requestOverheadTokens ?? 0
   const reviewModel = options.reviewModel ?? options.model
+  // Batch: the first pass goes as a Message Batch without cache marker; retries and reviews stay synchronous
+  const batched = request.batch === true && options.config.provider === 'anthropic'
   const translations = applyPromptCache(withOverhead(await estimateTranslations(batches, request, options.config, options.model,
-    measures, overhead, options.instructionOptions), overhead), options.config, options.model)
+    measures, overhead, options.instructionOptions, batched), overhead), options.config, options.model)
   const review = request.skipReview ? false : options.config.review
   const reviewBatches = review === 'flagged'
     ? await buildBatches(flaggedSample(request.texts, options.config.reviewFlaggedShare ?? FLAGGED_REVIEW_SHARE), {
@@ -143,6 +147,7 @@ export async function estimateAiRequest(
   // Each request is priced on its own, like the usage meter after the run (long-context tiers apply per request)
   const listPrice = addPrices(priceEach(translations, translationMeter), priceEach(reviews, reviewMeter))
   const total = sumTotals([...translations, ...reviews])
+  const batchRequests = translations.filter(item => item.batch)
 
   return {
     requests: total.requests,
@@ -153,6 +158,7 @@ export async function estimateAiRequest(
     paidEquivalentUsd: listPrice,
     model: `${options.config.provider}/${options.model}`,
     billing,
+    ...(batched ? { batch: { requests: batchRequests.length, paidEquivalentUsd: priceEach(batchRequests, translationMeter) } } : {}),
   }
 }
 
@@ -220,6 +226,7 @@ async function estimateTranslations(
   measures: Measures,
   overhead: number,
   instructionOptions?: InstructionOptions,
+  batched = false,
 ): Promise<PlannedRequest[]> {
   const requests: PlannedRequest[] = []
   const responseWrapperTokens = await measures.output(JSON.stringify({ items: [] }))
@@ -243,7 +250,7 @@ async function estimateTranslations(
     itemOutput += outputTokens
     requests.push({
       requests: 1,
-      prefix: prefixOf(model, isPluralBatch(batch) ? 'translation-plural' : 'translation', instructions, instructionTokens, overhead),
+      ...(batched ? { batch: true } : { prefix: prefixOf(model, isPluralBatch(batch) ? 'translation-plural' : 'translation', instructions, instructionTokens, overhead) }),
       inputTokens: instructionTokens + payloadTokens,
       outputTokens: outputTokens + responseWrapperTokens,
     })
@@ -321,7 +328,7 @@ function withOverhead(requests: PlannedRequest[], overhead: number): PlannedRequ
   return requests.map(totals => ({ ...totals, inputTokens: totals.inputTokens + overhead }))
 }
 
-function sumTotals(requests: TokenTotals[]): TokenTotals {
+function sumTotals(requests: TokenTotals[]): Omit<TokenTotals, 'batch'> {
   const cached = requests.some(item => item.cacheReadTokens !== undefined)
   return requests.reduce(
     (total, item) => ({
@@ -336,10 +343,10 @@ function sumTotals(requests: TokenTotals[]): TokenTotals {
 
 function priceEach(requests: TokenTotals[], meter: UsageMeter): number | null {
   let total = 0
-  for (const tokens of requests) {
+  for (const { batch, ...tokens } of requests) {
     const price = meter.priceOf(tokens)
     if (price === null) return null
-    total += price
+    total += batch ? price * BATCH_PRICE_FACTOR : price
   }
   return total
 }

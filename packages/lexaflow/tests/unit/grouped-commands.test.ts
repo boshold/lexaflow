@@ -52,6 +52,38 @@ describe('injected grouped routes', () => {
     expect(test.json()).toMatchObject({ error: { code: 'INVALID_OPTIONS' } })
   })
 
+  it('maps the batch flags to the engine options', async () => {
+    const test = harness()
+    expect(await test.handlers.translate({ batch: true, batchTimeout: '90', batchAdopt: 'msgbatch_01abc' })).toBe(0)
+    expect(test.engine.translate).toHaveBeenCalledWith(expect.objectContaining({ batch: true, batchTimeoutMinutes: 90, batchAdopt: 'msgbatch_01abc' }))
+    const discard = harness()
+    expect(await discard.handlers.translate({ batchDiscard: true })).toBe(0)
+    expect(discard.engine.translate).toHaveBeenCalledWith(expect.objectContaining({ batchAction: 'discard' }))
+    const pending = harness()
+    expect(await pending.handlers.translate({ batchDiscardPending: true, batchTimeout: '2.5' })).toBe(0)
+    expect(pending.engine.translate).toHaveBeenCalledWith(expect.objectContaining({ batchAction: 'discard-pending', batchTimeoutMinutes: 2.5 }))
+    const off = harness()
+    expect(await off.handlers.translate({ batch: false })).toBe(0)
+    expect(off.engine.translate).toHaveBeenCalledWith(expect.objectContaining({ batch: false }))
+  })
+
+  it.each([
+    { batchCancel: true, batchDiscard: true }, { batchCancel: true, dry: true }, { batchDiscard: true, check: true },
+    { batch: true, watch: true }, { batchTimeout: '0' }, { batchTimeout: '-5' }, { batchTimeout: '1e3' }, { batchTimeout: '50000' },
+    { batchAdopt: 'id with spaces' }, { batchDiscard: true, batchDiscardPending: true }, { batchDiscardPending: true, dry: true },
+  ])('rejects invalid batch input: %j', async input => {
+    const test = harness()
+    expect(await test.handlers.translate(input)).toBe(2)
+    expect(test.engineFactory).not.toHaveBeenCalled()
+  })
+
+  it.each(['BATCH_OPEN', 'BATCH_ADOPT_AMBIGUOUS', 'BATCH_STATE_MISMATCH', 'BATCH_RESULTS_EXPIRED'])('reports %s from the engine with exit 2', async code => {
+    const error = Object.assign(new Error('batch'), { name: 'BatchStateError', code })
+    const test = harness({ translate: vi.fn(async () => { throw error }) })
+    expect(await test.handlers.translate({ batch: true })).toBe(2)
+    expect(test.json()).toMatchObject({ error: { code } })
+  })
+
   it('maps include-adopted to explicit replacement and carries legacy flags', async () => {
     const test = harness()
     expect(await test.handlers.translate({ force: true, includeAdopted: true, prune: true, resetLock: true, dry: true, ci: true, quiet: true })).toBe(0)

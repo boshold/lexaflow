@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { isExcludedPath, isSourceFile, resolveWatchRoots } from '../../../src/utils/glob.js'
+import { isExcludedPath, isSourceFile, resolveWatchRoots, escapeKeyPattern, matchKeys } from '../../../src/utils/glob.js'
 
 describe('resolveWatchRoots', () => {
   it('returns the static base of each glob', () => {
@@ -31,5 +31,12 @@ describe('isExcludedPath', () => {
 
   it('ignores excluded names above cwd', () => {
     expect(isExcludedPath('/dist/p/locales/en.json', '/dist/p')).toBe(false)
+  })
+})
+
+describe('escapeKeyPattern', () => {
+  const keys = ['shelf.loans', 'shelf.loans*', 'list[0].title', 'list0.title', 'a(b)', 'a+b', 'a!b', 'a{b,c}', 'ab', 'a|b', 'a@b']
+  it.each(keys)('matches exactly %s', key => {
+    expect(matchKeys(keys, escapeKeyPattern(key))).toEqual([key])
   })
 })

@@ -50,3 +50,8 @@ function walkDir(dir: string): string[] {
 export function matchKeys(keys: string[], pattern: string): string[] {
   return mm(keys, pattern)
 }
+
+/** A `--keys` pattern that matches exactly this key: glob characters escaped */
+export function escapeKeyPattern(key: string): string {
+  return key.replace(/[\\*?[\]{}(),!+@|^$]/g, '\\$&')
+}

@@ -25,6 +25,12 @@ export interface TranslateCliOptions extends GlobalOptions {
   maxCost?: string
   aiProvider?: string
   aiModel?: string
+  batch?: boolean
+  batchTimeout?: string
+  batchCancel?: boolean
+  batchDiscard?: boolean
+  batchDiscardPending?: boolean
+  batchAdopt?: string
 }
 
 export function toLogLevel(opts: GlobalOptions): number {
@@ -47,5 +53,9 @@ export function toTranslateOptions(opts: TranslateCliOptions): GroupTranslateOpt
     maxCost: opts.maxCost === undefined ? undefined : Number(opts.maxCost),
     ...(opts.includeAdopted ? { includeAdopted: true } : {}),
     ...(opts.resetLock ? { resetLock: true } : {}),
+    ...(opts.batch === undefined ? {} : { batch: opts.batch }),
+    ...(opts.batchTimeout === undefined ? {} : { batchTimeoutMinutes: Number(opts.batchTimeout) }),
+    ...(opts.batchCancel ? { batchAction: 'cancel' as const } : opts.batchDiscard ? { batchAction: 'discard' as const } : opts.batchDiscardPending ? { batchAction: 'discard-pending' as const } : {}),
+    ...(opts.batchAdopt === undefined ? {} : { batchAdopt: opts.batchAdopt }),
   }
 }

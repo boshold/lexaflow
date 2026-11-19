@@ -1,0 +1,131 @@
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { runGroupedPipeline, type GroupedPipelineContext } from '../../src/core/grouped-pipeline.js'
+import { batchStatePath, writeBatchState } from '../../src/core/batch-state.js'
+import type { AdapterBatchSupport, BatchPrepareResult, TranslationAdapter, TranslateBatchRequest } from '../../src/types/adapter.js'
+
+vi.mock('../../src/utils/logger.js', () => ({ createLogger: () => ({ warn: vi.fn(), debug: vi.fn(), info: vi.fn(), error: vi.fn() }) }))
+const directories: string[] = []
+afterEach(async () => {
+  for (const directory of directories.splice(0)) await rm(directory, { recursive: true, force: true })
+})
+
+const prepared = (patch: Partial<BatchPrepareResult> = {}): BatchPrepareResult => ({
+  submitted: 2, resumed: 0, replayable: 2, counts: { succeeded: 2, errored: 0, canceled: 0, expired: 0, dropped: 0, unused: 0 }, costUsd: 0.01, ...patch,
+})
+
+async function fixture(overrides: Record<string, unknown> = {}) {
+  const cwd = await mkdtemp(resolve('.grouped-batch-'))
+  directories.push(cwd)
+  await writeFile(join(cwd, 'source.json'), JSON.stringify({ shelf: 'Shelf', loans: 'Loans' }))
+  const config = { sourceLocale: 'en', targetLocales: ['de', 'fr'], sourceFiles: ['source.json'], outputDir: 'out', outputFormat: 'vue-i18n', adapter: 'custom-test', ...overrides }
+  const order: string[] = []
+  const calls: TranslateBatchRequest[] = []
+  const batch: AdapterBatchSupport = {
+    prepare: vi.fn(async request => {
+      order.push(`prepare ${request.requests.map(item => item.targetLocale).join(',')}`)
+      return prepared()
+    }),
+    cancel: vi.fn(async () => 'Batch record discarded'),
+    finish: vi.fn(async (_file: string, settled: ReadonlySet<string>) => {
+      order.push(`finish ${[...settled].join(',')}`)
+      return true
+    }),
+  }
+  const adapter: TranslationAdapter = {
+    name: 'custom-test', validateConfig: vi.fn(), checkStatus: vi.fn(async () => ({ available: true })), batch,
+    translateBatch: vi.fn(async request => {
+      order.push(`translate ${request.targetLocale}`)
+      calls.push(request)
+      return { translations: request.texts.map(text => ({ id: text.id, translatedValue: `${request.targetLocale} ${text.value}` })) }
+    }),
+  }
+  const context: GroupedPipelineContext = { cwd, config, sources: [{ file: 'source.json', namespace: '' }], createAdapter: vi.fn(() => adapter) }
+  return { cwd, adapter, batch, order, calls, context, stateFile: batchStatePath(join(cwd, 'lexaflow.lock.json')) }
+}
+
+async function recordBatch(stateFile: string): Promise<void> {
+  await writeBatchState(stateFile, { version: 1, provider: 'anthropic', model: 'claude-sonnet-5-5', endpointHash: 'e'.repeat(64),
+    batches: [{ id: 'msgbatch_1', status: 'in_progress', submittedAt: '2026-11-19T10:00:00.000Z', requests: [{ customId: 'lf-de-1-abc', locale: 'de', bodyHash: 'a'.repeat(64), items: ['a'.repeat(16)] }] }] })
+}
+
+describe('grouped pipeline with Message Batches', () => {
+  it('prepares the first pass of all locales before translating, then removes the record after writing', async () => {
+    const f = await fixture()
+    const result = await runGroupedPipeline(f.context, { batch: true })
+    expect(f.order).toEqual(['prepare de,fr', 'translate de', 'translate fr', 'finish de,fr'])
+    const request = vi.mocked(f.batch.prepare).mock.calls[0]![0]
+    expect(request).toMatchObject({ stateFile: f.stateFile, timeoutMs: 24 * 60 * 60_000 })
+    expect(request.requests.every(item => item.batch === true)).toBe(true)
+    expect(f.calls.every(item => item.batch === true)).toBe(true)
+    expect(result).toMatchObject({ translated: 4, batch: { submitted: 2, replayable: 2 } })
+    expect(JSON.parse(await readFile(join(f.cwd, 'out', 'de.json'), 'utf8'))).toEqual({ shelf: 'de Shelf', loans: 'de Loans' })
+  })
+
+  it('stops a run without --batch while a batch is recorded, so nothing is paid twice', async () => {
+    const f = await fixture()
+    await recordBatch(f.stateFile)
+    await expect(runGroupedPipeline(f.context, {})).rejects.toMatchObject({ name: 'BatchStateError', code: 'BATCH_OPEN' })
+    expect(f.adapter.translateBatch).not.toHaveBeenCalled()
+    await expect(runGroupedPipeline(f.context, { dry: true })).resolves.toMatchObject({ pending: 4 })
+  })
+
+  it('keeps the record and translates nothing when the batch stops the run', async () => {
+    const f = await fixture()
+    vi.mocked(f.batch.prepare).mockResolvedValue(prepared({ stopped: { reason: 'budget', message: 'Batch cost $0.50 plus expected follow-ups $0.10 exceed budget $0.40' } }))
+    const result = await runGroupedPipeline(f.context, { batch: true, maxCost: 0.4 })
+    expect(result.stopped).toMatchObject({ reason: 'budget', message: expect.stringContaining('exceed budget') })
+    expect(f.adapter.translateBatch).not.toHaveBeenCalled()
+    expect(f.batch.finish).not.toHaveBeenCalled()
+    expect(result.translated).toBe(0)
+  })
+
+  it('resumes a recorded batch when nothing is left to translate and then removes the record', async () => {
+    const f = await fixture()
+    await runGroupedPipeline(f.context, { batch: true })
+    await recordBatch(f.stateFile)
+    vi.mocked(f.batch.prepare).mockClear()
+    await runGroupedPipeline(f.context, { batch: true })
+    expect(vi.mocked(f.batch.prepare).mock.calls[0]![0].requests).toEqual([])
+    expect(f.batch.finish).toHaveBeenCalledTimes(2)
+  })
+
+  it('discards a recorded batch through the adapter without translating', async () => {
+    const f = await fixture()
+    await recordBatch(f.stateFile)
+    const result = await runGroupedPipeline(f.context, { batchAction: 'discard' })
+    expect(f.batch.cancel).toHaveBeenCalledWith(expect.objectContaining({ stateFile: f.stateFile, mode: 'discard' }))
+    expect(f.adapter.translateBatch).not.toHaveBeenCalled()
+    expect(result.batch?.message).toBe('Batch record discarded')
+  })
+
+  it.each(['abort', 'continue'] as const)('does not settle a locale whose translation threw (failureMode %s)', async failureMode => {
+    const f = await fixture({ translation: { failureMode } })
+    vi.mocked(f.adapter.translateBatch).mockImplementation(async request => {
+      f.order.push(`translate ${request.targetLocale}`)
+      if (request.targetLocale === 'de') throw new Error('provider 529')
+      return { translations: request.texts.map(text => ({ id: text.id, translatedValue: `${request.targetLocale} ${text.value}` })) }
+    })
+    await runGroupedPipeline(f.context, { batch: true })
+    expect(f.order.at(-1)).toBe(failureMode === 'abort' ? 'finish ' : 'finish fr')
+    expect(f.order).not.toContain('finish de,fr')
+  })
+
+  it('admits the follow-ups against the cap minus the batch already paid for all locales', async () => {
+    const f = await fixture()
+    const usage = { requests: 4, inputTokens: 4000, outputTokens: 400, costUsd: 0, paidEquivalentUsd: 0.3, billing: 'paid' as const }
+    vi.mocked(f.batch.prepare).mockResolvedValue({ ...prepared({ costUsd: 0.3 }), usage, usageByLocale: { de: usage } })
+    const budgets: Array<{ maxCostUsd: number; spentUsd: number } | undefined> = []
+    vi.mocked(f.adapter.translateBatch).mockImplementation(async request => {
+      budgets.push(request.budget)
+      return { translations: request.texts.map(text => ({ id: text.id, translatedValue: `${request.targetLocale} ${text.value}` })),
+        usage: { requests: 1, inputTokens: 10, outputTokens: 10, costUsd: 0, paidEquivalentUsd: 0.05, billing: 'paid' } }
+    })
+    const result = await runGroupedPipeline(f.context, { batch: true, maxCost: 0.4 })
+    expect(budgets).toEqual([{ maxCostUsd: 0.4, spentUsd: 0.3 }, { maxCostUsd: 0.4, spentUsd: expect.closeTo(0.35, 10) }])
+    expect(result.usage?.total.paidEquivalentUsd).toBeCloseTo(0.4, 10)
+    expect(result.usage?.perLocale.de?.paidEquivalentUsd).toBeCloseTo(0.35, 10)
+    expect(result.usage?.perLocale.fr?.paidEquivalentUsd).toBeCloseTo(0.05, 10)
+  })
+})

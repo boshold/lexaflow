@@ -46,6 +46,8 @@ export interface AdapterEstimate {
   paidEquivalentUsd: number | null
   model: string
   billing?: UsageBilling
+  /** With `batch`: the share sent as a Message Batch at batch prices (part of the totals); the rest is synchronous follow-ups */
+  batch?: { requests: number; paidEquivalentUsd: number | null }
 }
 
 export interface AdapterCapabilities {
@@ -60,6 +62,8 @@ export interface TranslationAdapter {
   readonly capabilities?: AdapterCapabilities
   translateBatch(request: TranslateBatchRequest): Promise<TranslateBatchResult>
   estimate?(request: TranslateBatchRequest): Promise<AdapterEstimate>
+  /** Message Batches (Anthropic): first-pass requests of all locales submitted at once, answered from the results */
+  readonly batch?: AdapterBatchSupport
   /** Reviews existing translations and returns verified corrections only */
   review?(request: ReviewRequest): Promise<ReviewResult>
   estimateReview?(request: ReviewRequest): Promise<AdapterEstimate>
@@ -95,6 +99,8 @@ export interface TranslateBatchRequest extends ExecutionControlOptions {
   targetLocale: string
   targetPluralForms?: PluralForm[]
   budget?: { maxCostUsd: number; spentUsd: number }
+  /** First-pass requests are answered from the prepared Message Batch (`AdapterBatchSupport.prepare`) and estimated at batch prices */
+  batch?: boolean
   /** No review pass for this request, whatever `review` is set to (hand-written locales) */
   skipReview?: boolean
   /**
@@ -180,4 +186,56 @@ export interface AdapterStatus {
   error?: string
   characterCount?: number
   characterLimit?: number
+}
+
+export interface BatchPrepareRequest extends ExecutionControlOptions {
+  /** One request per locale, as the run sends them */
+  requests: TranslateBatchRequest[]
+  stateFile: string
+  timeoutMs: number
+  /** Id of the submitted batch when a crash lost it */
+  adopt?: string
+  maxCostUsd?: number
+  /** Expected cost of the synchronous follow-ups */
+  followUpUsd?: number
+  /** Estimated batch price of one request, for requests the batch does not answer */
+  batchRequestUsd?: number
+}
+
+export interface BatchPrepareResult {
+  /** Requests submitted by this run */
+  submitted: number
+  /** Requests of a recorded batch this run resumed */
+  resumed: number
+  /** Requests answered from the results */
+  replayable: number
+  counts: { succeeded: number; errored: number; canceled: number; expired: number; dropped: number; unused: number }
+  /** Real cost of every billed result at batch prices, also of results that were not used */
+  costUsd: number | null
+  /** Usage of every billed result not counted by an earlier run; replayed requests add nothing */
+  usage?: AdapterUsage
+  /** The same by the recorded locale of each result */
+  usageByLocale?: Record<string, AdapterUsage>
+  /** Cost of results an earlier run of this batch already counted */
+  earlierCostUsd?: number
+  stopped?: { reason: 'budget' | 'batch'; message: string }
+}
+
+export interface BatchControlRequest extends ExecutionControlOptions {
+  stateFile: string
+  /** `cancel` keeps the record, `discard` removes it, `discard-pending` removes only records without a batch id */
+  mode: 'cancel' | 'discard' | 'discard-pending'
+  timeoutMs: number
+  adopt?: string
+}
+
+export interface AdapterBatchSupport {
+  prepare(request: BatchPrepareRequest): Promise<BatchPrepareResult>
+  /** Cancels the recorded batch and waits until it ended */
+  cancel(request: BatchControlRequest): Promise<string>
+  /**
+   * Removes the record once every recorded request is settled: its locale was written (`settledLocales`), or no
+   * current request matches it. Otherwise the record stays, so a rerun downloads the results again (free). true when removed.
+   */
+  finish(stateFile: string, settledLocales: ReadonlySet<string>): Promise<boolean>
 }

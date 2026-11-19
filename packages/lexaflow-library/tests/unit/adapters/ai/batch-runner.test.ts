@@ -1,0 +1,304 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { BatchApiError } from '../../../../src/adapters/ai/batch-client.js'
+import { BatchRunner, batchCustomId, batchItemHash, endpointHash } from '../../../../src/adapters/ai/batch-runner.js'
+import type { CapturedRequest } from '../../../../src/adapters/ai/batch-runner.js'
+import { BatchStateError, readBatchState, writeBatchState } from '../../../../src/core/batch-state.js'
+import { ExecutionStoppedError } from '../../../../src/core/execution-control.js'
+import type { RateLimitClock } from '../../../../src/adapters/ai/rate-limit.js'
+import { FakeBatches } from './batch-fake.js'
+
+const ENDPOINT = 'https://api.anthropic.com/v1'
+const DAY = 24 * 60 * 60_000
+
+function captured(count: number, locale = 'fr'): CapturedRequest[] {
+  return Array.from({ length: count }, (_, index) => {
+    const bodyHash = `${locale}${index}`.padEnd(64, '0')
+    return {
+      customId: batchCustomId(locale, index + 1, bodyHash), locale, bodyHash, requestKey: `key-${locale}-${index}`, items: [batchItemHash(`${locale}-${index}`)],
+      params: { model: 'claude-sonnet-5-5', max_tokens: 1000, messages: [{ role: 'user', content: [{ type: 'text', text: JSON.stringify({ items: [{ id: '1' }, { id: '2' }] }) }] }] },
+    }
+  })
+}
+
+function fakeClock(start = '2026-11-19T10:00:00.000Z'): RateLimitClock & { slept: number[]; advance(ms: number): void } {
+  let now = Date.parse(start)
+  const slept: number[] = []
+  return { slept, now: () => now, sleep: async (ms) => { slept.push(ms); now += ms }, advance: (ms) => { now += ms } }
+}
+
+let dir: string
+let stateFile: string
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'lexaflow-batch-runner-'))
+  stateFile = join(dir, '.lexaflow-batch.json')
+})
+afterEach(async () => { await rm(dir, { recursive: true, force: true }) })
+
+function runner(client: FakeBatches, clock = fakeClock(), extra: { signal?: AbortSignal; model?: string } = {}) {
+  const logs: string[] = []
+  const instance = new BatchRunner({
+    client, stateFile, model: extra.model ?? 'claude-sonnet-5-5', endpoint: ENDPOINT, clock,
+    log: message => logs.push(message), priceOf: usage => (usage.input_tokens * 2 + usage.output_tokens * 10) / 1_000_000 * 0.5,
+    ...(extra.signal === undefined ? {} : { signal: extra.signal }),
+  })
+  return { instance, logs }
+}
+
+const run = (instance: BatchRunner, requests: CapturedRequest[], extra: { timeoutMs?: number; maxCostUsd?: number; followUpUsd?: number; batchRequestUsd?: number; adopt?: string } = {}) =>
+  instance.run({ captured: requests, betas: [], timeoutMs: extra.timeoutMs ?? DAY, ...extra })
+
+describe('BatchRunner', () => {
+  it('records the batch before create, then its id, and maps the results by custom_id', async () => {
+    const client = new FakeBatches()
+    let recordedBeforeCreate: unknown
+    client.afterCreate = () => { recordedBeforeCreate = structuredClone(client.calls) }
+    const original = client.create.bind(client)
+    client.create = async (requests, betas) => {
+      const state = await readBatchState(stateFile)
+      expect(state?.batches).toEqual([expect.objectContaining({ id: null, status: 'submitting' })])
+      return original(requests, betas)
+    }
+    const { instance, logs } = runner(client)
+    const result = await run(instance, captured(3))
+    expect(recordedBeforeCreate).toEqual(['create'])
+    expect(result.submitted).toBe(3)
+    expect([...result.replays.keys()]).toEqual(['key-fr-0', 'key-fr-1', 'key-fr-2'])
+    expect(result.costUsd).toBeCloseTo(3 * (1000 * 2 + 100 * 10) / 1_000_000 * 0.5, 12)
+    const state = await readBatchState(stateFile)
+    expect(state).toMatchObject({ version: 1, provider: 'anthropic', model: 'claude-sonnet-5-5', endpointHash: endpointHash(ENDPOINT),
+      batches: [{ id: 'msgbatch_1', status: 'ended', requests: [{ locale: 'fr' }, { locale: 'fr' }, { locale: 'fr' }] }] })
+    expect(logs).toContain('Batch msgbatch_1: 0/3 done, 0 errored, 0 min')
+  })
+
+  it('resumes a batch whose create answer was lost, by request count and creation window, without submitting again', async () => {
+    const client = new FakeBatches()
+    client.afterCreate = () => { throw new TypeError('fetch failed') }
+    await expect(run(runner(client).instance, captured(2))).rejects.toThrow('fetch failed')
+    expect((await readBatchState(stateFile))?.batches[0]).toMatchObject({ id: null, status: 'submitting' })
+    client.afterCreate = undefined
+    const { instance, logs } = runner(client)
+    const result = await run(instance, captured(2))
+    expect(client.calls.filter(call => call === 'create')).toHaveLength(1)
+    expect(logs).toContain('Adopted batch msgbatch_1')
+    expect(result).toMatchObject({ submitted: 0, resumed: 2 })
+    expect(result.replays.size).toBe(2)
+  })
+
+  it('refuses to guess when several or no batches match, and adopts the id it is given', async () => {
+    const client = new FakeBatches()
+    client.afterCreate = () => { throw new TypeError('fetch failed') }
+    await expect(run(runner(client).instance, captured(2))).rejects.toThrow('fetch failed')
+    client.afterCreate = undefined
+    await client.create(captured(2).map(item => ({ custom_id: item.customId, params: item.params })))
+    await expect(run(runner(client).instance, captured(2))).rejects.toMatchObject({ name: 'BatchStateError', code: 'BATCH_ADOPT_AMBIGUOUS', message: expect.stringContaining('several') })
+    const result = await run(runner(client).instance, captured(2), { adopt: 'msgbatch_2' })
+    expect(result.replays.size).toBe(2)
+    expect((await readBatchState(stateFile))?.batches[0]?.id).toBe('msgbatch_2')
+
+    await writeBatchState(stateFile, { version: 1, provider: 'anthropic', model: 'claude-sonnet-5-5', endpointHash: endpointHash(ENDPOINT),
+      batches: [{ id: null, status: 'submitting', submittedAt: '2026-11-19T10:00:00.000Z', requests: captured(5).map(item => ({ customId: item.customId, locale: 'fr', bodyHash: item.bodyHash, items: item.items })) }] })
+    await expect(run(runner(client).instance, captured(5))).rejects.toMatchObject({ code: 'BATCH_ADOPT_AMBIGUOUS', message: expect.stringContaining('not found') })
+    expect(client.calls.filter(call => call === 'create')).toHaveLength(2)
+  })
+
+  it('keeps the record when the run is cancelled while polling, and the next run resumes it', async () => {
+    const client = new FakeBatches()
+    client.pollsBeforeEnd = 3
+    const controller = new AbortController()
+    const clock = fakeClock()
+    const sleep = clock.sleep
+    clock.sleep = async (ms) => {
+      await sleep(ms)
+      controller.abort(new ExecutionStoppedError('CANCELLED'))
+    }
+    await expect(run(runner(client, clock, { signal: controller.signal }).instance, captured(2))).rejects.toMatchObject({ code: 'CANCELLED' })
+    expect((await readBatchState(stateFile))?.batches[0]).toMatchObject({ id: 'msgbatch_1', status: 'in_progress' })
+    const result = await run(runner(client).instance, captured(2))
+    expect(client.calls.filter(call => call === 'create')).toHaveLength(1)
+    expect(result.replays.size).toBe(2)
+  })
+
+  it('backs off while polling and stops at the timeout without cancelling', async () => {
+    const client = new FakeBatches()
+    client.pollsBeforeEnd = 100
+    const clock = fakeClock()
+    const result = await run(runner(client, clock).instance, captured(1), { timeoutMs: 10 * 60_000 })
+    expect(clock.slept).toEqual([30_000, 45_000, 67_500, 101_250, 151_875])
+    expect(result.stopped).toEqual({ reason: 'batch', message: expect.stringContaining('still running after 7 min') })
+    expect(client.calls.some(call => call.startsWith('cancel'))).toBe(false)
+    expect((await readBatchState(stateFile))?.batches[0]?.status).toBe('in_progress')
+  })
+
+  it('counts errored, expired, unknown and changed results and never applies them', async () => {
+    const client = new FakeBatches()
+    client.outcome = (item, index) => index === 0 ? { type: 'errored', error: { type: 'api_error' } } : index === 1 ? { type: 'expired' }
+      : { type: 'succeeded', message: { usage: { input_tokens: 10, output_tokens: 1 }, content: [] } }
+    client.extraLines = [{ custom_id: 'lf-fr-99-unknown', result: { type: 'succeeded', message: { usage: { input_tokens: 10, output_tokens: 1 } } } }]
+    const requests = captured(4)
+    const { instance } = runner(client)
+    await run(instance, requests)
+    const changed = requests.map((item, index) => index === 3 ? { ...item, bodyHash: 'changed'.padEnd(64, '0') } : item)
+    const again = await run(runner(client).instance, changed)
+    // the changed request no longer matches its recorded body: its result is unused, the unknown id dropped
+    expect(again.counts).toEqual({ succeeded: 2, errored: 1, canceled: 0, expired: 1, dropped: 1, unused: 1 })
+    expect([...again.replays.keys()]).toEqual(['key-fr-2'])
+    const fewer = await run(runner(client).instance, requests.slice(0, 3))
+    expect(fewer.counts.unused).toBe(1)
+  })
+
+  it('stops before the follow-ups when the batch cost plus the expected follow-ups exceed the cap, keeping the record', async () => {
+    const client = new FakeBatches()
+    const first = await run(runner(client).instance, captured(4), { maxCostUsd: 0.006, followUpUsd: 0.001 })
+    expect(first.costUsd).toBeCloseTo(0.006, 12)
+    expect(first.stopped).toEqual({ reason: 'budget', message: expect.stringContaining('exceed budget $0.01') })
+    expect(await readBatchState(stateFile)).toBeDefined()
+    const raised = await run(runner(client).instance, captured(4), { maxCostUsd: 0.01, followUpUsd: 0.001 })
+    expect(raised.stopped).toBeUndefined()
+    expect(client.calls.filter(call => call === 'create')).toHaveLength(1)
+  })
+
+  it('removes the record when create is refused and keeps it when the answer is unknown', async () => {
+    const client = new FakeBatches()
+    client.create = async () => { throw new BatchApiError(400, 'invalid request') }
+    await expect(run(runner(client).instance, captured(1))).rejects.toThrow('invalid request')
+    expect(await readBatchState(stateFile)).toBeUndefined()
+    client.create = async () => { throw new BatchApiError(529, 'overloaded') }
+    await expect(run(runner(client).instance, captured(1))).rejects.toThrow('overloaded')
+    expect((await readBatchState(stateFile))?.batches[0]?.id).toBeNull()
+  })
+
+  it('cancels a running batch and waits until it ended; discard also removes the record', async () => {
+    const client = new FakeBatches()
+    client.pollsBeforeEnd = 100
+    const clock = fakeClock()
+    await run(runner(client, clock).instance, captured(2), { timeoutMs: 60_000 })
+    client.batches.get('msgbatch_1')!.polls = 1
+    const message = await runner(client, clock).instance.cancel('cancel', DAY)
+    expect(client.calls).toContain('cancel msgbatch_1')
+    expect(message).toContain('Batch ended')
+    expect((await readBatchState(stateFile))?.batches[0]?.status).toBe('ended')
+    const resumed = await run(runner(client, clock).instance, captured(2))
+    expect(resumed.counts.canceled).toBe(2)
+    expect(resumed.replays.size).toBe(0)
+    expect(await runner(client, clock).instance.cancel('discard', DAY)).toContain('discarded')
+    expect(await readBatchState(stateFile)).toBeUndefined()
+  })
+
+  it('stops when the recorded results expired instead of paying again silently', async () => {
+    const client = new FakeBatches()
+    const clock = fakeClock()
+    await run(runner(client, clock).instance, captured(1))
+    clock.advance(30 * DAY)
+    await expect(run(runner(client, clock).instance, captured(1))).rejects.toMatchObject({ code: 'BATCH_RESULTS_EXPIRED', message: expect.stringContaining('billed') })
+    expect(client.calls.filter(call => call === 'create')).toHaveLength(1)
+    expect(await runner(client, clock).instance.cancel('discard', DAY)).toContain('discarded')
+    expect((await run(runner(client, clock).instance, captured(1))).submitted).toBe(1)
+  })
+
+  it('cancels a batch without a recorded id only with --batch-adopt; discard without it only drops the record', async () => {
+    const client = new FakeBatches()
+    client.pollsBeforeEnd = 100
+    const clock = fakeClock()
+    client.afterCreate = () => { throw new Error('connection reset') }
+    await expect(run(runner(client, clock).instance, captured(2))).rejects.toThrow('connection reset')
+    expect((await readBatchState(stateFile))?.batches[0]?.id).toBeNull()
+    await expect(runner(client, clock).instance.cancel('cancel', DAY)).rejects.toMatchObject({ code: 'BATCH_ADOPT_AMBIGUOUS' })
+    expect(client.calls).not.toContain('list')
+    const message = await runner(client, clock).instance.cancel('discard', DAY)
+    expect(message).toContain('may still be running')
+    expect(client.calls.some(call => call.startsWith('cancel'))).toBe(false)
+    expect(await readBatchState(stateFile)).toBeUndefined()
+  })
+
+  it('cancels an explicitly adopted batch whose id was lost', async () => {
+    const client = new FakeBatches()
+    client.pollsBeforeEnd = 100
+    const clock = fakeClock()
+    client.afterCreate = () => { throw new Error('connection reset') }
+    await expect(run(runner(client, clock).instance, captured(2))).rejects.toThrow('connection reset')
+    // one retrieve to adopt, one still running before the cancel
+    client.batches.get('msgbatch_1')!.polls = 2
+    await runner(client, clock).instance.cancel('discard', DAY, 'msgbatch_1')
+    expect(client.calls).toContain('cancel msgbatch_1')
+    expect(await readBatchState(stateFile)).toBeUndefined()
+  })
+
+  it('drops only the record without an id with --batch-discard-pending, so paid chunks stay', async () => {
+    const client = new FakeBatches()
+    const clock = fakeClock()
+    await writeBatchState(stateFile, { version: 1, provider: 'anthropic', model: 'claude-sonnet-5-5', endpointHash: endpointHash(ENDPOINT), batches: [
+      { id: 'msgbatch_9', status: 'ended', submittedAt: '2026-11-19T10:00:00.000Z', requests: [{ customId: 'lf-fr-1-a', locale: 'fr', bodyHash: 'a'.repeat(64), items: ['a'.repeat(16)] }] },
+      { id: null, status: 'submitting', submittedAt: '2026-11-19T10:00:00.000Z', requests: [{ customId: 'lf-fr-2-b', locale: 'fr', bodyHash: 'b'.repeat(64), items: ['b'.repeat(16)] }] },
+    ] })
+    const message = await runner(client, clock).instance.cancel('discard-pending', DAY)
+    expect(message).toContain('Kept 1 recorded batch')
+    expect((await readBatchState(stateFile))?.batches.map(record => record.id)).toEqual(['msgbatch_9'])
+    expect(client.calls).toEqual([])
+  })
+
+  it('keeps a batch with an id under --batch-discard-pending also with --batch-adopt', async () => {
+    const client = new FakeBatches()
+    client.pollsBeforeEnd = 0
+    client.outcome = () => ({ type: 'expired' })
+    await client.create([{ custom_id: 'lf-fr-2-b', params: {} }])
+    await writeBatchState(stateFile, { version: 1, provider: 'anthropic', model: 'claude-sonnet-5-5', endpointHash: endpointHash(ENDPOINT), batches: [
+      { id: 'msgbatch_9', status: 'ended', submittedAt: '2026-11-19T10:00:00.000Z', requests: [{ customId: 'lf-fr-1-a', locale: 'fr', bodyHash: 'a'.repeat(64), items: ['a'.repeat(16)] }] },
+      { id: null, status: 'submitting', submittedAt: '2026-11-19T10:00:00.000Z', requests: [{ customId: 'lf-fr-2-b', locale: 'fr', bodyHash: 'b'.repeat(64), items: ['b'.repeat(16)] }] },
+    ] })
+    await runner(client).instance.cancel('discard-pending', DAY, 'msgbatch_1')
+    expect((await readBatchState(stateFile))?.batches.map(record => record.id)).toEqual(['msgbatch_9'])
+    expect(client.calls.some(call => call.includes('msgbatch_9'))).toBe(false)
+  })
+
+  it('adopts only within 10 minutes of the submission', async () => {
+    const client = new FakeBatches()
+    client.createdAt = '2026-11-19T10:11:00.000Z'
+    client.afterCreate = () => { throw new Error('connection reset') }
+    await expect(run(runner(client).instance, captured(2))).rejects.toThrow('connection reset')
+    client.afterCreate = undefined
+    await expect(run(runner(client).instance, captured(2))).rejects.toMatchObject({ code: 'BATCH_ADOPT_AMBIGUOUS', message: expect.stringContaining('not found') })
+    client.batches.get('msgbatch_1')!.info.created_at = '2026-11-19T09:51:00.000Z'
+    expect((await run(runner(client).instance, captured(2))).replays.size).toBe(2)
+  })
+
+  it('prices unanswered requests at synchronous price in the cap check after the results', async () => {
+    const client = new FakeBatches()
+    client.outcome = (request, index) => index === 0 ? { type: 'errored', error: { type: 'overloaded_error' } } : { type: 'succeeded', message: { usage: { input_tokens: 1000, output_tokens: 100 } } }
+    const first = await run(runner(client).instance, captured(2))
+    expect(first.billed).toHaveLength(1)
+    // resumed: the batch cost was counted by the first run; one errored and one not recorded request at $0.01 batch price cost $0.02 each synchronously
+    const result = await run(runner(client).instance, [...captured(2), ...captured(1, 'de')], { maxCostUsd: 0.039, followUpUsd: 0, batchRequestUsd: 0.01 })
+    expect(result.stopped).toMatchObject({ reason: 'budget', message: expect.stringContaining('Batch cost $0.00 plus expected follow-ups $0.04') })
+    expect(result).toMatchObject({ billed: [], costUsd: 0, earlierCostUsd: first.costUsd })
+  })
+
+  it('leaves the batch cost to the rerun after a stop at the cap check', async () => {
+    const client = new FakeBatches()
+    client.outcome = () => ({ type: 'succeeded', message: { usage: { input_tokens: 1000, output_tokens: 100 } } })
+    const stopped = await run(runner(client).instance, captured(2), { maxCostUsd: 0.001 })
+    expect(stopped.stopped).toMatchObject({ reason: 'budget' })
+    expect((await readBatchState(stateFile))?.batches[0]?.counted).toBeUndefined()
+    const same = await run(runner(client).instance, captured(2), { maxCostUsd: 0.001 })
+    expect(same.stopped).toMatchObject({ reason: 'budget' })
+    expect(same.costUsd).toBeCloseTo(stopped.costUsd!, 10)
+    const higher = await run(runner(client).instance, captured(2), { maxCostUsd: 1 })
+    expect(higher.stopped).toBeUndefined()
+    expect((await readBatchState(stateFile))?.batches[0]?.counted).toBe(true)
+  })
+
+  it('refuses a record of another model or endpoint and a broken state file', async () => {
+    const client = new FakeBatches()
+    await run(runner(client).instance, captured(1))
+    await expect(run(runner(client, fakeClock(), { model: 'claude-haiku-5-5' }).instance, captured(1))).rejects.toMatchObject({ code: 'BATCH_STATE_MISMATCH' })
+    await writeFile(stateFile, '{"version":1')
+    await expect(readBatchState(stateFile)).rejects.toBeInstanceOf(BatchStateError)
+  })
+
+  it('splits requests into batches within the documented limits', () => {
+    expect(batchCustomId('pt-BR', 12, 'a'.repeat(64))).toMatch(/^[a-zA-Z0-9_-]{1,64}$/)
+    expect(batchCustomId('x'.repeat(80), 999_999, 'a'.repeat(64)).length).toBeLessThanOrEqual(64)
+  })
+})

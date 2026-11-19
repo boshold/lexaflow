@@ -35,7 +35,7 @@ pnpm exec lexaflow review --locales de --dry
 pnpm exec lexaflow adopt --locales de
 ```
 
-`translate` also accepts `--mode incremental|missing`, `--human-edits preserve|replace`, `--json`, `--force`, `--include-adopted`, `--reset-lock`, `--prune`, `--provider <name>` (adapter), `--ai-provider <name>`, `--ai-model <id>`, `--max-cost <usd>`, `--check`, `--non-interactive`, `--ci`, `--verbose`, `--quiet`, and `--config <path>`.
+`translate` also accepts `--mode incremental|missing`, `--human-edits preserve|replace`, `--json`, `--force`, `--include-adopted`, `--reset-lock`, `--prune`, `--provider <name>` (adapter), `--ai-provider <name>`, `--ai-model <id>`, `--max-cost <usd>`, `--check`, `--non-interactive`, `--ci`, `--verbose`, `--quiet`, and `--config <path>`. Anthropic runs also take `--batch`, `--no-batch`, `--batch-timeout <minutes>`, `--batch-cancel`, `--batch-discard`, `--batch-discard-pending`, and `--batch-adopt <id>` (see [Message Batches](#message-batches-anthropic)).
 
 Config-backed commands find their config file in this order: its own `--config <path>`, a global `--config <path>` before the command name (`lexaflow --config i18n/lexaflow.config.ts qa`), the `LEXAFLOW_CONFIG` environment variable, then the default lookup (`lexaflow.config.*` in the working directory). An explicit path (flag or variable) that does not exist stops with a configuration error and exit code 2. In a monorepo, set `LEXAFLOW_CONFIG` once in the script instead of repeating the flag:
 
@@ -377,6 +377,7 @@ Subscription runs send at most two requests at a time. The usage report shows `t
 | `batchSize` | `40` (`80` for `codex`) | Items per request, from 1 to 100 |
 | `adaptiveBatch` | `true` | Halves the batch size of a locale while batches keep failing verification, down to 5. See [Echo rejection](#echo-rejection) |
 | `promptCache` | `true` | Anthropic only: marks the repeated part of each request for prompt caching. See [Cost and prompt caching](#cost-and-prompt-caching) |
+| `batch` | `false` | Anthropic only: sends the first pass as a Message Batch at half price; results take minutes to hours. See [Message Batches](#message-batches-anthropic) |
 | `echoThreshold` | `0.8` | Rejects a translation that keeps this share of the source words unchanged, from 0 to 1; `1` turns near echoes off. See [Echo rejection](#echo-rejection) |
 | `rateLimit` | provider and tier defaults | Optional `rpm`, `tpm`, and `rpd` limits |
 
@@ -594,6 +595,33 @@ The estimate counts tokens with the `o200k_base` encoding offline. Claude's toke
 The estimate then adds retries for 1 percent of the items, collected into requests of 10, and assumes 2 percent flagged items for `review: 'flagged'` (`ai.reviewFlaggedShare`). With these values the estimate of one measured pilot run (Sonnet, several target languages) was 1 percent above its real cost with review and 3 percent below it for the translation requests alone. That is one run, not a guarantee. The numbers are estimates: other languages, longer notes or a different retry rate change the result, so compare the summary after a run with `--dry` before you set `--max-cost` close to it.
 
 For example, a locale run of 100 requests with a 2,000-token prefix on a model with a $3 per million input price spends $0.60 on the prefix without caching. With caching (reads at 0.1 times) it is one write (2,000 × 1.25) and 99 reads (2,000 × 0.1 each), about $0.07.
+
+### Message Batches (Anthropic)
+
+With `ai.batch: true` or `--batch`, an Anthropic run sends the first request of every batch of every locale as one [Message Batch](https://platform.claude.com/docs/en/build-with-claude/batch-processing) instead of one request at a time. The trade-off:
+
+- **Half price.** Anthropic bills every token of a batch at 50 percent of the list price. Requests that errored, were canceled or expired are not billed ([Retrieving batch results](https://platform.claude.com/docs/en/build-with-claude/batch-processing#retrieving-batch-results)).
+- **Waiting.** Most batches end within an hour; Anthropic allows up to 24 hours, after which unfinished requests expire. The run waits and prints its progress (`Batch msgbatch_…: 312/1200 done, 2 errored, 18 min`), polling after 30 seconds and then less often, up to every 5 minutes. Use it for a full or large run that nobody waits for, not for a few changed keys.
+- **No cache marker in the batch.** Batch requests run in any order and in parallel, so cache hits inside a batch are best effort. lexaflow sends them without a marker: the cost is then known in advance and `--max-cost` checks it exactly. When the instructions are long and the batches small, the cached synchronous run can cost less than the batch; compare `--dry` with and without `--batch`.
+
+Only the first answer of each batch comes from the Message Batch. Everything that follows goes the usual synchronous way with its limits: requests that errored or expired in the batch, echo retries, items that fail verification, plural retries, invalid answers, and the review (`review: true` or `'flagged'`). `--dry --batch` shows one estimate with the split: the batch share at batch prices and the expected synchronous follow-ups.
+
+```text
+Batch: 120 request(s) at batch prices $1.84, synchronous follow-ups 9 request(s) $0.21 (no cache marker in the batch)
+```
+
+The batch is recorded in `.lexaflow-batch.json` next to the lock file before it is submitted, and its id as soon as Anthropic returns it. The file holds the batch ids, the locale, the custom id and a hash of each request, the model and a hash of the endpoint; no API key and no source text. Add it to `.gitignore`. `--check`, `validate`, `status` and `qa` ignore it.
+
+- **Rerun after a stop.** A crash, Ctrl-C or `--batch-timeout <minutes>` (default 1440) leaves the batch running and recorded. The next `translate --batch` resumes it instead of submitting again, and downloads its results (free) when it has ended. Results stay available for 29 days after the batch was created. With an older record the run stops with exit code 2: the earlier batch was billed and its results are gone, so lexaflow does not pay again without asking. Drop the record with `--batch-discard`, then rerun with `--batch` to submit again.
+- **Crash before the id was recorded.** The next run looks for a batch of the same size created within 10 minutes before or after the submission (clock skew). It adopts exactly one match; with none or several it stops with exit code 2. Check the batches of your workspace, then rerun with `--batch-adopt <id>`, or drop only that record with `--batch-discard-pending` (other recorded batches and their paid results stay, also when `--batch-adopt <id>` cancels the lost one).
+- **A run without `--batch`** while a batch is recorded stops with exit code 2, so nothing is translated (and paid) twice. Resume with `--batch` or drop the record with `--batch-discard`.
+- **Partly written locale.** A stop inside a locale (budget, quota, Ctrl-C) still applies the paid results of that locale's later batches in the same run; only the synchronous follow-ups stop. The record keeps, per request, hashes of its item ids (no ids, no text). When some items of a locale were written and others are pending, the next run rebuilds every recorded request whose items are all still pending exactly as submitted, answers it from its result, and batches the leftover items synchronously (the cap check counts them). A recorded request counts as done only when none of its items is pending any more.
+- **Counted once.** A run reports the cost of the batch results it downloads; a later run of the same batch shows that cost as counted by an earlier run and leaves it out of its own total and cap.
+- **Changed source.** A result whose request changed since submitting (another source text, config or model) is not used, and that request goes synchronously. A result with an unknown custom id is dropped. The summary counts both, and their cost is part of the batch cost: they were billed.
+- **`--batch-cancel`** cancels the recorded batch and waits until it ended; the next `--batch` run uses the finished results and translates the rest synchronously. **`--batch-discard`** cancels a running batch first (a running batch keeps billing) and then removes the record. A batch whose id was never recorded is not guessed: it is cancelled only with `--batch-adopt <id>`; without it `--batch-cancel` stops with exit code 2 and `--batch-discard` only drops the record and warns that the batch may still run. None of them translates anything.
+- **Cost cap.** Before submitting, `--max-cost` compares the batch estimate with the cap and submits nothing above it (exit code 4). After the results, it adds the real batch cost (from the usage in the results, at batch prices) to the expected follow-ups, including requests the batch does not answer (errored, expired, changed or added since submitting) at synchronous price; above the cap the run stops before the follow-ups with exit code 4 and keeps the record, so a rerun with a higher cap uses the results without submitting again. The batch cost counts once for the whole run: the synchronous follow-ups of every locale are admitted against the cap minus the batch cost and what they spent so far. The usage summary shows one total with the batch cost in it. The cap applies per run: a run that stops at the check after the results leaves the batch cost to the rerun, which checks it again against its own `--max-cost`; once a run goes on with the results, later runs no longer count them.
+
+The record is removed once every locale with results was written. When a locale did not finish (a provider error, `failureMode: 'abort'`, a stop or a write conflict), the record stays and the next `--batch` run downloads the results again (free) instead of submitting. Batches are limited to 100,000 requests or 256 MB; a larger run is split into several batches. `--watch` always translates synchronously, and other providers do not support `batch`.
 
 ### Source hints
 
@@ -1093,9 +1121,9 @@ lexaflow sends source strings and prompt context to the selected provider. API k
 | --- | --- |
 | 0 | Success |
 | 1 | `qa` found errors; CI error result (translation failures use code 3) |
-| 2 | Invalid config/options/source/output, unsupported or invalid lock, unresolved required environment reference, invalid budget, missing provider/key, or subscription setup failure |
+| 2 | Invalid config/options/source/output, unsupported or invalid lock, unresolved required environment reference, invalid budget, missing provider/key, subscription setup failure, or a recorded Message Batch that needs `--batch`, `--batch-adopt` or `--batch-discard` |
 | 3 | Failed/unresolved selected work, including protected pending values in incremental mode; check with pending work; deadline exceeded; partial review/adopt/merge or persistence failure |
-| 4 | Run stopped by quota, plan limit, or budget, including an estimate over budget or missing price data with a cap |
+| 4 | Run stopped by quota, plan limit, or budget, including an estimate over budget or missing price data with a cap, or by `--batch-timeout` while the batch still runs |
 | 130 | Provider picker cancelled or translation, watch or review interrupted by SIGINT |
 
 Dry pending work alone is not failure. Missing-only success does not certify existing values as valid or fresh; run QA separately. Status is descriptive and exits successfully despite missing or stale values. Validate is lock-independent and exits 2 for invalid source/config/present-output structure. Cancellation and deadline results retain partial counters; pre-result stops use safe `CANCELLED` or `DEADLINE_EXCEEDED` errors. Watch shutdown cancels queued work and awaits active requests and watcher cleanup; subscription process limits are described above.

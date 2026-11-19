@@ -116,6 +116,34 @@ export function renderBatchSizeChanges(result: TranslateResult): string | undefi
   return lines.length > 0 ? lines.join('\n') : undefined
 }
 
+/** With `--batch`: the batch share of the estimate and the synchronous follow-ups */
+export function renderBatchEstimate(estimate: AdapterEstimate): string | undefined {
+  if (estimate.batch === undefined) return undefined
+  const cost = (value: number | null) => value === null ? 'n/a' : `$${value.toFixed(2)}`
+  const followUps = estimate.paidEquivalentUsd === null || estimate.batch.paidEquivalentUsd === null ? null : estimate.paidEquivalentUsd - estimate.batch.paidEquivalentUsd
+  return `Batch: ${estimate.batch.requests} request(s) at batch prices ${cost(estimate.batch.paidEquivalentUsd)}, `
+    + `synchronous follow-ups ${estimate.requests - estimate.batch.requests} request(s) ${cost(followUps)} (no cache marker in the batch)`
+}
+
+/** The Message Batch of the run: requests, results that answered requests, and those sent synchronously */
+export function renderBatchRun(result: TranslateResult): string | undefined {
+  const batch = result.batch
+  if (batch === undefined) return undefined
+  if (batch.submitted === 0 && batch.resumed === 0) return batch.message === undefined ? undefined : `Batch: ${batch.message}`
+  const { counts } = batch
+  const synchronous = counts.errored + counts.expired + counts.canceled
+  const parts = [
+    batch.submitted > 0 ? `${batch.submitted} request(s) submitted` : `${batch.resumed} request(s) resumed`,
+    `${batch.replayable} answered from results`,
+    ...(synchronous > 0 ? [`${synchronous} errored, expired or canceled (sent synchronously)`] : []),
+    ...(counts.dropped > 0 ? [`${counts.dropped} result(s) dropped (unknown id or changed request)`] : []),
+    ...(counts.unused > 0 ? [`${counts.unused} result(s) no longer needed`] : []),
+    `batch cost ${batch.costUsd === null ? 'n/a' : `$${batch.costUsd.toFixed(2)}`} for all billed results (in the total)`,
+    ...(batch.earlierCostUsd !== undefined ? [`$${batch.earlierCostUsd.toFixed(2)} counted by an earlier run`] : []),
+  ]
+  return `Batch: ${parts.join(', ')}`
+}
+
 // Undefined when the engine already warned that the cap is not applied.
 export function renderBudgetLine(maxCost: number, estimate: AdapterEstimate): string | undefined {
   const estimatedCost = estimate.paidEquivalentUsd
@@ -141,6 +169,7 @@ export function renderStop(result: TranslateResult): string {
     ...(result.failed > 0 ? [`${result.failed} failed`] : []),
     `${result.pending} pending`,
   ].join(', ')
+  if (stopped.reason === 'batch') return `Stopped: ${stopped.message}. ${counts}.`
   if (stopped.reason === 'budget') {
     return `Stopped: ${stopped.message}. ${counts}. Raise translation.maxCost or rerun later.`
   }

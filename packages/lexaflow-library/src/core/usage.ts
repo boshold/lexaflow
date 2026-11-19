@@ -40,6 +40,11 @@ export function sumEstimate(a: AdapterEstimate, b: AdapterEstimate): AdapterEsti
       : a.paidEquivalentUsd + b.paidEquivalentUsd,
     model: a.requests === 0 || a.model === b.model ? b.model : b.requests === 0 ? a.model : 'multiple',
     ...aggregateBilling(a, b),
+    ...(a.batch === undefined && b.batch === undefined ? {} : { batch: {
+      requests: (a.batch?.requests ?? 0) + (b.batch?.requests ?? 0),
+      paidEquivalentUsd: a.batch?.paidEquivalentUsd === null || b.batch?.paidEquivalentUsd === null ? null
+        : (a.batch?.paidEquivalentUsd ?? 0) + (b.batch?.paidEquivalentUsd ?? 0),
+    } }),
   }
 }
 

@@ -7,6 +7,7 @@ import { ObservedRuntimeGroupSchema, RuntimeGroupSchema, type RuntimeGroup } fro
 import { generatedTextFailures } from './generated-text.js'
 import { localeListFor } from './locale-list.js'
 import { singletonMagnitudeForProfile, type ResolvedPluralProfile } from './plural-profile.js'
+import { escapeKeyPattern } from '../utils/glob.js'
 import { detectLinkedMessages, detokenize, isSpaceLiteral, parseTokens, splitPipePluralForms, tokenize } from './tokenizer.js'
 
 export { CandidateGateResultSchema, MessagePolicySchema } from '../types/message-gate.js'
@@ -160,7 +161,7 @@ export function validateCandidateGroup(input: RuntimeGroup, candidate: string, i
     const existing = policy.producer === 'existing' || policy.producer === 'adopt'
     const hint = vue && expectedCount === 1 && group.render.sourceForms === 1 && candidateForms.length > 1
       ? existing && countLabel
-        ? `; the source is a one-form count label. A machine translation is rewritten by the next translate; a protected (adopted or hand-written) value stays: replace it with \`translate --human-edits replace --keys '${group.runtimeKey.map(String).join('.')}'\` or keep its forms with \`$countMessage: true\` on the source key`
+        ? `; the source is a one-form count label. A machine translation is rewritten by the next translate; a protected (adopted or hand-written) value stays: replace it with \`translate --human-edits replace --keys '${escapeKeyPattern(group.runtimeKey.map(String).join('.')).replaceAll("'", "'\\''")}'\` or keep its forms with \`$countMessage: true\` on the source key`
         : group.render.pipePlurals === 'cldr'
         ? '; the source has one form: write the source as a plural, add a count placeholder, or write exactly the plural forms of the target locale'
         : '; the source has one form: write the source as a plural or remove the forms'

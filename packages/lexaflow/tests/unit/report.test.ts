@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AdapterEstimate, AdapterUsage, TranslateResult } from '@bosdev/lexaflow-library'
-import { formatEntryId, renderAcceptedEchoes, renderBatchSizeChanges, renderReviewFlagged, renderBudgetLine, renderEstimate, renderStop, renderUsage } from '../../src/cli/report.js'
+import { formatEntryId, renderAcceptedEchoes, renderBatchEstimate, renderBatchRun, renderBatchSizeChanges, renderReviewFlagged, renderBudgetLine, renderEstimate, renderStop, renderUsage } from '../../src/cli/report.js'
 import { translationResult } from '../helpers/group-engine.js'
 
 const usage = (overrides: Partial<AdapterUsage> = {}): AdapterUsage => ({
@@ -218,5 +218,26 @@ describe('CLI reports', () => {
     }))).toMatchInlineSnapshot(
       '"Cannot enforce maxCost: no price data for google/gemini-2.5-flash. Remove maxCost or choose a listed model."',
     )
+  })
+})
+
+describe('Message Batches reports', () => {
+  it('splits the estimate into the batch share and the synchronous follow-ups', () => {
+    expect(renderBatchEstimate(estimate({ requests: 12, paidEquivalentUsd: 1.5, batch: { requests: 10, paidEquivalentUsd: 1.2 } })))
+      .toBe('Batch: 10 request(s) at batch prices $1.20, synchronous follow-ups 2 request(s) $0.30 (no cache marker in the batch)')
+    expect(renderBatchEstimate(estimate())).toBeUndefined()
+  })
+
+  it('reports the batch of a run and what went synchronously', () => {
+    expect(renderBatchRun(translationResult({ batch: { submitted: 10, resumed: 0, replayable: 7, costUsd: 0.42,
+      counts: { succeeded: 8, errored: 1, canceled: 0, expired: 1, dropped: 1, unused: 0 } } })))
+      .toBe('Batch: 10 request(s) submitted, 7 answered from results, 2 errored, expired or canceled (sent synchronously), 1 result(s) dropped (unknown id or changed request), batch cost $0.42 for all billed results (in the total)')
+    expect(renderBatchRun(translationResult({ batch: { submitted: 0, resumed: 0, replayable: 0, costUsd: 0,
+      counts: { succeeded: 0, errored: 0, canceled: 0, expired: 0, dropped: 0, unused: 0 }, message: 'Batch record discarded' } }))).toBe('Batch: Batch record discarded')
+    expect(renderBatchRun(translationResult({ batch: { submitted: 0, resumed: 4, replayable: 2, costUsd: 0, earlierCostUsd: 0.21,
+      counts: { succeeded: 4, errored: 0, canceled: 0, expired: 0, dropped: 0, unused: 2 } } })))
+      .toBe('Batch: 4 request(s) resumed, 2 answered from results, 2 result(s) no longer needed, batch cost $0.00 for all billed results (in the total), $0.21 counted by an earlier run')
+    expect(renderStop(translationResult({ stopped: { reason: 'batch', message: 'Batch msgbatch_1 still running after 60 min', pending: 3 }, pending: 3 })))
+      .toBe('Stopped: Batch msgbatch_1 still running after 60 min. 0 translated, 3 pending.')
   })
 })

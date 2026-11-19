@@ -1,7 +1,7 @@
 export type { WatchSession } from './group-engine.js'
 import type { GroupHumanEdits, GroupTranslationMode } from './group-engine.js'
 import type { QaCheck } from './qa.js'
-import type { AdapterEstimate, AdapterUsage, BatchSizeChange } from './adapter.js'
+import type { AdapterEstimate, AdapterUsage, BatchPrepareResult, BatchSizeChange } from './adapter.js'
 import type { ExecutionControlOptions } from '../core/execution-control.js'
 
 export type LexaflowEngine = import('./group-engine.js').GroupEngine
@@ -28,6 +28,14 @@ export interface TranslateOptions extends ExecutionControlOptions {
   includeAdopted?: boolean
   /** Ignore the existing lock file and start from an empty lock */
   resetLock?: boolean
+  /** Anthropic: send the first pass of all locales as one Message Batch (default `ai.batch`) */
+  batch?: boolean
+  /** Minutes to wait for the batch before stopping; it keeps running and the next run resumes it (default 1440) */
+  batchTimeoutMinutes?: number
+  /** `cancel`: cancel the recorded batch and wait until it ended; `discard`: also remove the record. Nothing is translated */
+  batchAction?: 'cancel' | 'discard' | 'discard-pending'
+  /** Id of the submitted batch when a crash lost it before the id was recorded */
+  batchAdopt?: string
 }
 
 export interface TranslateResult {
@@ -53,7 +61,9 @@ export interface TranslateResult {
   duration: number
   usage?: { perLocale: Record<string, AdapterUsage>; total: AdapterUsage }
   estimate?: { perLocale: Record<string, AdapterEstimate>; total: AdapterEstimate }
-  stopped?: { reason: 'quota' | 'budget'; message: string; pending: number }
+  stopped?: { reason: 'quota' | 'budget' | 'batch'; message: string; pending: number }
+  /** With `batch`: the Message Batch of this run */
+  batch?: BatchPrepareResult & { message?: string }
   /** Values per locale written although they echo the source (names, codes, loanwords) */
   acceptedEchoes?: Record<string, number>
   /** Runtime group ids of the accepted echoes per locale */

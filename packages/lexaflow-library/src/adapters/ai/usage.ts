@@ -23,6 +23,17 @@ export interface UsageObservation {
   cacheReadTokens?: number | null
   modelId?: string
   listPriceUsd?: number | null
+  /** Answered by the Message Batches API: billed at half the list price */
+  batch?: boolean
+}
+
+/** Share of the list price billed for a Message Batches request */
+export const BATCH_PRICE_FACTOR = 0.5
+
+const ServiceTierSchema = z.object({ service_tier: z.string().nullable().optional() })
+function isBatchUsage(raw: unknown): boolean {
+  const parsed = ServiceTierSchema.safeParse(raw)
+  return parsed.success && parsed.data.service_tier === 'batch'
 }
 
 const ObservationSchema = z.object({
@@ -35,6 +46,7 @@ const ObservationSchema = z.object({
   cacheReadTokens: z.number().nonnegative().nullable().optional(),
   modelId: z.string().optional(),
   listPriceUsd: z.number().nonnegative().nullable().optional(),
+  batch: z.boolean().optional(),
 })
 const observationsKey = Symbol.for('@bosdev/lexaflow/adapter-usage-observations')
 
@@ -76,6 +88,7 @@ export function usageObservationsOf(source: unknown, listPriceUsd?: number): rea
     noCacheTokens: tokens?.inputTokenDetails?.noCacheTokens ?? null,
     cacheWriteTokens: tokens?.inputTokenDetails?.cacheWriteTokens ?? null,
     ...(actualModel === undefined ? {} : { modelId: actualModel }),
+    ...(isBatchUsage(tokens?.raw) ? { batch: true } : {}),
     ...(listPriceUsd === undefined ? {} : { listPriceUsd }) }]
 }
 
@@ -146,6 +159,7 @@ export function withUsageEvidence(model: LanguageModel): LanguageModel {
         noCacheTokens: result.usage.inputTokens.noCache ?? null,
         cacheWriteTokens: result.usage.inputTokens.cacheWrite ?? null,
         ...(result.response?.modelId === undefined ? {} : { modelId: result.response.modelId }),
+        ...(isBatchUsage(result.usage.raw) ? { batch: true } : {}),
       }
       const price = result.providerMetadata?.lexaflow?.listPriceUsd
       if (typeof price === 'number') observation.listPriceUsd = price
@@ -202,8 +216,9 @@ export class UsageMeter {
     const evidence: UsageObservationEvidence[] = observations.map(observation => {
       const pricingModel = observation.modelId ?? modelId
       const tokens = measuredPricingTokens(observation, pricingModel, this.pricingProviderId)
-      const price = observation.listPriceUsd !== undefined ? observation.listPriceUsd :
+      const listed = observation.listPriceUsd !== undefined ? observation.listPriceUsd :
         tokens === null ? null : this.priceOf(tokens, pricingModel)
+      const price = listed !== null && observation.batch === true && observation.listPriceUsd === undefined ? listed * BATCH_PRICE_FACTOR : listed
       return {
         ...(observation.cacheWrite5mTokens === undefined ? {} : { cacheWrite5mTokens: observation.cacheWrite5mTokens }),
         ...(observation.cacheWrite1hTokens === undefined ? {} : { cacheWrite1hTokens: observation.cacheWrite1hTokens }),

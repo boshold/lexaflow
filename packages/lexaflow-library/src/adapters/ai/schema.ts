@@ -114,6 +114,7 @@ export const AiFileConfigSchema = z.object({
   adaptiveBatch: z.boolean().optional(),
   promptCache: z.boolean().optional(),
   reviewFlaggedShare: z.number().min(0).max(1).optional(),
+  batch: z.boolean().optional(),
   rateLimit: RateLimitSchema.optional(),
 })
 
@@ -138,5 +139,6 @@ export const AiConfigSchema = z.object({
   adaptiveBatch: z.boolean().default(true),
   promptCache: z.boolean().default(true),
   reviewFlaggedShare: z.number().min(0).max(1).optional(),
+  batch: z.boolean().optional(),
   rateLimit: RateLimitSchema.optional(),
 })

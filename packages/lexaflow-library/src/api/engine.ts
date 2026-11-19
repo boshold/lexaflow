@@ -86,7 +86,8 @@ export function createLoadedEngine(loaded: LoadedLexaflowConfig): GroupEngine {
     },
     watch: async translateOptions => {
       if (watcher !== undefined) return watcher.start()
-      const current = createWatcher({ config, cwd, translate, translateOptions })
+      // Watch translates a few changed keys at a time; a batch would wait minutes to hours for them
+      const current = createWatcher({ config, cwd, translate, translateOptions: { ...translateOptions, batch: false } })
       watcher = current
       try {
         const session = await current.start()

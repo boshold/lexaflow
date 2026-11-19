@@ -35,6 +35,10 @@ export type {
   AdapterUsageAttempt,
   UsageObservationEvidence,
   BatchSizeChange,
+  AdapterBatchSupport,
+  BatchPrepareRequest,
+  BatchPrepareResult,
+  BatchControlRequest,
   UsageBilling,
   OutputEmitter,
   OutputInterpolationConfig,
@@ -92,6 +96,7 @@ export { defineConfig } from './api/define-config.js'
 export type { LexaflowConfigInput } from './api/define-config.js'
 export { createEngine, createLoadedEngine } from './api/engine.js'
 export { ConfigError, LockFileError, RunStoppedError, UsageError } from './core/errors.js'
+export { BatchStateError, batchStatePath } from './core/batch-state.js'
 export { createExecutionControl, ExecutionCleanupError, ExecutionStoppedError } from './core/execution-control.js'
 export type { ExecutionControlOptions } from './core/execution-control.js'
 export { resolveConfig } from './config/resolve.js'

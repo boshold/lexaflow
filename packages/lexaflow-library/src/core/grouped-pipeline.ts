@@ -21,6 +21,7 @@ import { resolveGroupReviewPolicy } from '../api/group-engine.js'
 import { OUTPUT_PATH_PRESETS, renderPathPattern } from '../utils/path-pattern.js'
 import { createLogger } from '../utils/logger.js'
 import { providerSetupDiagnostic, RunStoppedError } from './errors.js'
+import { batchStatePath, BatchStateError, readBatchState } from './batch-state.js'
 import { createExecutionControl, isExecutionStopped, type ExecutionControl, type ExecutionControlOptions } from './execution-control.js'
 import { captureGroupedCleanup, finishGroupedCleanup, type GroupedCleanupState } from './grouped-cleanup.js'
 import { readInspectionSnapshot } from './inspection-snapshot.js'
@@ -53,6 +54,7 @@ const EstimateSchema = z.object({
   cacheReadTokens: z.number().nonnegative().nullable().optional(),
   costUsd: z.number().nonnegative().nullable(), paidEquivalentUsd: z.number().nonnegative().nullable(), model: z.string(),
   billing: z.enum(['free', 'paid', 'subscription']).optional(),
+  batch: z.object({ requests: z.number().int().nonnegative(), paidEquivalentUsd: z.number().nonnegative().nullable() }).optional(),
 })
 const ResponseSchema = z.object({
   translations: z.array(z.object({ id: z.string(), translatedValue: z.string() })),
@@ -75,7 +77,7 @@ async function bytesAt(file: string): Promise<Uint8Array | null> {
 function outputPath(config: GroupConfig, locale: string, namespace: string): string {
   return resolve(renderPathPattern(config.output.path ?? OUTPUT_PATH_PRESETS[config.output.namespaceMode], { outputDir: config.outputDir, locale, namespace }))
 }
-function requestFor(groups: readonly RuntimeGroup[], config: GroupConfig, skipReview: boolean, control?: ExecutionControlOptions): TranslateBatchRequest {
+function requestFor(groups: readonly RuntimeGroup[], config: GroupConfig, skipReview: boolean, control?: ExecutionControlOptions, batch = false): TranslateBatchRequest {
   const texts = new Map<string, TranslateBatchRequest['texts'][number]>()
   for (const group of groups) for (const member of group.members) {
     const entry = member.entry
@@ -102,6 +104,7 @@ function requestFor(groups: readonly RuntimeGroup[], config: GroupConfig, skipRe
   }
   const targetPluralForms = [...new Set(groups.flatMap(group => group.requiredForms))]
   return { texts: [...texts.values()], sourceLocale: config.sourceLocale, targetLocale: groups[0]?.locale ?? '', skipReview,
+    ...(batch ? { batch: true } : {}),
     ...(control === undefined ? {} : { signal: control.signal, deadlineAt: control.deadlineAt, shutdownTimeoutMs: control.shutdownTimeoutMs }),
     ...(targetPluralForms.length ? { targetPluralForms } : {}) }
 }
@@ -165,6 +168,11 @@ function addInlineReviewEvidence(request: TranslateBatchRequest, config: GroupCo
     const gate = validateCandidateGroup(item.group, candidate, { producer: 'existing', htmlMessages: config.validation.htmlMessages })
     return acceptedGroupChecks(target(item.group), { valueHash: hash(candidate), inputHash: groupInputHash(item.group), policyHash, structurallyValid: gate.accepted })
   }
+}
+
+/** Default wait for a batch: the documented maximum processing time */
+function batchTimeoutMs(options: GroupTranslateOptions): number {
+  return (options.batchTimeoutMinutes ?? 24 * 60) * 60_000
 }
 
 export function createGroupedTranslationService(context: GroupedPipelineContext): GroupEngineServices['translate'] {
@@ -251,6 +259,43 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: G
       return false
     }
     if (stop()) return { ...result, duration: Date.now() - started }
+    let adapter: TranslationAdapter | undefined
+    const ensureAdapter = async (): Promise<TranslationAdapter> => {
+      if (adapter !== undefined) return adapter
+      const created = context.adapter ?? await control.wait(Promise.resolve(context.createAdapter?.(config, control)))
+      if (created === undefined) throw new Error('Eligible translation work requires an adapter factory')
+      control.throwIfStopped()
+      const status = await control.wait(created.checkStatus(control))
+      if (!status.available) throw new Error('Translation adapter unavailable')
+      adapter = created
+      return created
+    }
+    const batchMode = !options.check && (options.batch ?? config.ai?.batch) === true
+    const stateFile = batchStatePath(lockFile)
+    if (!options.check) {
+      if ((batchMode || options.batchAction !== undefined) && config.ai?.provider !== undefined && config.ai.provider !== 'anthropic') {
+        throw new BatchStateError('BATCH_UNSUPPORTED', 'Message Batches need ai.provider anthropic', stateFile)
+      }
+      const open = await readBatchState(stateFile)
+      if (options.batchAction !== undefined) {
+        if (options.dry) throw new BatchStateError('BATCH_UNSUPPORTED', '--batch-cancel and --batch-discard cannot run with --dry', stateFile)
+        let message = 'No recorded batch'
+        if (open !== undefined) {
+          const support = (await ensureAdapter()).batch
+          if (support === undefined) throw new BatchStateError('BATCH_UNSUPPORTED', 'Message Batches need ai.provider anthropic', stateFile)
+          message = await control.wait(support.cancel({ stateFile, mode: options.batchAction, timeoutMs: batchTimeoutMs(options),
+            ...(options.batchAdopt === undefined ? {} : { adopt: options.batchAdopt }), signal: control.signal, deadlineAt: control.deadlineAt, shutdownTimeoutMs: control.shutdownTimeoutMs }))
+        }
+        logger.info(message)
+        result.batch = { submitted: 0, resumed: 0, replayable: 0, counts: { succeeded: 0, errored: 0, canceled: 0, expired: 0, dropped: 0, unused: 0 }, costUsd: 0, message }
+        return { ...result, duration: Date.now() - started }
+      }
+      if (open !== undefined && !batchMode) {
+        const message = 'A submitted Message Batch is recorded; rerun with --batch to resume it, or --batch-discard to drop it'
+        if (!options.dry) throw new BatchStateError('BATCH_OPEN', message, stateFile)
+        logger.warn(message)
+      }
+    }
     const maxCostUsd = options.maxCost ?? config.translation.maxCost
     if (!options.check && (options.dry || maxCostUsd !== undefined)) {
       const suppliedEstimate = context.estimateOffline === undefined ? context.adapter?.estimate?.bind(context.adapter) : undefined
@@ -263,7 +308,7 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: G
           if (work.length) {
             try {
               control.throwIfStopped()
-              estimates[locale] = EstimateSchema.parse(await control.wait(estimateOffline(requestFor(work, config, config.handWrittenLocales.includes(locale), control), config)))
+              estimates[locale] = EstimateSchema.parse(await control.wait(estimateOffline(requestFor(work, config, config.handWrittenLocales.includes(locale), control, batchMode), config)))
             } catch (error) {
               if (isExecutionStopped(error)) throw error
               control.throwIfStopped()
@@ -301,13 +346,53 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: G
       failedGroups.add(pair(group))
       result.errors.push({ key: group.runtimeKey.map(String).join('.'), locale: group.locale, error: message })
     }
-    let adapter: TranslationAdapter | undefined
     const echoMembers = new Map<string, ReadonlySet<string>>()
     const unidentifiedEchoCounts = new Map<string, number>()
     const reviewCatalogs = config.ai?.review === 'flagged' ? inlineReviewCatalogs(config, groups, inspection.outputs) : undefined
     const acceptedReviews = new Map<string, Map<string, QaCheck[]>>()
     let fatalToolUse = false
     let fatalLocale: string | undefined
+    let batchPrepared = false
+    /** Locales whose response was fully handled: their batch results were applied */
+    const settledLocales = new Set<string>()
+    if (batchMode) {
+      const requests: TranslateBatchRequest[] = []
+      for (const locale of config.targetLocales) {
+        const generated = plan.actions.filter(action => action.kind === 'translate' && action.group.locale === locale
+          && !authoredBlank(action.group) && !invalidSources.has(pair(action.group))).map(action => action.group)
+        if (generated.length === 0) continue
+        const request = requestFor(generated, config, config.handWrittenLocales.includes(locale), control, true)
+        if (reviewCatalogs !== undefined) addInlineReviewEvidence(request, config, reviewCatalogs,
+          group => options.resetLock ? undefined : planningLock.groups[group.id]?.targets[group.locale])
+        requests.push(request)
+      }
+      if (requests.length > 0 || await readBatchState(stateFile) !== undefined) {
+        const support = (await ensureAdapter()).batch
+        if (support === undefined) throw new BatchStateError('BATCH_UNSUPPORTED', 'Message Batches need ai.provider anthropic', stateFile)
+        const estimate = result.estimate?.total
+        const followUpUsd = estimate?.paidEquivalentUsd != null && estimate.batch?.paidEquivalentUsd != null
+          ? estimate.paidEquivalentUsd - estimate.batch.paidEquivalentUsd : undefined
+        const batchRequestUsd = estimate?.batch?.paidEquivalentUsd != null && estimate.batch.requests > 0
+          ? estimate.batch.paidEquivalentUsd / estimate.batch.requests : undefined
+        const prepared = await control.wait(support.prepare({
+          requests, stateFile, timeoutMs: batchTimeoutMs(options),
+          ...(options.batchAdopt === undefined ? {} : { adopt: options.batchAdopt }),
+          ...(maxCostUsd === undefined ? {} : { maxCostUsd }),
+          ...(followUpUsd === undefined ? {} : { followUpUsd }),
+          ...(batchRequestUsd === undefined ? {} : { batchRequestUsd }),
+          signal: control.signal, deadlineAt: control.deadlineAt, shutdownTimeoutMs: control.shutdownTimeoutMs,
+        }))
+        batchPrepared = true
+        const { usage: batchUsage, usageByLocale, ...summary } = prepared
+        result.batch = prepared.stopped === undefined ? summary : { ...summary, message: prepared.stopped.message }
+        // Paid once for all locales: the sync follow-ups are admitted against the cap minus this
+        if (batchUsage !== undefined) result.usage = { perLocale: { ...usageByLocale }, total: batchUsage }
+        if (prepared.stopped !== undefined) {
+          result.stopped = { reason: prepared.stopped.reason, message: prepared.stopped.message, pending: result.pending }
+          return { ...result, duration: Date.now() - started }
+        }
+      }
+    }
     for (const locale of config.targetLocales) {
       if (stop()) break
       const work = plan.actions.filter(action => (action.kind === 'translate' || action.kind === 'raw') && action.group.locale === locale)
@@ -331,15 +416,9 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: G
       let usageConsumed = false
       try {
         control.throwIfStopped()
-        if (adapter === undefined) {
-          adapter = context.adapter ?? await control.wait(Promise.resolve(context.createAdapter?.(config, control)))
-          if (adapter === undefined) throw new Error('Eligible translation work requires an adapter factory')
-          control.throwIfStopped()
-          const status = await control.wait(adapter.checkStatus(control))
-          if (!status.available) throw new Error('Translation adapter unavailable')
-        }
+        const localeAdapter = await ensureAdapter()
         if (stop()) break
-        const request = requestFor(generated, config, config.handWrittenLocales.includes(locale), control)
+        const request = requestFor(generated, config, config.handWrittenLocales.includes(locale), control, batchPrepared)
         if (reviewCatalogs !== undefined) addInlineReviewEvidence(request, config, reviewCatalogs,
           group => options.resetLock ? undefined : planningLock.groups[group.id]?.targets[group.locale])
         const previousSpend = priorSpend(result.usage?.total)
@@ -352,11 +431,13 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: G
         dispatched = true
         for (const group of generated) attemptedGroups.add(pair(group))
         control.throwIfStopped()
-        operation = adapter.translateBatch(request)
+        operation = localeAdapter.translateBatch(request)
         const response = await control.wait(operation)
         if (response.usage) {
           const previous = result.usage?.total
-          result.usage = { perLocale: { ...result.usage?.perLocale, [locale]: response.usage }, total: previous === undefined ? response.usage : sumUsage(previous, response.usage) }
+          const localeUsage = result.usage?.perLocale[locale]
+          result.usage = { perLocale: { ...result.usage?.perLocale, [locale]: localeUsage === undefined ? response.usage : sumUsage(localeUsage, response.usage) },
+            total: previous === undefined ? response.usage : sumUsage(previous, response.usage) }
         }
         usageConsumed = true
         const checked = ResponseSchema.parse(response)
@@ -374,6 +455,7 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: G
           seen.add(item.id)
         }
         const translations = new Map(checked.translations.filter(item => !duplicates.has(item.id)).map(item => [item.id, item.translatedValue]))
+        const errored = new Set((checked.errors ?? []).map(item => item.id))
         if (config.ai?.review === 'flagged' && !request.skipReview) {
           const accepted = new Map<string, QaCheck[]>()
           const seenReviews = new Set<string>()
@@ -389,8 +471,8 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: G
           if (!unknown) acceptedReviews.set(locale, accepted)
         }
         for (const group of generated) {
-          // A group with a member that was never sent (also a collected retry after the stop) stays pending
-          if (response.aborted && !unknown && group.members.some(member => !seen.has(member.id))) {
+          // A group with a member that was never sent (also a collected retry after the stop) stays pending; with an errored member it fails, so the error is reported
+          if (response.aborted && !unknown && group.members.some(member => !seen.has(member.id)) && !group.members.some(member => errored.has(member.id))) {
             attemptedGroups.delete(pair(group))
             continue
           }
@@ -408,6 +490,7 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: G
           else fail(group, 'Candidate refused by mandatory gate')
         }
         if (response.aborted) { result.stopped = { reason: response.aborted.reason, message: `Translation stopped by ${response.aborted.reason}`, pending: result.pending }; break }
+        settledLocales.add(locale)
       } catch (error) {
         await captureGroupedCleanup(control, cleanup)
         const usage = usageConsumed ? undefined : getErrorUsage(error) ?? getOperationUsage(operation)
@@ -599,6 +682,11 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: G
       }
     }
     stop()
+    const writeConflict = result.diagnostics.some(diagnostic => ['SOURCE_CHANGED', 'OUTPUT_CHANGED', 'LOCK_CHANGED', 'RECOVERY_REQUIRED'].includes(diagnostic.code))
+    // The record goes once the results are written; until then a rerun downloads them again instead of resubmitting
+    if (batchPrepared && adapter?.batch !== undefined && !result.cancelled && !result.deadlineExceeded && !recoveryRequired && !writeConflict) {
+      await adapter.batch.finish(stateFile, settledLocales)
+    }
     result.toTranslate = plan.actions.filter(action => action.kind === 'translate' && !committedGroups.has(pair(action.group))).length
     result.failed = failedGroups.size
     if (result.stopped) result.stopped.pending = result.pending

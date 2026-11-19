@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { AI_PROVIDER_NAMES, ExecutionCleanupError, FLAGGED_REVIEW_SHARE, REVIEW_CHECKS, RunStoppedError, createExecutionControl, leftoverWordCounts, newQaFindings } from '@bosdev/lexaflow-library'
 import type { AiProvider, GroupCommandError, GroupEngine, GroupExecutionControl, GroupImportCatalog, GroupQaResult, GroupReviewResult, GroupTranslateOptions, GroupTranslateResult, QaFinding, TranslateResult } from '@bosdev/lexaflow-library'
 import type { LexaflowConfig } from '@bosdev/lexaflow-library'
-import { renderAcceptedEchoes, renderBatchSizeChanges, renderReviewFlagged, renderBudgetLine, renderEstimate, renderStop, renderUsage, reportContext } from './report.js'
+import { renderAcceptedEchoes, renderBatchEstimate, renderBatchRun, renderBatchSizeChanges, renderReviewFlagged, renderBudgetLine, renderEstimate, renderStop, renderUsage, reportContext } from './report.js'
 import { renderQaSummary, renderLeftoverWords } from './qa-report.js'
 import type { JsonReporter } from './json-reporter.js'
 
@@ -12,6 +12,8 @@ const list = z.string().transform(value => value.split(',').map(item => item.tri
   .pipe(z.array(text).min(1)).transform(values => [...new Set(values)])
 const money = z.string().regex(/^(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i)
   .transform(Number).pipe(z.number().finite().positive())
+/** Minutes to wait for a batch: positive, at most 30 days */
+const minutes = z.string().regex(/^(?:\d+(?:\.\d+)?|\.\d+)$/).transform(Number).pipe(z.number().finite().positive().max(30 * 24 * 60))
 const integer = z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().nonnegative())
 const common = {
   config: text.optional(), json: z.boolean().optional(),
@@ -25,7 +27,14 @@ const TranslateSchema = z.strictObject({
   dry: z.boolean().optional(), check: z.boolean().optional(), ci: z.boolean().optional(),
   force: z.boolean().optional(), includeAdopted: z.boolean().optional(), resetLock: z.boolean().optional(),
   prune: z.boolean().optional(), watch: z.boolean().optional(), nonInteractive: z.boolean().optional(), maxCost: money.optional(),
+  batch: z.boolean().optional(), batchTimeout: minutes.optional(), batchCancel: z.boolean().optional(), batchDiscard: z.boolean().optional(), batchDiscardPending: z.boolean().optional(),
+  batchAdopt: z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/).optional(),
 }).superRefine((options, context) => {
+  if ([options.batchCancel, options.batchDiscard, options.batchDiscardPending].filter(Boolean).length > 1) context.addIssue({ code: 'custom', message: 'Choose one of --batch-cancel, --batch-discard and --batch-discard-pending' })
+  if ((options.batchCancel || options.batchDiscard || options.batchDiscardPending) && (options.dry || options.check || options.watch)) {
+    context.addIssue({ code: 'custom', message: 'Batch cancel and discard cannot run with --dry, --check or --watch' })
+  }
+  if (options.batch && options.watch) context.addIssue({ code: 'custom', message: 'Batch mode cannot run with --watch' })
   if (options.mode === 'missing' && (options.force || options.prune || options.resetLock)) {
     context.addIssue({ code: 'custom', message: 'Missing mode cannot force, prune or reset the lock' })
   }
@@ -96,7 +105,7 @@ const DomainErrorSchema = z.object({
     context.addIssue({ code: 'custom', path: ['resources'], message: 'Affected resources are required' })
   }
 })
-const domainNames = new Set(['GroupLockError', 'InspectionSnapshotError', 'TransactionError', 'RecoveryConflictError', 'WriteResourceError', 'OutputSnapshotError', 'SourceCatalogError'])
+const domainNames = new Set(['BatchStateError', 'GroupLockError', 'InspectionSnapshotError', 'TransactionError', 'RecoveryConflictError', 'WriteResourceError', 'OutputSnapshotError', 'SourceCatalogError'])
 const domainCodes: Record<string, { code: string; message: string; exitCode: number }> = {
   CANCELLED: { code: 'CANCELLED', message: 'Command cancelled.', exitCode: 130 },
   DEADLINE_EXCEEDED: { code: 'DEADLINE_EXCEEDED', message: 'Command deadline exceeded.', exitCode: 3 },
@@ -115,6 +124,12 @@ const domainCodes: Record<string, { code: string; message: string; exitCode: num
   OUTPUT_INVALID: { code: 'OUTPUT_INVALID', message: 'Existing output cannot be read or validated safely.', exitCode: 2 },
   SOURCE_INVALID: { code: 'SOURCE_INVALID', message: 'Translation source is invalid.', exitCode: 2 },
   SOURCE_COLLISION: { code: 'SOURCE_INVALID', message: 'Translation source has conflicting identities.', exitCode: 2 },
+  BATCH_OPEN: { code: 'BATCH_OPEN', message: 'A submitted Message Batch is recorded; rerun with --batch to resume it, or --batch-discard to drop it.', exitCode: 2 },
+  BATCH_STATE_INVALID: { code: 'BATCH_STATE_INVALID', message: 'The batch state file cannot be read; check it, or remove it after cancelling the batch.', exitCode: 2 },
+  BATCH_STATE_MISMATCH: { code: 'BATCH_STATE_MISMATCH', message: 'The recorded batch was submitted with another model or endpoint; rerun with that setup or use --batch-discard.', exitCode: 2 },
+  BATCH_ADOPT_AMBIGUOUS: { code: 'BATCH_ADOPT_AMBIGUOUS', message: 'The submitted batch could not be identified; rerun with --batch-adopt <id>, or drop it with --batch-discard-pending.', exitCode: 2 },
+  BATCH_RESULTS_EXPIRED: { code: 'BATCH_RESULTS_EXPIRED', message: 'The recorded batch results expired (kept 29 days); the earlier batch was billed. Rerun with --batch-discard, then --batch to submit again.', exitCode: 2 },
+  BATCH_UNSUPPORTED: { code: 'BATCH_UNSUPPORTED', message: 'Message Batches need ai.provider anthropic and a run without --dry for cancel or discard.', exitCode: 2 },
 }
 
 export function normalizeGroupedCommandError(error: unknown): unknown {
@@ -222,6 +237,10 @@ export function createGroupedCommandHandlers(dependencies: GroupedCommandDepende
         dry: options.dry, check: options.check, ci: options.ci, force: options.force, prune: options.prune,
         locales: options.locales, keys: options.keys, maxCost: options.maxCost,
         includeAdopted: options.includeAdopted, resetLock: options.resetLock,
+        ...(options.batch === undefined ? {} : { batch: options.batch }),
+        ...(options.batchTimeout === undefined ? {} : { batchTimeoutMinutes: options.batchTimeout }),
+        ...(options.batchCancel ? { batchAction: 'cancel' as const } : options.batchDiscard ? { batchAction: 'discard' as const } : options.batchDiscardPending ? { batchAction: 'discard-pending' as const } : {}),
+        ...(options.batchAdopt === undefined ? {} : { batchAdopt: options.batchAdopt }),
       }
       if (options.watch) {
         const control = createExecutionControl(request)
@@ -327,6 +346,8 @@ function translationSummary(result: TranslateResult, config?: LexaflowConfig, ma
     for (const line of [renderReviewFlagged(result), renderAcceptedEchoes(result), renderBatchSizeChanges(result)]) if (line !== undefined) lines.push(line)
     if (result.estimate) {
       lines.push(renderEstimate(result.estimate, context))
+      const split = renderBatchEstimate(result.estimate.total)
+      if (split !== undefined) lines.push(split)
       if (config?.ai?.review === 'flagged') lines.push(`Review: flagged items only; the estimate assumes ${Number(((config.ai.reviewFlaggedShare ?? FLAGGED_REVIEW_SHARE) * 100).toFixed(1))}% of the items are flagged`)
       if (maxCost !== undefined) {
         const line = renderBudgetLine(maxCost, result.estimate.total)
@@ -334,6 +355,8 @@ function translationSummary(result: TranslateResult, config?: LexaflowConfig, ma
       }
     }
   }
+  const batch = renderBatchRun(result)
+  if (batch !== undefined) lines.push(batch)
   if (result.stopped) lines.push(renderStop(result))
   return lines.join('\n')
 }

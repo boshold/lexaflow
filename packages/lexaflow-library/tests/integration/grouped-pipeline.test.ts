@@ -587,6 +587,15 @@ describe('internal grouped translation pipeline', () => {
     expect(result).toMatchObject({ translated: 1, pending: 1, failed: 0, errors: [], stopped: { reason: 'budget', pending: 1 } })
   })
 
+  it('fails a group with an errored member and an unsent member after a stop, reporting the error', async () => {
+    const f = await fixture({ count: { $one: 'One loan', $other: '{count} loans' } }, { targetLocales: ['de'] })
+    f.respond(request => ({ translations: [], errors: request.texts.filter(text => text.pluralForm === 'one').map(text => ({ id: text.id, error: 'verify: placeholder missing' })),
+      aborted: { reason: 'budget', message: 'Stopped' } }))
+    const result = await runGroupedPipeline(f.context)
+    expect(result).toMatchObject({ translated: 0, pending: 1, failed: 1, stopped: { reason: 'budget' } })
+    expect(result.errors).toHaveLength(1)
+  })
+
   it.each(['failure-mode', 'cancel'] as const)('keeps unscheduled locales pending after %s stops scheduling', async reason => {
     const f = await fixture({ hello: 'Hello' }, { targetLocales: ['de', 'fr'], translation: { failureMode: 'abort' } })
     const controller = new AbortController()

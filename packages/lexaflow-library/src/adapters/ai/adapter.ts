@@ -1,7 +1,10 @@
+import { createHash } from 'node:crypto'
+import { createAnthropic } from '@ai-sdk/anthropic'
 import { APICallError, NoObjectGeneratedError, NoOutputGeneratedError, Output, RetryError, generateText, wrapLanguageModel } from 'ai'
 import { z } from 'zod'
 import { localeListFor } from '../../core/locale-list.js'
 import type { Instructions, LanguageModel, LanguageModelUsage, ProviderMetadata } from 'ai'
+import type { AdapterBatchSupport, BatchControlRequest, BatchPrepareRequest, BatchPrepareResult } from '../../types/adapter.js'
 import type {
   AdapterCapabilities,
   AdapterEstimate,
@@ -24,6 +27,11 @@ import { createSemaphore, mapConcurrent, type Semaphore } from '../../utils/conc
 import { createLogger } from '../../utils/logger.js'
 import { withRetry } from '../../utils/retry.js'
 import { AdaptiveBatchSize, rechunk } from './adaptive-batch.js'
+import { ANTHROPIC_BASE_URL, createFetchBatchClient } from './batch-client.js'
+import type { BatchClient } from './batch-client.js'
+import { BatchRunner, batchCustomId, batchItemHash } from './batch-runner.js'
+import { removeBatchState } from '../../core/batch-state.js'
+import type { BatchReplay, BatchSettlement, BatchUsage, CapturedRequest } from './batch-runner.js'
 import { buildBatches } from './batcher.js'
 import type { AiBatch, AiBatchItem } from './batcher.js'
 import { estimateAiRequest, estimateAiReview, RETRY_BATCH_SIZE, reviewResponseOverhead, REVIEW_OUTPUT_FACTOR, REVIEW_THINKING_ALLOWANCE } from './estimate.js'
@@ -36,6 +44,7 @@ import type { InstructionOptions } from './prompt.js'
 import { acceptsTemperature, effectiveTier, PROVIDER_INFO } from './provider-info.js'
 import type { ProviderInfo } from './provider-info.js'
 import { resolveProvider } from './providers/index.js'
+import { requireApiKey } from './providers/shared.js'
 import { agentError } from './providers/subscription.js'
 import type { ProviderMeta } from './providers/index.js'
 import { createRateLimiter } from './rate-limit.js'
@@ -46,7 +55,7 @@ import { attemptText, reconcileRows, PluralReviewResponseSchema, PluralTranslati
 import type { ModelText, ReviewOutput, TranslationOutput } from './response.js'
 import { AiConfigSchema } from './schema.js'
 import { countTokens } from './tokens.js'
-import { UsageMeter, withUsageEvidence, usageObservationsOf, observeUsageError, type UsageObservation } from './usage.js'
+import { BATCH_PRICE_FACTOR, UsageMeter, withUsageEvidence, usageObservationsOf, observeUsageError, type UsageObservation } from './usage.js'
 import { trackOperationUsage, withUsage } from '../../core/usage.js'
 import type { PriceLookup } from './usage.js'
 import { verifyItem } from './verify.js'
@@ -78,7 +87,16 @@ interface AiAdapterModels {
   qa?: QaConfig
   clock?: RateLimitClock
   priceLookup?: PriceLookup
+  /** Message Batches client (Anthropic); tests pass a fake */
+  batchClient?: BatchClient
+  /** Model whose HTTP calls go to `fetch`: captures batch request bodies and replays batch results */
+  batchModel?: (fetch: typeof globalThis.fetch) => LanguageModel
 }
+
+/** Thrown by the capturing fetch once the request body is recorded */
+class CapturedRequestSignal extends Error {}
+
+const sha256 = (text: string) => createHash('sha256').update(text).digest('hex')
 
 interface CallState {
   usage: UsageMeter
@@ -90,6 +108,8 @@ interface CallState {
   retries: DeferredRetry[]
   /** Planned requests per cached prefix key: a prefix of one request gets no cache marker */
   prefixUses: Map<string, number>
+  /** Set by a budget or quota stop of a batch-mode call: paid batch results are still applied, nothing else is sent */
+  replayOnly?: QuotaExhaustedError | BudgetExhaustedError
 }
 
 interface EchoedItem {
@@ -186,6 +206,16 @@ function retryPayload(prompt: string, context: RetryContext): string {
 
 const RetryItemsPayloadSchema = z.looseObject({ items: z.array(z.looseObject({ id: z.string() })) })
 
+/** A batch result's raw usage as a usage source: priced at batch prices through `service_tier` */
+function batchUsageSource(usage: Record<string, unknown>): unknown {
+  const tokens = z.object({ input_tokens: z.number().catch(0), output_tokens: z.number().catch(0),
+    cache_read_input_tokens: z.number().nullable().optional(), cache_creation_input_tokens: z.number().nullable().optional() }).parse(usage)
+  const read = tokens.cache_read_input_tokens ?? 0
+  const write = tokens.cache_creation_input_tokens ?? 0
+  return { usage: { inputTokens: tokens.input_tokens + read + write, outputTokens: tokens.output_tokens, raw: { ...usage, service_tier: 'batch' },
+    inputTokenDetails: { cacheReadTokens: read, noCacheTokens: tokens.input_tokens, cacheWriteTokens: write } } }
+}
+
 /** Retry context per item of a collected retry request */
 function retryItemsPayload(prompt: string, contexts: ReadonlyMap<string, RetryContext>): string {
   const parsed = RetryItemsPayloadSchema.parse(JSON.parse(prompt))
@@ -265,6 +295,14 @@ export class AiAdapter implements TranslationAdapter {
   private readonly calls = new WeakMap<AbortSignal, CallState>()
   /** Per call (keyed by its request): the first request of a prefix in a locale run goes alone */
   private readonly promptCaches = new WeakMap<object, PromptCacheWarmup>()
+  readonly batch?: AdapterBatchSupport
+  private readonly batchClientOverride?: BatchClient
+  private readonly batchModelFactory?: (fetch: typeof globalThis.fetch) => LanguageModel
+  /** Results of the prepared Message Batch by request key; each answers one request */
+  private batchReplays = new Map<string, BatchReplay>()
+  private batchSettlement: BatchSettlement[] = []
+  /** Item hashes of each recorded request by locale, in record order: first-pass batches are rebuilt from them */
+  private batchCompositions = new Map<string, string[][]>()
 
   constructor(config: AiConfig, translationConfig: TranslationConfig, models?: AiAdapterModels) {
     const parsed = AiConfigSchema.safeParse(config)
@@ -302,6 +340,15 @@ export class AiAdapter implements TranslationAdapter {
       sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
     }
     this.priceLookup = models?.priceLookup
+    this.batchClientOverride = models?.batchClient
+    this.batchModelFactory = models?.batchModel
+    if (this.config.provider === 'anthropic') {
+      this.batch = {
+        prepare: request => this.prepareBatch(request),
+        cancel: request => this.cancelBatch(request),
+        finish: (stateFile, settledLocales) => this.finishBatch(stateFile, settledLocales),
+      }
+    }
     const translationLimits = this.resolveLimits(this.modelName)
     const reviewModelName = this.config.reviewModel ?? this.modelName
     const reviewLimits = this.resolveLimits(reviewModelName)
@@ -372,12 +419,10 @@ export class AiAdapter implements TranslationAdapter {
     }
     await this.runPreflight(request)
     this.state(request).fatalError = undefined
-    const batches = await buildBatches(request.texts, {
-      batchSize: this.config.batchSize,
-      maxTokens: Number.MAX_SAFE_INTEGER,
-    })
-    this.planPrefixes(request, batches, request.targetLocale)
-    const adaptive = this.config.adaptiveBatch ? new AdaptiveBatchSize(this.config.batchSize) : undefined
+    const batches = await this.firstPassBatches(request)
+    this.planPrefixes(request, batches, request.targetLocale, request)
+    // Batch results answer the batches as built; smaller batches would no longer match them
+    const adaptive = this.config.adaptiveBatch && !request.batch ? new AdaptiveBatchSize(this.config.batchSize) : undefined
     const builtWith = new WeakMap<AiBatch, number>(batches.map(batch => [batch, this.config.batchSize]))
     let started = 0
     let abortError: QuotaExhaustedError | BudgetExhaustedError | undefined
@@ -388,11 +433,15 @@ export class AiAdapter implements TranslationAdapter {
       async (batch, index) => {
         started = Math.max(started, index + 1)
         if (this.state(request).fatalError) throw this.state(request).fatalError
-        if (abortError) throw abortError
+        // A batch-mode call keeps applying its paid batch results after a stop; `replayOnly` blocks every other request
+        if (abortError && !request.batch) throw abortError
         try {
           const stats: BatchStats = { troubled: 0 }
           const result = await this.runBatch(batch, request, false, undefined, index + 1, () => batches.length, stats)
-          if (result.aborted) abortError = result.aborted
+          if (result.aborted) {
+            abortError = result.aborted
+            if (request.batch) this.state(request).replayOnly ??= result.aborted
+          }
           const lowered = adaptive?.record(batch.items.length, stats.troubled, builtWith.get(batch) ?? this.config.batchSize)
           if (lowered !== undefined) {
             const smaller = rechunk(batches.slice(started), lowered)
@@ -402,7 +451,13 @@ export class AiAdapter implements TranslationAdapter {
           }
           return result
         } catch (error) {
-          if (error instanceof QuotaExhaustedError || error instanceof BudgetExhaustedError) abortError = error
+          if (error instanceof QuotaExhaustedError || error instanceof BudgetExhaustedError) {
+            abortError = error
+            if (request.batch) {
+              this.state(request).replayOnly ??= error
+              return { translations: [], errors: [], aborted: error }
+            }
+          }
           if (error instanceof FatalAiError || error instanceof ConfigError) this.state(request).fatalError ??= error
           throw error
         }
@@ -618,6 +673,17 @@ export class AiAdapter implements TranslationAdapter {
     })
     const prompt = context === undefined ? basePrompt : context instanceof Map ? retryItemsPayload(basePrompt, context) : retryPayload(basePrompt, context)
     const instructions = this.instructionsFor(request.targetLocale).translation
+    const plural = batch.items.some(item => formCategories(item) !== undefined)
+    if (context === undefined && request.batch) {
+      const replay = this.takeReplay(this.batchRequestKey(instructions, prompt, plural))
+      const replayed = replay === undefined ? undefined : await this.replayBatchResult(replay, instructions, prompt, plural, request)
+      if (replayed !== undefined) {
+        requireCompleteOutput(replayed)
+        return TranslationOutputSchema.parse(replayed.output)
+      }
+    }
+    const replayOnly = this.state(request).replayOnly
+    if (replayOnly !== undefined) throw replayOnly
     logger.debug(`Request ${request.sourceLocale} → ${request.targetLocale}: ${batch.items.length} item(s)`)
     let result: Awaited<ReturnType<typeof generateText>>
     try {
@@ -626,7 +692,6 @@ export class AiAdapter implements TranslationAdapter {
         countTokens(prompt),
         Promise.all(batch.items.map(item => countTokens(item.value))),
       ])
-      const plural = batch.items.some(item => formCategories(item) !== undefined)
       const cached = this.cachedInstructions(request, this.modelName, instructions, instructionTokens, plural ? 'translation-plural' : 'translation')
       result = await withRetry(
         () => this.send(
@@ -636,20 +701,7 @@ export class AiAdapter implements TranslationAdapter {
           Math.ceil(itemTokens.reduce((total, tokens) => total + tokens, 0) * 1.3),
           request.budget,
           request,
-          observe => generateText({
-            onStepEnd: this.info.kind === 'subscription' ? undefined : observe,
-            model: this.executionModel(this.model, request, observe),
-            abortSignal: request.signal,
-            instructions: cached.instructions,
-            prompt,
-            ...this.temperatureOption(),
-            reasoning: clampReasoning(this.config.reasoning, this.meta.minReasoning(this.modelName)),
-            maxRetries: 0,
-            output: plural
-              ? Output.object({ schema: PluralTranslationResponseSchema })
-              : Output.object({ schema: TranslationResponseSchema }),
-            providerOptions: { ...this.meta.providerOptions({ instructionsHash: hash(instructions) }), ...this.agentControl(request) },
-          }),
+          observe => this.translationCall(this.model, cached.instructions, instructions, prompt, plural, request, observe),
           cached.cache,
         ),
         {
@@ -673,6 +725,189 @@ export class AiAdapter implements TranslationAdapter {
     logger.debug(`Response ${request.sourceLocale} → ${request.targetLocale}: ${batch.items.length} item(s), ${Date.now() - start}ms`)
     requireCompleteOutput(result)
     return TranslationOutputSchema.parse(result.output)
+  }
+
+  /** One translation request; batch capture and replay send the same call through their own model */
+  private translationCall(model: LanguageModel, sent: Instructions, instructions: string, prompt: string, plural: boolean, request: TranslateBatchRequest, observe?: (source: unknown) => void) {
+    return generateText({
+      onStepEnd: this.info.kind === 'subscription' || observe === undefined ? undefined : observe,
+      model: observe === undefined ? model : this.executionModel(model, request, observe),
+      abortSignal: request.signal,
+      instructions: sent,
+      prompt,
+      ...this.temperatureOption(),
+      reasoning: clampReasoning(this.config.reasoning, this.meta.minReasoning(this.modelName)),
+      maxRetries: 0,
+      output: plural
+        ? Output.object({ schema: PluralTranslationResponseSchema })
+        : Output.object({ schema: TranslationResponseSchema }),
+      providerOptions: { ...this.meta.providerOptions({ instructionsHash: hash(instructions) }), ...this.agentControl(request) },
+    })
+  }
+
+  private batchRequestKey(instructions: string, prompt: string, plural: boolean): string {
+    return sha256(JSON.stringify([this.modelName, plural, instructions, prompt]))
+  }
+
+  private takeReplay(key: string): BatchReplay | undefined {
+    const replay = this.batchReplays.get(key)
+    if (replay !== undefined) this.batchReplays.delete(key)
+    return replay
+  }
+
+  private batchModel(fetch: typeof globalThis.fetch): LanguageModel {
+    return this.batchModelFactory?.(fetch) ?? createAnthropic({ apiKey: requireApiKey(this.config), baseURL: this.anthropicEndpoint(), fetch })(this.modelName)
+  }
+
+  private anthropicEndpoint(): string {
+    return (process.env.ANTHROPIC_BASE_URL?.trim() || ANTHROPIC_BASE_URL).replace(/\/+$/, '')
+  }
+
+  /**
+   * Answers a first-pass request from its batch result: the same call goes through the AI SDK, whose HTTP request is
+   * answered with the stored message when its body matches the submitted one. A mismatch is dropped and sent normally.
+   */
+  private async replayBatchResult(replay: BatchReplay, instructions: string, prompt: string, plural: boolean, request: TranslateBatchRequest): Promise<Awaited<ReturnType<typeof generateText>> | undefined> {
+    let matched = false
+    const message = { ...replay.message, usage: { ...z.record(z.string(), z.unknown()).catch({}).parse(replay.message.usage), service_tier: 'batch' } }
+    const fetch: typeof globalThis.fetch = async (_input, init) => {
+      if (typeof init?.body !== 'string' || sha256(init.body) !== replay.bodyHash) throw new CapturedRequestSignal('batch result does not match the request')
+      matched = true
+      return new Response(JSON.stringify(message), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    // Its usage is counted once for the whole batch (`prepare`), not again here
+    try {
+      return await this.translationCall(this.batchModel(fetch), instructions, instructions, prompt, plural, request)
+    } catch (error) {
+      throwIfExecutionStopped(request)
+      if (!matched) {
+        logger.warn(`Batch result ${replay.customId} does not match its request; translating it synchronously`)
+        return undefined
+      }
+      throw error
+    }
+  }
+
+  /**
+   * First-pass batches. In batch mode a recorded request whose items are all still pending is rebuilt with exactly
+   * those items, so its body and its paid result match again after a partial commit; the rest is batched as usual.
+   */
+  private async firstPassBatches(request: TranslateBatchRequest): Promise<AiBatch[]> {
+    const options = { batchSize: this.config.batchSize, maxTokens: Number.MAX_SAFE_INTEGER }
+    const recorded = request.batch ? this.batchCompositions.get(request.targetLocale) ?? [] : []
+    if (recorded.length === 0) return buildBatches(request.texts, options)
+    const byHash = new Map(request.texts.map(text => [batchItemHash(text.id), text]))
+    const used = new Set<string>()
+    const batches: AiBatch[] = []
+    for (const items of recorded) {
+      if (!items.every(item => byHash.has(item) && !used.has(item))) continue
+      const members = new Set(items)
+      const rebuilt = await buildBatches(request.texts.filter(text => members.has(batchItemHash(text.id))), options)
+      if (rebuilt.length !== 1) {
+        logger.info(`${request.targetLocale}: a recorded batch request of ${items.length} item(s) cannot be rebuilt (batch size changed); they are translated synchronously`)
+        continue
+      }
+      batches.push(rebuilt[0]!)
+      for (const item of items) used.add(item)
+    }
+    const rest = request.texts.filter(text => !used.has(batchItemHash(text.id)))
+    return [...batches, ...rest.length > 0 ? await buildBatches(rest, options) : []]
+  }
+
+  /** Request bodies of the first pass of each locale, built exactly like `translateBatch` sends them, without a cache marker */
+  private async captureBatchRequests(requests: readonly TranslateBatchRequest[]): Promise<{ captured: CapturedRequest[]; betas: string[] }> {
+    const captured: CapturedRequest[] = []
+    const betas = new Set<string>()
+    for (const request of requests) {
+      const batches = await this.firstPassBatches({ ...request, batch: true })
+      const instructions = this.instructionsFor(request.targetLocale).translation
+      for (const [index, batch] of batches.entries()) {
+        throwIfExecutionStopped(request)
+        const prompt = buildUserPayload(batch, { sourceLocale: request.sourceLocale, targetLocale: request.targetLocale, targetPluralForms: request.targetPluralForms, config: this.config })
+        const plural = batch.items.some(item => formCategories(item) !== undefined)
+        let body: string | undefined
+        const fetch: typeof globalThis.fetch = async (_input, init) => {
+          if (typeof init?.body !== 'string') throw new Error('Unexpected request body')
+          body = init.body
+          for (const beta of new Headers(init.headers).get('anthropic-beta')?.split(',') ?? []) if (beta.trim()) betas.add(beta.trim())
+          throw new CapturedRequestSignal('captured')
+        }
+        try { await this.translationCall(this.batchModel(fetch), instructions, instructions, prompt, plural, { ...request, signal: undefined }) }
+        catch (error) { if (body === undefined) throw error }
+        if (body === undefined) throw new Error('Batch request body was not captured')
+        const bodyHash = sha256(body)
+        const { stream: _stream, ...params } = z.record(z.string(), z.unknown()).parse(JSON.parse(body))
+        captured.push({ customId: batchCustomId(request.targetLocale, index + 1, bodyHash), locale: request.targetLocale, bodyHash,
+          requestKey: this.batchRequestKey(instructions, prompt, plural), items: [...batch.idMap.values()].flat().map(batchItemHash), params })
+      }
+    }
+    return { captured, betas: [...betas] }
+  }
+
+  private batchRunner(stateFile: string, endpoint: string, control: ExecutionControlOptions): BatchRunner {
+    const meter = new UsageMeter(this.usageProvider(), this.modelName, this.billing, this.priceLookup)
+    const priceOf = (usage: BatchUsage): number | null => {
+      const read = usage.cache_read_input_tokens ?? 0
+      const write = usage.cache_creation_input_tokens ?? 0
+      const price = meter.priceOf({ inputTokens: usage.input_tokens + read + write, outputTokens: usage.output_tokens, cacheReadTokens: read, cacheWriteTokens: write, cacheWrite5mTokens: write })
+      return price === null ? null : price * BATCH_PRICE_FACTOR
+    }
+    return new BatchRunner({
+      client: this.batchClientOverride ?? createFetchBatchClient({ apiKey: requireApiKey(this.config), baseURL: endpoint }),
+      stateFile, model: this.modelName, endpoint, clock: this.clock, priceOf,
+      log: message => logger.info(message),
+      ...control,
+    })
+  }
+
+  private async prepareBatch(request: BatchPrepareRequest): Promise<BatchPrepareResult> {
+    const control = { signal: request.signal, deadlineAt: request.deadlineAt, shutdownTimeoutMs: request.shutdownTimeoutMs }
+    const runner = this.batchRunner(request.stateFile, this.anthropicEndpoint(), control)
+    const recorded = await runner.read()
+    this.batchCompositions = new Map()
+    for (const record of recorded?.batches ?? []) for (const entry of record.requests) {
+      this.batchCompositions.set(entry.locale, [...this.batchCompositions.get(entry.locale) ?? [], entry.items])
+    }
+    const { captured, betas } = await this.captureBatchRequests(request.requests)
+    const run = await runner.run({
+      captured, betas, timeoutMs: request.timeoutMs,
+      ...(request.adopt === undefined ? {} : { adopt: request.adopt }),
+      ...(request.maxCostUsd === undefined ? {} : { maxCostUsd: request.maxCostUsd }),
+      ...(request.followUpUsd === undefined ? {} : { followUpUsd: request.followUpUsd }),
+      ...(request.batchRequestUsd === undefined ? {} : { batchRequestUsd: request.batchRequestUsd }),
+    })
+    this.batchReplays = run.stopped === undefined ? run.replays : new Map()
+    this.batchSettlement = run.settlement
+    const meter = () => new UsageMeter(this.usageProvider(), this.modelName, this.billing, this.priceLookup)
+    const total = meter()
+    const perLocale = new Map<string, UsageMeter>()
+    for (const { locale, usage } of run.billed) {
+      total.add(batchUsageSource(usage), this.modelName)
+      if (locale === undefined) continue
+      const localeMeter = perLocale.get(locale) ?? meter()
+      localeMeter.add(batchUsageSource(usage), this.modelName)
+      perLocale.set(locale, localeMeter)
+    }
+    return { submitted: run.submitted, resumed: run.resumed, replayable: run.replays.size, counts: run.counts, costUsd: run.costUsd,
+      ...(run.earlierCostUsd > 0 ? { earlierCostUsd: run.earlierCostUsd } : {}),
+      ...(run.billed.length > 0 ? { usage: total.snapshot(), usageByLocale: Object.fromEntries([...perLocale].map(([locale, item]) => [locale, item.snapshot()])) } : {}),
+      ...(run.stopped === undefined ? {} : { stopped: run.stopped }) }
+  }
+
+  private cancelBatch(request: BatchControlRequest): Promise<string> {
+    const control = { signal: request.signal, deadlineAt: request.deadlineAt, shutdownTimeoutMs: request.shutdownTimeoutMs }
+    return this.batchRunner(request.stateFile, this.anthropicEndpoint(), control).cancel(request.mode, request.timeoutMs, request.adopt)
+  }
+
+  private async finishBatch(stateFile: string, settledLocales: ReadonlySet<string>): Promise<boolean> {
+    const open = this.batchSettlement.filter(request => request.planned && !settledLocales.has(request.locale))
+    if (open.length > 0) {
+      logger.info(`Batch record kept: results of ${open.length} request(s) were paid but not written yet; rerun with --batch to apply them (nothing is submitted again)`)
+      return false
+    }
+    await removeBatchState(stateFile)
+    this.batchSettlement = []
+    return true
   }
 
   private async retryItem(
@@ -1303,7 +1538,7 @@ export class AiAdapter implements TranslationAdapter {
     if (!this.info.explicitPromptCache || this.config.promptCache === false || !cachesPrefix(model, tokens)) return { instructions }
     const key = promptCacheKey(model, schema, instructions)
     // Writing costs more than plain input; a prefix that no other planned request of this call reads is sent unmarked
-    if (this.state(control).prefixUses.get(key) === 1) return { instructions }
+    if ((this.state(control).prefixUses.get(key) ?? 0) <= 1) return { instructions }
     return {
       instructions: { role: 'system', content: instructions, providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } } },
       cache: { key, tokens },
@@ -1311,9 +1546,15 @@ export class AiAdapter implements TranslationAdapter {
   }
 
   /** Planned translation requests of a call, and with `review: true` one review request per batch */
-  private planPrefixes(control: ExecutionControlOptions, batches: readonly AiBatch[], locale: string): void {
+  private planPrefixes(control: ExecutionControlOptions, batches: readonly AiBatch[], locale: string, request?: TranslateBatchRequest): void {
     const instructions = this.instructionsFor(locale)
-    this.planPrefix(control, this.modelName, batches, 'translation', instructions.translation)
+    // Batch results answer their requests without a marker; only the synchronous ones count
+    const synchronous = request?.batch && this.batchReplays.size > 0
+      ? batches.filter(batch => !this.batchReplays.has(this.batchRequestKey(instructions.translation, buildUserPayload(batch, {
+          sourceLocale: request.sourceLocale, targetLocale: request.targetLocale, targetPluralForms: request.targetPluralForms, config: this.config,
+        }), batch.items.some(item => formCategories(item) !== undefined))))
+      : batches
+    this.planPrefix(control, this.modelName, synchronous, 'translation', instructions.translation)
     if (this.config.review === true) this.planPrefix(control, this.config.reviewModel ?? this.modelName, batches, 'review', instructions.review)
   }
 

@@ -67,6 +67,8 @@ export interface AiConfig {
   promptCache?: boolean
   /** Estimate only: share of values the qa checks flag for `review: 'flagged'` (default 0.02) */
   reviewFlaggedShare?: number
+  /** Anthropic: send the first pass as a Message Batch (half price, results within minutes to hours) */
+  batch?: boolean
   rateLimit?: AiRateLimit
 }
 
@@ -123,6 +125,8 @@ export interface AiFileConfig {
   adaptiveBatch?: boolean
   promptCache?: boolean
   reviewFlaggedShare?: number
+  /** Anthropic: send the first pass as a Message Batch (half price, results within minutes to hours) */
+  batch?: boolean
   rateLimit?: AiRateLimit
 }
 
