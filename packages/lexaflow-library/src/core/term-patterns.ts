@@ -27,6 +27,13 @@ export function wholeTermPattern(term: string): RegExp {
   return cached(wholeTerms, term, () => new RegExp(`${BOUNDARY_BEFORE}${escapeRegExp(term)}${BOUNDARY_AFTER}`, 'iu'))
 }
 
+const wholeTermsGlobal = new Map<string, RegExp>()
+
+/** Global copy of {@link wholeTermPattern} for `matchAll` (which copies the pattern), built once per term. */
+export function wholeTermGlobalPattern(term: string): RegExp {
+  return cached(wholeTermsGlobal, term, () => new RegExp(wholeTermPattern(term).source, 'giu'))
+}
+
 /**
  * Whole-term pattern whose words may carry suffix inflections; `wordPattern` turns one word into its pattern.
  * `group` names the `wordPattern` (a language group) and is part of the cache key.

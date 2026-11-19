@@ -225,6 +225,15 @@ describe('checkValue', () => {
     expect(checks('Invoices', 'Rechnungen', ctx({ glossary }))).toEqual([])
   })
 
+  it('glossary: a key inside a longer key does not apply there', () => {
+    const glossary = { es: { key: 'clave', 'car key': 'llave del coche' } }
+    const spanish = ctx({ targetLocale: 'es', glossary })
+    expect(checks('Lost car key', 'Llave del coche perdida', spanish)).toEqual([])
+    expect(checks('Lost car key', 'Llave perdida', spanish)).toEqual(['glossary: "car key" should be "llave del coche"'])
+    expect(checks('Enter the key', 'Introduce el código', spanish)).toEqual(['glossary: "key" should be "clave"'])
+    expect(checks('Car key and key', 'Llave del coche y código', spanish)).toEqual(['glossary: "key" should be "clave"'])
+  })
+
   it('glossary: plural and other suffix inflections of the expected translation count as present', () => {
     const glossary = { es: { tire: 'neumático', 'pallet truck': 'transpaleta manual', invoice: 'factura' } }
     const spanish = ctx({ targetLocale: 'es', glossary })
@@ -428,6 +437,15 @@ describe('checkLocale leftover', () => {
     })).findings
     expect(plain.map(finding => finding.check)).toEqual(['leftover', 'unchanged'])
     expect(withOtherKey).toEqual(plain)
+  })
+})
+
+describe('flagTranslation: longest glossary key', () => {
+  it('flags a missing longer key, not the shorter key inside it', () => {
+    const context = { targetLocale: 'fr', glossary: { fr: { light: 'lumière', 'traffic light': 'feu de circulation' } }, qa: {} }
+    expect(flagTranslation('Check the traffic light', 'Vérifier le feu de circulation', context)).toEqual([])
+    expect(flagTranslation('Check the traffic light', 'Vérifier la lumière', context)).toEqual([{ check: 'glossary', message: '"traffic light" should be "feu de circulation"' }])
+    expect(flagTranslation('Check the light', 'Vérifier la lampe', context)).toEqual([{ check: 'glossary', message: '"light" should be "lumière"' }])
   })
 })
 

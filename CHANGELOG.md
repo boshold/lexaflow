@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.8.3
+
+### Fixed
+
+- Glossary: a longer key wins. A glossary key no longer applies where a longer key's match covers it: with `key` and `car key` as keys, "Lost car key" no longer demands the translation of `key`. A shorter key that also occurs on its own in the text still applies, and two matches that overlap without one containing the other both apply. This holds for the `glossary` check of `qa` (`checkValue`), for the entries sent with translate and review requests, and for the flags of `review: 'flagged'`. See [Overlapping glossary keys](README.md#overlapping-glossary-keys).
+- Term notes: a longer glossary key that matches covers term-note matches inside it, so the note of `light` is no longer sent for "Traffic light" when `traffic light` is a glossary key.
+
+### Upgrading from 0.8.2
+
+- The lock format is unchanged (v8); no rebuild is needed.
+- `qa` can report fewer `glossary` warnings: a shorter key inside a longer key no longer counts there. No new warnings appear.
+- Requests send fewer glossary entries and term notes when keys overlap, so a new translation of such a value may differ. Give a longer glossary key a term note of its own where the shorter term's note mattered.
+- The review check revision moves to 6. Review acceptance recorded before is invalidated once: warnings that `review` had accepted show up in `qa` again until they are reviewed again. No translation work is created, and no value changes.
+
 ## 0.8.2
 
 ### Added

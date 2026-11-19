@@ -14,6 +14,8 @@ import { z } from 'zod'
 import type { AiConfig } from '../../../../src/types/config.js'
 import type { AiBatch } from '../../../../src/adapters/ai/batcher.js'
 
+const GlossarySchema = z.object({ glossary: z.record(z.string(), z.string()) })
+
 function config(overrides: Partial<AiConfig> = {}): AiConfig {
   return AiConfigSchema.parse({ provider: 'google', apiKey: 'not-a-real-key', ...overrides })
 }
@@ -122,6 +124,16 @@ describe('AI prompt builder', () => {
       targetPluralForms: ['one', 'few', 'other'],
       config: resolved,
     })).toMatchSnapshot()
+  })
+
+  it('sends the longest glossary key that matches, and a shorter key only where it occurs on its own', () => {
+    const glossary = { de: { key: 'Taste', 'car key': 'Autoschlüssel', light: 'Licht' } }
+    const sent = (values: string[]): Record<string, string> => GlossarySchema.parse(JSON.parse(buildUserPayload({
+      items: values.map((value, index) => ({ id: String(index + 1), key: `k${index}`, value })),
+      idMap: new Map(values.map((_, index) => [String(index + 1), [`common::k${index}::::`]])),
+    }, { sourceLocale: 'en', targetLocale: 'de', config: config({ glossary }) }))).glossary
+    expect(sent(['Lost car key'])).toEqual({ 'car key': 'Autoschlüssel' })
+    expect(sent(['Lost car key', 'Press any key'])).toEqual({ 'car key': 'Autoschlüssel', key: 'Taste' })
   })
 
   it('omits keys and plural forms when disabled or unused', () => {

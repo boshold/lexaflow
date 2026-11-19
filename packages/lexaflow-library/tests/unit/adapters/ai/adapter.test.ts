@@ -571,6 +571,26 @@ describe('AiAdapter', () => {
     expect(result.reviewFlagged).toEqual({ flagged: 2, total: 4 })
   })
 
+  it('review flagged: a shorter glossary key inside a longer key does not flag', async () => {
+    const model = scriptedModel([output('Ampel prüfen', 'Lampe einschalten')])
+    const reviewModel = scriptedModel([corrections('Licht einschalten')])
+    const adapter = new AiAdapter(config('google', {
+      review: 'flagged',
+      glossary: { de: { light: 'Licht', 'traffic light': 'Ampel' } },
+    }), translation, { model, reviewModel })
+
+    const result = await adapter.translateBatch(request(['Check the traffic light', 'Turn on the light']))
+    expect(result.reviewFlagged).toEqual({ flagged: 1, total: 2 })
+    const prompt = JSON.stringify(reviewModel.doGenerateCalls[0]!.prompt)
+    expect(prompt).toContain('Turn on the light')
+    expect(prompt).toContain('\\"glossary\\":{\\"light\\":\\"Licht\\"}')
+    expect(prompt).not.toContain('Check the traffic light')
+    expect(result.translations).toEqual([
+      { id: 'app::key0', translatedValue: 'Ampel prüfen' },
+      { id: 'app::key1', translatedValue: 'Licht einschalten' },
+    ])
+  })
+
   it('review flagged: sends no review request when nothing is flagged or the check is off', async () => {
     const model = scriptedModel([output('Speichern', 'einstellungsseite')])
     const reviewModel = scriptedModel([corrections('Unused')])

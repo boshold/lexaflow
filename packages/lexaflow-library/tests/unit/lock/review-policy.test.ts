@@ -53,7 +53,7 @@ describe('group review policy', () => {
   })
 
   it('normalizes term notes with the shared AI schema', () => {
-    expect(REVIEW_CHECK_REVISION).toBe('5')
+    expect(REVIEW_CHECK_REVISION).toBe('6')
     expect(reviewPolicyHash({ termNotes: {} })).toBe(context.policyHash)
     expect(reviewPolicyHash({ termNotes: { paper: ' Product material ' } }))
       .toBe(reviewPolicyHash({ termNotes: { paper: { note: 'Product material' } } }))
