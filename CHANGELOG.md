@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.8.4
+
+### Added
+
+- Prompt caching for Anthropic: `ai.promptCache` (default `true`) marks the repeated prefix of translate and review requests (instructions and output schema) for caching. The first request of a prefix in a locale run is sent alone and the others follow once it has answered (at most 2 minutes later), so they read the cache instead of all writing it. The rate limiter leaves cache reads out, as Anthropic does for its input token limit. Prefixes below the model's minimum cacheable length are not marked. Other providers are unchanged. See [Cost and prompt caching](README.md#cost-and-prompt-caching).
+- `--dry`, `--max-cost` admission and `AdapterEstimate` account for caching: one cache write per locale and prefix, then cache reads, priced at the provider's cache prices. The estimate has a `cacheReadTokens` field, and the dry table shows a `Cache read` column.
+
+### Changed
+
+- AI batches fill across contexts. `context` is sent per item, like the note and the example, so a batch takes up to `batchSize` items whatever their context; items with the same context stay next to each other. Before, each distinct context (and each item with context and example) got requests of its own, so projects with many `$context` strings sent many small requests. DeepL still groups by context, since its API takes one context per request.
+- Review requests (`review: true`, `'flagged'`, `lexaflow review`) send each item's context and example with the item.
+- Translate and review instructions add one rule: each item's context, note and example apply to that item only.
+
+### Upgrading from 0.8.3
+
+- The lock format is unchanged (v8); no rebuild is needed. No hash changes: `--check` reports the same pending values as before, and no value becomes stale.
+- No review policy revision changes, so no review acceptance is invalidated. The instruction text changes (one added rule), but no hash depends on it.
+- The request payload changes shape: the batch-level `context` field is gone and each item has its own `context`. A custom prompt or a test that reads the payload needs updating. Runs send fewer, fuller requests, so a new translation of a value can differ from one made with 0.8.3.
+- The usage and estimate tables can show a `Cache read` column for Anthropic. Set `ai.promptCache: false` to send requests as before.
+
 ## 0.8.3
 
 ### Fixed

@@ -63,6 +63,8 @@ export interface AiConfig {
   echoThreshold: number
   /** Halve the batch size of a locale after batches keep failing verification */
   adaptiveBatch: boolean
+  /** Anthropic: mark the instructions as a cached prompt prefix (default true) */
+  promptCache?: boolean
   rateLimit?: AiRateLimit
 }
 
@@ -117,6 +119,7 @@ export interface AiFileConfig {
   batchSize?: number
   echoThreshold?: number
   adaptiveBatch?: boolean
+  promptCache?: boolean
   rateLimit?: AiRateLimit
 }
 

@@ -1,5 +1,4 @@
 import type { TranslateBatchRequest } from '../../types/adapter.js'
-import { groupByContext } from '../shared/context-grouper.js'
 import { countTokens } from './tokens.js'
 
 export type AiRequestText = TranslateBatchRequest['texts'][number]
@@ -11,7 +10,6 @@ export interface AiBatchItem extends Omit<AiRequestText, 'id'> {
 export interface AiBatch {
   items: AiBatchItem[]
   idMap: Map<string, string[]>
-  context?: string
 }
 
 export interface BatchOptions {
@@ -81,40 +79,36 @@ export async function buildBatches(texts: AiRequestText[], options: BatchOptions
     }
   }
 
-  const byId = new Map(unique.map(entry => [entry.text.id, entry]))
-  const groups = groupByContext(unique.map(entry => entry.text))
-  const batches: AiBatch[] = []
-
-  for (const group of groups) {
-    const groupEntries = group.texts.flatMap(groupedText => {
-      const entry = byId.get(groupedText.id)
-      return entry ? [entry] : []
-    })
-
-    let current: Array<{ text: AiRequestText; requestIds: string[] }> = []
-    const contextTokens = await measure(JSON.stringify({ context: group.context ?? null }))
-    let currentTokens = contextTokens
-
-    const flush = (): void => {
-      if (current.length === 0) return
-      const items = current.map((entry, index) => itemForBatch(entry.text, String(index + 1)))
-      const idMap = new Map(items.map((item, index) => [item.id, current[index]!.requestIds]))
-      batches.push({ items, idMap, ...(group.context !== undefined && { context: group.context }) })
-      current = []
-      currentTokens = contextTokens
-    }
-
-    for (const entry of groupEntries) {
-      const shortId = String(current.length + 1)
-      const itemTokens = await measure(JSON.stringify(itemForBatch(entry.text, shortId)))
-      if (current.length > 0 && (current.length >= batchSize || currentTokens + itemTokens > maxTokens)) {
-        flush()
-      }
-      current.push(entry)
-      currentTokens += await measure(JSON.stringify(itemForBatch(entry.text, String(current.length))))
-    }
-    flush()
+  // Context travels per item, so one request holds several contexts; items of one context stay adjacent
+  const byContext = new Map<string | undefined, Array<{ text: AiRequestText; requestIds: string[] }>>()
+  for (const entry of unique) {
+    const group = byContext.get(entry.text.context)
+    if (group) group.push(entry)
+    else byContext.set(entry.text.context, [entry])
   }
+  const ordered = [...byContext.values()].flat()
+  const batches: AiBatch[] = []
+  let current: Array<{ text: AiRequestText; requestIds: string[] }> = []
+  let currentTokens = 0
+
+  const flush = (): void => {
+    if (current.length === 0) return
+    const items = current.map((entry, index) => itemForBatch(entry.text, String(index + 1)))
+    const idMap = new Map(items.map((item, index) => [item.id, current[index]!.requestIds]))
+    batches.push({ items, idMap })
+    current = []
+    currentTokens = 0
+  }
+
+  for (const entry of ordered) {
+    const itemTokens = await measure(JSON.stringify(itemForBatch(entry.text, String(current.length + 1))))
+    if (current.length > 0 && (current.length >= batchSize || currentTokens + itemTokens > maxTokens)) {
+      flush()
+    }
+    current.push(entry)
+    currentTokens += await measure(JSON.stringify(itemForBatch(entry.text, String(current.length))))
+  }
+  flush()
 
   return batches
 }

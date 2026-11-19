@@ -33,6 +33,7 @@ export function sumEstimate(a: AdapterEstimate, b: AdapterEstimate): AdapterEsti
     requests: a.requests + b.requests,
     inputTokens: sumNullable(a.inputTokens, b.inputTokens),
     outputTokens: sumNullable(a.outputTokens, b.outputTokens),
+    ...(a.cacheReadTokens === undefined && b.cacheReadTokens === undefined ? {} : { cacheReadTokens: sumNullable(a.cacheReadTokens ?? 0, b.cacheReadTokens ?? 0) }),
     costUsd: a.costUsd === null || b.costUsd === null ? null : a.costUsd + b.costUsd,
     paidEquivalentUsd: a.paidEquivalentUsd === null || b.paidEquivalentUsd === null
       ? null

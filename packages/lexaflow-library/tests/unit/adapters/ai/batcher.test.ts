@@ -24,7 +24,7 @@ describe('buildBatches', () => {
       text('request-b', { value: 'Save', context: 'Button', example: 'Secondary action' }),
     ], { batchSize: 10, maxTokens: 1_000 })
 
-    expect(batches).toHaveLength(2)
+    expect(batches).toHaveLength(1)
     expect(batches.flatMap(batch => batch.items.map(item => item.example)))
       .toEqual(['Primary action', 'Secondary action'])
   })
@@ -47,18 +47,28 @@ describe('buildBatches', () => {
     expect(batches.map(batch => [...batch.idMap.values()])).toEqual([[['a'], ['b']], [['c']]])
   })
 
-  it('keeps context groups in separate batches', async () => {
+  it('fills batches across contexts and keeps items of one context adjacent', async () => {
     const batches = await buildBatches([
-      text('a', { context: 'Navigation' }),
-      text('b', { context: 'Navigation' }),
-      text('c', { context: 'Checkout' }),
-    ], { batchSize: 10, maxTokens: 1_000 })
+      text('a', { context: 'Library loan' }),
+      text('b', { context: 'Recipe step' }),
+      text('c'),
+      text('d', { context: 'Library loan' }),
+      text('e', { context: 'Recipe step', example: 'Stir the soup' }),
+      text('f', { context: 'Traffic light' }),
+    ], { batchSize: 4, maxTokens: 1_000 })
 
-    expect(batches.map(batch => ({ context: batch.context, ids: [...batch.idMap.values()].flat() })))
+    expect(batches.map(batch => batch.items.map(item => [[...batch.idMap.get(item.id)!].join(), item.context ?? null])))
       .toEqual([
-        { context: 'Navigation', ids: ['a', 'b'] },
-        { context: 'Checkout', ids: ['c'] },
+        [['a', 'Library loan'], ['d', 'Library loan'], ['b', 'Recipe step'], ['e', 'Recipe step']],
+        [['c', null], ['f', 'Traffic light']],
       ])
+  })
+
+  it('puts many single-context items into one request instead of one request each', async () => {
+    const texts = Array.from({ length: 30 }, (_, index) => text(`t${index}`, { value: `Book ${index}`, context: `Shelf ${index}`, example: `Return book ${index}` }))
+    const batches = await buildBatches(texts, { batchSize: 40, maxTokens: Number.MAX_SAFE_INTEGER })
+    expect(batches).toHaveLength(1)
+    expect(batches[0]!.items.map(item => item.context)).toEqual(texts.map(item => item.context))
   })
 
   it('splits at the token cap using the supplied counter', async () => {

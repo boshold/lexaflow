@@ -376,6 +376,7 @@ describe('loadLexaflowConfig with ai providers', () => {
       batchSize: 40,
       echoThreshold: 0.8,
       adaptiveBatch: true,
+      promptCache: true,
     })
   })
 

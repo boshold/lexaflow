@@ -50,6 +50,7 @@ const logger = createLogger('engine')
 const pair = (group: { id: string; locale: string }) => JSON.stringify([group.id, group.locale])
 const EstimateSchema = z.object({
   requests: z.number().int().nonnegative(), inputTokens: z.number().nonnegative().nullable(), outputTokens: z.number().nonnegative().nullable(),
+  cacheReadTokens: z.number().nonnegative().nullable().optional(),
   costUsd: z.number().nonnegative().nullable(), paidEquivalentUsd: z.number().nonnegative().nullable(), model: z.string(),
   billing: z.enum(['free', 'paid', 'subscription']).optional(),
 })

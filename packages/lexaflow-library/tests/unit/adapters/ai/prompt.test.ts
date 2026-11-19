@@ -99,10 +99,10 @@ describe('AI prompt builder', () => {
 
   it('snapshots a complete stable user payload', () => {
     const batch: AiBatch = {
-      context: 'Checkout button',
       items: [{
         id: '1',
         key: 'cart.items_female',
+        context: 'Checkout button',
         value: '<x id="1">count</x> Dashboard items',
         example: '3 Dashboard items',
         note: 'Shown after payment',
@@ -124,6 +124,27 @@ describe('AI prompt builder', () => {
       targetPluralForms: ['one', 'few', 'other'],
       config: resolved,
     })).toMatchSnapshot()
+  })
+
+  it('keeps context, note and example on their own items when one payload mixes contexts', () => {
+    const batch: AiBatch = {
+      items: [
+        { id: '1', key: 'map.bank', value: 'Bank', context: 'Hiking map legend: the edge of a river', example: 'Walk along the bank' },
+        { id: '2', key: 'wallet.bank', value: 'Bank', context: 'Payment settings', note: 'The financial institution' },
+        { id: '3', key: 'wallet.save', value: 'Save', context: 'Payment settings' },
+      ],
+      idMap: new Map([['1', ['app::map.bank']], ['2', ['app::wallet.bank']], ['3', ['app::wallet.save']]]),
+    }
+    const payload = z.object({ items: z.array(z.record(z.string(), z.unknown())) })
+      .parse(JSON.parse(buildUserPayload(batch, { sourceLocale: 'en', targetLocale: 'de', config: config() })))
+    expect(payload).not.toHaveProperty('context')
+    expect(payload.items).toEqual([
+      { id: '1', key: 'map.bank', text: 'Bank', context: 'Hiking map legend: the edge of a river', example: 'Walk along the bank' },
+      { id: '2', key: 'wallet.bank', text: 'Bank', context: 'Payment settings', note: 'The financial institution' },
+      { id: '3', key: 'wallet.save', text: 'Save', context: 'Payment settings' },
+    ])
+    expect(buildInstructions(config(), { targetLocale: 'de' })).toContain("Each item's context, note and example apply to that item only.")
+    expect(buildReviewInstructions(config(), 'de')).toContain("Each item's context, note and example apply to that item only.")
   })
 
   it('sends the longest glossary key that matches, and a shorter key only where it occurs on its own', () => {
@@ -217,8 +238,7 @@ describe('AI prompt builder', () => {
 
   it('builds the corrections-only review payload', () => {
     const batch: AiBatch = {
-      context: 'Checkout button',
-      items: [{ id: '1', key: 'save', value: 'Save', note: 'Action', maxLength: 12 }],
+      items: [{ id: '1', key: 'save', value: 'Save', context: 'Checkout button', note: 'Action', maxLength: 12 }],
       idMap: new Map([['1', ['common::save::::']]]),
     }
     expect(buildReviewPayload(batch, {
@@ -244,7 +264,7 @@ describe('AI prompt builder', () => {
         notes: [{ term: 'Mouse', note: 'the pointing device, never the animal' }],
       })
       expect(Object.keys(z.record(z.string(), z.unknown()).parse(JSON.parse(payload)))).toEqual([
-        'sourceLanguage', 'targetLanguage', 'formality', 'glossary', 'noteRule', 'notes', 'context', 'items',
+        'sourceLanguage', 'targetLanguage', 'formality', 'glossary', 'noteRule', 'notes', 'items',
       ])
     })
 

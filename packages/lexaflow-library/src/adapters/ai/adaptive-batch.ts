@@ -43,7 +43,6 @@ export function rechunk(batches: readonly AiBatch[], size: number): AiBatch[] {
       chunks.push({
         items,
         idMap: new Map(items.map(item => [item.id, batch.idMap.get(item.id) ?? []])),
-        ...(batch.context !== undefined && { context: batch.context }),
       })
     }
     return chunks

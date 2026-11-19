@@ -1,6 +1,6 @@
 import { APICallError, NoObjectGeneratedError, NoOutputGeneratedError, Output, RetryError, generateText, wrapLanguageModel } from 'ai'
 import { localeListFor } from '../../core/locale-list.js'
-import type { LanguageModel, LanguageModelUsage, ProviderMetadata } from 'ai'
+import type { Instructions, LanguageModel, LanguageModelUsage, ProviderMetadata } from 'ai'
 import type {
   AdapterCapabilities,
   AdapterEstimate,
@@ -26,6 +26,8 @@ import { AdaptiveBatchSize, rechunk } from './adaptive-batch.js'
 import { buildBatches } from './batcher.js'
 import type { AiBatch, AiBatchItem } from './batcher.js'
 import { estimateAiRequest, estimateAiReview, reviewResponseOverhead, REVIEW_OUTPUT_FACTOR, REVIEW_THINKING_ALLOWANCE } from './estimate.js'
+import { cachedPrefixTokens, cacheReadsRateLimited, cachesPrefix, promptCacheKey, PromptCacheWarmup } from './prompt-cache.js'
+import type { PromptCachePrefix } from './prompt-cache.js'
 import type { AgentError } from './agent/errors.js'
 import { BudgetExhaustedError, QuotaExhaustedError } from './errors.js'
 import { buildInstructions, buildReviewInstructions, buildReviewPayload, buildUserPayload, formCategories, hasLocaleInstructions, hasOptionalCountForms } from './prompt.js'
@@ -231,6 +233,8 @@ export class AiAdapter implements TranslationAdapter {
   private readonly priceLookup?: PriceLookup
   private quotaPause?: { until: number; message: string }
   private readonly calls = new WeakMap<AbortSignal, CallState>()
+  /** Per call (keyed by its request): the first request of a prefix in a locale run goes alone */
+  private readonly promptCaches = new WeakMap<object, PromptCacheWarmup>()
 
   constructor(config: AiConfig, translationConfig: TranslationConfig, models?: AiAdapterModels) {
     const parsed = AiConfigSchema.safeParse(config)
@@ -574,6 +578,8 @@ export class AiAdapter implements TranslationAdapter {
         countTokens(prompt),
         Promise.all(batch.items.map(item => countTokens(item.value))),
       ])
+      const plural = batch.items.some(item => formCategories(item) !== undefined)
+      const cached = this.cachedInstructions(this.modelName, instructions, instructionTokens, plural ? 'translation-plural' : 'translation')
       result = await withRetry(
         () => this.send(
           'translation',
@@ -586,16 +592,17 @@ export class AiAdapter implements TranslationAdapter {
             onStepEnd: this.info.kind === 'subscription' ? undefined : observe,
             model: this.executionModel(this.model, request, observe),
             abortSignal: request.signal,
-            instructions,
+            instructions: cached.instructions,
             prompt,
             ...this.temperatureOption(),
             reasoning: clampReasoning(this.config.reasoning, this.meta.minReasoning(this.modelName)),
             maxRetries: 0,
-            output: batch.items.some(item => formCategories(item) !== undefined)
+            output: plural
               ? Output.object({ schema: PluralTranslationResponseSchema })
               : Output.object({ schema: TranslationResponseSchema }),
             providerOptions: { ...this.meta.providerOptions({ instructionsHash: hash(instructions) }), ...this.agentControl(request) },
           }),
+          cached.cache,
         ),
         {
           ...request,
@@ -689,7 +696,6 @@ export class AiAdapter implements TranslationAdapter {
       .map(items => ({
         items,
         idMap: new Map(items.map(item => [item.id, batch.idMap.get(item.id) ?? []])),
-        ...(batch.context !== undefined && { context: batch.context }),
       }))
     const results: BatchResult[] = []
     if (this.translationConfig.failureMode === 'abort') {
@@ -848,7 +854,6 @@ export class AiAdapter implements TranslationAdapter {
       const subBatch: AiBatch = {
         items,
         idMap: new Map(items.map(item => [item.id, batch.idMap.get(item.id) ?? []])),
-        ...(batch.context !== undefined && { context: batch.context }),
       }
       logger.debug(`${request.targetLocale}: ${items.length} echoed item(s) re-requested in a smaller batch`)
       let output: TranslationOutput['items']
@@ -1115,6 +1120,8 @@ export class AiAdapter implements TranslationAdapter {
       countTokens(prompt),
       Promise.all(items.map(item => countTokens(item.item.value))),
     ])
+    const plural = items.some(item => formCategories(item.item) !== undefined)
+    const cached = this.cachedInstructions(reviewModelName, reviewInstructions, instructionTokens, plural ? 'review-plural' : 'review')
     const estimatedOutputTokens = Math.ceil(
       itemTokens.reduce((total, tokens) => total + tokens, 0) * REVIEW_OUTPUT_FACTOR,
     ) + await reviewResponseOverhead(items.map(item => item.item.id))
@@ -1133,7 +1140,7 @@ export class AiAdapter implements TranslationAdapter {
             onStepEnd: this.info.kind === 'subscription' ? undefined : observe,
             model: this.executionModel(this.reviewModel, request, observe),
             abortSignal: request.signal,
-            instructions: reviewInstructions,
+            instructions: cached.instructions,
             prompt,
             ...this.temperatureOption(reviewModelName),
             reasoning: clampReasoning(
@@ -1141,11 +1148,12 @@ export class AiAdapter implements TranslationAdapter {
               this.meta.minReasoning(reviewModelName),
             ),
             maxRetries: 0,
-            output: items.some(item => formCategories(item.item) !== undefined)
+            output: plural
               ? Output.object({ schema: PluralReviewResponseSchema })
               : Output.object({ schema: ReviewResponseSchema }),
             providerOptions: { ...this.meta.providerOptions({ instructionsHash: hash(reviewInstructions) }), ...this.agentControl(request) },
           }),
+          cached.cache,
         ),
         {
           ...request,
@@ -1171,6 +1179,19 @@ export class AiAdapter implements TranslationAdapter {
       throwIfExecutionStopped(request)
       if (this.meta.classifyFatal(error) === 'tool-use') throw this.providerError(error)
       throw this.quotaError(error)
+    }
+  }
+
+  /**
+   * Instructions as a cached prompt prefix where the provider needs an explicit marker (Anthropic), caching is on and
+   * the prefix reaches the model's minimum; `schema` names the output schema, which is part of the cached prefix.
+   */
+  private cachedInstructions(model: string, instructions: string, instructionTokens: number, schema: string): { instructions: Instructions; cache?: PromptCachePrefix } {
+    const tokens = cachedPrefixTokens(instructionTokens, this.info)
+    if (!this.info.explicitPromptCache || this.config.promptCache === false || !cachesPrefix(model, tokens)) return { instructions }
+    return {
+      instructions: { role: 'system', content: instructions, providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } } },
+      cache: { key: promptCacheKey(model, schema, instructions), tokens },
     }
   }
 
@@ -1239,14 +1260,47 @@ export class AiAdapter implements TranslationAdapter {
     budget: TranslateBatchRequest['budget'],
     control: ExecutionControlOptions,
     request: (observe: (source: unknown) => void) => Promise<T>,
+    cache?: PromptCachePrefix,
+  ): Promise<T> {
+    if (cache) {
+      let warmup = this.promptCaches.get(control)
+      if (!warmup) {
+        warmup = new PromptCacheWarmup()
+        this.promptCaches.set(control, warmup)
+      }
+      const prefixes = warmup
+      return prefixes.run(cache.key, () => this.sendNow(kind, modelName, estimatedInputTokens, estimatedOutputTokens,
+        budget, control, request, { tokens: cache.tokens, warm: prefixes.isWarm(cache.key) }))
+    }
+    return this.sendNow(kind, modelName, estimatedInputTokens, estimatedOutputTokens, budget, control, request)
+  }
+
+  /** `cached`: the instructions are a cached prefix, read when warm and written otherwise (priced for `maxCost`) */
+  private async sendNow<T extends {
+    usage?: LanguageModelUsage
+    response?: { modelId: string }
+    providerMetadata?: ProviderMetadata
+  }>(
+    kind: 'translation' | 'review',
+    modelName: string,
+    estimatedInputTokens: number,
+    estimatedOutputTokens: number,
+    budget: TranslateBatchRequest['budget'],
+    control: ExecutionControlOptions,
+    request: (observe: (source: unknown) => void) => Promise<T>,
+    cached?: { tokens: number; warm: boolean },
   ): Promise<T> {
     throwIfExecutionStopped(control)
     const state = this.state(control)
     estimatedInputTokens += this.info.requestOverheadTokens ?? 0
     const pricingModelId = kind === 'review' ? state.reviewPricingModelId : state.translationPricingModelId
+    const prefix = Math.min(cached?.tokens ?? 0, estimatedInputTokens)
     const estimatedPrice = state.usage.priceOf({
       inputTokens: estimatedInputTokens,
       outputTokens: estimatedOutputTokens,
+      ...(cached === undefined ? {} : cached.warm
+        ? { cacheReadTokens: prefix, cacheWriteTokens: 0 }
+        : { cacheReadTokens: 0, cacheWriteTokens: prefix, cacheWrite5mTokens: prefix }),
     }, pricingModelId)
     const usage = state.usage.admissionSnapshot()
     const priceUnknown = estimatedPrice === null || (usage.requests > 0 && usage.paidEquivalentUsd === null)
@@ -1269,7 +1323,12 @@ export class AiAdapter implements TranslationAdapter {
     }
     state.reservedBudgetUsd += estimatedPrice ?? 0
     const limiter = kind === 'review' ? this.reviewLimiter : this.translationLimiter
-    const estimatedTokens = estimatedInputTokens + estimatedOutputTokens
+    // Cache reads mostly do not count toward Anthropic's input token limit
+    const freeReads = cached !== undefined && !cacheReadsRateLimited(modelName)
+    const estimatedTokens = estimatedInputTokens + estimatedOutputTokens - (freeReads && cached.warm ? prefix : 0)
+    const limitedTokens = (measured: LanguageModelUsage | undefined): number => measured?.inputTokens === undefined || measured.outputTokens === undefined
+      ? estimatedTokens
+      : measured.inputTokens + measured.outputTokens - (freeReads ? measured.inputTokenDetails?.cacheReadTokens ?? 0 : 0)
     let reservation: Awaited<ReturnType<TrackedRateLimiter['acquireTracked']>> | undefined
     let dispatched = false
     let attemptIndex: number | undefined
@@ -1289,9 +1348,7 @@ export class AiAdapter implements TranslationAdapter {
       reservation = await limiter.acquireTracked(estimatedTokens, control)
       throwIfExecutionStopped(control)
       const result = await (this.requestSlots ? this.requestSlots.run(dispatch, control) : dispatch())
-      limiter.record(result.usage?.inputTokens === undefined || result.usage.outputTokens === undefined
-        ? estimatedTokens
-        : result.usage.inputTokens + result.usage.outputTokens, reservation)
+      limiter.record(limitedTokens(result.usage), reservation)
       state.usage.add(observedSource(result), modelName, listPriceOf(result.providerMetadata), attemptIndex)
       const measured = usageObservationsOf(result)
       const responseModelId = measured.length === 1 ? measured[0]?.modelId : undefined
@@ -1304,9 +1361,7 @@ export class AiAdapter implements TranslationAdapter {
       const usage = NoObjectGeneratedError.isInstance(error) ? error.usage : undefined
       if (reservation !== undefined) {
         if (!dispatched) limiter.release(reservation)
-        else limiter.record(usage?.inputTokens === undefined || usage.outputTokens === undefined
-          ? estimatedTokens
-          : usage.inputTokens + usage.outputTokens, reservation)
+        else limiter.record(limitedTokens(usage), reservation)
       }
       if (dispatched) state.usage.add(observedSource(error), modelName, undefined, attemptIndex)
       throw error

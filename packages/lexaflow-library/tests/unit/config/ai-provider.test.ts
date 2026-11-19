@@ -209,6 +209,7 @@ describe('resolveAiProvider', () => {
         batchSize: 40,
         echoThreshold: 0.8,
         adaptiveBatch: true,
+        promptCache: true,
         rateLimit: { rpm: 5 },
       })
     })
@@ -263,6 +264,7 @@ describe('resolveAiProvider', () => {
         batchSize: 40,
         echoThreshold: 0.8,
         adaptiveBatch: true,
+        promptCache: true,
       })
     })
 

@@ -376,6 +376,7 @@ Subscription runs send at most two requests at a time. The usage report shows `t
 | `includeKeyContext` | `true` | Sends the translation key path as context |
 | `batchSize` | `40` (`80` for `codex`) | Items per request, from 1 to 100 |
 | `adaptiveBatch` | `true` | Halves the batch size of a locale while batches keep failing verification, down to 5. See [Echo rejection](#echo-rejection) |
+| `promptCache` | `true` | Anthropic only: marks the repeated part of each request for prompt caching. See [Cost and prompt caching](#cost-and-prompt-caching) |
 | `echoThreshold` | `0.8` | Rejects a translation that keeps this share of the source words unchanged, from 0 to 1; `1` turns near echoes off. See [Echo rejection](#echo-rejection) |
 | `rateLimit` | provider and tier defaults | Optional `rpm`, `tpm`, and `rpd` limits |
 
@@ -401,6 +402,7 @@ ai: {
   batchSize: 40,
   echoThreshold: 0.8,
   adaptiveBatch: true,
+  promptCache: true,
   rateLimit: { rpm: 5, tpm: 250000 },
 },
 translation: {
@@ -569,6 +571,19 @@ Usage counts dispatched attempts, including failed requests, retries and request
 `AdapterUsage` and `AdapterEstimate` input/output token fields now allow `null`; usage also has optional nullable `cacheReadTokens`. Numeric consumers must check each field before formatting or adding it. Do not use `value ?? 0` when totaling attempted usage. Built-in usage can include `attempts` with individual observations, preserving actual model identity where the provider reports it. A configured model used for pricing does not prove which model ran, and mixed-model totals display `multiple models`.
 
 With `maxCost` set, unknown prior paid-equivalent spend stops further paid-provider admission rather than resetting the spent amount to zero. The subscription exception for unavailable model prices still applies.
+
+### Cost and prompt caching
+
+Every translate and review request repeats the same prefix: the instructions (rules, formality, custom instructions, locale notes) and the output schema. Only the items, with their context, notes, glossary entries and term notes, differ. Two things keep that repetition cheap:
+
+- **Full batches.** Each item carries its own `context` and example, so a batch is filled with up to `batchSize` items whatever their context. Items with the same context stay next to each other. A shared context is repeated in every item that has it, which costs a few tokens per item but far less than a request per context. A project with many distinct `$context` strings no longer sends one small request per context. (DeepL still groups by context: its API takes one context per request.)
+- **Prompt caching.** OpenAI and Mistral cache the prefix on their own (lexaflow sends a cache key). Anthropic caches only a marked prefix: with `ai.promptCache` (default `true`) lexaflow marks the instructions, and the output schema renders before them, so both are cached. The first request of a prefix writes the cache entry, and later requests within 5 minutes read it. A cache write costs 1.25 times the input price. A cache read costs 0.1 times the input price on most models, 0.05 times on Claude Sonnet 5.5 and Opus 5.5 (see Anthropic's pricing page). A locale run sends its first request alone and the rest in parallel once that answer is in, since parallel requests sent before the first write all miss the cache. If that first answer takes longer than 2 minutes, the others go ahead and each pays the write. Cache reads do not count toward Anthropic's input token rate limit (Claude Haiku 3.5 excepted), so lexaflow's limiter leaves them out too. The prefix differs per locale, per model and between plural and non-plural batches, so each of these writes its own entry.
+
+Anthropic ignores a marked prefix that is shorter than the model's minimum (512 tokens for most 5.x models, 1,024 for Claude Sonnet 5, 1,024 to 4,096 for older ones). lexaflow does not mark such a prefix. Set `promptCache: false` to send no marker at all.
+
+The run summary prices cache writes and reads from the usage the provider reports, and the `Cache read` column shows the tokens read from the cache. `--dry` and `--max-cost` assume the same: per locale and prefix, one write and then reads, as long as the model's minimum is known and reached. With an unknown model, the estimate assumes no caching. A run with long pauses (rate limits, a slow review model) can let entries expire and write them again, so the real cost can be a little higher than the estimate.
+
+For example, a locale run of 100 requests with a 2,000-token prefix on a model with a $3 per million input price spends $0.60 on the prefix without caching. With caching (reads at 0.1 times) it is one write (2,000 × 1.25) and 99 reads (2,000 × 0.1 each), about $0.07.
 
 ### Source hints
 

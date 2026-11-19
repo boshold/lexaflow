@@ -14,6 +14,8 @@ export interface ProviderInfo {
   requestOverheadTokens?: number
   /** Estimate only: provider tokens per o200k_base token, calibrated from measured runs */
   tokenFactor?: number
+  /** Prompt caching needs an explicit `cache_control` marker on the instructions (Anthropic API) */
+  explicitPromptCache?: boolean
 }
 
 export const PROVIDER_INFO: Record<AiProvider, ProviderInfo> = {
@@ -42,6 +44,7 @@ export const PROVIDER_INFO: Record<AiProvider, ProviderInfo> = {
     pricingProviderId: 'anthropic',
     requestOverheadTokens: 1300,
     tokenFactor: 1.08,
+    explicitPromptCache: true,
   },
   openai: {
     kind: 'api',

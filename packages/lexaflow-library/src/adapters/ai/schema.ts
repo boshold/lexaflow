@@ -112,6 +112,7 @@ export const AiFileConfigSchema = z.object({
   batchSize: BatchSizeSchema.optional(),
   echoThreshold: EchoThresholdSchema.optional(),
   adaptiveBatch: z.boolean().optional(),
+  promptCache: z.boolean().optional(),
   rateLimit: RateLimitSchema.optional(),
 })
 
@@ -134,5 +135,6 @@ export const AiConfigSchema = z.object({
   batchSize: BatchSizeSchema.default(40),
   echoThreshold: EchoThresholdSchema.default(DEFAULT_ECHO_THRESHOLD),
   adaptiveBatch: z.boolean().default(true),
+  promptCache: z.boolean().default(true),
   rateLimit: RateLimitSchema.optional(),
 })

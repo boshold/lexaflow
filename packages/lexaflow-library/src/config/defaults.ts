@@ -54,6 +54,7 @@ export const DEFAULT_AI: Omit<AiConfig, 'provider' | 'model' | 'apiKey' | 'tier'
   batchSize: 40,
   echoThreshold: DEFAULT_ECHO_THRESHOLD,
   adaptiveBatch: true,
+  promptCache: true,
 }
 
 export function buildDefaultConfig(): LexaflowConfig {

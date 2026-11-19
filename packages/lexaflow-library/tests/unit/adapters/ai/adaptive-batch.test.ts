@@ -3,8 +3,8 @@ import { AdaptiveBatchSize, rechunk } from '../../../../src/adapters/ai/adaptive
 import type { AiBatch } from '../../../../src/adapters/ai/batcher.js'
 
 function batch(size: number, context?: string): AiBatch {
-  const items = Array.from({ length: size }, (_, index) => ({ id: String(index + 1), key: `key${index}`, value: `Gabel ${index}` }))
-  return { items, idMap: new Map(items.map(item => [item.id, [`app::${item.key}`]])), ...(context !== undefined && { context }) }
+  const items = Array.from({ length: size }, (_, index) => ({ id: String(index + 1), key: `key${index}`, value: `Gabel ${index}`, ...(context !== undefined && { context }) }))
+  return { items, idMap: new Map(items.map(item => [item.id, [`app::${item.key}`]])) }
 }
 
 describe('AdaptiveBatchSize', () => {
@@ -51,11 +51,11 @@ describe('AdaptiveBatchSize', () => {
 })
 
 describe('rechunk', () => {
-  it('splits larger batches and keeps id maps and context', () => {
-    const chunks = rechunk([batch(25, 'Kran'), batch(3)], 10)
+  it('splits larger batches and keeps id maps and item context', () => {
+    const chunks = rechunk([batch(25, 'Recipe step'), batch(3)], 10)
     expect(chunks.map(chunk => chunk.items.length)).toEqual([10, 10, 5, 3])
-    expect(chunks[2]!.context).toBe('Kran')
+    expect(chunks[2]!.items[0]!.context).toBe('Recipe step')
     expect([...chunks[1]!.idMap.entries()][0]).toEqual(['11', ['app::key10']])
-    expect(chunks[3]!.context).toBeUndefined()
+    expect(chunks[3]!.items[0]!.context).toBeUndefined()
   })
 })

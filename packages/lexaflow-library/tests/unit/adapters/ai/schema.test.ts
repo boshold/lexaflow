@@ -27,6 +27,7 @@ describe('AiConfigSchema', () => {
       batchSize: 40,
       echoThreshold: 0.8,
       adaptiveBatch: true,
+      promptCache: true,
     })
   })
 

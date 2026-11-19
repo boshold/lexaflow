@@ -261,6 +261,7 @@ describe('Anthropic provider', () => {
       pricingProviderId: 'anthropic',
       requestOverheadTokens: 1300,
       tokenFactor: 1.08,
+      explicitPromptCache: true,
     })
     expect(effectiveTier({ provider: 'anthropic' })).toBe('paid')
   })

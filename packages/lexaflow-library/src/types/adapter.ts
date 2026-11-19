@@ -40,6 +40,8 @@ export interface AdapterEstimate {
   requests: number
   inputTokens: number | null
   outputTokens: number | null
+  /** Input tokens expected to be read from the prompt cache (part of `inputTokens`) */
+  cacheReadTokens?: number | null
   costUsd: number | null
   paidEquivalentUsd: number | null
   model: string
