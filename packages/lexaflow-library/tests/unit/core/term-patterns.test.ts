@@ -67,5 +67,36 @@ describe('term patterns', () => {
   ])('a target term of three letters may take an ending: $term in "$text" ($locale)', ({ text, term, locale }) => {
     expect(containsInflected(text, term, locale)).toBe(true)
   })
-})
 
+  it.each([
+    { text: 'Свежий мед', term: 'мёд', locale: 'ru', found: true },
+    { text: 'Свежий мёд', term: 'мед', locale: 'ru', found: true },
+    { text: 'Зелёный чай', term: 'зеленый чай', locale: 'ru', found: true },
+    { text: 'Свежий лёд', term: 'мёд', locale: 'ru', found: false },
+  ])('Cyrillic е and ё match each other: $term in "$text"', ({ text, term, locale, found }) => {
+    expect(containsInflected(text, term, locale)).toBe(found)
+  })
+
+  it.each([
+    { text: 'Посылка доставлена', term: 'доставить', locale: 'ru', found: true },
+    { text: 'Гость обижен', term: 'обидеть', locale: 'ru', found: true },
+    { text: 'Счёт оплачен', term: 'оплатить', locale: 'ru', found: true },
+    { text: 'Deštník vrácen', term: 'vrátit', locale: 'cs', found: true },
+    { text: 'Balík doručený', term: 'doručiť', locale: 'sk', found: true },
+    { text: 'Rachunek zapłacony', term: 'zapłacić', locale: 'pl', found: true },
+    { text: 'Посилку доставлено', term: 'доставити', locale: 'uk', found: true },
+    { text: 'Посылка потеряна', term: 'доставить', locale: 'ru', found: false },
+    { text: 'Deštník vrácen', term: 'vrátit', locale: 'en', found: false },
+    { text: 'Byl jednou', term: 'bít', locale: 'cs', found: false },
+  ])('a Slavic infinitive matches its participles: $term in "$text" ($locale)', ({ text, term, locale, found }) => {
+    expect(containsInflected(text, term, locale)).toBe(found)
+  })
+
+  it.each([
+    { text: 'Pagina vaporului', term: 'vapor', found: true },
+    { text: 'Fluxul comenzilor', term: 'flux', found: true },
+    { text: 'Un vaporizator nou', term: 'vapor', found: false },
+  ])('a Romanian term takes the enclitic article: $term in "$text"', ({ text, term, found }) => {
+    expect(containsInflected(text, term, 'ro')).toBe(found)
+  })
+})

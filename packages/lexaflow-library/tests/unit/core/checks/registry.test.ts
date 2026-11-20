@@ -24,4 +24,11 @@ describe('check registry', () => {
     expect(runChecks('admission', off)).toEqual([])
     expect(runChecks('qa', off).map(hit => hit.check)).toEqual(['quotes'])
   })
+
+  it('turns a write-stage check off for one target locale only', () => {
+    const base = input('Hello', 'Hallo "Welt')
+    const qa = { severity: { quotes: { [base.targetLocale]: 'off' as const } } }
+    expect(runChecks('admission', { ...base, qa })).toEqual([])
+    expect(runChecks('admission', { ...base, targetLocale: 'fr', qa }).map(hit => hit.check)).toEqual(['quotes'])
+  })
 })

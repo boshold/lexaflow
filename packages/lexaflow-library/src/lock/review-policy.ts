@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { ReviewTermNotesSchema } from '../config/term-notes-schema.js'
-import { QaConfigSchema } from '../config/qa-schema.js'
+import { LocaleQaConfigSchema } from '../config/qa-schema.js'
 import { DEFAULT_SEVERITY, DEFAULT_LENGTH_RATIO, DEFAULT_INTERNATIONAL_SHARE, DEFAULT_PLURAL_FORMS_RATIO } from '../core/qa.js'
 import { DEFAULT_LEFTOVER_MIN_LENGTH } from '../core/leftover.js'
 import { DEFAULT_MIN_OCCURRENCES } from '../core/consistency.js'
@@ -22,7 +22,7 @@ const ReviewPolicySchema = z.object({
     const prototype: unknown = Object.getPrototypeOf(input)
     return prototype === Object.prototype || prototype === null ? Object.entries(input) : undefined
   }, z.array(z.tuple([z.string(), z.string()]))).transform(entries => Object.fromEntries(entries)).default({}),
-  qa: QaConfigSchema,
+  qa: LocaleQaConfigSchema,
   termNotes: ReviewTermNotesSchema,
   customInstructions: z.array(z.string()).default([]),
   formality: z.string().default('prefer_more'),

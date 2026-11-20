@@ -2,6 +2,7 @@ import type { TranslatedEntry, TranslationEntry, PluralForm, ContextVariant } fr
 import type { OutputEmitter, OutputInterpolationConfig } from '../types/emitter.js'
 import { setNestedKey, sortObjectKeys, flattenObject } from './utils.js'
 import { OUTPUT_PATH_PRESETS, renderPathPattern } from '../utils/path-pattern.js'
+import { isPlainRecord } from '../utils/object.js'
 
 interface I18nextEmitterOptions {
   indent?: number
@@ -94,7 +95,8 @@ export class I18nextEmitter implements OutputEmitter {
   }
 
   parse(content: string, _locale: string): TranslationEntry[] {
-    const parsed = JSON.parse(content) as Record<string, unknown>
+    const parsed: unknown = JSON.parse(content)
+    if (!isPlainRecord(parsed)) throw new Error('Translation file root must be a JSON object')
     const flat = flattenObject(parsed)
 
     return flat.map(({ key, value }) => {

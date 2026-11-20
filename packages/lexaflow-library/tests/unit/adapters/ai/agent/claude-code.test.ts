@@ -20,18 +20,25 @@ function isAsyncPrompt(value: unknown): value is AsyncIterable<unknown> {
   return typeof value === 'object' && value !== null && Symbol.asyncIterator in value && typeof value[Symbol.asyncIterator] === 'function'
 }
 
-const sdk = vi.hoisted(() => ({
-  calls: [] as QueryParams[],
-  prompts: [] as unknown[],
-  messages: [] as unknown[],
-  thrown: undefined as Error | undefined,
-  account: {} as Record<string, unknown>,
-  close: vi.fn(),
-  cwdExistedDuringRun: false,
-  beforeMessages: vi.fn<() => Promise<void>>(),
-  beforeAccount: vi.fn<() => Promise<void>>(),
-  afterMessage: vi.fn<(message: unknown) => Promise<void>>(),
-}))
+interface SdkState {
+  calls: QueryParams[]
+  prompts: unknown[]
+  messages: unknown[]
+  thrown: Error | undefined
+  account: Record<string, unknown>
+}
+
+const sdk = vi.hoisted(() => {
+  const state: SdkState = { calls: [], prompts: [], messages: [], thrown: undefined, account: {} }
+  return {
+    ...state,
+    close: vi.fn(),
+    cwdExistedDuringRun: false,
+    beforeMessages: vi.fn<() => Promise<void>>(),
+    beforeAccount: vi.fn<() => Promise<void>>(),
+    afterMessage: vi.fn<(message: unknown) => Promise<void>>(),
+  }
+})
 
 vi.mock('@anthropic-ai/claude-agent-sdk', async () => {
   const { existsSync: exists } = await import('node:fs')

@@ -107,7 +107,7 @@ export async function drainExecutionCleanup(options: ExecutionControlOptions): P
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     await Promise.race([
-      Promise.all([...scope.pending]),
+      Promise.all(scope.pending),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new ExecutionCleanupError()), Math.max(0, deadlineAt - Date.now()))
       }),

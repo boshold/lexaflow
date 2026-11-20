@@ -1,4 +1,4 @@
-import { localeListFor } from '../core/locale-list.js'
+import { localeListFor, severitiesFor } from '../core/locale-list.js'
 import { GroupCommandErrorSchema, type GroupCommandError, type GroupConfig, type GroupEngine, type GroupEngineServices } from '../types/group-engine.js'
 
 export class GroupEngineError extends Error implements GroupCommandError {
@@ -40,7 +40,7 @@ export function resolveGroupReviewPolicy(config: GroupConfig, locale: string) {
   return {
     glossary: ai?.glossary[locale] ?? {},
     termNotes: ai?.termNotes ?? {},
-    qa: config.qa,
+    qa: config.qa === undefined ? undefined : { ...config.qa, severity: severitiesFor(config.qa, locale) },
     customInstructions: localeListFor(ai?.customInstructions ?? config.deepl?.customInstructions ?? [], locale),
     formality: ai?.formalityPerLocale[locale] ?? ai?.formality ?? config.deepl?.formalityPerLocale[locale] ?? config.deepl?.formality ?? 'prefer_more',
   }

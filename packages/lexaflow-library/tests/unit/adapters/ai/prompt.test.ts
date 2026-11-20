@@ -21,6 +21,7 @@ import type { AiBatch } from '../../../../src/adapters/ai/batcher.js'
 import type { PluralForm } from '../../../../src/types/entry.js'
 
 const GlossarySchema = z.object({ glossary: z.record(z.string(), z.string()) })
+const PayloadSchema = z.record(z.string(), z.unknown())
 
 function config(overrides: Partial<z.input<typeof AiConfigSchema>> = {}): AiConfig {
   return AiConfigSchema.parse({ provider: 'google', apiKey: 'not-a-real-key', ...overrides })
@@ -168,12 +169,12 @@ describe('AI prompt builder', () => {
       items: [{ id: '1', key: 'save', value: 'Save' }],
       idMap: new Map([['1', ['common::save::::']]]),
     }
-    const payload = JSON.parse(buildUserPayload(batch, {
+    const payload = PayloadSchema.parse(JSON.parse(buildUserPayload(batch, {
       sourceLocale: 'en',
       targetLocale: 'pl',
       targetPluralForms: ['one', 'few', 'many', 'other'],
       config: config({ includeKeyContext: false }),
-    })) as Record<string, unknown>
+    })))
 
     expect(payload).not.toHaveProperty('pluralForms')
     expect(payload.items).toEqual([{ id: '1', text: 'Save' }])
@@ -198,11 +199,11 @@ describe('AI prompt builder', () => {
       ],
       idMap: new Map([['1', ['common::comments::::']], ['2', ['common::save::::']]]),
     }
-    const payload = JSON.parse(buildUserPayload(batch, {
+    const payload = PayloadSchema.parse(JSON.parse(buildUserPayload(batch, {
       sourceLocale: 'de',
       targetLocale: 'pl',
       config: config({ includeKeyContext: false }),
-    })) as Record<string, unknown>
+    })))
 
     expect(payload.items).toEqual([
       { id: '1', text: 'Gabel | Gabeln', pipeForms: 2 },
@@ -321,9 +322,9 @@ describe('AI prompt builder', () => {
       idMap: new Map([['1', ['common::comments::::']]]),
     }
     const ctx = { sourceLocale: 'de', targetLocale: 'pl', config: config({ includeKeyContext: false }) }
-    const payload = JSON.parse(buildUserPayload(batch, ctx)) as Record<string, unknown>
+    const payload = PayloadSchema.parse(JSON.parse(buildUserPayload(batch, ctx)))
     expect(payload.items).toEqual([{ id: '1', text: 'Gabel | Gabeln', pipeForms: 3, pipeCategories: 'one | few | many' }])
-    const review = JSON.parse(buildReviewPayload(batch, ctx, new Map([['1', 'Plik | Pliki | Plików']]))) as { items: unknown[] }
+    const review = z.object({ items: z.array(z.unknown()) }).parse(JSON.parse(buildReviewPayload(batch, ctx, new Map([['1', 'Plik | Pliki | Plików']]))))
     expect(review.items[0]).toMatchObject({ pipeForms: 3, pipeCategories: 'one | few | many' })
   })
 

@@ -10,7 +10,7 @@ export async function mapConcurrent<T, R>(
     throw new RangeError('Concurrency limit must be a positive integer')
   }
 
-  const results = new Array<PromiseSettledResult<R>>(items.length)
+  const results: PromiseSettledResult<R>[] = []
   const control = createExecutionControl(options)
   let nextIndex = 0
   let stopped = false

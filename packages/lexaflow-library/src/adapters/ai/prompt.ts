@@ -210,7 +210,7 @@ function mixesForms(items: readonly AiBatchItem[]): boolean {
     && items.some(item => item.pluralForm !== undefined || (item.pipePluralForms ?? 0) > 1)
 }
 
-export const TERM_NOTES_RULE = 'Notes explain the meaning of a source term in this product; follow them when choosing the word, never copy them into the translation.'
+export const TERM_NOTES_RULE = 'Notes explain the meaning of a source term in this product; follow them when choosing the word, never copy them into the translation. Never add a word from a note that the source does not contain: a note says which word to choose, not what to add.'
 
 /** `noteRule` and `notes` for the terms in `texts`; nothing when no term occurs, so such requests stay unchanged */
 function noteFields(config: AiConfig, sourceLocale: string, targetLocale: string, texts: readonly string[]): { noteRule?: string; notes?: TermNote[] } {

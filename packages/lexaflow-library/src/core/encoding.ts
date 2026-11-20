@@ -68,7 +68,7 @@ function loadTables(): Tables {
   return tables
 }
 
-const NON_ASCII = /[^\u0000-\u007F]/
+const NON_ASCII = /[^\p{ASCII}]/u
 const CONTROL = /[\u0080-\u009F\uFFFD]/
 const TYPOGRAPHIC = '\u00A0§©«®°¶·»‐‑–—‘’‚“”„†‡•…‰‹›€™'
 /** Latin letters of European languages: Latin-1 Supplement, Latin Extended-A, Romanian comma letters */
@@ -358,7 +358,7 @@ function kept(text: string, index: number, length: number, char: string, plausib
   // Ă is a letter in ro and vi: before a space, no-break space, soft hyphen, dash or another letter it is real text
   if (plausible.breve && first === 'Ă' && (' \u00A0\u00AD\u2013\u2014'.includes(second) || LETTER.test(second))) return true
   // Letters of the locale's own alphabet only ("PÄŤ" in sk): real text as likely as a garble
-  if ([...text.slice(index, index + length)].every(item => LETTER.test(item) && native(item))) return true
+  if (Array.from(text.slice(index, index + length)).every(item => LETTER.test(item) && native(item))) return true
   return wrongCase(char, text.charAt(index - 1), text.charAt(index + length))
 }
 

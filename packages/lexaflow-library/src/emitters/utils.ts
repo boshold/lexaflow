@@ -1,14 +1,19 @@
 import { compareCodeUnits } from '../utils/compare.js'
+import { isObjectRecord, isPlainRecord } from '../utils/object.js'
 
 export function setNestedKey(obj: Record<string, unknown>, key: string, value: string): void {
   const parts = key.split('.')
   let current = obj
   for (let i = 0; i < parts.length - 1; i++) {
     const part = parts[i]!
-    if (!(part in current) || typeof current[part] !== 'object' || current[part] === null) {
-      current[part] = {}
+    const next = current[part]
+    if (isObjectRecord(next)) {
+      current = next
+    } else {
+      const created: Record<string, unknown> = {}
+      current[part] = created
+      current = created
     }
-    current = current[part] as Record<string, unknown>
   }
   current[parts[parts.length - 1]!] = value
 }
@@ -17,8 +22,8 @@ export function sortObjectKeys(obj: Record<string, unknown>): Record<string, unk
   const sorted: Record<string, unknown> = {}
   for (const key of Object.keys(obj).sort(compareCodeUnits)) {
     const value = obj[key]
-    if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
-      sorted[key] = sortObjectKeys(value as Record<string, unknown>)
+    if (isPlainRecord(value)) {
+      sorted[key] = sortObjectKeys(value)
     } else {
       sorted[key] = value
     }
@@ -35,8 +40,8 @@ export function flattenObject(
     const fullKey = prefix ? `${prefix}.${key}` : key
     if (typeof value === 'string') {
       result.push({ key: fullKey, value })
-    } else if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
-      result.push(...flattenObject(value as Record<string, unknown>, fullKey))
+    } else if (isPlainRecord(value)) {
+      result.push(...flattenObject(value, fullKey))
     }
   }
   return result

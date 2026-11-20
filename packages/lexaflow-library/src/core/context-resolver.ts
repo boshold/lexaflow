@@ -1,4 +1,5 @@
 import type { TranslationEntry } from '../types/entry.js'
+import { isPlainRecord } from '../utils/object.js'
 
 interface ContextResolverConfig {
   contextSeparator: string
@@ -18,13 +19,10 @@ function buildContextMap(
   const flatContexts = new Map<string, string>()
   const flatExamples = new Map<string, string>()
 
-  for (const key of Object.keys(parsed)) {
-    if (key.endsWith('.$context') && typeof parsed[key] === 'string') {
-      flatContexts.set(key.slice(0, -'.$context'.length), parsed[key] as string)
-    }
-    if (key.endsWith('.$example') && typeof parsed[key] === 'string') {
-      flatExamples.set(key.slice(0, -'.$example'.length), parsed[key] as string)
-    }
+  for (const [key, value] of Object.entries(parsed)) {
+    if (typeof value !== 'string') continue
+    if (key.endsWith('.$context')) flatContexts.set(key.slice(0, -'.$context'.length), value)
+    if (key.endsWith('.$example')) flatExamples.set(key.slice(0, -'.$example'.length), value)
   }
 
   // Apply flat contexts/examples
@@ -62,25 +60,21 @@ function buildContextMap(
       const currentPath = [...pathParts, key]
       const dotPath = currentPath.join('.')
 
-      if (isPlainObject(value)) {
+      if (isPlainRecord(value)) {
         // Check if it's a $value node (leaf with metadata)
         if ('$value' in value) {
-          const leafContext = resolveNodeContext(value as Record<string, unknown>, nodeContext, separator)
-          const leafExample = typeof (value as Record<string, unknown>).$example === 'string'
-            ? (value as Record<string, unknown>).$example as string
-            : undefined
+          const leafContext = resolveNodeContext(value, nodeContext, separator)
+          const leafExample = typeof value.$example === 'string' ? value.$example : undefined
           const meta: { context?: string; example?: string } = {}
           if (leafContext !== undefined) meta.context = leafContext
           if (leafExample !== undefined) meta.example = leafExample
           if (meta.context !== undefined || meta.example !== undefined) {
             result.set(dotPath, meta)
           }
-        } else if (hasPluralOrGenderKeys(value as Record<string, unknown>)) {
+        } else if (hasPluralOrGenderKeys(value)) {
           // Plural/gender object — variants inherit context from parent, example from self or parent
-          const innerContext = resolveNodeContext(value as Record<string, unknown>, nodeContext, separator)
-          const ownExample = typeof (value as Record<string, unknown>).$example === 'string'
-            ? (value as Record<string, unknown>).$example as string
-            : undefined
+          const innerContext = resolveNodeContext(value, nodeContext, separator)
+          const ownExample = typeof value.$example === 'string' ? value.$example : undefined
           const effectiveExample = ownExample ?? nodeExample
           const meta: { context?: string; example?: string } = {}
           if (innerContext !== undefined) meta.context = innerContext
@@ -90,12 +84,12 @@ function buildContextMap(
           }
         } else {
           // Nested object — recurse
-          walk(value as Record<string, unknown>, currentPath, nodeContext)
+          walk(value, currentPath, nodeContext)
         }
       } else if (typeof value === 'string') {
         // Simple string leaf — inherits parent context
         if (nodeContext !== undefined) {
-          result.set(dotPath, { ...(result.get(dotPath) ?? {}), context: nodeContext })
+          result.set(dotPath, { ...result.get(dotPath), context: nodeContext })
         }
       }
     }
@@ -104,8 +98,8 @@ function buildContextMap(
   // Only walk if there are nested objects
   for (const [key, value] of Object.entries(parsed)) {
     if (key.startsWith('$') || key.endsWith('.$context') || key.endsWith('.$example')) continue
-    if (isPlainObject(value)) {
-      walk(value as Record<string, unknown>, [key], undefined)
+    if (isPlainRecord(value)) {
+      walk(value, [key], undefined)
     }
   }
 
@@ -118,17 +112,13 @@ function resolveNodeContext(
   separator: string,
 ): string | undefined {
   if ('$contextOverride' in obj && typeof obj.$contextOverride === 'string') {
-    return (obj.$contextOverride as string).trimEnd()
+    return obj.$contextOverride.trimEnd()
   }
   if ('$context' in obj && typeof obj.$context === 'string') {
-    const ctx = (obj.$context as string).trimEnd()
+    const ctx = obj.$context.trimEnd()
     return parentContext ? `${parentContext}${separator}${ctx}` : ctx
   }
   return parentContext
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 function hasPluralOrGenderKeys(obj: Record<string, unknown>): boolean {

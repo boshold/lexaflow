@@ -1,3 +1,4 @@
+import { severityFor } from './locale-list.js'
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
@@ -32,7 +33,7 @@ import { listPendingGroups } from './pending-groups.js'
 import { errorMessage, isolateWriteFailures, type WriteFailure } from './write-isolation.js'
 import { buildRuntimeGroups, buildSourceRuntimeGroups, groupInputHash } from './runtime-groups.js'
 import { planSourceArtifacts } from './source-artifacts.js'
-import { detokenize, splitPipePluralForms, tokenize } from './tokenizer.js'
+import { splitPipePluralForms, tokenize } from './tokenizer.js'
 import { consistencyIndexForLocale, leftoverIndexForLocale, unchangedInOtherLocales } from './qa.js'
 import { localeLanguage } from './locale-language.js'
 import { REVIEW_CHECKS } from './review-memory.js'
@@ -178,13 +179,13 @@ function addInlineReviewEvidence(request: TranslateBatchRequest, config: GroupCo
     output, glossary: config.ai.glossary, qa: config.qa ?? {}, entryIdentity: createEntryId }
   const otherTargets = (id: string) => [...catalogs].flatMap(([locale, other]) => locale === request.targetLocale
     || localeLanguage(locale) === localeLanguage(config.sourceLocale) ? [] : other.values.get(id) ?? [])
-  if (localeLanguage(request.targetLocale) !== localeLanguage(config.sourceLocale) && config.qa?.severity?.leftover !== 'off') {
+  if (localeLanguage(request.targetLocale) !== localeLanguage(config.sourceLocale) && severityFor(config.qa, 'leftover', request.targetLocale) !== 'off') {
     request.leftover = { index: leftoverIndexForLocale(catalog.entries, catalog.values, ctx), otherTargets }
   }
-  if (config.qa?.severity?.inconsistent !== 'off' || config.qa?.severity?.unchanged !== 'off') {
+  if (severityFor(config.qa, 'inconsistent', request.targetLocale) !== 'off' || severityFor(config.qa, 'unchanged', request.targetLocale) !== 'off') {
     request.consistency = consistencyIndexForLocale(catalog.entries, catalog.values, ctx)
   }
-  if (config.qa?.severity?.unchanged !== 'off') request.unchangedElsewhere = id => {
+  if (severityFor(config.qa, 'unchanged', request.targetLocale) !== 'off') request.unchangedElsewhere = id => {
     const entry = catalog.byId.get(id)?.member.entry
     return entry === undefined ? { unchanged: 0, total: 0 } : unchangedInOtherLocales(entry, otherTargets(id), ctx)
   }

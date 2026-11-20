@@ -109,7 +109,7 @@ describe('full config roundtrip from concept docs §4', () => {
       validation: {
         keyCollisions: true,
         crossFileCollisions: true,
-        requiredSuffixes: [] as string[],
+        requiredSuffixes: [],
         orphanedKeys: 'warn' as const,
         dollarCheck: true,
         consistentInterpolation: true,

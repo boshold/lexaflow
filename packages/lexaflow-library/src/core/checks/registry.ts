@@ -5,7 +5,7 @@ import type { OtherTranslation } from '../consistency.js'
 import { isExactEcho } from '../echo.js'
 import { misDecoded, misDecodedFinding } from '../encoding.js'
 import { invisibleCharacters } from '../invisible.js'
-import { localeListFor } from '../locale-list.js'
+import { localeListFor, severityFor } from '../locale-list.js'
 import { strayQuote } from '../quotes.js'
 import { foreignScriptLetters, scriptIssues } from '../script.js'
 import { containsInflected } from '../term-patterns.js'
@@ -131,7 +131,7 @@ export const CHECKS: readonly CheckDefinition[] = [
     id: 'unchanged', stages: QA_ONLY,
     run({ source, target, targetLocale, qa, rawSource, evidence }) {
       const allowlist = localeListFor(qa.unchangedAllowlist, targetLocale)
-      if (!isExactEcho(source.plain, target.plain) || allowlist.includes(rawSource ?? source.raw) || qa.severity?.unchanged === 'off') return []
+      if (!isExactEcho(source.plain, target.plain) || allowlist.includes(rawSource ?? source.raw) || severityFor(qa, 'unchanged', targetLocale) === 'off') return []
       return [unchangedHit(qa, evidence)]
     },
   },
@@ -197,7 +197,7 @@ export const CHECKS: readonly CheckDefinition[] = [
     id: 'alphabet', stages: QA_ONLY,
     run({ source, target, targetLocale, qa }, _stage, earlier) {
       // A mis-decoded value has letters outside the alphabet too; one finding is enough
-      if (earlier.some(item => item.check === 'encoding') && qa.severity?.encoding !== 'off') return []
+      if (earlier.some(item => item.check === 'encoding') && severityFor(qa, 'encoding', targetLocale) !== 'off') return []
       const outside = alphabetIssues(source.plain, target.plain, targetLocale, localeListFor(qa.alphabet?.allow, targetLocale))
       return outside.length === 0 ? [] : [hit('alphabet', outside.join('; '), `write only letters of the ${targetLocale} alphabet`)]
     },
@@ -218,7 +218,7 @@ export interface RunOptions {
 
 /** Runs the checks of one stage; hits whose disposition is `off` are dropped. */
 export function runChecks(stage: CheckStage, input: CheckInput, options: RunOptions = {}): StageHit[] {
-  const enabled = options.enabled ?? (stage === 'qa' ? () => true : (check: QaCheck) => input.qa.severity?.[check] !== 'off')
+  const enabled = options.enabled ?? (stage === 'qa' ? () => true : (check: QaCheck) => severityFor(input.qa, check, input.targetLocale) !== 'off')
   const hits: StageHit[] = []
   const all: CheckHit[] = []
   for (const check of CHECKS) {

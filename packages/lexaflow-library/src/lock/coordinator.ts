@@ -311,6 +311,12 @@ export async function withWriteResources<T>(
   const filename = ownerFilename(owner)
   const record = JSON.stringify(owner)
   const releases: (() => Promise<void>)[] = []
+  async function releaseAll(): Promise<void> {
+    const cleanup = await Promise.allSettled(releases.reverse().map(release => release()))
+    const failure = cleanup.find(result => result.status === 'rejected')
+    if (failure?.status === 'rejected') throw failure.reason
+  }
+  let result: T
   try {
     for (const resource of canonical) {
       if (control.signal?.aborted) throw new WriteResourceError(canonical, 'Write acquisition cancelled')
@@ -343,11 +349,13 @@ export async function withWriteResources<T>(
     if (control.signal?.aborted) throw new WriteResourceError(canonical, 'Write acquisition cancelled')
     const lease: WriteLease = { resources: canonical, owner }
     activeLeases.set(lease, { resources: [...canonical], owner: { ...owner }, record })
-    try { return await operation(lease) }
+    try { result = await operation(lease) }
     finally { activeLeases.delete(lease) }
-  } finally {
-    const cleanup = await Promise.allSettled(releases.reverse().map(release => release()))
-    const failure = cleanup.find(result => result.status === 'rejected')
-    if (failure?.status === 'rejected') throw failure.reason
+  } catch (error) {
+    // A release failure wins over the original error
+    await releaseAll()
+    throw error
   }
+  await releaseAll()
+  return result
 }

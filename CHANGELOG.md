@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.9.1
+
+### Added
+
+- `qa.severity` takes a level per target locale: `severity: { 'plural-forms': { '*': 'warning', fr: 'info' } }`. `'*'` is for the other locales; without it they keep the default. It applies in `qa`, in the checks of a fresh translation, in the `review` selection and in the flagged review. The review policy hash uses the level of its own locale, so a plain severity hashes as before and a per-locale change invalidates review acceptance only for that locale. (#75)
+
+### Fixed
+
+- Term notes: the model sometimes added a qualifier from a note to the translation (`Kelter reinigen` became "Clean the cider press" with the note "Fruit press for apple cider"). The note rule now also says never to add a word from a note that the source does not contain. Only requests with a matching note change; a recorded Message Batch or prompt-cache prefix of such a request misses once. No translation becomes pending. The README recommends a note shape. (#79)
+- `alphabet` did not see a letter of a sibling language inside the shared base alphabet. It now reports Russian letters that the target language does not write (`ы`, `э`, `ъ`, `ё` in `uk`; `ы`, `э`, `ё` in `bg`; `и`, `щ`, `ъ` in `be`; the Russian-only letters in `sr` and `mk`) and `ß` in `de-CH` and `de-LI`. A word of the source and `qa.alphabet.allow` entries stay exempt. `qa` can report new `alphabet` warnings for stored values. (#73)
+- A source file or output file whose root is not an object (`null`, an array, a plain value) now fails with "root must be an object" when it is parsed, instead of being passed on and failing later. An empty YAML file still reads as empty.
+- `glossary` reported correct values in three regular cases. Cyrillic `е` and `ё` now match each other (`мёд`, `мед`). A Romanian term may take its enclitic article (`vapor`, `vaporului`). A Slavic infinitive (`cs`, `sk`, `pl`, `ru`, `uk` and the other Slavic locales) matches its participles, with the usual change of the last stem consonant (`доставить`, `доставлена`; `vrátit`, `vrácen`). Term notes match source terms the same way. (#76)
+
 ## 0.9.0
 
 See [Migrating to 0.9](docs/migration-0.9.md) for what to change.

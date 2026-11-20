@@ -58,11 +58,11 @@ export function identityTermPatterns(
   return patterns
 }
 
-type InflectionGroup = 'slavic' | 'agglutinative' | 'german' | 'default'
+type InflectionGroup = 'slavic' | 'agglutinative' | 'german' | 'romanian' | 'default'
 type StemRule = { minStem: number; dropped: number; added: number; fleetingVowel: boolean }
 
 /** Stem and suffix limits per language group */
-const INFLECTION: Record<Exclude<InflectionGroup, 'german'>, StemRule> = {
+const INFLECTION: Record<Exclude<InflectionGroup, 'german' | 'romanian'>, StemRule> = {
   slavic: { minStem: 4, dropped: 2, added: 4, fleetingVowel: true },
   agglutinative: { minStem: 4, dropped: 2, added: 8, fleetingVowel: false },
   default: { minStem: 4, dropped: 2, added: 3, fleetingVowel: false },
@@ -71,12 +71,15 @@ const INFLECTION_GROUPS: Record<string, InflectionGroup> = {
   cs: 'slavic', sk: 'slavic', pl: 'slavic', ru: 'slavic', uk: 'slavic', bg: 'slavic', hr: 'slavic', sr: 'slavic', sl: 'slavic',
   tr: 'agglutinative', fi: 'agglutinative', hu: 'agglutinative', et: 'agglutinative',
   de: 'german',
+  ro: 'romanian',
 }
 /**
  * German case and plural endings: er + n covers the dative plural, nen the plural of -in, ns and ens the genitive of
  * weak nouns (Name, Herz). Umlaut plurals are not covered.
  */
 const GERMAN_ENDINGS = '(?:e|en|n|s|es|er|ern|nen|ns|ens)?'
+/** Romanian enclitic definite articles, with their genitive and dative forms */
+const ROMANIAN_ARTICLES = '(?:ul|ului|lui|le|a|ua|ei|lor|ilor|elor)'
 const SHORT_TERM = 3
 const DEFAULT_ADDED = INFLECTION.default.added
 const VOWELS = /[aeiouyáéíóúýěůąęôäöüаеёиоуыэюяіїє]/iu
@@ -85,26 +88,54 @@ function inflectionGroup(locale: string): InflectionGroup {
   return INFLECTION_GROUPS[localeLanguage(locale)] ?? 'default'
 }
 
+/** Letters as a pattern; Cyrillic `е` and `ё` match each other, since `ё` is often written `е` */
+function lettersPattern(letters: readonly string[]): string {
+  return letters.map(letter => /[её]/iu.test(letter) ? '[её]' : escapeRegExp(letter)).join('')
+}
+
 function stemPattern(letters: readonly string[], rule: StemRule): string {
-  if (letters.length <= SHORT_TERM) return `${escapeRegExp(letters.join(''))}\\p{L}{0,${DEFAULT_ADDED}}`
+  if (letters.length <= SHORT_TERM) return `${lettersPattern(letters)}\\p{L}{0,${DEFAULT_ADDED}}`
   const stemLength = letters.length > rule.minStem ? Math.max(rule.minStem, letters.length - rule.dropped) : letters.length
   const dropped = letters.length - stemLength
-  return `${escapeRegExp(letters.slice(0, stemLength).join(''))}\\p{L}{0,${dropped + rule.added}}`
+  return `${lettersPattern(letters.slice(0, stemLength))}\\p{L}{0,${dropped + rule.added}}`
+}
+
+/** Slavic infinitive: a thematic vowel and the ending (cs `-t`, sk `-ť`, pl `-ć`, ru `-ть`, uk `-ти`) */
+const INFINITIVE = /^(.+)[aáeéěiíyýoóuаеиоуыяі](?:t|ť|ć|ть|ти)$/iu
+/** Final stem consonants that change in the participle (cs `vrátit`, `vrácen`; ru `обидеть`, `обижен`) */
+const PARTICIPLE_ALTERNATIONS: Record<string, string> = { t: 'tcť', d: 'dzď', s: 'sš', z: 'zž', т: 'тчщ', д: 'дж', с: 'сш', з: 'зж' }
+
+/** Pattern of the participle forms of a Slavic infinitive, or nothing when `word` is not one or its stem is too short */
+function participlePattern(word: string, rule: StemRule): string | undefined {
+  const stem = [...(INFINITIVE.exec(word)?.[1] ?? '')]
+  if (stem.length < rule.minStem) return undefined
+  const last = stem[stem.length - 1] ?? ''
+  const alternates = PARTICIPLE_ALTERNATIONS[last.toLowerCase()]
+  const ending = alternates === undefined ? lettersPattern([last]) : `[${alternates}]`
+  return `${lettersPattern(stem.slice(0, -1))}${ending}\\p{L}{0,${rule.dropped + rule.added}}`
 }
 
 /**
  * Word pattern: German takes the word plus one of its endings; other groups the word minus a few final letters, then a
- * few letters. Slavic words that end in a vowel and a consonant may also drop that vowel (cs `hrnek`, `hrnku`).
+ * few letters. Slavic words that end in a vowel and a consonant may also drop that vowel (cs `hrnek`, `hrnku`), and a
+ * Slavic infinitive also matches its participles (ru `доставить`, `доставлена`). A Romanian word may also take an
+ * enclitic article (`vapor`, `vaporului`).
  */
 function inflectedWord(word: string, group: InflectionGroup): string {
   if (group === 'german') return `${escapeRegExp(word)}${GERMAN_ENDINGS}`
-  const rule = INFLECTION[group]
+  const rule = INFLECTION[group === 'romanian' ? 'default' : group]
   const letters = [...word]
   const pattern = stemPattern(letters, rule)
   const last = letters.length - 1
   const lastLetter = letters[last] ?? ''
-  if (!rule.fleetingVowel || letters.length <= SHORT_TERM || VOWELS.test(lastLetter) || !VOWELS.test(letters[last - 1] ?? '')) return pattern
-  return `(?:${pattern}|${stemPattern([...letters.slice(0, last - 1), lastLetter], rule)})`
+  if (group === 'romanian') return `(?:${pattern}|${escapeRegExp(word)}${ROMANIAN_ARTICLES})`
+  if (!rule.fleetingVowel) return pattern
+  const participle = participlePattern(word, rule)
+  const fleeting = letters.length <= SHORT_TERM || VOWELS.test(lastLetter) || !VOWELS.test(letters[last - 1] ?? '')
+    ? undefined
+    : stemPattern([...letters.slice(0, last - 1), lastLetter], rule)
+  const alternatives = [pattern, fleeting, participle].filter(item => item !== undefined)
+  return alternatives.length === 1 ? pattern : `(?:${alternatives.join('|')})`
 }
 
 function letterCount(term: string): number {

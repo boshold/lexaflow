@@ -178,9 +178,7 @@ export function mapCodexError(error: unknown): Error {
   const kind = classify(text)
   if (kind === 'plan-limit') {
     const resetAt = parseResetAt(text)
-    return new AgentError('plan-limit', 'Codex subscription usage limit reached', {
-      ...(resetAt === undefined ? {} : { resetAt }),
-    })
+    return new AgentError('plan-limit', 'Codex subscription usage limit reached', resetAt === undefined ? {} : { resetAt })
   }
   if (kind === 'model') {
     return new AgentError(

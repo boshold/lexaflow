@@ -4,7 +4,7 @@ import { pipeFormEdges, renderSourceGroupedMessage } from '../emitters/grouped.j
 import { CandidateGateResultSchema, MessagePolicySchema, type CandidateGateResult, type MessageDiagnostic, type MessagePolicy } from '../types/message-gate.js'
 import type { RuntimeGroup } from '../types/runtime-group.js'
 import { generatedTextFailures } from './generated-text.js'
-import { localeListFor } from './locale-list.js'
+import { localeListFor, severityFor } from './locale-list.js'
 import { singletonMagnitudeForProfile, type ResolvedPluralProfile } from './plural-profile.js'
 import { escapeKeyPattern } from '../utils/glob.js'
 import { detectLinkedMessages, detokenize, isSpaceLiteral, parseTokens, splitPipePluralForms, tokenize } from './tokenizer.js'
@@ -286,8 +286,8 @@ export function validateCandidateGroup(group: RuntimeGroup, candidate: string, i
     }
     for (const failure of generatedTextFailures(plainProtected(source), plainProtected(candidate), {
       targetLocale: group.locale,
-      encoding: policy.qa?.severity?.encoding !== 'off',
-      script: policy.qa?.severity?.script !== 'off',
+      encoding: severityFor(policy.qa, 'encoding', group.locale) !== 'off',
+      script: severityFor(policy.qa, 'script', group.locale) !== 'off',
       allow: localeListFor(policy.qa?.script?.allow, group.locale),
     })) diagnostic(failure.code === 'encoding' ? 'MESSAGE_ENCODING_INVALID' : 'MESSAGE_SCRIPT_INVALID', failure.reason)
   }

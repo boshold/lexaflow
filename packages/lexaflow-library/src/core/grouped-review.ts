@@ -134,7 +134,7 @@ async function reviewControlledMessages(context: GroupedReviewContext, options: 
     partial = result
     cleanup.result = result
     const work: LocaleWork[] = []
-    for (const locale of [...new Set(options.locales ?? config.targetLocales)]) {
+    for (const locale of new Set(options.locales ?? config.targetLocales)) {
       const handWritten = config.handWrittenLocales.includes(locale)
       const report: ReviewLocaleResult = { locale, selected: 0, toReview: 0, reviewed: 0, notSent: 0, corrected: 0, unchanged: 0, dropped: 0, failed: 0,
         skipped: { ...(handWritten ? { handWritten: 0 } : {}), adopted: 0, pending: 0, drifted: 0, reviewed: 0, structural: 0 } }

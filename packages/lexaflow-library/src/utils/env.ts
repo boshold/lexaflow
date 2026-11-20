@@ -18,37 +18,42 @@ export function resolveEnvVars<T>(
   path: readonly (string | number)[] = [],
   env: NodeJS.ProcessEnv = process.env,
 ): T {
-  if (typeof obj === 'string') {
-    if (obj.startsWith('$$')) return obj.slice(1) as T
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- generic deep map: strings stay strings, TS cannot express it
+  return resolveEnvValue(obj, path, env) as T
+}
 
-    const match = ENV_REFERENCE.exec(obj)
+function resolveEnvValue(value: unknown, path: readonly (string | number)[], env: NodeJS.ProcessEnv): unknown {
+  if (typeof value === 'string') {
+    if (value.startsWith('$$')) return value.slice(1)
+
+    const match = ENV_REFERENCE.exec(value)
     if (match) {
       const envName = match[1]!
-      const value = env[envName]
-      if (value === undefined) {
+      const resolved = env[envName]
+      if (resolved === undefined) {
         const configPath = path.length > 0 ? path.join('.') : '<root>'
         throw new ConfigError(
           `Invalid lexaflow config:\n  - ${configPath}: environment variable "${envName}" is not set`,
         )
       }
-      return value as T
+      return resolved
     }
-    return obj
+    return value
   }
 
-  if (Array.isArray(obj)) {
-    return obj.map((item, index) => resolveEnvVars(item, [...path, index], env)) as T
+  if (Array.isArray(value)) {
+    return value.map((item, index) => resolveEnvValue(item, [...path, index], env))
   }
 
-  if (obj !== null && typeof obj === 'object') {
-    if (!isPlainObject(obj) || isCustomAdapter(obj)) return obj
+  if (value !== null && typeof value === 'object') {
+    if (!isPlainObject(value) || isCustomAdapter(value)) return value
 
     const result: Record<string, unknown> = {}
-    for (const [key, value] of Object.entries(obj)) {
-      result[key] = resolveEnvVars(value, [...path, key], env)
+    for (const [key, item] of Object.entries(value)) {
+      result[key] = resolveEnvValue(item, [...path, key], env)
     }
-    return result as T
+    return result
   }
 
-  return obj
+  return value
 }

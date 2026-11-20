@@ -17,29 +17,15 @@ import { RequestPlanner } from '../../../src/adapters/ai/plan.js'
 import { ConfigError } from '../../../src/core/errors.js'
 import { buildDefaultConfig } from '../../../src/config/defaults.js'
 import { parseEnvResolvedConfig, resolveConfig } from '../../../src/config/resolve.js'
-import type { LexaflowConfig } from '../../../src/types/config.js'
+import type { AdapterConfig, LexaflowConfig } from '../../../src/types/config.js'
 import type { TranslationAdapter } from '../../../src/types/adapter.js'
 
-const minimalConfig = {
-  sourceLocale: 'en',
+const defaults = buildDefaultConfig()
+const minimalConfig: AdapterConfig = {
+  ...defaults,
   targetLocales: ['de'],
   sourceFiles: ['en.json'],
-  outputFormat: 'vue-i18n',
-  outputDir: 'locales',
-  lockFile: '.lexaflow-lock.json',
-  interpolation: { prefix: '{{', suffix: '}}' },
-  contextSeparator: ' > ',
-  output: { namespaceMode: 'merge', indent: 2, sortKeys: true },
-  watch: { debounce: 500 },
-  translation: { concurrency: 3, retries: 3, failureMode: 'continue' },
-  validation: {
-    keyCollisions: true,
-    crossFileCollisions: true,
-    requiredSuffixes: [],
-    orphanedKeys: 'warn',
-    dollarCheck: true,
-    consistentInterpolation: true,
-  },
+  translation: { ...defaults.translation, concurrency: 3 },
   adapter: 'deepl',
   deepl: {
     apiKey: 'test-key',
@@ -51,8 +37,9 @@ const minimalConfig = {
     glossaryIds: {},
     customInstructions: [],
     batchSize: 50,
+    includeKeyContext: false,
   },
-} as unknown as LexaflowConfig
+}
 
 describe('resolveAdapter', () => {
   it('"deepl" resolves to DeepLAdapter', () => {
@@ -86,7 +73,7 @@ describe('resolveAdapter', () => {
 
   it('throws AI_PROVIDER_UNRESOLVED when no provider is configured', () => {
     vi.stubEnv('LEXAFLOW_AI_PROVIDER', '')
-    expect(() => resolveAdapter('ai', { ...minimalConfig, ai: undefined } as LexaflowConfig)).toThrow(
+    expect(() => resolveAdapter('ai', { ...minimalConfig, ai: undefined })).toThrow(
       /^AI_PROVIDER_UNRESOLVED/,
     )
     vi.unstubAllEnvs()
@@ -97,7 +84,7 @@ describe('resolveAdapter', () => {
     const adapter = resolveAdapter('ai', {
       ...minimalConfig,
       ai: { provider: 'anthropic', providers: { anthropic: { model: 'claude-haiku-5-5' }, openai: { apiKey: '$UNSET_OPENAI_KEY' } } },
-    } as LexaflowConfig)
+    })
     expect(adapter).toBeInstanceOf(AiAdapter)
     vi.unstubAllEnvs()
   })
@@ -106,17 +93,17 @@ describe('resolveAdapter', () => {
     expect(() => resolveAdapter('ai', {
       ...minimalConfig,
       ai: { provider: 'google', apiKey: '' },
-    } as LexaflowConfig)).toThrow(ConfigError)
+    })).toThrow(ConfigError)
 
     expect(() => resolveAdapter('ai', {
       ...minimalConfig,
       ai: { providers: { google: { apiKey: 'secret' } } },
-    } as LexaflowConfig)).toThrow(ConfigError)
+    })).toThrow(ConfigError)
 
     const adapter = resolveAdapter('ai', {
       ...minimalConfig,
       ai: { provider: 'google', apiKey: 'secret' },
-    } as LexaflowConfig)
+    })
     expect(adapter).toBeInstanceOf(AiAdapter)
     expect(adapter.name).toBe('ai')
   })
@@ -150,7 +137,7 @@ describe('resolveAdapter', () => {
     expect(() => resolveAdapter('ai', {
       ...minimalConfig,
       ai: { provider: 'google', apiKey: 'secret' },
-    } as LexaflowConfig)).toThrow(/AI_KEY_MISSING.*ANTHROPIC_API_KEY/)
+    })).toThrow(/AI_KEY_MISSING.*ANTHROPIC_API_KEY/)
     vi.unstubAllEnvs()
   })
 
@@ -187,6 +174,6 @@ describe('resolveAdapter', () => {
     expect(() => resolveAdapter('ai', {
       ...minimalConfig,
       ai: { provider: 'anthropic' },
-    } as LexaflowConfig)).toThrow(/AI_KEY_MISSING.*ANTHROPIC_API_KEY/)
+    })).toThrow(/AI_KEY_MISSING.*ANTHROPIC_API_KEY/)
   })
 })

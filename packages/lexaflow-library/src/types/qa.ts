@@ -28,6 +28,8 @@ export type QaCheck = typeof QA_CHECKS[number]
 /** `info` findings are shown but never fail a run */
 export type QaSeverity = 'error' | 'warning' | 'info'
 
+export type QaSeverityLevel = QaSeverity | 'off'
+
 /** A list for every target locale, or `'*'` for every locale plus lists per target locale */
 export type LocaleList = string[] | Record<string, string[]>
 
@@ -51,8 +53,8 @@ export interface QaConfig {
   script?: { allow?: LocaleList }
   /** `alphabet` check: words and letters that are not reported (names, loanwords) */
   alphabet?: { allow?: LocaleList }
-  /** Severity per check; `off` disables it */
-  severity?: Partial<Record<QaCheck, QaSeverity | 'off'>>
+  /** Severity per check, or per target locale with `'*'` for the others; `off` disables it */
+  severity?: Partial<Record<QaCheck, QaSeverityLevel | Record<string, QaSeverityLevel>>>
 }
 
 export interface QaFinding {

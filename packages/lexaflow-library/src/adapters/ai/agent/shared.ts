@@ -52,25 +52,22 @@ export async function withTempDir<T>(
   control: ExecutionControlOptions = {},
 ): Promise<T> {
   const cwd = await mkdtemp(join(tmpdir(), prefix))
-  let failed = false
-  let failure: unknown
-  try {
-    return await run(cwd)
-  } catch (error) {
-    failed = true
-    failure = error
-    throw error
-  } finally {
+  async function cleanup(): Promise<void> {
     const deadlineAt = executionShutdownDeadline(control)
     try {
-      try {
-        await waitForExecution(Promise.resolve(beforeCleanup?.(cwd)), { deadlineAt })
-      } finally {
-        await waitForExecution(rm(cwd, { recursive: true, force: true }), { deadlineAt })
-      }
-    } catch (error) {
-      if (failed) throw failure
-      throw error
+      await waitForExecution(Promise.resolve(beforeCleanup?.(cwd)), { deadlineAt })
+    } finally {
+      await waitForExecution(rm(cwd, { recursive: true, force: true }), { deadlineAt })
     }
   }
+  let result: T
+  try {
+    result = await run(cwd)
+  } catch (error) {
+    // The run failure wins over a cleanup failure
+    await cleanup().catch(() => undefined)
+    throw error
+  }
+  await cleanup()
+  return result
 }

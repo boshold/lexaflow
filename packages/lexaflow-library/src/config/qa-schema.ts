@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { QA_CHECKS } from '../types/qa.js'
 
+const SeverityLevelSchema = z.enum(['error', 'warning', 'info', 'off'])
 const LocaleListSchema = z.union([z.array(z.string()), z.record(z.string(), z.array(z.string()))])
 
 export const QaConfigSchema = z.object({
@@ -15,5 +16,10 @@ export const QaConfigSchema = z.object({
   pluralForms: z.object({ minLengthRatio: z.number().gt(0).max(1).optional() }).optional(),
   script: z.object({ allow: LocaleListSchema.optional() }).optional(),
   alphabet: z.object({ allow: LocaleListSchema.optional() }).optional(),
-  severity: z.partialRecord(z.enum(QA_CHECKS), z.enum(['error', 'warning', 'info', 'off'])).optional(),
+  severity: z.partialRecord(z.enum(QA_CHECKS), z.union([SeverityLevelSchema, z.record(z.string(), SeverityLevelSchema)])).optional(),
+}).optional()
+
+/** `qa` config of one locale: every severity is a plain level */
+export const LocaleQaConfigSchema = QaConfigSchema.unwrap().extend({
+  severity: z.partialRecord(z.enum(QA_CHECKS), SeverityLevelSchema).optional(),
 }).optional()

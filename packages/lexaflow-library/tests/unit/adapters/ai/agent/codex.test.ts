@@ -23,14 +23,18 @@ interface CodexCall {
   threads: { options: Record<string, unknown> & { workingDirectory: string }; runs: { prompt: string; turn: Record<string, unknown> }[] }[]
 }
 
-const sdk = vi.hoisted(() => ({
-  calls: [] as CodexCall[],
-  results: [] as (unknown[] | Error)[],
-  cwdExistedDuringRun: false,
-  eventsAfterAbort: 0,
-  beforeEvents: vi.fn<(signal?: AbortSignal) => Promise<void>>(),
-  afterEvent: vi.fn<(event: unknown) => Promise<void>>(),
-}))
+const sdk = vi.hoisted(() => {
+  const calls: CodexCall[] = []
+  const results: (unknown[] | Error)[] = []
+  return {
+    calls,
+    results,
+    cwdExistedDuringRun: false,
+    eventsAfterAbort: 0,
+    beforeEvents: vi.fn<(signal?: AbortSignal) => Promise<void>>(),
+    afterEvent: vi.fn<(event: unknown) => Promise<void>>(),
+  }
+})
 
 vi.mock('@openai/codex-sdk', async () => {
   const { existsSync: exists } = await import('node:fs')

@@ -7,7 +7,6 @@ import { z } from 'zod'
 import { runPipeline } from '../../src/core/engine.js'
 import { pluralRulesFor } from '../../src/core/plurals.js'
 import type { TranslationAdapter } from '../../src/types/adapter.js'
-import type { LexaflowConfig } from '../../src/types/config.js'
 import { testConfig, translationConfig, validationConfig } from '../support/config.js'
 
 const dirs: string[] = []

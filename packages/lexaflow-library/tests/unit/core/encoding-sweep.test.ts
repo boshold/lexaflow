@@ -31,10 +31,10 @@ export function sweepWords(locale: string): string[] {
 }
 
 export function garbles(word: string, pages: Record<string, (text: string) => string> = GARBLES): Array<[string, string]> {
-  return Object.entries(pages).flatMap(([page, garble]) => {
+  return Object.entries(pages).flatMap(([page, garble]): Array<[string, string]> => {
     const text = garble(word)
     const spaced = text.replaceAll(' ', ' ')
-    return [[page, text], ...(spaced === text ? [] : [[`${page} 0xA0`, spaced]])] as Array<[string, string]>
+    return spaced === text ? [[page, text]] : [[page, text], [`${page} 0xA0`, spaced]]
   }).filter(([, text]) => text !== word)
 }
 

@@ -63,6 +63,27 @@ const CYRILLIC_EXTRA: Record<string, string> = {
 }
 const GREEK = 'ΆΈ-ΊΌΎ-ΡΣ-ώ'
 
+const SOUTH_SLAVIC_ABSENT = 'ЁёЙйЩщЪъЫыЬьЭэЮюЯя'
+/** Russian letters a Cyrillic-script language does not write; they mark a sibling language */
+const CYRILLIC_ABSENT: Record<string, string> = {
+  uk: 'ЁёЪъЫыЭэ',
+  bg: 'ЁёЫыЭэ',
+  be: 'ИиЩщЪъ',
+  sr: SOUTH_SLAVIC_ABSENT,
+  mk: SOUTH_SLAVIC_ABSENT,
+}
+/** Letters of the language that a region does not write, by `language-REGION` */
+const REGION_ABSENT: Record<string, string> = {
+  'de-CH': 'ßẞ',
+  'de-LI': 'ßẞ',
+}
+
+function absentLetters(locale: string, script: string): string {
+  const language = localeLanguage(locale)
+  const region = /[-_]([A-Za-z]{2})(?:[-_]|$)/.exec(locale)?.[1]?.toUpperCase()
+  return (script === 'Cyrl' ? CYRILLIC_ABSENT[language] ?? '' : '') + (region === undefined ? '' : REGION_ABSENT[`${language}-${region}`] ?? '')
+}
+
 const WORD = /[\p{L}\p{M}\p{N}]+/gu
 /** Text between spaces without punctuation at its ends; shown whole, so a garbled word keeps its symbols */
 const TOKEN = /[^\s\p{P}](?:\S*[^\s\p{P}])?/gu
@@ -88,7 +109,9 @@ function outsidePattern(locale: string): RegExp | null {
   if (cached !== undefined) return cached
   const script = localeScript(locale) ?? ''
   const own = ownLetters(localeLanguage(locale), script)
-  const pattern = own === undefined ? null : new RegExp(`(?=[\\p{sc=Latn}\\p{sc=${script}}])[^${LATIN_BASE}${own}\\P{L}]`, 'u')
+  const absent = absentLetters(locale, script)
+  const outside = `(?=[\\p{sc=Latn}\\p{sc=${script}}])[^${LATIN_BASE}${own}\\P{L}]`
+  const pattern = own === undefined ? null : new RegExp(absent === '' ? outside : `[${absent}]|${outside}`, 'u')
   outsidePatterns.set(locale, pattern)
   return pattern
 }

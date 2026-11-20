@@ -428,6 +428,19 @@ describe('checkLocale leftover', () => {
     ])
   })
 
+  it('reads a severity per target locale, with * for the others', () => {
+    const entries = [entry('Print the invoice', { key: 'print' })]
+    const outputs = new Map([['admin::print::::', 'Faktura']])
+    const qa = { severity: { glossary: { '*': 'error', fr: 'info', pl: 'off' }, length: { fr: 'warning' } } } as const
+    const found = (targetLocale: string) => checkLocale(entries, outputs, ctx({ targetLocale, glossary: { [targetLocale]: { invoice: 'Rechnung' } }, qa }))
+      .findings.map(finding => `${finding.check} ${finding.severity}`)
+    expect(found('de')).toEqual(['glossary error'])
+    expect(found('fr')).toEqual(['glossary info'])
+    expect(found('pl')).toEqual([])
+    expect(flagTranslation('Print the invoice', 'Faktura', ctx({ targetLocale: 'fr', glossary: { fr: { invoice: 'Rechnung' } }, qa }))).toEqual([])
+    expect(flagTranslation('Print the invoice', 'Faktura', ctx({ targetLocale: 'de', glossary: { de: { invoice: 'Rechnung' } }, qa })).map(finding => finding.check)).toEqual(['glossary'])
+  })
+
   it('reads qa.leftover options and can be turned off', () => {
     const entries = [entry('Lieferung bearbeiten', { key: 'edit' })]
     const outputs = new Map([['admin::edit::::', 'Modifier la Lieferung']])

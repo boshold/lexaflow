@@ -26,6 +26,7 @@ describe('runtime source conversion', () => {
     expect(convertRuntimeToSource(input, options)).toEqual({ source: input, imported: 0 })
   })
 
+  // oxlint-disable-next-line unicorn/no-new-array -- deliberate sparse array
   it.each([null, true, 3, 'text', [], { nested: null }, { nested: false }, { nested: 3 }, { nested: [undefined] }, { nested: new Array(1) }])('rejects unsupported runtime shapes', (input) => {
     expect(() => convertRuntimeToSource(input, options)).toThrowError(expect.objectContaining({ code: 'SOURCE_INVALID' }))
   })

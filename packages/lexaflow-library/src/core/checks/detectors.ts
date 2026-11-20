@@ -7,6 +7,7 @@ export interface Detection {
 
 const ESCAPED_UNICODE = /\\u([0-9a-fA-F]{4})/
 const LOST_ESCAPE = /(?<=\p{L})u([0-9a-fA-F]{4})|u([0-9a-fA-F]{4})(?=\p{L})/u
+// oxlint-disable-next-line no-control-regex -- detects C0 control characters
 const C0 = /[\u0000-\u0008\u000B\u000C\u000E-\u001F]/
 const LITERAL_ESCAPE = /\\[ntr"]/
 const DOUBLE_SPACE = /\S {2,}\S/

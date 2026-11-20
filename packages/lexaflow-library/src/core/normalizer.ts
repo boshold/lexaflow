@@ -1,7 +1,8 @@
 import type { ContextVariant, PluralForm, TranslationEntry } from '../types/entry.js'
+import { isObjectRecord } from '../utils/object.js'
 
-const PLURAL_FORMS = new Set<string>(['$zero', '$one', '$two', '$few', '$many', '$other'])
-const VARIANT_FORMS = new Set<string>(['$male', '$female', '$neutral'])
+const PLURAL_FORMS = new Map<string, PluralForm>([['$zero', 'zero'], ['$one', 'one'], ['$two', 'two'], ['$few', 'few'], ['$many', 'many'], ['$other', 'other']])
+const VARIANT_FORMS = new Map<string, ContextVariant>([['$male', 'male'], ['$female', 'female'], ['$neutral', 'neutral']])
 const METADATA_KEYS = new Set<string>([
   '$value',
   '$context',
@@ -46,7 +47,7 @@ function flatSuffixPrePass(parsed: Record<string, unknown>): Record<string, unkn
     if (typeof existing === 'string') {
       result[baseKey] = { $value: existing, ...meta }
     } else if (typeof existing === 'object' && existing !== null) {
-      Object.assign(existing as Record<string, unknown>, meta)
+      Object.assign(existing, meta)
     } else {
       result[baseKey] = { ...meta }
     }
@@ -70,9 +71,8 @@ function walk(
 
     if (typeof value === 'string') {
       entries.push({ key: fullKey, namespace, value, baseKey: fullKey })
-    } else if (typeof value === 'object' && value !== null) {
-      const node = value as Record<string, unknown>
-      entries.push(...processNode(fullKey, node, namespace, errors))
+    } else if (isObjectRecord(value)) {
+      entries.push(...processNode(fullKey, value, namespace, errors))
     }
   }
 
@@ -118,20 +118,18 @@ function processNode(
 
   for (const [k, v] of Object.entries(node)) {
     if (k.startsWith('$')) {
-      if (PLURAL_FORMS.has(k) && typeof v === 'string') {
-        plurals.push({ form: k.slice(1) as PluralForm, value: v })
-      } else if (VARIANT_FORMS.has(k) && typeof v === 'string') {
-        variants.push({ variant: k.slice(1) as ContextVariant, value: v })
+      const form = PLURAL_FORMS.get(k)
+      const variant = VARIANT_FORMS.get(k)
+      if (form !== undefined && typeof v === 'string') {
+        plurals.push({ form, value: v })
+      } else if (variant !== undefined && typeof v === 'string') {
+        variants.push({ variant, value: v })
       } else if (k.includes('.')) {
         const dotIdx = k.indexOf('.')
-        const first = k.slice(0, dotIdx)
-        const second = k.slice(dotIdx + 1)
-        if (VARIANT_FORMS.has(first) && PLURAL_FORMS.has(second) && typeof v === 'string') {
-          combos.push({
-            variant: first.slice(1) as ContextVariant,
-            plural: second.slice(1) as PluralForm,
-            value: v,
-          })
+        const comboVariant = VARIANT_FORMS.get(k.slice(0, dotIdx))
+        const comboPlural = PLURAL_FORMS.get(k.slice(dotIdx + 1))
+        if (comboVariant !== undefined && comboPlural !== undefined && typeof v === 'string') {
+          combos.push({ variant: comboVariant, plural: comboPlural, value: v })
         } else if (!isKnownDollarKey(k)) {
           errors.push(`Unknown $-key "${k}" at "${fullKey}"`)
         }
@@ -214,10 +212,8 @@ function processNode(
 
       if (typeof childVal === 'string') {
         entries.push({ key: childFullKey, namespace, value: childVal, baseKey: childFullKey })
-      } else if (typeof childVal === 'object' && childVal !== null) {
-        entries.push(
-          ...processNode(childFullKey, childVal as Record<string, unknown>, namespace, errors),
-        )
+      } else if (isObjectRecord(childVal)) {
+        entries.push(...processNode(childFullKey, childVal, namespace, errors))
       }
     }
   }

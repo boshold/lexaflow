@@ -77,6 +77,16 @@ describe('group configuration and policy contracts', () => {
     ]) expect(GroupConfigSchema.safeParse({ ...configInput, ...patch }).success).toBe(false)
   })
 
+  it('resolves qa.severity per locale for the review policy hash', () => {
+    const hash = (severity: unknown, locale: string) => reviewPolicyHash(resolveGroupReviewPolicy(GroupConfigSchema.parse({ ...configInput, qa: { severity } }), locale))
+    const plain = hash({ glossary: 'error' }, 'en')
+    expect(hash({ glossary: { '*': 'error' } }, 'en')).toBe(plain)
+    expect(hash({ glossary: { '*': 'error', fr: 'info' } }, 'en')).toBe(plain)
+    expect(hash({ glossary: { '*': 'error', en: 'info' } }, 'en')).not.toBe(plain)
+    expect(hash({ glossary: { fr: 'info' } }, 'en')).toBe(hash({}, 'en'))
+    expect(reviewPolicyHash(resolveGroupReviewPolicy(GroupConfigSchema.parse(configInput), 'en'))).toBe(hash({}, 'en'))
+  })
+
   it('preserves normalized note forms and own prototype keys in locale review policy', () => {
     const notes = Object.fromEntries([['job', { note: '  A service visit  ', forms: [' jobs '] }], ['__proto__', ' A literal product term ']])
     const config = GroupConfigSchema.parse({

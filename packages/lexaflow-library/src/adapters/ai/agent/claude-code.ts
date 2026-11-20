@@ -300,6 +300,7 @@ async function* admittedPrompt(prompt: string, admitted: Promise<boolean>, signa
   yield { type: 'user', message: { role: 'user', content: prompt }, parent_tool_use_id: null }
 }
 
+// oxlint-disable-next-line require-yield -- keeps the input stream open until abort without sending
 async function* idlePrompt(signal: AbortSignal): AsyncGenerator<never> {
   if (signal.aborted) return
   await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))

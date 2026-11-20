@@ -1,4 +1,4 @@
-import { localeListFor } from './locale-list.js'
+import { localeListFor, severityFor } from './locale-list.js'
 import type { InterpolationConfig } from '../types/config.js'
 import type { OutputInterpolationConfig } from '../types/emitter.js'
 import type { PluralForm, TranslationEntry } from '../types/entry.js'
@@ -116,7 +116,7 @@ function tokenizedParts(tokenized: string, tokens: ReadonlyMap<number, string>, 
     .map(token => token.name.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&'))
   const withMarkers = tokenized.replace(/<x id="\d+">[^<]*<\/x>/g, '\u0000')
     .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
-  const plainWithMarkup = withMarkers.replace(/\u0000/g, ' ')
+  const plainWithMarkup = withMarkers.replaceAll('\u0000', ' ')
   const leadText = withMarkers.replace(MARKUP, '').replace(/^[\s\p{P}\p{S}]+/u, '')
   const lead = leadText[0]
   const leadWord = /^[\p{L}\p{M}\p{N}]+/u.exec(leadText)?.[0] ?? ''
@@ -215,16 +215,16 @@ export function flagTranslation(
   const findings: Array<{ check: QaCheck; message: string }> = textWarnings(sourceTokenized, rawSource, translationTokenized, source, output, ctx, evidence)
     .filter((finding) => {
       if (!REVIEWABLE.has(finding.check)) return false
-      const configured = ctx.qa.severity?.[finding.check] ?? DEFAULT_SEVERITY[finding.check]
+      const configured = severityFor(ctx.qa, finding.check, ctx.targetLocale) ?? DEFAULT_SEVERITY[finding.check]
       const severity = configured === 'off' ? 'off' : finding.severity ?? configured
       return severity !== 'off' && severity !== 'info'
     })
     .map(({ check, message }) => ({ check, message }))
-  if (leftover && ctx.qa.severity?.leftover !== 'off' && !isExactEcho(source.plain, output.plain)) {
+  if (leftover && severityFor(ctx.qa, 'leftover', ctx.targetLocale) !== 'off' && !isExactEcho(source.plain, output.plain)) {
     const words = leftover.index.find(source.plain, output.plain, leftover.otherTargets)
     if (words.length > 0) findings.push({ check: 'leftover', message: `source-language words: ${words.join(', ')}` })
   }
-  if (signals?.consistency && ctx.qa.severity?.inconsistent !== 'off') {
+  if (signals?.consistency && severityFor(ctx.qa, 'inconsistent', ctx.targetLocale) !== 'off') {
     const reference = signals.consistency.inconsistent(signals.id, output.plain)
     if (reference) findings.push({ check: 'inconsistent', message: inconsistentMessage(reference) })
   }
@@ -321,7 +321,7 @@ export function checkValue(
     if (words.length > 0) findings.push({ check: 'leftover', message: `source-language words: ${words.join(', ')}`, words })
   }
 
-  if (ctx.consistency && ctx.qa.severity?.inconsistent !== 'off') {
+  if (ctx.consistency && severityFor(ctx.qa, 'inconsistent', ctx.targetLocale) !== 'off') {
     const reference = ctx.consistency.inconsistent(id, output.plain)
     if (reference) findings.push({ check: 'inconsistent', message: inconsistentMessage(reference) })
   }
@@ -432,10 +432,10 @@ export function checkLocale(
     }
   })
   const valueCtx: QaValueContext = { ...ctx }
-  if (!ctx.leftover && ctx.qa.severity?.leftover !== 'off') {
+  if (!ctx.leftover && severityFor(ctx.qa, 'leftover', ctx.targetLocale) !== 'off') {
     valueCtx.leftover = buildLeftoverIndex(values.map(value => ({ source: value.source.plain, ...(value.output && { target: value.output.plain }) })), ctx)
   }
-  const consistencyNeeded = ctx.qa.severity?.inconsistent !== 'off' || ctx.qa.severity?.unchanged !== 'off'
+  const consistencyNeeded = severityFor(ctx.qa, 'inconsistent', ctx.targetLocale) !== 'off' || severityFor(ctx.qa, 'unchanged', ctx.targetLocale) !== 'off'
   if (!ctx.consistency && consistencyNeeded) valueCtx.consistency = buildConsistencyIndex(values, ctx)
   for (const { entry, id, target, source, output } of values) {
     if (reportIds && !reportIds.has(id)) continue
@@ -445,7 +445,7 @@ export function checkLocale(
     }
     checked++
     for (const finding of checkValue(entry, target, valueCtx, { source, output })) {
-      const configured = ctx.qa.severity?.[finding.check] ?? DEFAULT_SEVERITY[finding.check]
+      const configured = severityFor(ctx.qa, finding.check, ctx.targetLocale) ?? DEFAULT_SEVERITY[finding.check]
       if (configured === 'off') continue
       const severity = finding.severity ?? configured
       findings.push({
@@ -506,7 +506,7 @@ export function checkUnmapped(
     const group = `${item.entry.namespace}::${item.entry.baseKey}::${item.entry.contextVariant ?? ''}`
     plurals.set(group, [...plurals.get(group) ?? [], item])
   }
-  const configured = ctx.qa.severity?.['pipe-plurals'] ?? DEFAULT_SEVERITY['pipe-plurals']
+  const configured = severityFor(ctx.qa, 'pipe-plurals', ctx.targetLocale) ?? DEFAULT_SEVERITY['pipe-plurals']
   for (const group of plurals.values()) {
     const first = group[0]
     if (first === undefined || configured === 'off' || typeof first.value !== 'string') continue

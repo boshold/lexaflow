@@ -2,7 +2,6 @@ import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest'
 import type { DeepLConfig, TranslationConfig } from '../../../../src/types/config.js'
 import {
   mockBatchResult,
-  mockBatchResultWithErrors,
   mockAdapterStatusAvailable,
 } from '../../../fixtures/mock-deepl-response.js'
 

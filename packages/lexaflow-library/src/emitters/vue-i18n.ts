@@ -3,6 +3,7 @@ import type { OutputEmitter, OutputInterpolationConfig } from '../types/emitter.
 import { escapeVueI18nLiteral, setNestedKey, sortObjectKeys, flattenObject } from './utils.js'
 import { compareCodeUnits } from '../utils/compare.js'
 import { OUTPUT_PATH_PRESETS, renderPathPattern } from '../utils/path-pattern.js'
+import { isPlainRecord } from '../utils/object.js'
 
 interface VueI18nEmitterOptions {
   indent?: number
@@ -99,7 +100,8 @@ export class VueI18nEmitter implements OutputEmitter {
     _locale: string,
     expectedEntries: TranslationEntry[] = [],
   ): TranslationEntry[] {
-    const parsed = JSON.parse(content) as Record<string, unknown>
+    const parsed: unknown = JSON.parse(content)
+    if (!isPlainRecord(parsed)) throw new Error('Translation file root must be a JSON object')
     const flat = flattenObject(parsed)
     const expectedPlurals = new Map<string, TranslationEntry[]>()
     const expectedVariants = new Map<string, TranslationEntry>()

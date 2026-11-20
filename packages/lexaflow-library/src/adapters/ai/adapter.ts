@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { createAnthropic } from '@ai-sdk/anthropic'
 import { APICallError, NoObjectGeneratedError, NoOutputGeneratedError, Output, RetryError, generateText, wrapLanguageModel } from 'ai'
 import { z } from 'zod'
-import { localeListFor } from '../../core/locale-list.js'
+import { localeListFor, severityFor } from '../../core/locale-list.js'
 import type { Instructions, LanguageModel, LanguageModelUsage, ProviderMetadata } from 'ai'
 import type { AdapterBatchSupport, BatchControlRequest, BatchPrepareRequest, BatchPrepareResult, UsageRequestKind } from '../../types/adapter.js'
 import type {
@@ -1203,10 +1203,8 @@ export class AiAdapter implements TranslationAdapter {
   private async retryGroup(group: DeferredRetry[], request: TranslateBatchRequest): Promise<BatchResult> {
     const alone = (entry: DeferredRetry, attempt: ModelText | undefined, problem: string, echo: boolean, attempts?: number) =>
       this.retryItem(entry.item, entry.requestIds, request, attempt, problem, echo, attempts)
-    if (group.length === 1) {
-      const [entry] = group as [DeferredRetry]
-      return alone(entry, entry.attempt, entry.problem, false)
-    }
+    const [only] = group
+    if (group.length === 1 && only !== undefined) return alone(only, only.attempt, only.problem, false)
     // Item ids are numbered per batch, so the collected request numbers its items again
     const items = group.map((entry, index) => ({ ...entry.item, id: String(index + 1) }))
     const batch: AiBatch = { items, idMap: new Map(items.map((item, index) => [item.id, group[index]!.requestIds])) }
@@ -1302,10 +1300,10 @@ export class AiAdapter implements TranslationAdapter {
   private textChecks(targetLocale: string): TextChecks {
     return {
       targetLocale,
-      encoding: this.qa.severity?.encoding !== 'off',
-      script: this.qa.severity?.script !== 'off',
-      quotes: this.qa.severity?.quotes !== 'off',
-      invisible: this.qa.severity?.invisible !== 'off',
+      encoding: severityFor(this.qa, 'encoding', targetLocale) !== 'off',
+      script: severityFor(this.qa, 'script', targetLocale) !== 'off',
+      quotes: severityFor(this.qa, 'quotes', targetLocale) !== 'off',
+      invisible: severityFor(this.qa, 'invisible', targetLocale) !== 'off',
       allow: localeListFor(this.qa.script?.allow, targetLocale),
     }
   }
@@ -1326,8 +1324,9 @@ export class AiAdapter implements TranslationAdapter {
    * and is accepted when it echoes again (names, codes, loanwords). Large batches tend to return the source unchanged.
    */
   private async retryEchoed(batch: AiBatch, request: TranslateBatchRequest, echoed: EchoedItem[]): Promise<BatchResult> {
-    if (echoed.length === 1) {
-      const [{ item, attempt, problem }] = echoed as [EchoedItem]
+    const [only] = echoed
+    if (echoed.length === 1 && only !== undefined) {
+      const { item, attempt, problem } = only
       return this.retryItem(item, batch.idMap.get(item.id) ?? [], request, attempt, problem, true)
     }
     const middle = Math.ceil(echoed.length / 2)

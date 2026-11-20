@@ -13,7 +13,6 @@ vi.mock('../../../src/adapters/ai/detect.js', () => detection)
 import { detectFramework, loadAiProviderStatus, loadLexaflowConfig } from '../../../src/config/loader.js'
 import { createEngine } from '../../../src/api/engine.js'
 import { ConfigError } from '../../../src/core/errors.js'
-import type { LexaflowConfig } from '../../../src/types/config.js'
 import type { LexaflowConfigInput } from '../../../src/api/define-config.js'
 import { resolveConfig } from '../../../src/config/resolve.js'
 import { resolveAdapter } from '../../../src/adapters/registry.js'

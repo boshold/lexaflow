@@ -1498,8 +1498,9 @@ describe('AiAdapter with a subscription provider', () => {
     steps: RunnerStep[],
     options: { overrides?: Record<string, unknown>; preflight?: () => Promise<void>; translation?: TranslationConfig; priceLookup?: PriceLookup } = {},
   ) {
+    const requests: AgentRunRequest[] = []
     const runner = {
-      requests: [] as AgentRunRequest[],
+      requests,
       preflight: vi.fn(options.preflight ?? (async () => {})),
       run: vi.fn(async (runRequest: AgentRunRequest) => {
         runner.requests.push(runRequest)

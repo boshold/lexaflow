@@ -4,7 +4,7 @@ import type { ValidationResult, ValidationIssue } from '../types/validation.js'
 import { ReservedDollarKeys } from '../config/schema.js'
 import { entryId } from '../utils/composite-key.js'
 
-const RESERVED_SET = new Set(ReservedDollarKeys.options)
+const RESERVED_SET = new Set<string>(ReservedDollarKeys.options)
 
 function checkKeyCollisions(entries: TranslationEntry[]): ValidationIssue[] {
   const issues: ValidationIssue[] = []
@@ -57,7 +57,7 @@ function checkDollarReservation(entries: TranslationEntry[]): ValidationIssue[] 
   for (const entry of entries) {
     const segments = entry.key.split('.')
     for (const seg of segments) {
-      if (seg.startsWith('$') && !RESERVED_SET.has(seg as never)) {
+      if (seg.startsWith('$') && !RESERVED_SET.has(seg)) {
         issues.push({
           rule: 'dollarCheck',
           key: entry.key,

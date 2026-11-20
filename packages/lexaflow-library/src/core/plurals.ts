@@ -1,6 +1,6 @@
 import type { AdapterCapabilities } from '../types/adapter.js'
 import type { LexaflowConfig } from '../types/config.js'
-import type { PluralForm, TranslationEntry } from '../types/entry.js'
+import type { TranslationEntry } from '../types/entry.js'
 import { entryId } from '../utils/composite-key.js'
 import { requiredPluralForms } from './plural-profile.js'
 export { integerPluralForms, pipePluralForms, pipePluralFormsFor, pipePluralTarget, pluralRuleForProfile, pluralRulesFor, requiredPluralForms, resolvePluralProfile } from './plural-profile.js'
