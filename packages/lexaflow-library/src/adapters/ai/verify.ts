@@ -28,8 +28,11 @@ export interface VerifyFailure {
 }
 
 export type VerifyResult =
-  /** `collapsedForms`: a one-form item came back as equal pipe forms, accepted as one form */
-  | { ok: true; text: string; collapsedForms?: true }
+  /**
+   * `collapsedForms`: a one-form item came back as equal pipe forms, accepted as one form. `droppedForms`: forms of
+   * categories the item does not list were dropped, all listed ones being present
+   */
+  | { ok: true; text: string; collapsedForms?: true; droppedForms?: true }
   | { ok: false; failures: VerifyFailure[] }
 
 interface VerifyItemInput {
@@ -269,8 +272,11 @@ function plainLiterals(value: string): string[] {
   return Array.from(plain.matchAll(VUE_LITERAL_PATTERN), match => match[0]).filter(literal => !isSpaceLiteral(literal))
 }
 
-/** Joins `forms` in the order of `categories`; one form `other` stands for every count when `oneFormValid`. */
-export function joinForms(forms: ModelForms, categories: readonly PluralForm[], oneFormValid: boolean): { text: string } | { failure: VerifyFailure } {
+/**
+ * Joins `forms` in the order of `categories`; one form `other` stands for every count when `oneFormValid`. Forms of
+ * unlisted categories are dropped (`dropped`) when every listed category is there; otherwise they fail.
+ */
+export function joinForms(forms: ModelForms, categories: readonly PluralForm[], oneFormValid: boolean): { text: string; dropped?: true } | { failure: VerifyFailure } {
   const expected = categories.join(' | ')
   const fail = (problem: string): { failure: VerifyFailure } => ({
     failure: { code: 'plural_forms', reason: `plural forms: ${problem}; return one forms entry for each category (${expected})${oneFormValid ? ', or one entry other for every count' : ''}` },
@@ -283,13 +289,13 @@ export function joinForms(forms: ModelForms, categories: readonly PluralForm[], 
   }
   const one = oneFormValid && forms.length === 1 && forms[0]?.category === 'other'
   const unknown = forms.filter(form => !categories.includes(form.category) && !one).map(form => form.category)
-  if (unknown.length > 0) return fail(`category ${unknown.join(', ')} is not a category of the target language`)
   const missing = categories.filter(category => !byCategory.has(category))
+  if (unknown.length > 0 && (missing.length > 0 || one)) return fail(`category ${unknown.join(', ')} is not a category of the target language`)
   if (missing.length > 0 && !one) return fail(`category ${missing.join(', ')} missing`)
   const texts = one ? [byCategory.get('other') ?? ''] : categories.map(category => byCategory.get(category) ?? '')
   if (texts.some(text => text.trim().length === 0)) return fail('a form is empty')
   if (texts.some(text => countPipePluralForms(text) > 1)) return fail('a form contains "|"; give each form its own entry')
-  return { text: texts.join(' | ') }
+  return unknown.length > 0 ? { text: texts.join(' | '), dropped: true } : { text: texts.join(' | ') }
 }
 
 export function verifyItem(input: VerifyItemInput): VerifyResult {
@@ -297,7 +303,8 @@ export function verifyItem(input: VerifyItemInput): VerifyResult {
   if (input.formCategories !== undefined) {
     const joined = joinForms(input.forms ?? [], input.formCategories, oneFormValid)
     if ('failure' in joined) return { ok: false, failures: [joined.failure] }
-    return verifyText({ ...input, translation: joined.text }, oneFormValid)
+    const verified = verifyText({ ...input, translation: joined.text }, oneFormValid)
+    return verified.ok && joined.dropped ? { ...verified, droppedForms: true } : verified
   }
   return verifyText(input, oneFormValid)
 }

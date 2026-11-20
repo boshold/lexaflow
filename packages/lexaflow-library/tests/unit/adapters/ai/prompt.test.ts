@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { AiConfigSchema } from '../../../../src/adapters/ai/schema.js'
 import {
+  CATEGORY_RULE,
   ONE_FORM_RULE,
+  restrictedCategories,
+  responseShape,
   buildInstructions,
   buildReviewInstructions,
   buildReviewPayload,
@@ -14,6 +17,7 @@ import {
 import { z } from 'zod'
 import type { AiConfig } from '../../../../src/types/config.js'
 import type { AiBatch } from '../../../../src/adapters/ai/batcher.js'
+import type { PluralForm } from '../../../../src/types/entry.js'
 
 const GlossarySchema = z.object({ glossary: z.record(z.string(), z.string()) })
 
@@ -222,6 +226,36 @@ describe('AI prompt builder', () => {
     expect(payload.items[1]).toEqual({ id: '2', text: 'Loans (<x id="1">count</x>)', pipeForms: 1 })
   })
 
+  it.each<[string, PluralForm[], PluralForm[] | undefined]>([
+    ['es', ['one', 'other'], ['one', 'other']],
+    ['cs', ['one', 'few', 'other'], ['one', 'few', 'other']],
+    ['pl', ['one', 'few', 'many'], ['one', 'few', 'many']],
+    ['ro', ['one', 'other'], ['one', 'other']],
+    ['de', ['one', 'other'], undefined],
+    ['ru', ['one', 'few', 'many', 'other'], undefined],
+  ])('limits the categories of %s %j to %j', (locale, categories, expected) => {
+    expect(restrictedCategories([{ pipePluralForms: categories.length, pipePluralCategories: categories }], locale)).toEqual(expected)
+  })
+
+  it('keeps other in a limited review schema for the one-entry count correction', () => {
+    const items = [{ pipePluralForms: 3, pipePluralCategories: ['one', 'few', 'many'] satisfies PluralForm[] }]
+    expect(responseShape('translation', items, 'pl')).toEqual({ name: 'translation-plural:one|few|many', plural: true, categories: ['one', 'few', 'many'] })
+    expect(responseShape('review', items, 'pl')).toEqual({ name: 'review-plural:one|few|many|other', plural: true, categories: ['one', 'few', 'many', 'other'] })
+  })
+
+  it('leaves structured plurals and one-form items unlimited', () => {
+    expect(restrictedCategories([{ pipePluralForms: 1 }], 'es')).toBeUndefined()
+    expect(responseShape('translation', [{}], 'es')).toEqual({ name: 'translation', plural: false })
+  })
+
+  it('names the listed categories as the only ones in a limited request', () => {
+    const batch: AiBatch = { items: [{ id: '1', key: 'loans', value: '<x id="1">count</x> loans', pipePluralForms: 2, pipePluralCategories: ['one', 'other'] }], idMap: new Map([['1', ['loans']]]) }
+    const payload = z.looseObject({ categoryRule: z.string().optional() })
+    expect(payload.parse(JSON.parse(buildUserPayload(batch, { sourceLocale: 'en', targetLocale: 'es', config: config() }))).categoryRule).toBe(CATEGORY_RULE)
+    expect(payload.parse(JSON.parse(buildUserPayload(batch, { sourceLocale: 'en', targetLocale: 'de', config: config() }))).categoryRule).toBeUndefined()
+    expect(CATEGORY_RULE).toContain('no other category, even when the target language has more plural categories')
+  })
+
   it('keeps a request without plural items byte-identical', () => {
     const batch: AiBatch = {
       items: [
@@ -244,6 +278,17 @@ describe('AI prompt builder', () => {
     expect(payload.items[0]?.optionalCountForms).toEqual(locale === 'en' ? [{ index: 0, variables: ['count'] }] : undefined)
     expect(buildInstructions(config(), { pipePlurals: true, pipePluralCategories: true })).toContain('only tag-omission exception is item.optionalCountForms')
     expect(buildInstructions(config(), { pipePlurals: true })).not.toContain('only tag-omission exception')
+  })
+
+  it('keeps the count placeholder by default and lets an optional omission drop only the number', () => {
+    const rules = buildInstructions(config(), { pipePlurals: true, pipePluralCategories: true })
+    expect(rules).toContain('Only the count number itself may be left out or replaced by a word; keep everything else of the sentence')
+    expect(rules).toContain('never put the noun of another variable in the singular because of it')
+    expect(rules).toContain('keeping the placeholder is the default')
+    expect(rules).toContain('Keep the count placeholder in every form where the source message has it, the one form included')
+    expect(rules).toContain('never write a number such as 1 in place of the placeholder')
+    expect(buildInstructions(config(), { pipePlurals: true })).not.toContain('Only the count number itself')
+    expect(buildInstructions(config(), { pipePlurals: true })).not.toContain('never write a number such as 1')
   })
 
   it('explains target plural categories only with the cldr option', () => {

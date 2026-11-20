@@ -3,7 +3,7 @@ import type { AiConfig } from '../../types/config.js'
 import { buildBatches } from './batcher.js'
 import { effectiveTier, PROVIDER_INFO } from './provider-info.js'
 import type { AiBatch } from './batcher.js'
-import { answerFormFactor, buildInstructions, buildReviewInstructions, buildReviewPayload, buildUserPayload, formCategories } from './prompt.js'
+import { answerFormFactor, buildInstructions, responseShape, buildReviewInstructions, buildReviewPayload, buildUserPayload, formCategories } from './prompt.js'
 import { cacheMinimumTokens, promptCacheKey } from './prompt-cache.js'
 import type { InstructionOptions } from './prompt.js'
 import { countTokens } from './tokens.js'
@@ -194,7 +194,7 @@ export async function estimateAiReview(
     new Map(batch.items.map(item => [item.id, flagsById.get(firstId(item.id)) ?? []])))
     planned.push({
       requests: 1,
-      prefix: prefixOf(options.model, isPluralBatch(batch) ? 'review-plural' : 'review', instructions, instructionTokens, overhead),
+      prefix: prefixOf(options.model, responseShape('review', batch.items, request.targetLocale).name, instructions, instructionTokens, overhead),
       inputTokens: instructionTokens + await measures.input(payload) + overhead,
       outputTokens: Math.ceil(await sumItemTokens(batch, measures.output) * REVIEW_OUTPUT_FACTOR)
         + await reviewResponseOverhead(batch.items.map(item => item.id), measures.output)
@@ -250,7 +250,7 @@ async function estimateTranslations(
     itemOutput += outputTokens
     requests.push({
       requests: 1,
-      ...(batched ? { batch: true } : { prefix: prefixOf(model, isPluralBatch(batch) ? 'translation-plural' : 'translation', instructions, instructionTokens, overhead) }),
+      ...(batched ? { batch: true } : { prefix: prefixOf(model, responseShape('translation', batch.items, request.targetLocale).name, instructions, instructionTokens, overhead) }),
       inputTokens: instructionTokens + payloadTokens,
       outputTokens: outputTokens + responseWrapperTokens,
     })
@@ -300,7 +300,7 @@ async function estimateReviews(
     const translationGrowth = Math.ceil(await sumItemTokens(batch, measures.input) * (TRANSLATION_OUTPUT_FACTOR - 1))
     requests.push({
       requests: 1,
-      prefix: prefixOf(model, isPluralBatch(batch) ? 'review-plural' : 'review', instructions, instructionTokens, overhead),
+      prefix: prefixOf(model, responseShape('review', batch.items, request.targetLocale).name, instructions, instructionTokens, overhead),
       inputTokens: instructionTokens + await measures.input(payload) + translationGrowth,
       outputTokens: Math.ceil(await sumItemTokens(batch, measures.output) * REVIEW_OUTPUT_FACTOR)
         + await reviewResponseOverhead(batch.items.map(item => item.id), measures.output)

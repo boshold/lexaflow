@@ -65,6 +65,7 @@ const ResponseSchema = z.object({
   reviewAccepted: z.array(z.object({ id: z.string(), checks: z.array(z.string()) })).optional(),
   batchSizeChanges: z.array(z.object({ afterBatch: z.number().int().nonnegative(), from: z.number().positive(), to: z.number().positive() })).optional(),
   collapsedForms: z.number().int().positive().optional(),
+  droppedForms: z.number().int().positive().optional(),
 })
 const ReviewCheckSchema = z.enum(REVIEW_CHECKS)
 const snapshotOf = (file: string, bytes: Uint8Array | null): TransactionSnapshot => ({ file, hash: bytes === null ? null : hash(bytes) })
@@ -448,6 +449,7 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: G
         if (checked.reviewFlagged !== undefined) result.reviewFlagged = { ...result.reviewFlagged, [locale]: checked.reviewFlagged }
         if (checked.batchSizeChanges !== undefined) result.batchSizeChanges = { ...result.batchSizeChanges, [locale]: checked.batchSizeChanges }
         if (checked.collapsedForms !== undefined) result.collapsedForms = { ...result.collapsedForms, [locale]: (result.collapsedForms?.[locale] ?? 0) + checked.collapsedForms }
+        if (checked.droppedForms !== undefined) result.droppedForms = { ...result.droppedForms, [locale]: (result.droppedForms?.[locale] ?? 0) + checked.droppedForms }
         const seen = new Set<string>()
         const duplicates = new Set<string>()
         let unknown = false
@@ -472,10 +474,12 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: G
           }
           if (!unknown) acceptedReviews.set(locale, accepted)
         }
+        let leftPending = false
         for (const group of generated) {
           // A group with a member that was never sent (also a collected retry after the stop) stays pending; with an errored member it fails, so the error is reported
           if (response.aborted && !unknown && group.members.some(member => !seen.has(member.id)) && !group.members.some(member => errored.has(member.id))) {
             attemptedGroups.delete(pair(group))
+            leftPending = true
             continue
           }
           if (unknown || group.members.some(member => !translations.has(member.id))) { fail(group, 'Invalid, duplicate or missing response member ID'); continue }
@@ -491,7 +495,15 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: G
           if (gate.accepted) values.set(pair(group), gate.value)
           else fail(group, 'Candidate refused by mandatory gate')
         }
-        if (response.aborted) { result.stopped = { reason: response.aborted.reason, message: `Translation stopped by ${response.aborted.reason}`, pending: result.pending }; break }
+        if (response.aborted) {
+          const { reason, notReviewed } = response.aborted
+          const message = notReviewed === undefined ? `Translation stopped by ${reason}`
+            : `Translation stopped by ${reason} in the flagged review of ${locale}: ${notReviewed} item(s) not reviewed; every value of ${locale} was written`
+          result.stopped = { reason, message, pending: result.pending }
+          // Every value of the locale is written: its batch results are used up, and a stopped review does not resume
+          if (notReviewed !== undefined && !leftPending && !unknown) settledLocales.add(locale)
+          break
+        }
         settledLocales.add(locale)
       } catch (error) {
         await captureGroupedCleanup(control, cleanup)

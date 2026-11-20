@@ -1,4 +1,6 @@
+import { jsonSchema, zodSchema, type Schema } from 'ai'
 import { z } from 'zod'
+import type { PluralForm } from '../../types/entry.js'
 
 const PluralCategorySchema = z.enum(['zero', 'one', 'two', 'few', 'many', 'other'])
 
@@ -25,6 +27,30 @@ export const PluralTranslationResponseSchema = z.object({
   })),
 })
 
+/** Plural response limited to `categories`; all six categories when undefined */
+function limitedForms(categories: readonly PluralForm[] | undefined): typeof FormsSchema {
+  const [first, ...rest] = categories ?? []
+  if (first === undefined) return FormsSchema
+  return z.array(z.object({ category: z.enum([first, ...rest]), text: z.string() }))
+}
+
+/**
+ * The model gets the limited schema; the answer is checked against `lenient`, so a stray category of one item
+ * (a provider that does not enforce the enum) reaches the item's own check instead of failing the whole response
+ */
+function limited<T>(sent: z.ZodType, lenient: z.ZodType<T>): Schema<T> {
+  return jsonSchema<T>(() => zodSchema(sent).jsonSchema, { validate: (value) => {
+    const parsed = lenient.safeParse(value)
+    return parsed.success ? { success: true, value: parsed.data } : { success: false, error: parsed.error }
+  } })
+}
+
+/** `categories`: the only categories the forms may use (see `restrictedCategories`) */
+export function pluralTranslationSchema(categories?: readonly PluralForm[]): typeof PluralTranslationResponseSchema | Schema<z.infer<typeof PluralTranslationResponseSchema>> {
+  if (categories === undefined) return PluralTranslationResponseSchema
+  return limited(z.object({ items: z.array(z.object({ id: z.string(), text: z.string(), forms: limitedForms(categories) })) }), PluralTranslationResponseSchema)
+}
+
 export const ReviewResponseSchema = z.object({
   confirmedIds: z.array(z.string()),
   corrections: z.array(z.object({
@@ -44,6 +70,14 @@ export const PluralReviewResponseSchema = z.object({
     reason: z.string(),
   })),
 })
+
+export function pluralReviewSchema(categories?: readonly PluralForm[]): typeof PluralReviewResponseSchema | Schema<z.infer<typeof PluralReviewResponseSchema>> {
+  if (categories === undefined) return PluralReviewResponseSchema
+  return limited(z.object({
+    confirmedIds: z.array(z.string()),
+    corrections: z.array(z.object({ id: z.string(), text: z.string(), forms: limitedForms(categories), reason: z.string() })),
+  }), PluralReviewResponseSchema)
+}
 
 /** Parses the output of either translation schema */
 export const TranslationOutputSchema = z.object({

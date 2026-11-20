@@ -166,13 +166,19 @@ export interface TranslateBatchResult {
   billedCharacters?: number
   errors?: Array<{ id: string; error: string }>
   usage?: AdapterUsage
-  aborted?: { reason: 'quota' | 'budget'; message: string }
+  /** `notReviewed`: the stop came in the flagged review, after every translation; that many items were not reviewed */
+  aborted?: { reason: 'quota' | 'budget'; message: string; notReviewed?: number }
   /** Values written although they echo the source, after a single-item request with the echo hint */
   acceptedEchoes?: number
   /** Request ids of the accepted echoes */
   acceptedEchoIds?: string[]
   /** One-form values answered with equal pipe forms, accepted as one form without a retry */
   collapsedForms?: number
+  /**
+   * Count messages answered with forms of categories the locale's rule does not list, kept without them and without a
+   * retry. Review corrections repaired the same way are not counted (like collapsed forms).
+   */
+  droppedForms?: number
   /** `review: 'flagged'`: items the qa checks flagged for review, of all items */
   reviewFlagged?: { flagged: number; total: number }
   /**

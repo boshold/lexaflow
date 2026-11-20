@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.8.7
+
+### Fixed
+
+- A count message in a locale whose plural rule uses fewer categories than CLDR lists for the language was often answered with the extra category too: `many` for a Spanish `one | other` rule or `few` for a Romanian `one | other` rule. The form check rejected that and each item went to a paid retry. The response schema of such a request now allows only the listed categories, and the request carries a rule that names them as the only ones. The review schema also keeps `other`, because a count-review correction may be one entry `other` for every count. Requests of locales whose rule lists every CLDR category keep their schema and payload.
+- The comparison uses every CLDR category of the language, decimal-only ones included. A rule built from an integer profile therefore gets the limited schema too, for example a Czech `one | few | other` rule (CLDR also has `many`, used only for decimals) or a Polish `one | few | many` rule (CLDR also has `other`, used only for decimals).
+- An answer that has every listed category plus unlisted ones is kept without the unlisted forms and without a retry; the summary counts these per locale. Review corrections repaired the same way are not counted. An answer that misses a listed category still goes to a retry. A stray category in one item no longer fails the whole response either: the answer is checked against the full category set and each item on its own.
+- The CLDR plural rule now says to keep the count placeholder in every form, the one form included, and never to write a number such as 1 in its place, since a form stands for every count of its category (in some languages `one` also covers 21 and 31). An optional count omission (a form where `one` means exactly 1) stays allowed only where the language naturally says that form without the number; keeping the placeholder is the default. It may only leave out the count number or replace it with a word, keep the rest of the sentence, and not put the noun of another variable in the singular. The check is unchanged: it cannot tell a second number such as `{total}` from a name, and "One item for {name}" is a correct omission.
+- When the budget stopped the flagged review of a locale in a `--batch` run after every value of it was written, the batch record was kept and its message said follow-ups were still open. Such a locale now counts as settled, so the record goes once nothing else is open, and the stop message names the flagged review and the number of items not reviewed. A stop with values still pending keeps the record as before.
+- Hashes: no source, group input, lock or review policy hash changes, and no check revision. The instructions of all CLDR pipe plural configs change (count placeholder and omission rules), so their cached prefix is written once more. Requests of limited locales also change their schema and payload. A batch recorded by 0.8.6 no longer matches these requests: finish or discard it before upgrading, or they go synchronously.
+
 ## 0.8.6
 
 ### Fixed

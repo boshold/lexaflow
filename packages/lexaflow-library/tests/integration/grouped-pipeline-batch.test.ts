@@ -83,6 +83,32 @@ describe('grouped pipeline with Message Batches', () => {
     expect(vi.mocked(f.batch.prepare).mock.calls[0]![0].followUpUsd).toBe(0)
   })
 
+  it('settles a locale whose flagged review was stopped after every value was written, and names the review', async () => {
+    const f = await fixture()
+    vi.mocked(f.adapter.translateBatch).mockImplementation(async request => {
+      f.order.push(`translate ${request.targetLocale}`)
+      return { translations: request.texts.map(text => ({ id: text.id, translatedValue: `${request.targetLocale} ${text.value}` })),
+        ...(request.targetLocale === 'fr' && { aborted: { reason: 'budget' as const, message: 'budget reached', notReviewed: 2 } }) }
+    })
+    const result = await runGroupedPipeline(f.context, { batch: true })
+    expect(result).toMatchObject({ translated: 4, pending: 0, failed: 0,
+      stopped: { reason: 'budget', message: 'Translation stopped by budget in the flagged review of fr: 2 item(s) not reviewed; every value of fr was written' } })
+    expect(f.order.at(-1)).toBe('finish de,fr')
+  })
+
+  it('keeps the record of a locale stopped by budget with values still pending', async () => {
+    const f = await fixture()
+    vi.mocked(f.adapter.translateBatch).mockImplementation(async request => {
+      f.order.push(`translate ${request.targetLocale}`)
+      const texts = request.targetLocale === 'fr' ? request.texts.slice(0, 1) : request.texts
+      return { translations: texts.map(text => ({ id: text.id, translatedValue: `${request.targetLocale} ${text.value}` })),
+        ...(request.targetLocale === 'fr' && { aborted: { reason: 'budget' as const, message: 'budget reached' } }) }
+    })
+    const result = await runGroupedPipeline(f.context, { batch: true })
+    expect(result).toMatchObject({ translated: 3, pending: 1, failed: 0, stopped: { reason: 'budget', message: 'Translation stopped by budget' } })
+    expect(f.order.at(-1)).toBe('finish de')
+  })
+
   it('stops a run without --batch while a batch is recorded, so nothing is paid twice', async () => {
     const f = await fixture()
     await recordBatch(f.stateFile)

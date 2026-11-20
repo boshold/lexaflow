@@ -124,6 +124,14 @@ export function renderCollapsedForms(result: TranslateResult): string | undefine
   return lines.length > 0 ? lines.join('\n') : undefined
 }
 
+/** One line per locale with count messages whose forms of unlisted categories were dropped; undefined when there are none. */
+export function renderDroppedForms(result: TranslateResult): string | undefined {
+  const lines = Object.entries(result.droppedForms ?? {})
+    .filter(([, count]) => count > 0)
+    .map(([locale, count]) => `Dropped forms ${locale}: ${count} count message(s) answered with plural categories the locale's rule does not use, kept without them and without a retry`)
+  return lines.length > 0 ? lines.join('\n') : undefined
+}
+
 /** With `--batch`: the batch share of the estimate and the synchronous follow-ups */
 export function renderBatchEstimate(estimate: AdapterEstimate): string | undefined {
   if (estimate.batch === undefined) return undefined

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { totalEstimate, type AdapterEstimate, type AdapterUsage, type TranslateResult } from '@bosdev/lexaflow-library'
-import { formatEntryId, renderAcceptedEchoes, renderBatchEstimate, renderBatchRun, renderBatchSizeChanges, renderCollapsedForms, renderReviewFlagged, renderBudgetLine, renderEstimate, renderStop, renderUsage } from '../../src/cli/report.js'
+import { formatEntryId, renderAcceptedEchoes, renderBatchEstimate, renderBatchRun, renderBatchSizeChanges, renderCollapsedForms, renderDroppedForms, renderReviewFlagged, renderBudgetLine, renderEstimate, renderStop, renderUsage } from '../../src/cli/report.js'
 import { translationResult } from '../helpers/group-engine.js'
 
 const usage = (overrides: Partial<AdapterUsage> = {}): AdapterUsage => ({
@@ -71,6 +71,12 @@ describe('CLI reports', () => {
     const result = translationResult({ translated: 3, pending: 0, skipped: 0, failed: 0, errors: [], duration: 1, collapsedForms: { cs: 2, pl: 0 } })
     expect(renderCollapsedForms(result)).toBe('Collapsed forms cs: 2 one-form value(s) answered with equal plural forms, kept as one form without a retry')
     expect(renderCollapsedForms({ ...result, collapsedForms: undefined })).toBeUndefined()
+  })
+
+  it('renders the dropped forms of count messages per locale', () => {
+    const result = translationResult({ translated: 3, pending: 0, skipped: 0, failed: 0, errors: [], duration: 1, droppedForms: { es: 4 } })
+    expect(renderDroppedForms(result)).toBe("Dropped forms es: 4 count message(s) answered with plural categories the locale's rule does not use, kept without them and without a retry")
+    expect(renderDroppedForms({ ...result, droppedForms: undefined })).toBeUndefined()
   })
 
   it('renders lowered batch sizes per locale', () => {

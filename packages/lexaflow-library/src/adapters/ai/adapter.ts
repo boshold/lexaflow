@@ -39,8 +39,8 @@ import { cachedPrefixTokens, cacheReadsRateLimited, cachesPrefix, promptCacheKey
 import type { PromptCachePrefix } from './prompt-cache.js'
 import type { AgentError } from './agent/errors.js'
 import { BudgetExhaustedError, QuotaExhaustedError } from './errors.js'
-import { answerFormFactor, buildInstructions, buildReviewInstructions, buildReviewPayload, buildUserPayload, formCategories, hasLocaleInstructions } from './prompt.js'
-import type { InstructionOptions } from './prompt.js'
+import { answerFormFactor, buildInstructions, buildReviewInstructions, buildReviewPayload, buildUserPayload, formCategories, hasLocaleInstructions, responseShape } from './prompt.js'
+import type { InstructionOptions, ResponseShape } from './prompt.js'
 import { acceptsTemperature, effectiveTier, PROVIDER_INFO } from './provider-info.js'
 import type { ProviderInfo } from './provider-info.js'
 import { resolveProvider } from './providers/index.js'
@@ -51,7 +51,7 @@ import { createRateLimiter } from './rate-limit.js'
 import type { RateLimitClock, TrackedRateLimiter } from './rate-limit.js'
 import { reviewBatch } from './review.js'
 import type { ReviewItem } from './review.js'
-import { attemptText, reconcileRows, PluralReviewResponseSchema, PluralTranslationResponseSchema, ReviewOutputSchema, ReviewResponseSchema, TranslationOutputSchema, TranslationResponseSchema } from './response.js'
+import { attemptText, pluralReviewSchema, pluralTranslationSchema, reconcileRows, ReviewOutputSchema, ReviewResponseSchema, TranslationOutputSchema, TranslationResponseSchema } from './response.js'
 import type { ModelText, ReviewOutput, TranslationOutput } from './response.js'
 import { AiConfigSchema } from './schema.js'
 import { countTokens } from './tokens.js'
@@ -110,6 +110,8 @@ interface CallState {
   prefixUses: Map<string, number>
   /** One-form items answered with equal pipe forms and accepted as one form */
   collapsedForms: number
+  /** Count messages whose forms of unlisted categories were dropped */
+  droppedForms: number
   /** Set by a budget or quota stop of a batch-mode call: paid batch results are still applied, nothing else is sent */
   replayOnly?: QuotaExhaustedError | BudgetExhaustedError
 }
@@ -382,6 +384,7 @@ export class AiAdapter implements TranslationAdapter {
       retries: [],
       prefixUses: new Map(),
       collapsedForms: 0,
+      droppedForms: 0,
     })
     if (this.quotaPause !== undefined && this.clock.now() < this.quotaPause.until) return this.quotaPause.message
     this.quotaPause = undefined
@@ -510,10 +513,12 @@ export class AiAdapter implements TranslationAdapter {
 
     let reviewFlagged: TranslateBatchResult['reviewFlagged']
     let reviewAccepted: TranslateBatchResult['reviewAccepted']
+    let notReviewed = 0
     if (this.config.review === 'flagged' && !request.skipReview && !abortError) {
       const reviewed = await this.reviewFlagged(request, translations)
       translations.splice(0, translations.length, ...reviewed.translations)
       abortError = reviewed.aborted
+      if (reviewed.aborted) notReviewed = reviewed.notReviewed
       reviewFlagged = reviewed.flagged
       reviewAccepted = reviewed.accepted
     }
@@ -523,6 +528,7 @@ export class AiAdapter implements TranslationAdapter {
       ...(errors.length > 0 && { errors }),
       ...(acceptedEchoIds.length > 0 && { acceptedEchoes: acceptedEchoIds.length, acceptedEchoIds }),
       ...(this.state(request).collapsedForms > 0 && { collapsedForms: this.state(request).collapsedForms }),
+      ...(this.state(request).droppedForms > 0 && { droppedForms: this.state(request).droppedForms }),
       ...(reviewFlagged && { reviewFlagged }),
       ...(reviewAccepted && reviewAccepted.length > 0 && { reviewAccepted }),
       usage: this.state(request).usage.snapshot(),
@@ -531,6 +537,7 @@ export class AiAdapter implements TranslationAdapter {
         aborted: {
           reason: abortError instanceof BudgetExhaustedError ? 'budget' as const : 'quota' as const,
           message: abortError.message,
+          ...(notReviewed > 0 && { notReviewed }),
         },
       }),
     }
@@ -679,10 +686,10 @@ export class AiAdapter implements TranslationAdapter {
     })
     const prompt = context === undefined ? basePrompt : context instanceof Map ? retryItemsPayload(basePrompt, context) : retryPayload(basePrompt, context)
     const instructions = this.instructionsFor(request.targetLocale).translation
-    const plural = batch.items.some(item => formCategories(item) !== undefined)
+    const shape = responseShape('translation', batch.items, request.targetLocale)
     if (context === undefined && request.batch) {
-      const replay = this.takeReplay(this.batchRequestKey(instructions, prompt, plural))
-      const replayed = replay === undefined ? undefined : await this.replayBatchResult(replay, instructions, prompt, plural, request)
+      const replay = this.takeReplay(this.batchRequestKey(instructions, prompt, shape))
+      const replayed = replay === undefined ? undefined : await this.replayBatchResult(replay, instructions, prompt, shape, request)
       if (replay !== undefined && replayed !== undefined) {
         requireCompleteOutput(replayed)
         const output = TranslationOutputSchema.parse(replayed.output)
@@ -700,7 +707,7 @@ export class AiAdapter implements TranslationAdapter {
         countTokens(prompt),
         Promise.all(batch.items.map(item => countTokens(item.value))),
       ])
-      const cached = this.cachedInstructions(request, this.modelName, instructions, instructionTokens, plural ? 'translation-plural' : 'translation')
+      const cached = this.cachedInstructions(request, this.modelName, instructions, instructionTokens, shape.name)
       result = await withRetry(
         () => this.send(
           'translation',
@@ -709,7 +716,7 @@ export class AiAdapter implements TranslationAdapter {
           Math.ceil(itemTokens.reduce((total, tokens, index) => total + tokens * answerFormFactor(batch.items[index]!), 0) * 1.3 * (this.info.outputTokenFactor ?? 1)),
           request.budget,
           request,
-          observe => this.translationCall(this.model, cached.instructions, instructions, prompt, plural, request, observe),
+          observe => this.translationCall(this.model, cached.instructions, instructions, prompt, shape, request, observe),
           cached.cache,
         ),
         {
@@ -736,7 +743,7 @@ export class AiAdapter implements TranslationAdapter {
   }
 
   /** One translation request; batch capture and replay send the same call through their own model */
-  private translationCall(model: LanguageModel, sent: Instructions, instructions: string, prompt: string, plural: boolean, request: TranslateBatchRequest, observe?: (source: unknown) => void) {
+  private translationCall(model: LanguageModel, sent: Instructions, instructions: string, prompt: string, shape: ResponseShape, request: TranslateBatchRequest, observe?: (source: unknown) => void) {
     return generateText({
       onStepEnd: this.info.kind === 'subscription' || observe === undefined ? undefined : observe,
       model: observe === undefined ? model : this.executionModel(model, request, observe),
@@ -746,15 +753,15 @@ export class AiAdapter implements TranslationAdapter {
       ...this.temperatureOption(),
       reasoning: clampReasoning(this.config.reasoning, this.meta.minReasoning(this.modelName)),
       maxRetries: 0,
-      output: plural
-        ? Output.object({ schema: PluralTranslationResponseSchema })
+      output: shape.plural
+        ? Output.object({ schema: pluralTranslationSchema(shape.categories) })
         : Output.object({ schema: TranslationResponseSchema }),
       providerOptions: { ...this.meta.providerOptions({ instructionsHash: hash(instructions) }), ...this.agentControl(request) },
     })
   }
 
-  private batchRequestKey(instructions: string, prompt: string, plural: boolean): string {
-    return sha256(JSON.stringify([this.modelName, plural, instructions, prompt]))
+  private batchRequestKey(instructions: string, prompt: string, shape: ResponseShape): string {
+    return sha256(JSON.stringify([this.modelName, shape.name, instructions, prompt]))
   }
 
   private takeReplay(key: string): BatchReplay | undefined {
@@ -775,7 +782,7 @@ export class AiAdapter implements TranslationAdapter {
    * Answers a first-pass request from its batch result: the same call goes through the AI SDK, whose HTTP request is
    * answered with the stored message when its body matches the submitted one. A mismatch is dropped and sent normally.
    */
-  private async replayBatchResult(replay: BatchReplay, instructions: string, prompt: string, plural: boolean, request: TranslateBatchRequest): Promise<Awaited<ReturnType<typeof generateText>> | undefined> {
+  private async replayBatchResult(replay: BatchReplay, instructions: string, prompt: string, shape: ResponseShape, request: TranslateBatchRequest): Promise<Awaited<ReturnType<typeof generateText>> | undefined> {
     let matched = false
     const message = { ...replay.message, usage: { ...z.record(z.string(), z.unknown()).catch({}).parse(replay.message.usage), service_tier: 'batch' } }
     const fetch: typeof globalThis.fetch = async (_input, init) => {
@@ -785,7 +792,7 @@ export class AiAdapter implements TranslationAdapter {
     }
     // Its usage is counted once for the whole batch (`prepare`), not again here
     try {
-      return await this.translationCall(this.batchModel(fetch), instructions, instructions, prompt, plural, request)
+      return await this.translationCall(this.batchModel(fetch), instructions, instructions, prompt, shape, request)
     } catch (error) {
       throwIfExecutionStopped(request)
       if (!matched) {
@@ -832,7 +839,7 @@ export class AiAdapter implements TranslationAdapter {
       for (const [index, batch] of batches.entries()) {
         throwIfExecutionStopped(request)
         const prompt = buildUserPayload(batch, { sourceLocale: request.sourceLocale, targetLocale: request.targetLocale, targetPluralForms: request.targetPluralForms, config: this.config })
-        const plural = batch.items.some(item => formCategories(item) !== undefined)
+        const shape = responseShape('translation', batch.items, request.targetLocale)
         let body: string | undefined
         const fetch: typeof globalThis.fetch = async (_input, init) => {
           if (typeof init?.body !== 'string') throw new Error('Unexpected request body')
@@ -840,13 +847,13 @@ export class AiAdapter implements TranslationAdapter {
           for (const beta of new Headers(init.headers).get('anthropic-beta')?.split(',') ?? []) if (beta.trim()) betas.add(beta.trim())
           throw new CapturedRequestSignal('captured')
         }
-        try { await this.translationCall(this.batchModel(fetch), instructions, instructions, prompt, plural, { ...request, signal: undefined }) }
+        try { await this.translationCall(this.batchModel(fetch), instructions, instructions, prompt, shape, { ...request, signal: undefined }) }
         catch (error) { if (body === undefined) throw error }
         if (body === undefined) throw new Error('Batch request body was not captured')
         const bodyHash = sha256(body)
         const { stream: _stream, ...params } = z.record(z.string(), z.unknown()).parse(JSON.parse(body))
         captured.push({ customId: batchCustomId(request.targetLocale, index + 1, bodyHash), locale: request.targetLocale, bodyHash,
-          requestKey: this.batchRequestKey(instructions, prompt, plural), items: [...batch.idMap.values()].flat().map(batchItemHash), params })
+          requestKey: this.batchRequestKey(instructions, prompt, shape), items: [...batch.idMap.values()].flat().map(batchItemHash), params })
       }
     }
     return { captured, betas: [...betas] }
@@ -1177,6 +1184,7 @@ export class AiAdapter implements TranslationAdapter {
       textChecks: this.textChecks(request.targetLocale),
     })
     if (verified.ok && verified.collapsedForms) this.state(request).collapsedForms++
+    if (verified.ok && verified.droppedForms) this.state(request).droppedForms++
     return verified
   }
 
@@ -1324,6 +1332,8 @@ export class AiAdapter implements TranslationAdapter {
   ): Promise<{
     translations: BatchResult['translations']
     aborted?: QuotaExhaustedError | BudgetExhaustedError
+    /** Flagged items not reviewed after the stop */
+    notReviewed: number
     flagged: { flagged: number; total: number }
     /** Values the reviewer confirmed or corrected, with the checks it accepted */
     accepted: Array<{ id: string; checks: string[] }>
@@ -1370,6 +1380,7 @@ export class AiAdapter implements TranslationAdapter {
         return correction === undefined ? translation : { ...translation, translatedValue: correction }
       }),
       ...(run.aborted && { aborted: run.aborted }),
+      notReviewed: run.notSent,
       flagged,
       accepted,
     }
@@ -1396,7 +1407,7 @@ export class AiAdapter implements TranslationAdapter {
       ...(options.groupKey && { groupKey: options.groupKey }),
     })
     const reviewInstructions = this.instructionsFor(request.targetLocale).flaggedReview
-    this.planPrefix(request, this.config.reviewModel ?? this.modelName, batches, 'review', reviewInstructions)
+    this.planPrefix(request, this.config.reviewModel ?? this.modelName, batches, 'review', reviewInstructions, request.targetLocale)
     const line = options.describe?.(batches.length) ?? `review ${texts.length} item(s), ${batches.length} review request(s)`
     logger.info(`${request.targetLocale}: ${line}`)
     const run: ReviewRun = { corrected: new Map(), dropped: 0, failed: 0, notSent: 0, confirmed: [] }
@@ -1485,8 +1496,8 @@ export class AiAdapter implements TranslationAdapter {
       countTokens(prompt),
       Promise.all(items.map(item => countTokens(item.item.value))),
     ])
-    const plural = items.some(item => formCategories(item.item) !== undefined)
-    const cached = this.cachedInstructions(request, reviewModelName, reviewInstructions, instructionTokens, plural ? 'review-plural' : 'review')
+    const shape = responseShape('review', items.map(item => item.item), request.targetLocale)
+    const cached = this.cachedInstructions(request, reviewModelName, reviewInstructions, instructionTokens, shape.name)
     const estimatedOutputTokens = Math.ceil(
       itemTokens.reduce((total, tokens) => total + tokens, 0) * REVIEW_OUTPUT_FACTOR * (this.info.outputTokenFactor ?? 1),
     ) + await reviewResponseOverhead(items.map(item => item.item.id))
@@ -1513,8 +1524,8 @@ export class AiAdapter implements TranslationAdapter {
               this.meta.minReasoning(reviewModelName),
             ),
             maxRetries: 0,
-            output: plural
-              ? Output.object({ schema: PluralReviewResponseSchema })
+            output: shape.plural
+              ? Output.object({ schema: pluralReviewSchema(shape.categories) })
               : Output.object({ schema: ReviewResponseSchema }),
             providerOptions: { ...this.meta.providerOptions({ instructionsHash: hash(reviewInstructions) }), ...this.agentControl(request) },
           }),
@@ -1570,18 +1581,17 @@ export class AiAdapter implements TranslationAdapter {
     const synchronous = request?.batch && this.batchReplays.size > 0
       ? batches.filter(batch => !this.batchReplays.has(this.batchRequestKey(instructions.translation, buildUserPayload(batch, {
           sourceLocale: request.sourceLocale, targetLocale: request.targetLocale, targetPluralForms: request.targetPluralForms, config: this.config,
-        }), batch.items.some(item => formCategories(item) !== undefined))))
+        }), responseShape('translation', batch.items, request.targetLocale))))
       : batches
-    this.planPrefix(control, this.modelName, synchronous, 'translation', instructions.translation)
-    if (this.config.review === true) this.planPrefix(control, this.config.reviewModel ?? this.modelName, batches, 'review', instructions.review)
+    this.planPrefix(control, this.modelName, synchronous, 'translation', instructions.translation, locale)
+    if (this.config.review === true) this.planPrefix(control, this.config.reviewModel ?? this.modelName, batches, 'review', instructions.review, locale)
   }
 
-  private planPrefix(control: ExecutionControlOptions, model: string, batches: readonly AiBatch[], kind: 'translation' | 'review', instructions: string): void {
+  private planPrefix(control: ExecutionControlOptions, model: string, batches: readonly AiBatch[], kind: 'translation' | 'review', instructions: string, locale: string): void {
     if (!this.info.explicitPromptCache || this.config.promptCache === false) return
     const uses = this.state(control).prefixUses
     for (const batch of batches) {
-      const plural = batch.items.some(item => formCategories(item) !== undefined)
-      const key = promptCacheKey(model, plural ? `${kind}-plural` : kind, instructions)
+      const key = promptCacheKey(model, responseShape(kind, batch.items, locale).name, instructions)
       uses.set(key, (uses.get(key) ?? 0) + 1)
     }
   }

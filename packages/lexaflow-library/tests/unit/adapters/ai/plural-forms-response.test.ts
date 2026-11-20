@@ -57,7 +57,7 @@ describe('plural forms keyed by category', () => {
   it.each<[string, Form[], string]>([
     ['a missing category', [['one', '<x id="1">count</x> soubor'], ['few', '<x id="1">count</x> soubory']], 'category other missing'],
     ['a duplicate category', [['one', '<x id="1">count</x> soubor'], ['few', '<x id="1">count</x> soubory'], ['few', '<x id="1">count</x> soubory'], ['other', '<x id="1">count</x> souborů']], 'category few twice'],
-    ['a category of another language', [['one', '<x id="1">count</x> soubor'], ['few', '<x id="1">count</x> soubory'], ['many', '<x id="1">count</x> souboru'], ['other', '<x id="1">count</x> souborů']], 'category many is not a category of the target language'],
+    ['a category of another language without a listed one', [['one', '<x id="1">count</x> soubor'], ['many', '<x id="1">count</x> souboru'], ['other', '<x id="1">count</x> souborů']], 'category many is not a category of the target language'],
     ['an empty form', [['one', '<x id="1">count</x> soubor'], ['few', ' '], ['other', '<x id="1">count</x> souborů']], 'a form is empty'],
     ['a piped form', [['one', '<x id="1">count</x> soubor | <x id="1">count</x> soubory'], ['few', '<x id="1">count</x> soubory'], ['other', '<x id="1">count</x> souborů']], 'a form contains "|"'],
     ['no forms list', [], 'no forms list'],
@@ -161,5 +161,66 @@ describe('one-form label next to a count message', () => {
     expect(result.translations).toContainEqual({ id: 'app::shelf', translatedValue: `Půjčky (${c})` })
     expect(result.collapsedForms).toBeUndefined()
     expect(model.doGenerateCalls).toHaveLength(2)
+  })
+})
+
+describe('a locale rule with fewer categories than CLDR', () => {
+  const c = '<x id="1">count</x>'
+  const loans = (locale: string, categories: PluralForm[]) => ({ sourceLocale: 'en', targetLocale: locale,
+    texts: [{ id: 'app::loans', key: 'loans', value: `${c} loans`, pipePluralForms: categories.length, pipePluralCategories: categories, countMessage: true, countVariables: ['count'] }] })
+  const schemaOf = (call: { responseFormat?: unknown }) => JSON.stringify(call.responseFormat)
+  const promptOf = (call: { prompt: unknown }) => JSON.stringify(call.prompt)
+
+  it('limits the categories of the schema and names the rule in the payload', async () => {
+    const { adapter: target, model } = adapter([forms(['one', `${c} ejemplar`], ['other', `${c} ejemplares`])])
+
+    const result = await target.translateBatch(loans('es', ['one', 'other']))
+
+    expect(result.translations).toEqual([{ id: 'app::loans', translatedValue: `${c} ejemplar | ${c} ejemplares` }])
+    expect(schemaOf(model.doGenerateCalls[0]!)).toContain('"enum":["one","other"]')
+    expect(promptOf(model.doGenerateCalls[0]!)).toContain('categoryRule')
+  })
+
+  it('drops forms of unlisted categories when every listed one is there, without a retry', async () => {
+    const { adapter: target, model } = adapter([forms(['one', `${c} ejemplar`], ['many', `${c} de ejemplares`], ['other', `${c} ejemplares`])])
+
+    const result = await target.translateBatch(loans('es', ['one', 'other']))
+
+    expect(result.translations).toEqual([{ id: 'app::loans', translatedValue: `${c} ejemplar | ${c} ejemplares` }])
+    expect(result.droppedForms).toBe(1)
+    expect(model.doGenerateCalls).toHaveLength(1)
+  })
+
+  it('still retries when a listed category is missing', async () => {
+    const { adapter: target, model } = adapter([forms(['many', `${c} de ejemplares`], ['other', `${c} ejemplares`]), forms(['one', `${c} ejemplar`], ['other', `${c} ejemplares`])])
+
+    const result = await target.translateBatch(loans('es', ['one', 'other']))
+
+    expect(result.translations).toEqual([{ id: 'app::loans', translatedValue: `${c} ejemplar | ${c} ejemplares` }])
+    expect(result.droppedForms).toBeUndefined()
+    expect(model.doGenerateCalls).toHaveLength(2)
+  })
+
+  it.each<[string, PluralForm[], Array<[PluralForm, string]>]>([
+    ['pl', ['one', 'few', 'many'], [['one', `${c} egzemplarz`], ['few', `${c} egzemplarze`], ['many', `${c} egzemplarzy`], ['other', `${c} egzemplarza`]]],
+    ['ro', ['one', 'other'], [['one', `${c} exemplar`], ['few', `${c} exemplare`], ['other', `${c} de exemplare`]]],
+  ])('limits %s %j and drops the unlisted CLDR category without a retry', async (locale, categories, answered) => {
+    const { adapter: target, model } = adapter([forms(...answered)])
+
+    const result = await target.translateBatch(loans(locale, categories))
+
+    expect(schemaOf(model.doGenerateCalls[0]!)).toContain(`"enum":${JSON.stringify(categories)}`)
+    expect(result.translations[0]?.translatedValue).toBe(answered.filter(([category]) => categories.includes(category)).map(([, text]) => text).join(' | '))
+    expect(result.droppedForms).toBe(1)
+    expect(model.doGenerateCalls).toHaveLength(1)
+  })
+
+  it('keeps the request of a locale whose rule lists every CLDR category unchanged', async () => {
+    const { adapter: target, model } = adapter([forms(['one', `${c} Exemplar`], ['other', `${c} Exemplare`])])
+
+    await target.translateBatch(loans('de', ['one', 'other']))
+
+    expect(schemaOf(model.doGenerateCalls[0]!)).toContain('"enum":["zero","one","two","few","many","other"]')
+    expect(promptOf(model.doGenerateCalls[0]!)).not.toContain('categoryRule')
   })
 })

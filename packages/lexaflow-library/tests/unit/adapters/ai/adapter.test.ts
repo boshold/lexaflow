@@ -619,7 +619,7 @@ describe('AiAdapter', () => {
       ...request(['Settings page']), budget: { maxCostUsd: 1.1, spentUsd: 0 },
     })).resolves.toMatchObject({
       translations: [{ translatedValue: 'einstellungsseite' }],
-      aborted: { reason: 'budget' },
+      aborted: { reason: 'budget', notReviewed: 1 },
     })
     expect(reviewModel.doGenerateCalls).toHaveLength(0)
   })

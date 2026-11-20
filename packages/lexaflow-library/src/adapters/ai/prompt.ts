@@ -3,7 +3,7 @@ import type { AiConfig, CustomInstructions } from '../../types/config.js'
 import type { AiBatch, AiBatchItem } from './batcher.js'
 import { filterGlossary, filterTermNotes } from './glossary.js'
 import type { TermNote } from './glossary.js'
-import { singletonMagnitudeForProfile } from '../../core/plural-profile.js'
+import { requiredPluralForms, singletonMagnitudeForProfile } from '../../core/plural-profile.js'
 import { parseTokens, splitPipePluralForms } from '../../core/tokenizer.js'
 
 export type PromptFormality = 'formal' | 'informal' | null
@@ -52,9 +52,9 @@ export interface InstructionOptions {
 
 const PIPE_PLURAL_RULE = 'In this format, " | " separates the plural forms of one message (vue-i18n pipe plurals). When an item has pipeForms n, return exactly that many forms separated by " | ", in the same order as the source, even if the target language has more plural categories. Never add, merge, or drop forms. Items without pipeForms must not contain a raw " | ". Keep each <x id="n">…</x> tag in the form where it appears. Write braces as plain text, never as escapes such as {\'{\'}.'
 
-const PIPE_PLURAL_CLDR_RULE = 'In this format, " | " separates the plural forms of one message (vue-i18n pipe plurals with custom plural rules). For an item with pipeCategories, return the forms in "forms", one entry {"category", "text"} for each listed plural category of the target language, and leave "text" empty; the order of the entries does not matter. Each form is the complete message for that count, with every sentence of the source. Write each form in the grammar of its category instead of copying the source forms one by one (for example for "one | few | many": the forms for 1, for 2 to 4, and for 5 and more). A zero category is the text for a count of 0. When the source has one form, write the message once for each listed category; forms may be equal when the wording does not change with the count. A form never contains " | ". Every other item returns "text" and an empty "forms" list. Items with pipeForms but without pipeCategories keep the source forms in the same order, separated by " | "; never add or drop forms. Items without pipeForms must not contain a raw " | ". Keep each <x id="n">…</x> tag in every form where the source uses it, and repeat it in the forms you add: a form for a count usually needs the same tags as the source form for more than one (for example the count placeholder in both the few and the many form). Write braces as plain text, never as escapes such as {\'{\'}.'
+const PIPE_PLURAL_CLDR_RULE = 'In this format, " | " separates the plural forms of one message (vue-i18n pipe plurals with custom plural rules). For an item with pipeCategories, return the forms in "forms", one entry {"category", "text"} for each listed plural category of the target language, and leave "text" empty; the order of the entries does not matter. Each form is the complete message for that count, with every sentence of the source. Write each form in the grammar of its category instead of copying the source forms one by one (for example for "one | few | many": the forms for 1, for 2 to 4, and for 5 and more). Keep the count placeholder in every form where the source message has it, the one form included: a form stands for every count of its category (in some languages one also covers 21 and 31), so never write a number such as 1 in place of the placeholder. A zero category is the text for a count of 0. When the source has one form, write the message once for each listed category; forms may be equal when the wording does not change with the count. A form never contains " | ". Every other item returns "text" and an empty "forms" list. Items with pipeForms but without pipeCategories keep the source forms in the same order, separated by " | "; never add or drop forms. Items without pipeForms must not contain a raw " | ". Keep each <x id="n">…</x> tag in every form where the source uses it, and repeat it in the forms you add: a form for a count usually needs the same tags as the source form for more than one (for example the count placeholder in both the few and the many form). Write braces as plain text, never as escapes such as {\'{\'}.'
 
-const COUNT_OMISSION_RULE = ' The only tag-omission exception is item.optionalCountForms: its named count placeholders may be omitted completely in those zero-based target form indices. Otherwise preserve placeholder multiplicity. Never omit other placeholders, links or protected literals, and retain count placeholders in a single wording used for every count.'
+const COUNT_OMISSION_RULE = ' The only tag-omission exception is item.optionalCountForms: its named count placeholders may be omitted completely in those zero-based target form indices, but only where the language naturally says that form without the number; keeping the placeholder is the default. Only the count number itself may be left out or replaced by a word; keep everything else of the sentence, and never put the noun of another variable in the singular because of it. Otherwise preserve placeholder multiplicity. Never omit other placeholders, links or protected literals, and retain count placeholders in a single wording used for every count.'
 
 function pipeRule(options: InstructionOptions): string {
   if (!options.pipePlurals) return ''
@@ -116,6 +116,39 @@ export function formCategories(item: Pick<AiBatchItem, 'pipePluralForms' | 'pipe
   return item.pipePluralCategories
 }
 
+const CATEGORY_ORDER: readonly PluralForm[] = ['zero', 'one', 'two', 'few', 'many', 'other']
+
+/**
+ * Categories the forms of a request may use: the union of its items' listed categories when that leaves out a category
+ * the target language has in CLDR (a rule with fewer forms, such as `one | other` for Spanish); undefined otherwise, so
+ * such requests stay unchanged. `review` adds `other`: a count-review correction may be one entry other for every count.
+ */
+export function restrictedCategories(items: ReadonlyArray<Pick<AiBatchItem, 'pipePluralForms' | 'pipePluralCategories'>>, targetLocale: string, review = false): PluralForm[] | undefined {
+  const listed = new Set(items.flatMap(item => formCategories(item) ?? []))
+  if (listed.size === 0) return undefined
+  let language: PluralForm[]
+  try { language = requiredPluralForms(targetLocale) } catch { return undefined }
+  if (language.every(category => listed.has(category))) return undefined
+  return CATEGORY_ORDER.filter(category => listed.has(category) || review && category === 'other')
+}
+
+/** Output schema of a request: plural when an item has listed categories; `name` is part of the cached prefix key */
+export interface ResponseShape {
+  name: string
+  plural: boolean
+  /** The only categories the forms may use; any when undefined */
+  categories?: PluralForm[]
+}
+
+export function responseShape(kind: 'translation' | 'review', items: ReadonlyArray<Pick<AiBatchItem, 'pipePluralForms' | 'pipePluralCategories'>>, targetLocale: string): ResponseShape {
+  if (!items.some(item => formCategories(item) !== undefined)) return { name: kind, plural: false }
+  const categories = restrictedCategories(items, targetLocale, kind === 'review')
+  return categories === undefined ? { name: `${kind}-plural`, plural: true } : { name: `${kind}-plural:${categories.join('|')}`, plural: true, categories }
+}
+
+export const CATEGORY_RULE = 'Return forms entries for exactly the categories in an item\'s pipeCategories and no other category, even when the target language has more plural categories.'
+export const REVIEW_CATEGORY_RULE = 'Correction forms use exactly the categories in an item\'s pipeCategories and no other category, even when the target language has more plural categories; the only exception is one entry other for every count where a count message allows it.'
+
 /** Answer forms per source form: a count message with fewer source forms is answered in every target form */
 export function answerFormFactor(item: Pick<AiBatchItem, 'value' | 'pipePluralForms'>): number {
   const target = item.pipePluralForms ?? 1
@@ -175,6 +208,7 @@ function noteFields(config: AiConfig, sourceLocale: string, targetLocale: string
 export function buildUserPayload(batch: AiBatch, ctx: UserPayloadContext): string {
   const hasPlural = batch.items.some(item => item.pluralForm !== undefined)
   const mixed = mixesForms(batch.items)
+  const restricted = restrictedCategories(batch.items, ctx.targetLocale) !== undefined
   const payload = {
     sourceLanguage: language(ctx.sourceLocale),
     targetLanguage: language(ctx.targetLocale),
@@ -183,6 +217,7 @@ export function buildUserPayload(batch: AiBatch, ctx: UserPayloadContext): strin
     ...noteFields(ctx.config, ctx.sourceLocale, ctx.targetLocale, batch.items.map(item => item.value)),
     ...(hasPlural && { pluralForms: ctx.targetPluralForms ?? [] }),
     ...(mixed && { formRule: ONE_FORM_RULE }),
+    ...(restricted && { categoryRule: CATEGORY_RULE }),
     items: batch.items.map(item => ({
       id: item.id,
       ...(ctx.config.includeKeyContext && { key: item.key }),
@@ -213,6 +248,7 @@ export function buildReviewPayload(
     formality: formalityFor(ctx.targetLocale, ctx.config),
     glossary: filterGlossary(ctx.config.glossary, ctx.targetLocale, batch.items.map(item => item.value)),
     ...noteFields(ctx.config, ctx.sourceLocale, ctx.targetLocale, batch.items.map(item => item.value)),
+    ...(restrictedCategories(batch.items, ctx.targetLocale) !== undefined && { categoryRule: REVIEW_CATEGORY_RULE }),
     items: batch.items.map(item => ({
       id: item.id,
       source: item.value,
