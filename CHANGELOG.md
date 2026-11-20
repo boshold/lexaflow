@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.6
+
+### Fixed
+
+- The estimate total of a run counted the first locale's Message Batch share and cache reads twice. `--dry --batch` showed too many batch requests and too few, even negative, synchronous follow-ups, and the cache-read total of `--dry` was one locale too high (since 0.8.4).
+- The `--max-cost` check after the batch results took its expected follow-ups from that total, so it could let a run through that should have stopped before any follow-up. Total spend stayed within `--max-cost`, since every synchronous follow-up is admitted against the real spend, but such a run stopped inside a locale instead.
+
 ## 0.8.5
 
 ### Added

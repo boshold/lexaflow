@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { AdapterEstimate, AdapterUsage, TranslateResult } from '@bosdev/lexaflow-library'
+import { totalEstimate, type AdapterEstimate, type AdapterUsage, type TranslateResult } from '@bosdev/lexaflow-library'
 import { formatEntryId, renderAcceptedEchoes, renderBatchEstimate, renderBatchRun, renderBatchSizeChanges, renderReviewFlagged, renderBudgetLine, renderEstimate, renderStop, renderUsage } from '../../src/cli/report.js'
 import { translationResult } from '../helpers/group-engine.js'
 
@@ -226,6 +226,12 @@ describe('Message Batches reports', () => {
     expect(renderBatchEstimate(estimate({ requests: 12, paidEquivalentUsd: 1.5, batch: { requests: 10, paidEquivalentUsd: 1.2 } })))
       .toBe('Batch: 10 request(s) at batch prices $1.20, synchronous follow-ups 2 request(s) $0.30 (no cache marker in the batch)')
     expect(renderBatchEstimate(estimate())).toBeUndefined()
+  })
+
+  it('shows the follow-ups of all locales of a dry run, none counted negative', () => {
+    const locale = estimate({ requests: 110, paidEquivalentUsd: 1.2, cacheReadTokens: 30, batch: { requests: 100, paidEquivalentUsd: 1 } })
+    expect(renderBatchEstimate(totalEstimate([locale, locale, locale])!))
+      .toBe('Batch: 300 request(s) at batch prices $3.00, synchronous follow-ups 30 request(s) $0.60 (no cache marker in the batch)')
   })
 
   it('reports the batch of a run and what went synchronously', () => {

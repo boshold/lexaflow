@@ -63,6 +63,26 @@ describe('grouped pipeline with Message Batches', () => {
     expect(JSON.parse(await readFile(join(f.cwd, 'out', 'de.json'), 'utf8'))).toEqual({ shelf: 'de Shelf', loans: 'de Loans' })
   })
 
+  it('passes the follow-ups of every locale to the check after the results, the first locale counted once', async () => {
+    const f = await fixture()
+    // per locale: 2 requests, 1 in the batch at $0.50, 1 synchronous follow-up at $0.20
+    const context: GroupedPipelineContext = { ...f.context, estimateOffline: async () => ({ requests: 2, inputTokens: 100, outputTokens: 10, cacheReadTokens: 5,
+      costUsd: 0.7, paidEquivalentUsd: 0.7, model: 'anthropic/claude-sonnet-5-5', billing: 'paid', batch: { requests: 1, paidEquivalentUsd: 0.5 } }) }
+    const result = await runGroupedPipeline(context, { batch: true, maxCost: 10 })
+    expect(result.estimate?.total).toMatchObject({ requests: 4, cacheReadTokens: 10, batch: { requests: 2, paidEquivalentUsd: 1 } })
+    const request = vi.mocked(f.batch.prepare).mock.calls[0]![0]
+    expect(request.followUpUsd).toBeCloseTo(0.4, 10)
+    expect(request.batchRequestUsd).toBeCloseTo(0.5, 10)
+  })
+
+  it('passes no negative follow-ups when the batch share exceeds the paid estimate', async () => {
+    const f = await fixture()
+    const context: GroupedPipelineContext = { ...f.context, estimateOffline: async () => ({ requests: 1, inputTokens: 100, outputTokens: 10,
+      costUsd: 0.4, paidEquivalentUsd: 0.4, model: 'anthropic/claude-sonnet-5-5', billing: 'paid', batch: { requests: 1, paidEquivalentUsd: 0.5 } }) }
+    await runGroupedPipeline(context, { batch: true, maxCost: 10 })
+    expect(vi.mocked(f.batch.prepare).mock.calls[0]![0].followUpUsd).toBe(0)
+  })
+
   it('stops a run without --batch while a batch is recorded, so nothing is paid twice', async () => {
     const f = await fixture()
     await recordBatch(f.stateFile)

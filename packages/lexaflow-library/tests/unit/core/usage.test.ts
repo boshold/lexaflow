@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { sumEstimate, sumUsage } from '../../../src/core/usage.js'
+import { sumEstimate, sumUsage, totalEstimate } from '../../../src/core/usage.js'
 import type { AdapterUsage } from '../../../src/types/adapter.js'
 
 function usage(overrides: Partial<AdapterUsage> = {}): AdapterUsage {
@@ -27,5 +27,22 @@ describe('sumUsage', () => {
 
   it('omits billing when neither side has one', () => {
     expect(sumUsage(usage(), usage())).not.toHaveProperty('billing')
+  })
+})
+
+describe('totalEstimate', () => {
+  it('sums the batch share and cache reads of every locale once', () => {
+    const locale = (cacheReadTokens: number) => usage({ requests: 110, inputTokens: 1000, cacheReadTokens, paidEquivalentUsd: 1.2, costUsd: 1.2, billing: 'paid', batch: { requests: 100, paidEquivalentUsd: 1 } })
+    const total = totalEstimate([locale(30), locale(20), locale(10)])
+    expect(total).toMatchObject({ requests: 330, inputTokens: 3000, cacheReadTokens: 60, batch: { requests: 300, paidEquivalentUsd: 3 } })
+    expect(total?.paidEquivalentUsd).toBeCloseTo(3.6, 10)
+  })
+
+  it('returns a copy for one locale and undefined for none', () => {
+    const only = usage({ batch: { requests: 1, paidEquivalentUsd: 0.05 } })
+    expect(totalEstimate([only])).toEqual(only)
+    expect(totalEstimate([only])).not.toBe(only)
+    expect(totalEstimate([only])?.batch).not.toBe(only.batch)
+    expect(totalEstimate([])).toBeUndefined()
   })
 })

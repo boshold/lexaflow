@@ -33,7 +33,7 @@ import { consistencyIndexForLocale, leftoverIndexForLocale, unchangedInOtherLoca
 import { localeLanguage } from './locale-language.js'
 import { REVIEW_CHECKS } from './review-memory.js'
 import { planMessageWork } from './work-planner.js'
-import { getOperationUsage, getErrorUsage, priorSpend, sumEstimate, sumUsage } from './usage.js'
+import { getOperationUsage, getErrorUsage, priorSpend, sumUsage, totalEstimate } from './usage.js'
 
 export interface GroupedPipelineContext {
   config: unknown
@@ -316,8 +316,8 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: G
             }
           }
         }
-        const first = Object.values(estimates)[0]
-        if (first) result.estimate = { perLocale: estimates, total: Object.values(estimates).reduce(sumEstimate, { ...first, requests: 0, inputTokens: 0, outputTokens: 0, costUsd: 0, paidEquivalentUsd: 0 }) }
+        const total = totalEstimate(Object.values(estimates))
+        if (total) result.estimate = { perLocale: estimates, total }
       }
       const estimate = result.estimate?.total
       if (maxCostUsd !== undefined && estimate !== undefined) {
@@ -371,7 +371,7 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: G
         if (support === undefined) throw new BatchStateError('BATCH_UNSUPPORTED', 'Message Batches need ai.provider anthropic', stateFile)
         const estimate = result.estimate?.total
         const followUpUsd = estimate?.paidEquivalentUsd != null && estimate.batch?.paidEquivalentUsd != null
-          ? estimate.paidEquivalentUsd - estimate.batch.paidEquivalentUsd : undefined
+          ? Math.max(0, estimate.paidEquivalentUsd - estimate.batch.paidEquivalentUsd) : undefined
         const batchRequestUsd = estimate?.batch?.paidEquivalentUsd != null && estimate.batch.requests > 0
           ? estimate.batch.paidEquivalentUsd / estimate.batch.requests : undefined
         const prepared = await control.wait(support.prepare({

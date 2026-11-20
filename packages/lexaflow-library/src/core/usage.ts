@@ -48,6 +48,13 @@ export function sumEstimate(a: AdapterEstimate, b: AdapterEstimate): AdapterEsti
   }
 }
 
+/** Sum of per-locale estimates; undefined when there is none. No seed, so every field is summed exactly once */
+export function totalEstimate(estimates: readonly AdapterEstimate[]): AdapterEstimate | undefined {
+  const [first, ...rest] = estimates
+  if (first === undefined) return undefined
+  return rest.reduce(sumEstimate, { ...first, ...(first.batch === undefined ? {} : { batch: { ...first.batch } }) })
+}
+
 const nullableCount = z.number().nonnegative().nullable()
 const UsageSchema = z.object({
   requests: z.number().int().nonnegative(),
