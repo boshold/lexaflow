@@ -6,6 +6,10 @@ export interface TextChecks {
   targetLocale: string
   encoding: boolean
   script: boolean
+  /** Unpaired double quotes fail new model output (adapter only) */
+  quotes?: boolean
+  /** Zero-width characters the source does not have: stripped (U+200B, U+FEFF, U+2060) or failed (joiners); adapter only */
+  invisible?: boolean
   /** `qa.script.allow` of the target locale */
   allow: readonly string[]
 }

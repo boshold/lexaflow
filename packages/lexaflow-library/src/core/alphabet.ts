@@ -29,6 +29,24 @@ const LATIN_EXTRA: Record<string, string> = {
   is: '',
 }
 
+/** Accented letters of a Latin-script language's own alphabet (upper and lower case), without loanword letters */
+export const NATIVE_LATIN: Record<string, string> = {
+  af: 'ÊËÎÏÔÛêëîïôû', az: 'ÇƏĞİÖŞÜçəğıöşü', bs: 'ČĆĐŠŽčćđšž', ca: 'ÀÇÉÈÍÏÒÓÚÜĿàçéèíïòóúüŀ', cs: 'ÁČĎÉĚÍŇÓŘŠŤÚŮÝŽáčďéěíňóřšťúůýž',
+  cy: 'ÂÊÎÔÛŴŶâêîôûŵŷ', da: 'ÆØÅæøå', de: 'ÄÖÜäöüßẞ', en: '', eo: 'ĈĜĤĴŜŬĉĝĥĵŝŭ', es: 'ÁÉÍÑÓÚÜáéíñóúü', et: 'ÄÕÖÜŠŽäõöüšž',
+  eu: 'Ññ', fi: 'ÅÄÖåäöŠšŽž', fil: '', fr: 'ÀÂÆÇÉÈÊËÎÏÔŒÙÛÜŸàâæçéèêëîïôœùûüÿ', ga: 'ÁÉÍÓÚáéíóú', gl: 'ÁÉÍÓÚÑÜáéíóúñü',
+  hr: 'ČĆĐŠŽčćđšž', hu: 'ÁÉÍÓÖŐÚÜŰáéíóöőúüű', id: '', is: 'ÁÐÉÍÓÚÝÞÆÖáðéíóúýþæö', it: 'ÀÈÉÌÍÎÒÓÙÚàèéìíîòóùú', lb: 'ÄËÉäëé',
+  lt: 'ĄČĘĖĮŠŲŪŽąčęėįšųūž', lv: 'ĀČĒĢĪĶĻŅŠŪŽāčēģīķļņšūž', ms: '', mt: 'ÀÈÌÒÙĊĠĦŻàèìòùċġħż', nb: 'ÆØÅæøå', nl: 'ÁÉÍÓÚÀÈËÏÖÜĲáéíóúàèëïöüĳ',
+  nn: 'ÆØÅæøå', no: 'ÆØÅæøå', pl: 'ĄĆĘŁŃÓŚŹŻąćęłńóśźż', pt: 'ÁÂÃÀÇÉÊÍÓÔÕÚáâãàçéêíóôõú', ro: 'ĂÂÎȘȚŞŢăâîșțşţ', sk: 'ÁÄČĎÉÍĹĽŇÓÔŔŠŤÚÝŽáäčďéíĺľňóôŕšťúýž',
+  sl: 'ČŠŽčšž', sq: 'ÇËçë', sr: 'ČĆĐŠŽčćđšž', sv: 'ÅÄÖÉåäöé', sw: '', tl: '', tr: 'ÂÇĞİÎÖŞÛÜâçğıîöşûü',
+}
+
+/** Whether a letter belongs to the alphabet of a Latin-script locale; every letter does where the alphabet is not known */
+export function nativeLetter(locale: string): (char: string) => boolean {
+  const own = NATIVE_LATIN[localeLanguage(locale)]
+  if (own === undefined || localeScript(locale) !== 'Latn') return char => /\p{L}/u.test(char)
+  return char => /^[A-Za-z]$/.test(char) || own.includes(char)
+}
+
 const RUSSIAN = 'А-яЁё'
 /** Cyrillic letters beyond Russian in the alphabet of a language */
 const CYRILLIC_EXTRA: Record<string, string> = {

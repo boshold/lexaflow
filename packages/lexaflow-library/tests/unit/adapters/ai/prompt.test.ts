@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { AiConfigSchema } from '../../../../src/adapters/ai/schema.js'
 import {
   CATEGORY_RULE,
+  FIXED_VARIABLE_RULE,
   ONE_FORM_RULE,
   restrictedCategories,
   responseShape,
@@ -254,6 +255,20 @@ describe('AI prompt builder', () => {
     expect(payload.parse(JSON.parse(buildUserPayload(batch, { sourceLocale: 'en', targetLocale: 'es', config: config() }))).categoryRule).toBe(CATEGORY_RULE)
     expect(payload.parse(JSON.parse(buildUserPayload(batch, { sourceLocale: 'en', targetLocale: 'de', config: config() }))).categoryRule).toBeUndefined()
     expect(CATEGORY_RULE).toContain('no other category, even when the target language has more plural categories')
+  })
+
+  it('names the variables besides the count of a count message, with a rule only in such requests', () => {
+    const c = '<x id="1">count</x>'
+    const t = '<x id="2">total</x>'
+    const item = (id: string, value: string, countMessage = true) => ({ id, key: id, value, pipePluralForms: 2, ...(countMessage && { countMessage: true }), countVariables: ['count'] })
+    const payload = z.looseObject({ variableRule: z.string().optional(), items: z.array(z.looseObject({ id: z.string(), fixedVariables: z.array(z.string()).optional() })) })
+    const build = (items: ReturnType<typeof item>[]) => payload.parse(JSON.parse(buildUserPayload({ items, idMap: new Map(items.map(entry => [entry.id, [entry.key]])) }, { sourceLocale: 'en', targetLocale: 'fr', config: config() })))
+    const mixed = build([item('1', `${c} of ${t} books | ${c} of ${t} books`), item('2', `${c} loans | ${c} loans`), item('3', `${t} shelves`, false)])
+    expect(mixed.variableRule).toBe(FIXED_VARIABLE_RULE)
+    expect(mixed.items.map(entry => entry.fixedVariables)).toEqual([['total'], undefined, undefined])
+    expect(build([item('2', `${c} loans | ${c} loans`)]).variableRule).toBeUndefined()
+    expect(FIXED_VARIABLE_RULE).toContain('keep the same wording in every form, chosen so that it is correct for any value of that variable')
+    expect(FIXED_VARIABLE_RULE).toContain('Only the words that belong to the count change between forms')
   })
 
   it('keeps a request without plural items byte-identical', () => {

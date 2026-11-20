@@ -5,6 +5,7 @@ import { filterGlossary, filterTermNotes } from './glossary.js'
 import type { TermNote } from './glossary.js'
 import { requiredPluralForms, singletonMagnitudeForProfile } from '../../core/plural-profile.js'
 import { parseTokens, splitPipePluralForms } from '../../core/tokenizer.js'
+import { DEFAULT_COUNT_VARIABLES } from '../../core/plurals.js'
 
 export type PromptFormality = 'formal' | 'informal' | null
 
@@ -175,10 +176,22 @@ function optionalCountForms(item: AiBatchItem): Array<{ index: number; variables
   })
 }
 
+/** Variables of a count message besides its count ("{count} of {total} books"): their nouns do not follow the count */
+function fixedVariables(item: Pick<AiBatchItem, 'countMessage' | 'countVariables' | 'value'>): string[] {
+  if (item.countMessage !== true) return []
+  const counts = item.countVariables ?? DEFAULT_COUNT_VARIABLES
+  const names = [...new Set(parseTokens(item.value).map(token => token.name).filter(name => /^\w+$/.test(name)))]
+  if (!names.some(name => counts.includes(name))) return []
+  return names.filter(name => !counts.includes(name))
+}
+
+export const FIXED_VARIABLE_RULE = 'An item with fixedVariables is a count message whose form is chosen by its count alone. Words that belong to a variable in fixedVariables (such as the noun counted by another number) keep the same wording in every form, chosen so that it is correct for any value of that variable: use the plural or a neutral construction such as "total: {total}". Only the words that belong to the count change between forms.'
+
 /** `statesOneForm`: a one-form item names its single form, for requests that also contain plural items */
-function pipeFields(item: AiBatchItem, statesOneForm = false): { pipeForms?: number; pipeCategories?: string; optionalCountForms?: Array<{ index: number; variables: string[] }> } {
+function pipeFields(item: AiBatchItem, statesOneForm = false): { pipeForms?: number; pipeCategories?: string; optionalCountForms?: Array<{ index: number; variables: string[] }>; fixedVariables?: string[] } {
   const optional = optionalCountForms(item)
-  const omission = optional.length ? { optionalCountForms: optional } : {}
+  const fixed = fixedVariables(item)
+  const omission = { ...(optional.length > 0 && { optionalCountForms: optional }), ...(fixed.length > 0 && { fixedVariables: fixed }) }
   if (item.pipePluralForms === 1 && statesOneForm) return { pipeForms: 1, ...omission }
   if (item.pipePluralForms === undefined || item.pipePluralForms < 2) return omission
   const categories = formCategories(item)
@@ -218,6 +231,7 @@ export function buildUserPayload(batch: AiBatch, ctx: UserPayloadContext): strin
     ...(hasPlural && { pluralForms: ctx.targetPluralForms ?? [] }),
     ...(mixed && { formRule: ONE_FORM_RULE }),
     ...(restricted && { categoryRule: CATEGORY_RULE }),
+    ...(batch.items.some(item => fixedVariables(item).length > 0) && { variableRule: FIXED_VARIABLE_RULE }),
     items: batch.items.map(item => ({
       id: item.id,
       ...(ctx.config.includeKeyContext && { key: item.key }),
@@ -249,6 +263,7 @@ export function buildReviewPayload(
     glossary: filterGlossary(ctx.config.glossary, ctx.targetLocale, batch.items.map(item => item.value)),
     ...noteFields(ctx.config, ctx.sourceLocale, ctx.targetLocale, batch.items.map(item => item.value)),
     ...(restrictedCategories(batch.items, ctx.targetLocale) !== undefined && { categoryRule: REVIEW_CATEGORY_RULE }),
+    ...(batch.items.some(item => fixedVariables(item).length > 0) && { variableRule: FIXED_VARIABLE_RULE }),
     items: batch.items.map(item => ({
       id: item.id,
       source: item.value,

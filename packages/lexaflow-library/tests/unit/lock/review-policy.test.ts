@@ -15,8 +15,17 @@ const target: TargetState = { valueHash: 'a'.repeat(64), inputHash: 'b'.repeat(6
 const context = { valueHash: target.valueHash, inputHash: target.inputHash, policyHash: reviewPolicyHash({}), structurallyValid: true }
 
 describe('group review policy', () => {
-  it('hashes canonical resolved policy and all fifteen QA checks', () => {
-    expect(QA_CHECKS).toHaveLength(15)
+  it('keeps the hash of a policy without the quotes and invisible checks, which count only at another severity', () => {
+    expect(reviewPolicyHash({ qa: { severity: { quotes: 'warning', invisible: 'warning' } } })).toBe(reviewPolicyHash({}))
+    expect(reviewPolicyHash({ qa: { severity: { invisible: 'off' } } })).not.toBe(reviewPolicyHash({}))
+    expect(reviewPolicyHash({ qa: { severity: { quotes: 'error' } } })).not.toBe(reviewPolicyHash({}))
+    // Hashes of 0.8.7: review memory recorded then stays valid
+    expect(reviewPolicyHash({})).toBe('b342d9c0976fdc04af6ead85f74fd94f826fb8adf1d5065a81e79f069de617c6')
+    expect(reviewPolicyHash({ qa: { severity: { encoding: 'off' } }, glossary: { a: 'b' } })).toBe('eebdea81fda8426a84122f01482eefbb5e4a45092f49e9efd47d2656074a8342')
+  })
+
+  it('hashes canonical resolved policy and all seventeen QA checks', () => {
+    expect(QA_CHECKS).toHaveLength(17)
     expect(reviewPolicyHash({ glossary: { b: 'B', a: 'A' } })).toBe(reviewPolicyHash({ glossary: { a: 'A', b: 'B' } }))
     expect(reviewPolicyHash({})).toBe(reviewPolicyHash({
       qa: { severity: DEFAULT_SEVERITY, script: { allow: [] }, pluralForms: { minLengthRatio: 0.4 }, leftover: { minLength: 5, ignore: [] },

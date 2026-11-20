@@ -14,6 +14,8 @@ export const QA_CHECKS = [
   'alphabet',
   'leftover',
   'inconsistent',
+  'quotes',
+  'invisible',
 ] as const
 
 export type QaCheck = typeof QA_CHECKS[number]

@@ -112,6 +112,8 @@ interface CallState {
   collapsedForms: number
   /** Count messages whose forms of unlisted categories were dropped */
   droppedForms: number
+  /** Answers accepted after their mis-decoded characters were repaired */
+  repairedEncoding: number
   /** Set by a budget or quota stop of a batch-mode call: paid batch results are still applied, nothing else is sent */
   replayOnly?: QuotaExhaustedError | BudgetExhaustedError
 }
@@ -385,6 +387,7 @@ export class AiAdapter implements TranslationAdapter {
       prefixUses: new Map(),
       collapsedForms: 0,
       droppedForms: 0,
+      repairedEncoding: 0,
     })
     if (this.quotaPause !== undefined && this.clock.now() < this.quotaPause.until) return this.quotaPause.message
     this.quotaPause = undefined
@@ -529,6 +532,7 @@ export class AiAdapter implements TranslationAdapter {
       ...(acceptedEchoIds.length > 0 && { acceptedEchoes: acceptedEchoIds.length, acceptedEchoIds }),
       ...(this.state(request).collapsedForms > 0 && { collapsedForms: this.state(request).collapsedForms }),
       ...(this.state(request).droppedForms > 0 && { droppedForms: this.state(request).droppedForms }),
+      ...(this.state(request).repairedEncoding > 0 && { repairedEncoding: this.state(request).repairedEncoding }),
       ...(reviewFlagged && { reviewFlagged }),
       ...(reviewAccepted && reviewAccepted.length > 0 && { reviewAccepted }),
       usage: this.state(request).usage.snapshot(),
@@ -1185,6 +1189,7 @@ export class AiAdapter implements TranslationAdapter {
     })
     if (verified.ok && verified.collapsedForms) this.state(request).collapsedForms++
     if (verified.ok && verified.droppedForms) this.state(request).droppedForms++
+    if (verified.ok && verified.repairedEncoding) this.state(request).repairedEncoding++
     return verified
   }
 
@@ -1193,6 +1198,8 @@ export class AiAdapter implements TranslationAdapter {
       targetLocale,
       encoding: this.qa.severity?.encoding !== 'off',
       script: this.qa.severity?.script !== 'off',
+      quotes: this.qa.severity?.quotes !== 'off',
+      invisible: this.qa.severity?.invisible !== 'off',
       allow: localeListFor(this.qa.script?.allow, targetLocale),
     }
   }

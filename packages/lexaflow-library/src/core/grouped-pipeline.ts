@@ -66,6 +66,7 @@ const ResponseSchema = z.object({
   batchSizeChanges: z.array(z.object({ afterBatch: z.number().int().nonnegative(), from: z.number().positive(), to: z.number().positive() })).optional(),
   collapsedForms: z.number().int().positive().optional(),
   droppedForms: z.number().int().positive().optional(),
+  repairedEncoding: z.number().int().positive().optional(),
 })
 const ReviewCheckSchema = z.enum(REVIEW_CHECKS)
 const snapshotOf = (file: string, bytes: Uint8Array | null): TransactionSnapshot => ({ file, hash: bytes === null ? null : hash(bytes) })
@@ -450,6 +451,7 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: G
         if (checked.batchSizeChanges !== undefined) result.batchSizeChanges = { ...result.batchSizeChanges, [locale]: checked.batchSizeChanges }
         if (checked.collapsedForms !== undefined) result.collapsedForms = { ...result.collapsedForms, [locale]: (result.collapsedForms?.[locale] ?? 0) + checked.collapsedForms }
         if (checked.droppedForms !== undefined) result.droppedForms = { ...result.droppedForms, [locale]: (result.droppedForms?.[locale] ?? 0) + checked.droppedForms }
+        if (checked.repairedEncoding !== undefined) result.repairedEncoding = { ...result.repairedEncoding, [locale]: (result.repairedEncoding?.[locale] ?? 0) + checked.repairedEncoding }
         const seen = new Set<string>()
         const duplicates = new Set<string>()
         let unknown = false

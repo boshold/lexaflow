@@ -495,9 +495,14 @@ describe('AI translation verifier encoding and script checks', () => {
   }
 
   it('rejects mis-decoded characters unless the source has them too', () => {
-    expect(failures('The café', 'Das CafĂŠ', checks('de'))).toEqual([
-      'encoding: encoding: mis-decoded characters "ĂŠ"; write every character as proper Unicode text',
+    expect(failures('The café', 'Das Caf\uFFFD', checks('de'))).toEqual([
+      'encoding: encoding: mis-decoded characters "\uFFFD"; write every character as proper Unicode text',
     ])
+    expect(verifyItem({ source: 'The shelf', translation: 'Das BÃ¼cherregal', interpolation, textChecks: checks('de') })).toEqual({ ok: true, text: 'Das Bücherregal', repairedEncoding: true })
+    // "é" is no letter of the German alphabet: not repaired, retried
+    expect(verifyItem({ source: 'The café', translation: 'Das CafĂ©', interpolation, textChecks: checks('de') }).ok).toBe(false)
+    // "ĂŠ" reads as "Ê" through windows-1250 and "é" through iso-8859-2: not repaired, retried
+    expect(verifyItem({ source: 'The café', translation: 'Das CafĂŠ', interpolation, textChecks: checks('de') }).ok).toBe(false)
     expect(failures('Тихий доРјик', 'Тихий доРјик', checks('ru'))).toEqual([])
     expect(failures('The café', 'Das CafĂŠ', checks('de', { encoding: false }))).toEqual([])
     expect(failures('Once more', 'ÎNCĂ\u00A0O DATĂ', checks('ro'))).toEqual([])

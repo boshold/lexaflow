@@ -15,6 +15,7 @@ import type { PriceLookup } from '../../../../src/adapters/ai/usage.js'
 import { scriptedModel, translatorModel } from './mock-model.js'
 import { acceptsTemperature } from '../../../../src/adapters/ai/provider-info.js'
 import { misDecoded } from '../../../../src/core/encoding.js'
+import { garble } from '../../core/code-page-garble.js'
 
 const loggerMocks = vi.hoisted(() => ({
   debug: vi.fn(),
@@ -184,7 +185,7 @@ describe('AiAdapter', () => {
   })
 
   it.each([
-    { name: 'mis-decoded characters', source: 'The café', wrong: 'Das CafĂŠ', right: 'Das Café', problem: 'encoding: mis-decoded characters' },
+    { name: 'mis-decoded characters it cannot repair', source: 'The café', wrong: 'Das Caf\uFFFD', right: 'Das Café', problem: 'encoding: mis-decoded characters' },
     { name: 'letters of a foreign script', source: 'Pear', wrong: 'Birne 梨', right: 'Birne', problem: 'script: letters of a script de does not use (梨)' },
   ])('retries a translation with $name', async ({ source, wrong, right, problem }) => {
     const model = scriptedModel([output(wrong), output(right)])
@@ -193,6 +194,66 @@ describe('AiAdapter', () => {
     await expect(adapter.translateBatch(request([source]))).resolves.toMatchObject({ translations: [{ id: 'app::key0', translatedValue: right }] })
     expect(model.doGenerateCalls).toHaveLength(2)
     expect(JSON.stringify(model.doGenerateCalls[1]!.prompt)).toContain(problem)
+  })
+
+  it('repairs mis-decoded characters without a retry and keeps the placeholders', async () => {
+    const broken = (text: string) => garble(text, 'windows-1250')
+    const model = scriptedModel([output(`<x id="1">count</x> ${broken('ouvrages empruntés')} à la ${broken('bibliothèque')}`)])
+    const adapter = new AiAdapter(config('google'), translation, { model })
+
+    const result = await adapter.translateBatch({ sourceLocale: 'en', targetLocale: 'fr', texts: [{ id: 'app::loans', key: 'loans', value: '<x id="1">count</x> books borrowed from the library' }] })
+
+    expect(result.translations).toEqual([{ id: 'app::loans', translatedValue: '<x id="1">count</x> ouvrages empruntés à la bibliothèque' }])
+    expect(result.repairedEncoding).toBe(1)
+    expect(model.doGenerateCalls).toHaveLength(1)
+  })
+
+  it('retries a repairable answer that fails another check', async () => {
+    const broken = garble('ouvrages empruntés', 'windows-1250')
+    const model = scriptedModel([output(broken), output('<x id="1">count</x> ouvrages empruntés')])
+    const adapter = new AiAdapter(config('google'), translation, { model })
+
+    const result = await adapter.translateBatch({ sourceLocale: 'en', targetLocale: 'fr', texts: [{ id: 'app::loans', key: 'loans', value: '<x id="1">count</x> borrowed books' }] })
+
+    expect(result.translations).toEqual([{ id: 'app::loans', translatedValue: '<x id="1">count</x> ouvrages empruntés' }])
+    expect(result.repairedEncoding).toBeUndefined()
+    expect(model.doGenerateCalls).toHaveLength(2)
+  })
+
+  it('retries an answer with a stray double quote and writes it with the quotes check off', async () => {
+    const model = scriptedModel([output('Ouvrages empruntés"'), output('Ouvrages empruntés')])
+    const adapter = new AiAdapter(config('google'), translation, { model })
+    await expect(adapter.translateBatch({ sourceLocale: 'en', targetLocale: 'fr', texts: [{ id: 'app::return', key: 'return', value: 'Borrowed books' }] }))
+      .resolves.toMatchObject({ translations: [{ id: 'app::return', translatedValue: 'Ouvrages empruntés' }] })
+    expect(model.doGenerateCalls).toHaveLength(2)
+    expect(JSON.stringify(model.doGenerateCalls[1]!.prompt)).toContain('quotes: ends with')
+
+    const off = new AiAdapter(config('google'), translation, { model: scriptedModel([output('Ouvrages empruntés"')]), qa: { severity: { quotes: 'off' } } })
+    await expect(off.translateBatch({ sourceLocale: 'en', targetLocale: 'fr', texts: [{ id: 'app::return', key: 'return', value: 'Borrowed books' }] }))
+      .resolves.toMatchObject({ translations: [{ id: 'app::return', translatedValue: 'Ouvrages empruntés"' }] })
+  })
+
+  it('repairs each mis-decoded item of an answer whose items are clean, broken or mixed', async () => {
+    const broken = (text: string) => garble(text, 'windows-1250')
+    const model = scriptedModel([output('Ouvrages empruntés', broken('Bibliothèque réouverte'), `Prêts ${broken('prolongés')} à la bibliothèque`)])
+    const adapter = new AiAdapter(config('google'), translation, { model })
+
+    const result = await adapter.translateBatch({ ...request(['Borrowed books', 'Library reopened', 'Loans extended at the library']), targetLocale: 'fr' })
+
+    expect(result.translations.map(item => item.translatedValue)).toEqual(['Ouvrages empruntés', 'Bibliothèque réouverte', 'Prêts prolongés à la bibliothèque'])
+    expect(result.repairedEncoding).toBe(2)
+    expect(model.doGenerateCalls).toHaveLength(1)
+  })
+
+  it('strips zero-width spaces without a retry and retries a joiner in a Latin locale', async () => {
+    const model = scriptedModel([output('Ouvrages\u200B empruntés', 'Bibliothèque\u200C'), { json: { items: [{ id: '2', text: 'Bibliothèque' }] } }])
+    const adapter = new AiAdapter(config('google'), translation, { model })
+
+    const result = await adapter.translateBatch({ ...request(['Borrowed books', 'Library']), targetLocale: 'fr' })
+
+    expect(result.translations.map(item => item.translatedValue)).toEqual(['Ouvrages empruntés', 'Bibliothèque'])
+    expect(model.doGenerateCalls).toHaveLength(2)
+    expect(JSON.stringify(model.doGenerateCalls[1]!.prompt)).toContain('invisible: invisible characters U+200C')
   })
 
   it('fails a value that keeps foreign-script letters after the retries, and accepts a mixed word or an allowed letter', async () => {

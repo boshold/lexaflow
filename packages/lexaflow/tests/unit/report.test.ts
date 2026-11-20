@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { totalEstimate, type AdapterEstimate, type AdapterUsage, type TranslateResult } from '@bosdev/lexaflow-library'
-import { formatEntryId, renderAcceptedEchoes, renderBatchEstimate, renderBatchRun, renderBatchSizeChanges, renderCollapsedForms, renderDroppedForms, renderReviewFlagged, renderBudgetLine, renderEstimate, renderStop, renderUsage } from '../../src/cli/report.js'
+import { formatEntryId, renderAcceptedEchoes, renderBatchEstimate, renderBatchRun, renderBatchSizeChanges, renderCollapsedForms, renderDroppedForms, renderRepairedEncoding, renderReviewFlagged, renderBudgetLine, renderEstimate, renderStop, renderUsage } from '../../src/cli/report.js'
 import { translationResult } from '../helpers/group-engine.js'
 
 const usage = (overrides: Partial<AdapterUsage> = {}): AdapterUsage => ({
@@ -77,6 +77,12 @@ describe('CLI reports', () => {
     const result = translationResult({ translated: 3, pending: 0, skipped: 0, failed: 0, errors: [], duration: 1, droppedForms: { es: 4 } })
     expect(renderDroppedForms(result)).toBe("Dropped forms es: 4 count message(s) answered with plural categories the locale's rule does not use, kept without them and without a retry")
     expect(renderDroppedForms({ ...result, droppedForms: undefined })).toBeUndefined()
+  })
+
+  it('renders the encoding repairs per locale', () => {
+    const result = translationResult({ translated: 3, pending: 0, skipped: 0, failed: 0, errors: [], duration: 1, repairedEncoding: { fr: 2, cs: 1 } })
+    expect(renderRepairedEncoding(result)).toBe('Repaired encoding fr: 2\nRepaired encoding cs: 1')
+    expect(renderRepairedEncoding({ ...result, repairedEncoding: undefined })).toBeUndefined()
   })
 
   it('renders lowered batch sizes per locale', () => {

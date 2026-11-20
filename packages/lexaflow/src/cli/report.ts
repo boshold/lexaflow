@@ -132,6 +132,14 @@ export function renderDroppedForms(result: TranslateResult): string | undefined 
   return lines.length > 0 ? lines.join('\n') : undefined
 }
 
+/** One line per locale with answers accepted after an encoding repair; undefined when there are none. */
+export function renderRepairedEncoding(result: TranslateResult): string | undefined {
+  const lines = Object.entries(result.repairedEncoding ?? {})
+    .filter(([, count]) => count > 0)
+    .map(([locale, count]) => `Repaired encoding ${locale}: ${count}`)
+  return lines.length > 0 ? lines.join('\n') : undefined
+}
+
 /** With `--batch`: the batch share of the estimate and the synchronous follow-ups */
 export function renderBatchEstimate(estimate: AdapterEstimate): string | undefined {
   if (estimate.batch === undefined) return undefined

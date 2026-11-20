@@ -353,6 +353,16 @@ describe('checkValue', () => {
   const relaxed = (targetLocale: string, qa: QaValueContext['qa'] = {}): QaValueContext => ctx({ targetLocale, qa: { lengthRatio: { min: 0.01, max: 100 }, ...qa } })
   const only = (check: string, found: string[]): string[] => found.filter(finding => finding.startsWith(`${check}:`))
 
+  it('reports a stray double quote the source does not have, and accepts localised quotes', () => {
+    expect(checks('Borrowed books', 'Ouvrages empruntés"', ctx({ targetLocale: 'fr' }))).toContain('quotes: ends with ", which the source does not; the quotes are unpaired')
+    expect(checks('Borrowed "books"', 'Ouvrages « empruntés »', ctx({ targetLocale: 'fr' })).filter(line => line.startsWith('quotes'))).toEqual([])
+  })
+
+  it('reports zero-width characters the source does not have', () => {
+    expect(checks('Borrowed books', 'Ouvrages\u200B empruntés', ctx({ targetLocale: 'fr' }))).toContain('invisible: invisible characters U+200B the source does not have')
+    expect(checks('Borrowed books', 'Ouvrages empruntés', ctx({ targetLocale: 'fr' })).filter(line => line.startsWith('invisible'))).toEqual([])
+  })
+
   it.each(ENCODING_CASES)('encoding: $name ($locale)', ({ locale, source, target, reported, qaOnly }) => {
     expect(only('encoding', checks(source ?? 'Some text here', target, relaxed(locale))))
       .toEqual(reported === null ? [] : [`encoding: mis-decoded characters "${reported}"`])

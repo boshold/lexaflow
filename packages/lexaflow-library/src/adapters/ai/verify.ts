@@ -2,6 +2,9 @@ import { detectEcho } from '../../core/echo.js'
 import { generatedTextFailures, MARKUP_PATTERN, plainText, type TextChecks } from '../../core/generated-text.js'
 import type { EchoOptions } from '../../core/echo.js'
 import { singletonMagnitudeForProfile, type ResolvedPluralProfile } from '../../core/plural-profile.js'
+import { repairMisDecoded } from '../../core/encoding.js'
+import { strayQuote } from '../../core/quotes.js'
+import { invisibleCharacters, stripInvisible } from '../../core/invisible.js'
 import { collapseEqualPipeForms, countPipePluralForms, detectLinkedMessages, detokenize, isSpaceLiteral, parseTokens, splitPipePluralForms } from '../../core/tokenizer.js'
 import type { InterpolationConfig } from '../../types/config.js'
 import type { PluralForm } from '../../types/entry.js'
@@ -21,6 +24,8 @@ export type VerifyFailureCode =
   | 'echo'
   | 'encoding'
   | 'script'
+  | 'quotes'
+  | 'invisible'
 
 export interface VerifyFailure {
   code: VerifyFailureCode
@@ -30,9 +35,10 @@ export interface VerifyFailure {
 export type VerifyResult =
   /**
    * `collapsedForms`: a one-form item came back as equal pipe forms, accepted as one form. `droppedForms`: forms of
-   * categories the item does not list were dropped, all listed ones being present
+   * categories the item does not list were dropped, all listed ones being present. `repairedEncoding`: mis-decoded
+   * characters were turned back into the characters they stand for, and the repaired text passed every check
    */
-  | { ok: true; text: string; collapsedForms?: true; droppedForms?: true }
+  | { ok: true; text: string; collapsedForms?: true; droppedForms?: true; repairedEncoding?: true }
   | { ok: false; failures: VerifyFailure[] }
 
 interface VerifyItemInput {
@@ -298,7 +304,33 @@ export function joinForms(forms: ModelForms, categories: readonly PluralForm[], 
   return unknown.length > 0 ? { text: texts.join(' | '), dropped: true } : { text: texts.join(' | ') }
 }
 
-export function verifyItem(input: VerifyItemInput): VerifyResult {
+/**
+ * Checks a model answer. One rejected by the encoding check is checked once more with its mis-decoded characters
+ * repaired, and accepted only if the repaired answer passes every check.
+ */
+export function verifyItem(answer: VerifyItemInput): VerifyResult {
+  const input = answer.textChecks?.invisible === true ? withoutInvisible(answer) : answer
+  const verified = verifyAnswer(input)
+  const locale = input.textChecks?.encoding === true ? input.textChecks.targetLocale : undefined
+  if (verified.ok || locale === undefined || !verified.failures.some(failure => failure.code === 'encoding')) return verified
+  const translation = repairMisDecoded(input.translation, locale)
+  const forms = input.forms?.map(form => ({ ...form, text: repairMisDecoded(form.text, locale) ?? form.text }))
+  const formsChanged = forms?.some((form, index) => form.text !== input.forms?.[index]?.text) === true
+  if (translation === undefined && !formsChanged) return verified
+  const repaired = verifyAnswer({ ...input, translation: translation ?? input.translation, ...(forms && { forms }) })
+  return repaired.ok ? { ...repaired, repairedEncoding: true } : verified
+}
+
+/** The answer without zero-width spaces, byte order marks and word joiners the source does not have */
+function withoutInvisible(input: VerifyItemInput): VerifyItemInput {
+  return {
+    ...input,
+    translation: stripInvisible(input.source, input.translation),
+    ...(input.forms && { forms: input.forms.map(form => ({ ...form, text: stripInvisible(input.source, form.text) })) }),
+  }
+}
+
+function verifyAnswer(input: VerifyItemInput): VerifyResult {
   const oneFormValid = input.countMessage === true && input.acceptOneForm === true
   if (input.formCategories !== undefined) {
     const joined = joinForms(input.forms ?? [], input.formCategories, oneFormValid)
@@ -408,6 +440,10 @@ function verifyText(original: VerifyItemInput, oneFormValid: boolean): VerifyRes
   }
 
   if (input.textChecks) failures.push(...generatedTextFailures(input.source, text, input.textChecks))
+  const stray = input.textChecks?.quotes === true ? strayQuote(plainText(input.source), plainText(text)) : undefined
+  if (stray !== undefined) failures.push({ code: 'quotes', reason: `quotes: ${stray}; keep double quotes in pairs and add none the source does not have` })
+  const invisible = input.textChecks?.invisible === true ? invisibleCharacters(input.source, text, input.textChecks.targetLocale) : undefined
+  if (invisible !== undefined) failures.push({ code: 'invisible', reason: `invisible: ${invisible}; write no zero-width characters` })
 
   if (failures.length > 0) return { ok: false, failures }
   const accepted = input.countMessage ? collapseEqualPipeForms(text) : text

@@ -179,6 +179,8 @@ export interface TranslateBatchResult {
    * retry. Review corrections repaired the same way are not counted (like collapsed forms).
    */
   droppedForms?: number
+  /** Answers accepted without a retry after their mis-decoded characters were repaired; review corrections are not counted */
+  repairedEncoding?: number
   /** `review: 'flagged'`: items the qa checks flagged for review, of all items */
   reviewFlagged?: { flagged: number; total: number }
   /**

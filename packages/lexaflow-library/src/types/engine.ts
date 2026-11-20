@@ -76,6 +76,8 @@ export interface TranslateResult {
   collapsedForms?: Record<string, number>
   /** Count messages per locale whose forms of unlisted categories were dropped without a retry */
   droppedForms?: Record<string, number>
+  /** Answers per locale accepted after their mis-decoded characters were repaired */
+  repairedEncoding?: Record<string, number>
   /** Pending values of count messages that still have one form where the locale has more plural forms */
   countPending?: number
   /** Locales of the run handled as hand-written (`handWrittenLocales`) */

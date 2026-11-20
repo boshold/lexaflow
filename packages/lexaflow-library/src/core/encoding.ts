@@ -1,4 +1,6 @@
 import { localeLanguage } from './echo.js'
+import { NATIVE_LATIN, nativeLetter } from './alphabet.js'
+import { CODE_PAGE_TABLES } from './code-pages.js'
 
 /**
  * UTF-8 read as a single-byte code page: 2 to 4 adjacent characters whose bytes in that code page decode as
@@ -6,6 +8,7 @@ import { localeLanguage } from './echo.js'
  * text (Ukrainian "Рік": "Рі" is "г" read as windows-1251), so a single hit there needs more evidence.
  */
 interface CodePage {
+  name: string
   bytes: ReadonlyMap<string, number>
   script?: 'Cyrl' | 'Grek'
 }
@@ -15,23 +18,15 @@ const WINDOWS_1252_C1 = '\u20AC\u0081\u201A\u0192\u201E\u2026\u2020\u2021\u02C6\
   + '\u0090\u2018\u2019\u201C\u201D\u2022\u2013\u2014\u02DC\u2122\u0161\u203A\u0153\u009D\u017E\u0178'
 const WINDOWS_1252_HIGH = WINDOWS_1252_C1 + Array.from({ length: 0x60 }, (_, offset) => String.fromCharCode(0xA0 + offset)).join('')
 
-// Bytes 0x80 to 0xFF; TextDecoder has no Mac Central European and its macintosh table depends on ICU
-const MAC_ROMAN = '\u00C4\u00C5\u00C7\u00C9\u00D1\u00D6\u00DC\u00E1\u00E0\u00E2\u00E4\u00E3\u00E5\u00E7\u00E9\u00E8'
-  + '\u00EA\u00EB\u00ED\u00EC\u00EE\u00EF\u00F1\u00F3\u00F2\u00F4\u00F6\u00F5\u00FA\u00F9\u00FB\u00FC'
-  + '\u2020\u00B0\u00A2\u00A3\u00A7\u2022\u00B6\u00DF\u00AE\u00A9\u2122\u00B4\u00A8\u2260\u00C6\u00D8'
-  + '\u221E\u00B1\u2264\u2265\u00A5\u00B5\u2202\u2211\u220F\u03C0\u222B\u00AA\u00BA\u03A9\u00E6\u00F8'
-  + '\u00BF\u00A1\u00AC\u221A\u0192\u2248\u2206\u00AB\u00BB\u2026\u00A0\u00C0\u00C3\u00D5\u0152\u0153'
-  + '\u2013\u2014\u201C\u201D\u2018\u2019\u00F7\u25CA\u00FF\u0178\u2044\u20AC\u2039\u203A\uFB01\uFB02'
-  + '\u2021\u00B7\u201A\u201E\u2030\u00C2\u00CA\u00C1\u00CB\u00C8\u00CD\u00CE\u00CF\u00CC\u00D3\u00D4'
-  + '\uF8FF\u00D2\u00DA\u00DB\u00D9\u0131\u02C6\u02DC\u00AF\u02D8\u02D9\u02DA\u00B8\u02DD\u02DB\u02C7'
-const MAC_CENTRAL_EUROPEAN = '\u00C4\u0100\u0101\u00C9\u0104\u00D6\u00DC\u00E1\u0105\u010C\u00E4\u010D\u0106\u0107\u00E9\u0179'
-  + '\u017A\u010E\u00ED\u010F\u0112\u0113\u0116\u00F3\u0117\u00F4\u00F6\u00F5\u00FA\u011A\u011B\u00FC'
-  + '\u2020\u00B0\u0118\u00A3\u00A7\u2022\u00B6\u00DF\u00AE\u00A9\u2122\u0119\u00A8\u2260\u0123\u012E'
-  + '\u012F\u012A\u2264\u2265\u012B\u0136\u2202\u2211\u0142\u013B\u013C\u013D\u013E\u0139\u013A\u0145'
-  + '\u0146\u0143\u00AC\u221A\u0144\u0147\u2206\u00AB\u00BB\u2026\u00A0\u0148\u0150\u00D5\u0151\u014C'
-  + '\u2013\u2014\u201C\u201D\u2018\u2019\u00F7\u25CA\u014D\u0154\u0155\u0158\u2039\u203A\u0159\u0156'
-  + '\u0157\u0160\u201A\u201E\u0161\u015A\u015B\u00C1\u0164\u0165\u00CD\u017D\u017E\u016A\u00D3\u00D4'
-  + '\u016B\u016E\u00DA\u016F\u0170\u0171\u0172\u0173\u00DD\u00FD\u0137\u017B\u0141\u017C\u0122\u02C7'
+function embeddedTable(name: string): string {
+  const table = CODE_PAGE_TABLES[name]
+  if (table === undefined) throw new Error(`No embedded table for ${name}`)
+  return table
+}
+
+// TextDecoder has no Mac Central European and its macintosh table depends on ICU
+const MAC_ROMAN = embeddedTable('x-mac-roman')
+const MAC_CENTRAL_EUROPEAN = embeddedTable('x-mac-ce')
 
 /** `table`: the characters of bytes 0x80 to 0xFF, else decoded with TextDecoder */
 const CODE_PAGES: ReadonlyArray<{ name: string; table?: string; script?: 'Cyrl' | 'Grek' }> = [
@@ -66,7 +61,7 @@ function loadTables(): Tables {
       bytes.set(char, byte)
       if (byte <= 0xBF) continuation.add(char)
     }
-    return { bytes, ...(script && { script }) }
+    return { name, bytes, ...(script && { script }) }
   })
   const escaped = [...continuation].map(char => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`).join('')
   tables = { pages, continuation: new RegExp(`[${escaped}]`, 'g') }
@@ -267,4 +262,158 @@ export function misDecodedFinding(text: string, locale: string): MisDecoded | un
   const pick = (list: Hit[]): Hit | undefined => list.find(hit => !hit.ownScript || !QUOTES_AND_DASHES.includes(hit.text.slice(1))) ?? list[0]
   const shown = pick(counted.filter(certain)) ?? pick(counted)
   return shown === undefined ? undefined : { text: shown.text, certain: certain(shown) }
+}
+
+const LETTER = /^\p{L}$/u
+const UPPER_CASE = /^\p{Lu}$/u
+
+/** Byte of `char` in `page` at a continuation position: latin-1 keeps 0x80 to 0x9F as C1 controls, a lost 0xA0 arrives as a space */
+function continuationByte(char: string, page: CodePage, twoBytes: boolean): number | undefined {
+  const code = char.charCodeAt(0)
+  if (char === ' ') return twoBytes ? 0xA0 : undefined
+  if (code >= 0x80 && code <= 0x9F) return code
+  const byte = page.bytes.get(char)
+  return byte !== undefined && byte >= 0x80 && byte <= 0xBF ? byte : undefined
+}
+
+/** What `page` reads at `index`: undefined when it cannot encode such a sequence, `null` when its bytes are no UTF-8 character */
+function readAt(text: string, index: number, page: CodePage): { length: number; char: string | null } | undefined {
+  const lead = page.bytes.get(text.charAt(index))
+  if (lead === undefined) return undefined
+  const length = sequenceLength(lead)
+  if (length === 0 || index + length > text.length) return undefined
+  const bytes = [lead]
+  for (let offset = 1; offset < length; offset++) {
+    const byte = continuationByte(text.charAt(index + offset), page, length === 2)
+    if (byte === undefined) return undefined
+    bytes.push(byte)
+  }
+  // A space stands for 0xA0 only where that gives a letter
+  const char = decodeUtf8(bytes) ?? null
+  if (char !== null && text.charAt(index + 1) === ' ' && !LETTER.test(char)) return undefined
+  return { length, char }
+}
+
+/** Code pages the repair reads back: windows-1252 (also latin-1 in the Encoding Standard), windows-1250, iso-8859-2 */
+const REPAIR_PAGES = ['windows-1252', 'windows-1250', 'iso-8859-2']
+/** Latin pages that only veto a repair: a sequence they read as another character may be their garble */
+const WITNESS_PAGES = ['iso-8859-15', 'windows-1257', 'windows-1254', 'windows-1258', 'iso-8859-3', 'iso-8859-4', 'iso-8859-10',
+  'iso-8859-13', 'iso-8859-14', 'iso-8859-16', 'x-mac-roman', 'x-mac-ce']
+
+let repairTables: { pages: CodePage[]; witness: CodePage[] } | undefined
+
+/** Repair and witness pages from the embedded tables, the same on every Node build */
+function repairSet(): { pages: CodePage[]; witness: CodePage[] } {
+  repairTables ??= {
+    pages: REPAIR_PAGES.map(embeddedPage),
+    witness: WITNESS_PAGES.map(embeddedPage),
+  }
+  return repairTables
+}
+
+function embeddedPage(name: string): CodePage {
+  return { name, bytes: tableBytes(embeddedTable(name)) }
+}
+
+function tableBytes(table: string): Map<string, number> {
+  const bytes = new Map<string, number>()
+  for (let byte = 0x80; byte <= 0xFF; byte++) {
+    const char = table.charAt(byte - 0x80)
+    if (char >= '\u00A0' && char !== '\uFFFD' && !bytes.has(char)) bytes.set(char, byte)
+  }
+  return bytes
+}
+
+/**
+ * The character the repair pages read at `index` when all that can encode the sequence agree and no witness page
+ * reads another letter of the language or typography mark there; undefined otherwise
+ */
+function unambiguousAt(text: string, index: number, pages: readonly CodePage[], witness: readonly CodePage[], plausible: Plausible, alphabet: string): { length: number; char: string } | undefined {
+  const reads = pages.map(page => readAt(text, index, page)).filter(read => read !== undefined)
+  const [first] = reads
+  if (first?.char == null || !plausible.test(first.char)) return undefined
+  if (!reads.every(read => read.length === first.length && read.char === first.char)) return undefined
+  // A witness vetoes with another letter of the language or typography: the text may be its garble
+  return witness.every((page) => {
+    const read = readAt(text, index, page)
+    return read?.char == null || read.char === first.char || !targetChar(read.char, alphabet)
+  }) ? { length: first.length, char: first.char } : undefined
+}
+
+/** A lower-case letter between upper-case neighbours ("DEVč") or an upper-case letter after a lower-case one ("cÎté") */
+function wrongCase(decoded: string, before: string, after: string): boolean {
+  if (UPPER_CASE.test(decoded)) return LOWER_CASE.test(before)
+  if (!LOWER_CASE.test(decoded)) return false
+  const neighbours = [before, after].filter(char => LETTER.test(char))
+  return neighbours.length > 0 && neighbours.every(char => UPPER_CASE.test(char))
+}
+
+/** Whether a skip rule keeps the sequence at `index` as written */
+function kept(text: string, index: number, length: number, char: string, plausible: Plausible, native: (char: string) => boolean, alphabet: string): boolean {
+  // The result must be a letter of the target language or typography
+  if (!targetChar(char, alphabet)) return true
+  const first = text.charAt(index)
+  const second = text.charAt(index + 1)
+  if (first === 'Ă' && CLOSERS.includes(second)) return true
+  // Ă is a letter in ro and vi: before a space, no-break space, soft hyphen, dash or another letter it is real text
+  if (plausible.breve && first === 'Ă' && (' \u00A0\u00AD\u2013\u2014'.includes(second) || LETTER.test(second))) return true
+  // Letters of the locale's own alphabet only ("PÄŤ" in sk): real text as likely as a garble
+  if ([...text.slice(index, index + length)].every(item => LETTER.test(item) && native(item))) return true
+  return wrongCase(char, text.charAt(index - 1), text.charAt(index + length))
+}
+
+/** Any sequence a repair page reads as a plausible character, skip rules ignored */
+/**
+ * Whether `text` has a sequence that a repair page reads as a plausible character or a witness page as a letter of
+ * the language, other than the sequences in `repaired` (start → length)
+ */
+function hasResidue(text: string, pages: readonly CodePage[], witness: readonly CodePage[], plausible: Plausible, alphabet: string, repaired: ReadonlyMap<number, number> = new Map()): boolean {
+  const reads = (index: number, list: readonly CodePage[], fits: (char: string) => boolean): boolean =>
+    list.some((page) => {
+      const read = readAt(text, index, page)
+      return read?.char != null && fits(read.char) && repaired.get(index) !== read.length
+    })
+  for (let index = 0; index < text.length; index++) {
+    if (reads(index, pages, char => plausible.test(char)) || reads(index, witness, char => targetChar(char, alphabet))) return true
+  }
+  return false
+}
+
+/** An accented letter of the language's alphabet or typography */
+function targetChar(char: string, alphabet: string): boolean {
+  return alphabet.includes(char) || TYPOGRAPHIC.includes(char)
+}
+
+/**
+ * `text` with its mis-decoded sequences (UTF-8 read as windows-1252, latin-1, windows-1250 or iso-8859-2) turned back
+ * into their characters; correct characters stay, so a mixed answer is repaired too. Conservative: a sequence is
+ * repaired only when every repair page that can encode it reads the same character, no other Latin page reads another
+ * letter of the language there, the result is a letter of the language's alphabet or typography and fits the case of
+ * its word, and no skip rule keeps it. All or nothing: when the answer has another sequence that could be a
+ * mis-decoding, or the result still has one, the result is undefined (the answer is retried). Undefined too when
+ * nothing changes or the language's alphabet is not known. Only for text the encoding check rejected.
+ */
+export function repairMisDecoded(text: string, locale: string): string | undefined {
+  const alphabet = NATIVE_LATIN[localeLanguage(locale)]
+  if (!NON_ASCII.test(text) || alphabet === undefined || localeScript(locale) !== 'Latn') return undefined
+  const { pages, witness } = repairSet()
+  const plausible = plausibleFor(locale)
+  const native = nativeLetter(locale)
+  let repaired = ''
+  const sequences = new Map<number, number>()
+  for (let index = 0; index < text.length;) {
+    const hit = unambiguousAt(text, index, pages, witness, plausible, alphabet)
+    if (hit === undefined || kept(text, index, hit.length, hit.char, plausible, native, alphabet)) {
+      repaired += text.charAt(index)
+      index++
+      continue
+    }
+    repaired += hit.char
+    sequences.set(index, hit.length)
+    index += hit.length
+  }
+  // All or nothing, in the answer (a garble the repair overlaps or leaves) and in the result
+  if (sequences.size === 0 || hasResidue(text, pages, witness, plausible, alphabet, sequences)
+    || hasResidue(repaired, pages, witness, plausible, alphabet) || misDecodedFinding(repaired, locale) !== undefined) return undefined
+  return repaired
 }

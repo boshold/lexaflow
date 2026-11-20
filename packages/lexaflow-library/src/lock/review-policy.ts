@@ -29,6 +29,15 @@ const ReviewPolicySchema = z.object({
   checkRevision: z.string().min(1).default(REVIEW_CHECK_REVISION),
 })
 
+/** Checks added after check revision 6: they count only at a severity other than their default, so existing review memory stays valid */
+const LATER_CHECKS: ReadonlySet<string> = new Set<QaCheck>(['quotes', 'invisible'])
+
+function hashedSeverity(configured: Partial<Record<QaCheck, string>> | undefined): Record<string, string> {
+  const defaults: Record<string, string> = DEFAULT_SEVERITY
+  return Object.fromEntries(Object.entries({ ...DEFAULT_SEVERITY, ...configured })
+    .filter(([check, severity]) => !LATER_CHECKS.has(check) || severity !== defaults[check]))
+}
+
 /** Input is the resolved policy for one locale; unrelated config fields are excluded. */
 export function reviewPolicyHash(input: unknown): string {
   const policy = ReviewPolicySchema.parse(input)
@@ -48,7 +57,7 @@ export function reviewPolicyHash(input: unknown): string {
       pluralForms: { minLengthRatio: qa.pluralForms?.minLengthRatio ?? DEFAULT_PLURAL_FORMS_RATIO },
       script: { allow: qa.script?.allow ?? [] },
       alphabet: { allow: qa.alphabet?.allow ?? [] },
-      severity: { ...DEFAULT_SEVERITY, ...qa.severity },
+      severity: hashedSeverity(qa.severity),
     },
   })).digest('hex')
 }

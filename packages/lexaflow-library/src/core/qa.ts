@@ -8,6 +8,8 @@ import type { LeftoverWordCount, QaCheck, QaConfig, QaFinding, QaSeverity } from
 import { entryId } from '../utils/composite-key.js'
 import { isExactEcho, localeLanguage } from './echo.js'
 import { misDecoded } from './encoding.js'
+import { strayQuote } from './quotes.js'
+import { invisibleCharacters } from './invisible.js'
 import { scriptIssues } from './script.js'
 import { alphabetIssues } from './alphabet.js'
 import { LeftoverIndex, normalizeWord, stemWord } from './leftover.js'
@@ -34,6 +36,8 @@ export const DEFAULT_SEVERITY: Record<QaCheck, QaSeverity> = {
   'alphabet': 'warning',
   'leftover': 'info',
   'inconsistent': 'info',
+  'quotes': 'warning',
+  'invisible': 'warning',
 }
 
 export const DEFAULT_LENGTH_RATIO = { min: 0.3, max: 3 }
@@ -173,7 +177,7 @@ function unchangedFinding(qa: QaConfig, evidence: UnchangedEvidence | undefined)
   return { check: 'unchanged', message: 'same as the source' }
 }
 
-/** The warning checks that only look at text: glossary, unchanged, length, capitalization, encoding, script, alphabet. */
+/** The warning checks that only look at text: glossary, unchanged, length, capitalization, encoding, quotes, invisible, script, alphabet. */
 function textWarnings(
   sourceValue: string,
   /** Source as written in the source file, for `unchangedAllowlist` */
@@ -218,6 +222,11 @@ function textWarnings(
   const garbled = misDecoded(target, ctx.targetLocale)
   const encoding = garbled !== undefined && misDecoded(sourceValue, ctx.targetLocale) === undefined
   if (encoding) findings.push({ check: 'encoding', message: `mis-decoded characters "${garbled}"` })
+
+  const stray = strayQuote(source.plain, output.plain)
+  if (stray !== undefined) findings.push({ check: 'quotes', message: stray })
+  const invisible = invisibleCharacters(sourceValue, target, ctx.targetLocale)
+  if (invisible !== undefined) findings.push({ check: 'invisible', message: invisible })
 
   const scripts = scriptIssues(source.plain, output.plain, ctx.targetLocale, localeListFor(ctx.qa.script?.allow, ctx.targetLocale))
   if (scripts.length > 0) findings.push({ check: 'script', message: scripts.join('; ') })
