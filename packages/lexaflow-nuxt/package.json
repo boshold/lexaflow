@@ -18,10 +18,12 @@
     "registry": "https://registry.npmjs.org"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.types.json",
+    "typecheck:tests": "tsc -p tsconfig.tests.json",
     "build": "tsdown",
     "test": "vitest run",
-    "lint": "echo \"no linter configured\""
+    "test:coverage": "vitest run --coverage",
+    "lint": "oxlint -c ../../.oxlintrc.json src tests"
   },
   "dependencies": {
     "@bosdev/lexaflow-library": "workspace:*",
@@ -29,5 +31,8 @@
   },
   "devDependencies": {
     "@nuxt/schema": "^4.6.4"
+  },
+  "peerDependencies": {
+    "nuxt": "^4.0.0"
   }
 }

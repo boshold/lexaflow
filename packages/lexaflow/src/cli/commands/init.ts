@@ -1,25 +1,24 @@
 import { writeFileSync, mkdirSync, existsSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { createLogger, defineConfig, detectFramework } from '@bosdev/lexaflow-library'
-import type { GlobalOptions } from '../../options.js'
+import { DEFAULT_LOCK_FILE, DEFAULT_OUTPUT_DIR, DEFAULT_SOURCE_LOCALE, createLogger, detectFramework } from '@bosdev/lexaflow-library'
 import { ensureLocalConfigIgnored } from '../provider-picker.js'
-import { ensureTransactionIgnored } from '../transaction-ignore.js'
+import { ensureRunDataIgnored, ensureTransactionIgnored } from '../transaction-ignore.js'
 import { setupLockMergeDriver } from '../lock-merge-driver.js'
+import { EXIT_CODES } from '../exit-codes.js'
 
 const logger = createLogger('cli')
 
-export async function initHandler(opts: GlobalOptions): Promise<number> {
+export async function initHandler(opts: { ci?: boolean }, cwd = process.cwd()): Promise<number> {
   if (opts.ci) {
     logger.error('init command is not available in CI mode')
-    return 2
+    return EXIT_CODES.USAGE
   }
 
-  const cwd = process.cwd()
   const configPath = resolve(cwd, 'lexaflow.config.ts')
 
   if (existsSync(configPath)) {
     logger.error('Config file already exists: lexaflow.config.ts')
-    return 2
+    return EXIT_CODES.USAGE
   }
 
   const framework = detectFramework(cwd) ?? 'vue-i18n'
@@ -48,11 +47,11 @@ export async function initHandler(opts: GlobalOptions): Promise<number> {
   const configContent = `import { defineConfig } from '@bosdev/lexaflow-library'
 
 export default defineConfig({
-  sourceLocale: 'en',
+  sourceLocale: '${DEFAULT_SOURCE_LOCALE}',
   targetLocales: ['de', 'fr'],
   sourceFiles: ['locales/source/**/*.json'],
   outputFormat: '${framework}',
-  outputDir: 'locales',
+  outputDir: '${DEFAULT_OUTPUT_DIR}',
   adapter: 'deepl',
   deepl: {
     apiKey: '$DEEPL_API_KEY',
@@ -81,9 +80,10 @@ export default defineConfig({
   logger.info('Created config: lexaflow.config.ts')
   ensureLocalConfigIgnored(cwd)
   ensureTransactionIgnored(cwd)
-  const mergeDriver = setupLockMergeDriver(cwd, '.lexaflow-lock.json')
+  if (ensureRunDataIgnored(cwd)) logger.info('Git-ignored .lexaflow-calibration.json (local estimate calibration data, written next to the lock file)')
+  const mergeDriver = setupLockMergeDriver(cwd, DEFAULT_LOCK_FILE)
   if (mergeDriver) logger.info(`Registered the lock merge driver for ${mergeDriver.pattern} (.gitattributes and local git config)`)
   logger.info('Run `lexaflow translate` to start translating')
 
-  return 0
+  return EXIT_CODES.OK
 }

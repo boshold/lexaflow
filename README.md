@@ -53,7 +53,7 @@ Import preserves runtime strings and dense arrays, not lost DSL context or trans
 
 For CI:
 
-- `--check` translates and writes nothing. It exits with code 3 when work is unresolved in the selected mode, and 0 otherwise. It needs no provider, estimate, or API key. Missing mode checks absence only; incremental mode also reports stale, invalid, untracked, drifted, or count-incomplete work, including protected values.
+- `--check` translates and writes nothing. It exits with code 3 when work is unresolved in the selected mode, and 0 otherwise. It lists the pending keys per locale by reason (`missing`, `stale`, `invalid`, ...), ten per locale in text; `--json` has the list in `pendingGroups` (at most 50 per locale) and the rest counted in `pendingGroupsOmitted`. `status` lists them the same way. It needs no provider, estimate, or API key. Missing mode checks absence only; incremental mode also reports stale, invalid, untracked, drifted, or count-incomplete work, including protected values.
 - `--non-interactive` never shows a prompt, also in a terminal. Without a terminal there is no prompt anyway. Use it in a job that translates; saving or committing the result is the consumer workflow's choice.
 - `--ci` is kept for existing setups: no prompts, and the command exits with an error after translating when anything was translated or failed.
 
@@ -76,7 +76,7 @@ translation: { mode: 'incremental', humanEdits: 'preserve' }
 | `--force` | Refresh selected eligible messages; still preserve protected values by default |
 | `--force --include-adopted` | Explicitly replace protected values in the selected scope. An explicit `--human-edits preserve` conflicts |
 | `adopt --origin machine` | Accept present values as machine-made: a changed source makes them stale and incremental runs retranslate them. Refused for hand-written locales |
-| `--prune` | Explicitly remove selected orphan target leaves in incremental mode. Other locales and namespaces remain untouched |
+| `--prune` | Explicitly remove selected orphan target leaves in incremental mode, including an orphan that blocks a key turned into a namespace or back (`OUTPUT_PATH_BLOCKED`). Other locales and namespaces remain untouched |
 
 Missing mode rejects `--force`, `--prune`, and `--reset-lock` before side effects. `--include-adopted` requires `--force`. Unknown target keys remain in every locale unless explicitly pruned. An unreadable or malformed output file fails before provider requests; it is never treated as an empty catalog.
 
@@ -159,7 +159,8 @@ export default defineConfig({
 During a mutating incremental run, a hand-written locale:
 
 - Translates absent messages.
-- Refreshes stale messages only while their valid current value still matches the recorded value.
+- Refreshes stale machine values (origin `machine`) only while their valid current value still matches the recorded value.
+- Keeps adopted (`baseline`) and accepted (`human`) values when the source changes. They count as `outdatedProtected`, `status` and the summary show them, and a `HAND_WRITTEN_OUTDATED` warning names the locale. They are not pending and do not fail `translate`, `--check` or the Nuxt build. Update them by hand, then run `adopt` for the locale.
 - Accepts valid untracked or edited values for current input without changing wording.
 - Preserves invalid present values without accepting them; reports them as invalid and unresolved.
 
@@ -509,7 +510,7 @@ export default defineConfig({
 })
 ```
 
-`--dry` prints the term count and the estimate and sends nothing. `--max-cost <usd>` stops before sending when the estimate is above the cap, and caps the requests as in `translate`. Exit codes match `translate`: 2 for usage or config errors, 3 when some terms failed, 4 when a budget or quota stopped the run.
+`--dry` prints the term count and the estimate and sends nothing. `--max-cost <usd>` stops before sending when the estimate is above the cap, and caps the requests as in `translate`. Exit codes match `translate`: 2 for usage or config errors, 1 when some terms failed, 4 when a budget or quota stopped the run.
 
 `gemini-3.6-flash` is the Google default. Use `gemini-3.7-flash` for a quality upgrade. `mistral-small-latest` is the Mistral default. Use `mistral-medium-latest` for a quality upgrade.
 
@@ -546,7 +547,7 @@ In large batches a model sometimes returns the source text unchanged or reworded
 
 Allowed: source values listed in `qa.unchangedAllowlist` (compared with the value as written in the source file), glossary terms whose target equals the source term, and target locales in the source language (`de` to `de-AT`).
 
-Echoed items of a batch are requested again in halves, down to single items. Each single item then gets a request of its own with an echo hint: translate the text, unless it is a name, code, unit or loanword that is identical in the target language, and then return it unchanged. If that request returns the source again (`Details`, `Status`, `IBAN`, `E-Mail` or `Diesel` are often the same in the target language), the value is accepted and written. The usage report counts these values per locale (`Accepted echoes es: 3`) and lists their keys below (up to 20 per locale), `engine.translate()` returns them in `acceptedEchoes` and `acceptedEchoIds`, and `lexaflow qa` still reports exact echoes as `unchanged` warnings, so you can check them or add them to `qa.unchangedAllowlist`. An echo that also fails another check (a missing placeholder, for example) is not accepted. Only other verify failures (placeholders, plural forms, length, encoding, script) fail an item and make the run exit with code 3.
+Echoed items of a batch are requested again in halves, down to single items. Each single item then gets a request of its own with an echo hint: translate the text, unless it is a name, code, unit or loanword that is identical in the target language, and then return it unchanged. If that request returns the source again (`Details`, `Status`, `IBAN`, `E-Mail` or `Diesel` are often the same in the target language), the value is accepted and written. The usage report counts these values per locale (`Accepted echoes es: 3`) and lists their keys below (up to 20 per locale), `engine.translate()` returns them in `acceptedEchoes` and `acceptedEchoIds`, and `lexaflow qa` still reports exact echoes as `unchanged` warnings, so you can check them or add them to `qa.unchangedAllowlist`. An echo that also fails another check (a missing placeholder, for example) is not accepted. Only other verify failures (placeholders, plural forms, length, encoding, script) fail an item and make the run exit with code 1.
 
 With `translation.retries: 0` there is no single-item request: echoed items fail like other verify failures instead of being accepted.
 
@@ -572,6 +573,10 @@ Usage counts dispatched attempts, including failed requests, retries and request
 `AdapterUsage` and `AdapterEstimate` input/output token fields now allow `null`; usage also has optional nullable `cacheReadTokens`. Numeric consumers must check each field before formatting or adding it. Do not use `value ?? 0` when totaling attempted usage. Built-in usage can include `attempts` with individual observations, preserving actual model identity where the provider reports it. A configured model used for pricing does not prove which model ran, and mixed-model totals display `multiple models`.
 
 With `maxCost` set, unknown prior paid-equivalent spend stops further paid-provider admission rather than resetting the spent amount to zero. The subscription exception for unavailable model prices still applies.
+
+### Estimate range
+
+`--dry` and the estimate before a run print a range per locale and in total, for example `Range de: $0.021 (0.017–0.028, uncalibrated)`. Until earlier runs of the same model and language have corrected it, the high end is 1.3 times the estimate; after that the line says `calibrated from N items`. `--max-cost` checks each request against the high end. The correction is stored in `.lexaflow-calibration.json` next to the lock. It is local run data: keep it out of Git (`lexaflow init` and `lexaflow lock setup-git` add it to `.gitignore`). `ai.calibration: false` turns it off. `--json` has the range in `estimate.perLocale[locale].range` and `estimate.total.range`. When translation and review use different models, the usage summary adds one row per model.
 
 ### Cost and prompt caching
 
@@ -801,6 +806,8 @@ pnpm exec lexaflow qa --since origin/main
 | `quotes` | warning | Unpaired double quotes: the value has an odd number of double quote marks (`"` `“` `”` `„` `«` `»`, counted together, since a localisation may swap one kind for another) where the source has an even number, for example a stray quote at the end (`Ouvrages empruntés"`). A quote between two letters is part of a word (Hebrew `צה"ל`) and not counted; a source with an odd number is not checked. A bare inch or quote mark in a value whose source has none (`12"` added to a size) is reported too, by design; set `qa.severity.quotes: 'off'` if your values use it. New model output with unpaired quotes is retried. The check is not part of the review policy hash unless its severity is changed, so review memory recorded before 0.8.8 stays valid |
 | `invisible` | warning | Zero-width characters the source does not have: U+200B (zero-width space), U+FEFF (byte order mark) and U+2060 (word joiner) in any locale, U+200C and U+200D (zero-width non-joiner and joiner) only in Latin, Cyrillic and Greek locales, since Arabic-script and Indic languages need them in their spelling. In new model output, U+200B, U+FEFF and U+2060 are removed without a retry (unless the source has them), and a joiner the check reports is retried. Like `quotes`, the check joins the review policy hash only at a severity other than its default |
 | `script` | warning | Letters of a script the target locale does not use, by the locale's script (`Intl.Locale` maximized: `ja` is Han, Hiragana and Katakana, `ko` is Hangul and Han, `zh` is Han; Latin letters are allowed everywhere), such as `保存` in a Czech value or a Cyrillic `а` in `cаfé`; and words that mix Latin and Cyrillic letters (`Пpивет` with a Latin `p`). Placeholders and literals are skipped, and a word that the source contains or that is a `qa.script.allow` entry is not reported. A Latin `x` between Cyrillic dimension letters (`ЛxМxН`) is reported; add such words to `qa.script.allow`. The script comes from the locale code, so a locale whose app uses another script than the default (`uz`, which defaults to Latin; plain `sr` in an app written in Latin; `zh-TW` text with Bopomofo) or a Greek letter as a unit sign is reported, and rejected when written, until the locale code has the script subtag (`sr-Latn`, `uz-Cyrl`) or `qa.script.allow` has the letters |
+| `uxxxx`, `control`, `entity` | warning | Escaped code points (`\u00e9`), control characters and HTML entities (`&amp;`) the source does not have |
+| `artefact`, `duplicate`, `truncation` | info | Answer artefacts the source does not have (markdown, a label before the translation, wrapping quotes, a note in parentheses), a repeated word or the whole text given twice, and a value that ends mid-sentence where the source ends with a full stop |
 
 Severities are `error`, `warning` and `info`. `info` findings are listed but never fail a run.
 
@@ -1065,7 +1072,7 @@ An explicit `createEngine(config, { cwd: projectRoot })` wins over the loader's 
 
 `await engine.watch(options)` returns a `WatchSession` once the filesystem watcher is ready. Await `session.closed` to observe its lifetime and background errors. Both `await session.stop()` and `await engine.stopWatch()` wait for cleanup; stopping an inactive watcher is safe. Normal stop resolves `closed`, while a fatal background error or deadline rejects it. Watch starts without translating existing files; source add, change and unlink events trigger serialized, debounced cycles with the original options, signal and deadline. Repeated starts reuse the active session and its original options.
 
-Translation and review accept `signal`, an absolute epoch-millisecond `deadlineAt`, and a positive `shutdownTimeoutMs` with a 10000 ms default. The same deadline applies to readiness, queues, requests and retries. Stops preserve completed work and leave unfinished work pending. The CLI handles SIGINT for translation, watch and review, returning 130 after cleanup. Watch commands remain active until the session closes. DeepL's SDK has no native abort option; cancellation stops waiting and prevents further requests, but cannot retract an HTTP request already sent.
+Translation and review accept `signal`, an absolute epoch-millisecond `deadlineAt`, and a positive `shutdownTimeoutMs` with a 10000 ms default. The same deadline applies to readiness, queues, requests and retries. Stops preserve completed work and leave unfinished work pending. The CLI handles SIGINT, SIGTERM and SIGHUP (see [Exit codes](#exit-codes)). The library's `watch()` installs no signal handlers unless you pass `handleSignals: true`. Watch commands remain active until the session closes. DeepL's SDK has no native abort option; cancellation stops waiting and prevents further requests, but cannot retract an HTTP request already sent.
 
 ## Nuxt module
 
@@ -1099,6 +1106,8 @@ export default defineNuxtConfig({
 
 Both options default to false. Normal development starts no translation watcher. Production builds validate config, source and present-output structure offline; missing, stale or protected messages alone do not fail the build. Run a separate scoped `lexaflow translate --check` when CI must enforce completeness or freshness.
 
+The module loads `lexaflow.config.*` and `lexaflow.config.local.*` from the Nuxt root (or the file in the `configFile` option) with the same loader as the CLI; options in `nuxt.config.ts` go on top, and `outputFormat` defaults to `nuxt-i18n`. It needs Nuxt 4.
+
 Set `watchOnDev: true` to watch source edits during development, or `translateOnBuild: true` to translate before production builds. Successful translation permits the build; unresolved selected messages, provider failures, cancellation, deadlines and quota or budget stops fail it. Completed translations remain saved. Watch startup waits for readiness, and `nuxt.close()` awaits cleanup of queued and active work. Background failures produce one safe diagnostic per session.
 
 The tested Nuxt 4.5.1 CLI uses `@nuxt/cli` 3.37.0 and Listhen 1.10.1, whose SIGINT/SIGTERM handlers exit without awaiting Nuxt close hooks. An OS stop of stock `nuxt dev` can therefore interrupt active watch work. When managing Nuxt programmatically, await `nuxt.close()` before terminating the process.
@@ -1122,11 +1131,15 @@ lexaflow sends source strings and prompt context to the selected provider. API k
 | Code | Meaning |
 | --- | --- |
 | 0 | Success |
-| 1 | `qa` found errors; CI error result (translation failures use code 3) |
+| 1 | The work failed: pending or failed values, provider errors, deadline exceeded, conflicts, recovery, `qa` errors, a failed write (`WRITE_FAILED`), a `fatal` stop (for example a missing review model), partial review, adopt, merge or import, internal errors |
 | 2 | Invalid config/options/source/output, unsupported or invalid lock, unresolved required environment reference, invalid budget, missing provider/key, subscription setup failure, or a recorded Message Batch that needs `--batch`, `--batch-adopt` or `--batch-discard` |
-| 3 | Failed/unresolved selected work, including protected pending values in incremental mode; check with pending work; deadline exceeded; partial review/adopt/merge or persistence failure |
+| 3 | Only `--check` (or `--ci`): unresolved work was found |
 | 4 | Run stopped by quota, plan limit, or budget, including an estimate over budget or missing price data with a cap, or by `--batch-timeout` while the batch still runs |
-| 130 | Provider picker cancelled or translation, watch or review interrupted by SIGINT |
+| 129, 130, 143 | Stopped by SIGHUP, SIGINT (also a cancelled provider picker) or SIGTERM |
+
+On the first signal, translate, review and recover stop gracefully and keep finished work; a second signal exits at once. Read-only commands exit at once; adopt, merge, import, qa and `glossary suggest` finish their write first.
+
+A write interrupted by a crash or a hard kill leaves a transaction journal. The next command refuses to run with `RECOVERY_REQUIRED`. `lexaflow recover --dry-run` shows the journal and its files; `lexaflow recover` finishes or rolls back the write (`--json` for one result object).
 
 Dry pending work alone is not failure. Missing-only success does not certify existing values as valid or fresh; run QA separately. Status is descriptive and exits successfully despite missing or stale values. Validate is lock-independent and exits 2 for invalid source/config/present-output structure. Cancellation and deadline results retain partial counters; pre-result stops use safe `CANCELLED` or `DEADLINE_EXCEEDED` errors. Watch shutdown cancels queued work and awaits active requests and watcher cleanup; subscription process limits are described above.
 

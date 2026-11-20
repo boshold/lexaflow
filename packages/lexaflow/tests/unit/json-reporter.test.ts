@@ -88,8 +88,9 @@ describe('createJsonReporter', () => {
     null,
   ])('does not expose arbitrary thrown values', async (error) => {
     const { reporter, stdout, stderr } = context()
-    expect(await reporter.error(error)).toBe(3)
-    expect(JSON.parse(stdout.text())).toEqual({ error: { code: 'INTERNAL_ERROR', message: 'Command failed.' } })
+    expect(await reporter.error(error)).toBe(1)
+    expect(JSON.parse(stdout.text())).toEqual({ error: { code: 'INTERNAL_ERROR', message: expect.stringMatching(/^Internal error \(\w+\)\. Rerun with --verbose for details\.$/) } })
+    expect(stdout.text()).not.toMatch(/secret/i)
     expect(stderr.text()).toBe('')
   })
 
@@ -108,7 +109,7 @@ describe('createJsonReporter', () => {
     await reporter.log('\u001b[31mInspecting\u001b[0m')
     expect(await reporter.error(new SafeError('\u001b[31mConfig cannot be read.\u001b[0m'))).toBe(2)
     expect(stdout.text()).toBe('')
-    expect(stderr.text()).toBe('Inspecting\nConfig cannot be read.\n')
+    expect(stderr.text()).toBe('Inspecting\nCONFIG_INVALID: Config cannot be read.\n  at lexaflow.config.ts\n')
   })
 
   it('uses an injected terminal summary while preserving the JSON result', async () => {
@@ -166,24 +167,24 @@ describe('createJsonReporter', () => {
   it('does not claim an invalid result was emitted before reporting failure', async () => {
     const { reporter, stdout } = context()
     const program = new Command().option('--json').action(async () => reporter.result(undefined))
-    expect(await runReportedCommand(program, ['--json'], reporter)).toBe(3)
-    expect(JSON.parse(stdout.text())).toEqual({ error: { code: 'INTERNAL_ERROR', message: 'Command failed.' } })
+    expect(await runReportedCommand(program, ['--json'], reporter)).toBe(1)
+    expect(JSON.parse(stdout.text())).toMatchObject({ error: { code: 'INTERNAL_ERROR', message: expect.stringContaining('TypeError') } })
   })
 
   it('refuses a toJSON method that would remove the result object', async () => {
     const { reporter, stdout } = context()
     const program = new Command().option('--json').action(async () => reporter.result({ toJSON: () => undefined }))
-    expect(await runReportedCommand(program, ['--json'], reporter)).toBe(3)
-    expect(JSON.parse(stdout.text())).toEqual({ error: { code: 'INTERNAL_ERROR', message: 'Command failed.' } })
+    expect(await runReportedCommand(program, ['--json'], reporter)).toBe(1)
+    expect(JSON.parse(stdout.text())).toMatchObject({ error: { code: 'INTERNAL_ERROR', message: expect.stringContaining('TypeError') } })
   })
 })
 
 describe('runReportedCommand', () => {
   it.each([
-    [['status', '--json', '--secret-option'], 'Unknown command option.'],
-    [['status', '--config', '--json'], 'A required option value is missing.'],
-    [['translate', '--json'], 'A required option is missing.'],
-    [['private-command', '--json'], 'Invalid command arguments.'],
+    [['status', '--json', '--unknown-option'], "unknown option '--unknown-option'"],
+    [['status', '--config', '--json'], "option '--config <path>' argument missing"],
+    [['translate', '--json'], "required option '--locales <locales>' not specified"],
+    [['private-command', '--json'], "unknown command 'private-command'"],
   ])('reports parse failure once before actions: %j', async (args, message) => {
     const { reporter, stdout, stderr } = context(rawArgumentsRequestJson(args))
     let called = false
@@ -202,7 +203,7 @@ describe('runReportedCommand', () => {
     installJsonErrorHandling(program, reporter)
     program.command('lock').command('merge').option('--json').requiredOption('--config <path>')
     expect(await runReportedCommand(program, ['lock', 'merge', '--json'], reporter)).toBe(2)
-    expect(JSON.parse(stdout.text())).toEqual({ error: { code: 'INVALID_OPTIONS', message: 'A required option is missing.' } })
+    expect(JSON.parse(stdout.text())).toEqual({ error: { code: 'INVALID_OPTIONS', message: "required option '--config <path>' not specified" } })
     expect(stderr.text()).toBe('')
   })
 
@@ -241,8 +242,11 @@ describe('runReportedCommand', () => {
   it('keeps the selected exit when a real pipe reader closes early', async () => {
     const reporterModule = fileURLToPath(new URL('../../src/cli/json-reporter.ts', import.meta.url))
     const child = spawn(process.execPath, ['--input-type=module', '-e', `
-import { createJsonReporter, runReportedCommand } from ${JSON.stringify(reporterModule)}
+import { registerHooks } from 'node:module'
 import { Command } from 'commander'
+// Source files import siblings as .js
+registerHooks({ resolve(specifier, context, next) { try { return next(specifier, context) } catch (error) { if (specifier.startsWith('.') && specifier.endsWith('.js')) return next(specifier.slice(0, -3) + '.ts', context); throw error } } })
+const { createJsonReporter, runReportedCommand } = await import(${JSON.stringify(reporterModule)})
 const reporter = createJsonReporter({json:true,stdout:process.stdout,stderr:process.stderr})
 const program = new Command().action(async()=>reporter.result({data:'x'.repeat(1024*1024)}))
 process.exitCode = await runReportedCommand(program,[],reporter,()=>3)

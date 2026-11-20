@@ -30,6 +30,7 @@ export type {
   ReviewRunResult,
   AdapterCapabilities,
   AdapterEstimate,
+  EstimateRange,
   AdapterStatus,
   AdapterUsage,
   AdapterUsageAttempt,
@@ -48,6 +49,8 @@ export type {
   StatusOptions,
   StatusResult,
   LocaleStatus,
+  PendingGroup,
+  PendingReason,
   AdoptOptions,
   AdoptResult,
   AdoptLocaleResult,
@@ -66,6 +69,7 @@ export type {
 } from './types/group-engine.js'
 
 // Schemas
+export { PendingReasonSchema } from './types/work-planner.js'
 export {
   LexaflowConfigSchema,
   DeepLConfigSchema,
@@ -114,6 +118,9 @@ export { normalizeSource } from './core/normalizer.js'
 export { resolveContexts } from './core/context-resolver.js'
 export { checkValue, checkLocale, consistencyIndexForLocale, flagTranslation, leftoverIndexForLocale, leftoverWordCounts, DEFAULT_SEVERITY, DEFAULT_LENGTH_RATIO } from './core/qa.js'
 export type { FlagSignals, LeftoverFlagContext } from './core/qa.js'
+export { admitCandidate, restoreMemberAnswer } from './core/checks/admission.js'
+export type { AdmissionFailure, AdmissionInput, AdmissionResult } from './core/checks/admission.js'
+export type { Certainty, CheckDefinition, CheckDisposition, CheckHit, CheckInput, CheckStage, PreparedText, StageHit } from './core/checks/registry.js'
 export { ConsistencyIndex } from './core/consistency.js'
 export { newQaFindings, parseQaBaseline, qaFindingFingerprint, serializeQaBaseline } from './core/qa-baseline.js'
 export { FLAGGED_REVIEW_SHARE } from './adapters/ai/estimate.js'
@@ -188,5 +195,9 @@ export { parseGroupLock, serializeGroupLock, emptyGroupLock } from './lock/v8-co
 export { createEntryId, parseEntryId, createGroupId, parseGroupId } from './utils/identity.js'
 export { reviewPolicyHash, acceptedGroupChecks, withAcceptedGroupChecks } from './lock/review-policy.js'
 export { GroupLockError } from './lock/v8-errors.js'
+export { inspectGroupedRecovery, recoverGroupedTransaction } from './core/grouped-recovery.js'
+export type { GroupedRecoveryContext } from './core/grouped-recovery.js'
+export type { RecoveryResult, TransactionInspection } from './lock/recovery.js'
+export type { WriteControl } from './lock/coordinator.js'
 
 export { getErrorUsage as getAdapterErrorUsage, withUsage as withAdapterUsage } from './core/usage.js'

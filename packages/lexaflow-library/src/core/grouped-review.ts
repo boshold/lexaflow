@@ -29,6 +29,9 @@ import { groupInputHash } from './runtime-groups.js'
 import { detokenize, tokenize, tokenizeWithSourceIds } from './tokenizer.js'
 import { getOperationUsage, getErrorUsage, priorSpend, sumEstimate, sumUsage } from './usage.js'
 
+// Built once: every `.strip()` call compiles a new parser.
+const StrippedRuntimeGroupSchema = RuntimeGroupSchema.strip()
+
 const logger = createLogger('review')
 
 export interface GroupedReviewContext {
@@ -157,7 +160,7 @@ async function reviewControlledMessages(context: GroupedReviewContext, options: 
         if (!group.valid || group.observedValue === undefined) { report.skipped.structural++; continue }
         const entry = group.members[0]?.entry
         if (!entry) throw new Error('Runtime group has no source')
-        const source = tokenize(projectSourceGroupedMessage(RuntimeGroupSchema.strip().parse(group)), config.interpolation,
+        const source = tokenize(projectSourceGroupedMessage(StrippedRuntimeGroupSchema.parse(group)), config.interpolation,
           { protectVueI18nSyntax: group.render.format !== 'i18next' })
         const translation = tokenizeWithSourceIds(group.observedValue, group.render.interpolation, source.tokenized, {
           protectVueI18nSyntax: group.render.format !== 'i18next',
@@ -329,7 +332,7 @@ async function reviewControlledMessages(context: GroupedReviewContext, options: 
       if (eligible.length) {
         const files = [...new Set(eligible.filter(value => value.corrected).map(value => value.candidate.group.outputPath))]
         const outputs: TransactionOutput[] = files.map(file => ({ kind: 'runtime', snapshot: originalOutputs.get(file) ?? { file, hash: null },
-          groups: inspection.outputs.find(output => output.file === file)?.groups.map(group => RuntimeGroupSchema.strip().parse(group)) ?? [],
+          groups: inspection.outputs.find(output => output.file === file)?.groups.map(group => StrippedRuntimeGroupSchema.parse(group)) ?? [],
           values: new Map(eligible.filter(value => value.corrected && value.candidate.group.outputPath === file).map(value => [value.candidate.group.id, value.value])) }))
         const dependencies = inputs.filter(input => configFiles.includes(input.file) || eligible.some(value => value.candidate.group.sourceMembers.some(member => member.entry.file === input.file)))
         for (const value of eligible) {

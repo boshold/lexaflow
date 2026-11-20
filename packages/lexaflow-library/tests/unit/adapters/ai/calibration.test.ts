@@ -1,0 +1,89 @@
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  CALIBRATION_FILE, CALIBRATION_MIN_ITEMS, CalibrationStore, calibrationPath, rangeFactors, UNCALIBRATED_RANGE,
+} from '../../../../src/adapters/ai/calibration.js'
+import type { CalibrationSample } from '../../../../src/adapters/ai/calibration.js'
+
+const logs = vi.hoisted(() => ({ warn: vi.fn() }))
+vi.mock('../../../../src/utils/logger.js', () => ({ createLogger: () => ({ warn: logs.warn, debug: vi.fn(), info: vi.fn(), error: vi.fn() }) }))
+
+let dir: string
+beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), 'lexaflow-calibration-')) })
+afterEach(async () => {
+  logs.warn.mockClear()
+  await rm(dir, { recursive: true, force: true })
+})
+
+const now = () => Date.parse('2026-11-20T10:00:00.000Z')
+const sample = (patch: Partial<CalibrationSample> = {}): CalibrationSample => ({
+  provider: 'anthropic', model: 'claude-haiku-5-5', locale: 'de', kind: 'translation', items: 100,
+  plannedInputTokens: 1000, plannedOutputTokens: 1000, measuredInputTokens: 1000, measuredOutputTokens: 1500, ...patch,
+})
+const key = { provider: 'anthropic', model: 'claude-haiku-5-5', locale: 'de', kind: 'translation' } as const
+
+describe('CalibrationStore', () => {
+  it('lives next to the lock file', () => {
+    expect(calibrationPath('/project/i18n/.lexaflow-lock.json')).toBe(join('/project/i18n', CALIBRATION_FILE))
+  })
+
+  it('applies no correction before enough items were recorded', async () => {
+    const store = new CalibrationStore(join(dir, CALIBRATION_FILE), now)
+    await store.record([sample({ items: CALIBRATION_MIN_ITEMS - 1 })])
+    expect((await store.load()).correction(key)).toBeUndefined()
+    await store.record([sample({ items: 1 })])
+    expect((await store.load()).correction(key)).toMatchObject({ input: 1, output: 1.5, items: CALIBRATION_MIN_ITEMS })
+  })
+
+  it('weights runs by items, persists without texts or keys, and reloads from disk', async () => {
+    const file = join(dir, CALIBRATION_FILE)
+    await new CalibrationStore(file, now).record([
+      sample({ items: 300, measuredOutputTokens: 1200 }),
+      sample({ items: 100, measuredOutputTokens: 2000 }),
+    ])
+    const correction = (await new CalibrationStore(file, now).load()).correction(key)
+    expect(correction?.output).toBeCloseTo((300 * 1.2 + 100 * 2) / 400, 6)
+    const raw = await readFile(file, 'utf8')
+    expect(JSON.parse(raw)).toMatchObject({ version: 1, entries: { 'anthropic/claude-haiku-5-5/de/translation': { items: 400, runs: 2 } } })
+    expect(raw).not.toMatch(/apiKey|sk-|text/)
+  })
+
+  it('bounds each ratio', async () => {
+    const store = new CalibrationStore(join(dir, CALIBRATION_FILE), now)
+    await store.record([sample({ items: 1000, measuredInputTokens: 100, measuredOutputTokens: 10_000 })])
+    expect((await store.load()).correction(key)).toMatchObject({ input: 0.7, output: 2.5 })
+  })
+
+  it('falls back to the model across languages for a language without enough items', async () => {
+    const store = new CalibrationStore(join(dir, CALIBRATION_FILE), now)
+    await store.record([sample({ locale: 'fr', items: 300 }), sample({ locale: 'pl', items: 300 })])
+    expect((await store.load()).correction({ ...key, locale: 'ja' })).toMatchObject({ output: 1.5, items: 600 })
+  })
+
+  it('ignores a corrupt file with a warning and overwrites it on the next record', async () => {
+    const file = join(dir, CALIBRATION_FILE)
+    await writeFile(file, '{"version":1,"entries":{"x":{"items":"many"}}}')
+    const store = new CalibrationStore(file, now)
+    expect((await store.load()).correction(key)).toBeUndefined()
+    expect(logs.warn).toHaveBeenCalledWith(expect.stringContaining(CALIBRATION_FILE))
+    await store.record([sample({ items: CALIBRATION_MIN_ITEMS })])
+    expect((await new CalibrationStore(file, now).load()).correction(key)).toBeDefined()
+  })
+
+  it('widens the range by the spread between runs, at least by a floor', async () => {
+    expect(rangeFactors(undefined)).toEqual(UNCALIBRATED_RANGE)
+    expect(rangeFactors({ input: 1, output: 1, spread: 0, items: 500 })).toEqual({ low: 0.95, high: 1.1 })
+    expect(rangeFactors({ input: 1, output: 1, spread: 0.2, items: 500 })).toEqual({ low: 0.8, high: 1.4 })
+  })
+
+  it('records the spread of per-run ratios', async () => {
+    const store = new CalibrationStore(join(dir, CALIBRATION_FILE), now)
+    await store.record([sample({ items: 200, measuredOutputTokens: 1000 })])
+    await store.record([sample({ items: 200, measuredOutputTokens: 2000 })])
+    const correction = (await store.load()).correction(key)
+    expect(correction?.output).toBeCloseTo(1.5, 6)
+    expect(correction?.spread).toBeGreaterThan(0.2)
+  })
+})

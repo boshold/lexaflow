@@ -9,6 +9,7 @@ import type { PriceLookup } from '../../../../src/adapters/ai/usage.js'
 function usage(inputTokens: number, outputTokens: number, cacheReadTokens = 0): LanguageModelUsage {
   return {
     inputTokens,
+    totalTokens: inputTokens + outputTokens,
     inputTokenDetails: {
       noCacheTokens: inputTokens - cacheReadTokens,
       cacheReadTokens,

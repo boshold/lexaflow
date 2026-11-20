@@ -1,10 +1,12 @@
 import { detectEcho } from '../../core/echo.js'
-import { generatedTextFailures, MARKUP_PATTERN, plainText, type TextChecks } from '../../core/generated-text.js'
+import { MARKUP_PATTERN, plainText, type TextChecks } from '../../core/generated-text.js'
+import type { AdmissionResult } from '../../core/checks/admission.js'
+import { runChecks } from '../../core/checks/registry.js'
+import type { QaConfig } from '../../types/qa.js'
 import type { EchoOptions } from '../../core/echo.js'
 import { singletonMagnitudeForProfile, type ResolvedPluralProfile } from '../../core/plural-profile.js'
 import { repairMisDecoded } from '../../core/encoding.js'
-import { strayQuote } from '../../core/quotes.js'
-import { invisibleCharacters, stripInvisible } from '../../core/invisible.js'
+import { stripInvisible } from '../../core/invisible.js'
 import { collapseEqualPipeForms, countPipePluralForms, detectLinkedMessages, detokenize, isSpaceLiteral, parseTokens, splitPipePluralForms } from '../../core/tokenizer.js'
 import type { InterpolationConfig } from '../../types/config.js'
 import type { PluralForm } from '../../types/entry.js'
@@ -22,13 +24,10 @@ export type VerifyFailureCode =
   | 'plural_forms'
   | 'literal'
   | 'echo'
-  | 'encoding'
-  | 'script'
-  | 'quotes'
-  | 'invisible'
 
 export interface VerifyFailure {
-  code: VerifyFailureCode
+  /** A structure code, or an admission check id / gate code (`quotes`, `MESSAGE_SYNTAX_INVALID`) */
+  code: VerifyFailureCode | string
   reason: string
 }
 
@@ -39,9 +38,10 @@ export type VerifyResult =
    * characters were turned back into the characters they stand for, and the repaired text passed every check
    */
   | { ok: true; text: string; collapsedForms?: true; droppedForms?: true; repairedEncoding?: true }
-  | { ok: false; failures: VerifyFailure[] }
+  /** `blocked`: admission refused it for a reason a retry cannot fix */
+  | { ok: false; failures: VerifyFailure[]; blocked?: true }
 
-interface VerifyItemInput {
+export interface VerifyItemInput {
   source: string
   translation: string
   /**
@@ -67,8 +67,10 @@ interface VerifyItemInput {
   interpolation: InterpolationConfig
   /** Reject a translation that repeats the source */
   echo?: EchoOptions
-  /** Reject mis-decoded characters and letters of a script the target locale does not use */
+  /** Strip invisible characters and repair mis-decoded ones before checking */
   textChecks?: TextChecks
+  /** Admission of a structurally valid answer: the shared text checks and the write gate */
+  admit?: (text: string) => AdmissionResult
 }
 
 interface Token {
@@ -439,13 +441,35 @@ function verifyText(original: VerifyItemInput, oneFormValid: boolean): VerifyRes
     }
   }
 
-  if (input.textChecks) failures.push(...generatedTextFailures(input.source, text, input.textChecks))
-  const stray = input.textChecks?.quotes === true ? strayQuote(plainText(input.source), plainText(text)) : undefined
-  if (stray !== undefined) failures.push({ code: 'quotes', reason: `quotes: ${stray}; keep double quotes in pairs and add none the source does not have` })
-  const invisible = input.textChecks?.invisible === true ? invisibleCharacters(input.source, text, input.textChecks.targetLocale) : undefined
-  if (invisible !== undefined) failures.push({ code: 'invisible', reason: `invisible: ${invisible}; write no zero-width characters` })
-
   if (failures.length > 0) return { ok: false, failures }
   const accepted = input.countMessage ? collapseEqualPipeForms(text) : text
+  const admitted = input.admit?.(accepted)
+  if (admitted?.ok === false) {
+    const refused = admitted.failures.map(failure => ({ code: failure.code, reason: failure.reason }))
+    return admitted.disposition === 'block' ? { ok: false, failures: refused, blocked: true } : { ok: false, failures: refused }
+  }
   return input === original ? { ok: true, text: accepted } : { ok: true, text: accepted, collapsedForms: true }
+}
+export function firstRefusal(results: ReadonlyMap<string, AdmissionResult>, requestIds: readonly string[]): AdmissionResult {
+  for (const id of requestIds) {
+    const result = results.get(id)
+    if (result?.ok === false) return result
+  }
+  return { ok: true }
+}
+
+/** The admission-stage registry checks of one answer, for callers without the engine's group data */
+export function textAdmission(source: string, text: string, targetLocale: string, qa: QaConfig): AdmissionResult {
+  const hits = runChecks('admission', {
+    source: { raw: source, plain: plainText(source) },
+    target: { raw: text, plain: plainText(text) },
+    targetLocale, qa,
+  })
+  const [first] = hits
+  if (first === undefined) return { ok: true }
+  return {
+    ok: false, code: first.check, disposition: 'retry',
+    reason: [...new Set(hits.map(hit => hit.reason))].join('; '),
+    failures: hits.map(hit => ({ code: hit.check, reason: hit.reason, disposition: 'retry' })),
+  }
 }

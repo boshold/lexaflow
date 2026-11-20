@@ -126,9 +126,11 @@ describe('pure grouped work planner', () => {
   it.each([
     { value: 'Hallo', target: undefined, kind: 'accept', pending: 0, protected: 1, outdated: 0 },
     { value: 'Edited', target: { inputHash: hash('old') }, kind: 'accept', pending: 0, protected: 1, outdated: 0 },
-    { value: 'Hallo', target: { inputHash: hash('old'), origin: 'human' }, kind: 'translate', pending: 1, protected: 0, outdated: 1 },
+    { value: 'Hallo', target: { inputHash: hash('old'), origin: 'machine' }, kind: 'translate', pending: 1, protected: 0, outdated: 1 },
+    { value: 'Hallo', target: { inputHash: hash('old'), origin: 'human' }, kind: 'retain', pending: 0, protected: 1, outdated: 1, outdatedProtected: 1 },
+    { value: 'Hallo', target: { inputHash: hash('old'), origin: 'baseline' }, kind: 'retain', pending: 0, protected: 1, outdated: 1, outdatedProtected: 1 },
     { value: 'Broken {name', target: undefined, kind: 'retain', pending: 1, protected: 1, outdated: 0 },
-  ] satisfies Array<{ value: string; target: Partial<TargetState> | undefined; kind: string; pending: number; protected: number; outdated: number }>)('handwritten effective sets %j', async row => {
+  ] satisfies Array<{ value: string; target: Partial<TargetState> | undefined; kind: string; pending: number; protected: number; outdated: number; outdatedProtected?: number }>)('handwritten effective sets %j', async row => {
     const groups = definitions()
     const snapshot = await fixture(groups, { greeting: row.value }, group => row.target === undefined ? undefined : state(group, 'Hallo', row.target))
     for (const flags of [{}, { force: true }, { force: true, includeAdopted: true }, { humanEdits: 'replace' as const }]) {
@@ -136,7 +138,7 @@ describe('pure grouped work planner', () => {
       expect(plan.actions[0]?.kind).toBe(row.kind)
       const action = plan.actions[0]
       if (action?.kind === 'translate') expect(action.skipReview).toBe(true)
-      expect(plan.metrics).toMatchObject({ pending: row.pending, protected: row.protected, outdated: row.outdated, countPending: 0, drifted: 0 })
+      expect(plan.metrics).toMatchObject({ pending: row.pending, protected: row.protected, outdated: row.outdated, outdatedProtected: row.outdatedProtected ?? 0, countPending: 0, drifted: 0 })
     }
     for (const flags of [{ check: true }, { dry: true }, { mode: 'missing' as const }]) {
       const plan = planMessageWork(snapshot, groups, { ...flags, handWrittenLocales: ['de'] })
@@ -145,13 +147,15 @@ describe('pure grouped work planner', () => {
     }
   })
 
-  it('removing handwritten restores human and baseline protection', async () => {
+  it('handwritten and ordinary policy both protect stale human and baseline values', async () => {
     const groups = definitions()
     for (const origin of ['human', 'baseline'] as const) {
       const snapshot = await fixture(groups, { greeting: 'Hallo' }, group => state(group, 'Hallo', { origin, inputHash: hash('old') }))
-      expect(actionKinds(snapshot, groups, { handWrittenLocales: ['de'] })).toEqual(['translate'])
+      expect(actionKinds(snapshot, groups, { handWrittenLocales: ['de'] })).toEqual(['retain'])
       expect(actionKinds(snapshot, groups)).toEqual(['retain'])
     }
+    const machine = await fixture(groups, { greeting: 'Hallo' }, group => state(group, 'Hallo', { origin: 'machine', inputHash: hash('old') }))
+    expect(actionKinds(machine, groups, { handWrittenLocales: ['de'] })).toEqual(['translate'])
   })
 
   it('filters retain other locales and whole pipe/gender groups', async () => {
@@ -201,7 +205,7 @@ describe('pure grouped work planner', () => {
     const config = buildDefaultConfig()
     config.sourceLocale = 'en'; config.targetLocales = ['de']; config.outputDir = '/project/output'
     config.adapter = 'ai'
-    config.ai = { ...DEFAULT_AI, provider: 'codex', model: 'changed-model', glossary: { Hello: 'Greeting' }, customInstructions: ['Use a different style'] }
+    config.ai = { ...DEFAULT_AI, provider: 'codex', model: 'changed-model', glossary: { de: { Hello: 'Greeting' } }, customInstructions: ['Use a different style'] }
     const catalog = buildSourceCatalog({ greeting: { $value: 'Hello', $context: 'Old', $note: 'Note', $example: 'Example' } }, { namespace: '', file: '/project/source.lexaflow.json' })
     const changedPolicy = buildRuntimeGroups(catalog.entries, new Map([[catalog.file, catalog.tree]]), config)
     expect(planMessageWork(snapshot, changedPolicy).metrics.toTranslate).toBe(0)

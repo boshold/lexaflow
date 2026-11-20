@@ -1,12 +1,21 @@
 import { describe, expect, it } from 'vitest'
 import { buildBatches } from '../../../../src/adapters/ai/batcher.js'
 import type { AiRequestText } from '../../../../src/adapters/ai/batcher.js'
+import { responseShape } from '../../../../src/adapters/ai/prompt.js'
 
 function text(id: string, overrides: Partial<AiRequestText> = {}): AiRequestText {
   return { id, key: `key.${id}`, value: `Value ${id}`, ...overrides }
 }
 
 describe('buildBatches', () => {
+  it('batches plural-shaped items apart from plain ones, each batch with one response shape', async () => {
+    const plural = (id: string): AiRequestText => ({ id, key: id, value: `${id} file | ${id} files`, pipePluralForms: 2, pipePluralCategories: ['one', 'other'] })
+    const plain = (id: string): AiRequestText => ({ id, key: id, value: `${id} text` })
+    const batches = await buildBatches([plain('a'), plural('b'), plain('c'), plural('d'), plain('e')], { batchSize: 10, maxTokens: Number.MAX_SAFE_INTEGER })
+    expect(batches.map(batch => batch.items.map(item => item.key))).toEqual([['a', 'c', 'e'], ['b', 'd']])
+    expect(batches.map(batch => responseShape('translation', batch.items, 'de').plural)).toEqual([false, true])
+  })
+
   it('deduplicates identical content and fans results out', async () => {
     const batches = await buildBatches([
       text('request-a', { key: 'first', value: 'Save', context: 'Button', example: 'Primary action', note: 'Action' }),

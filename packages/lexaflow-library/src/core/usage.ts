@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import type { AdapterEstimate, AdapterUsage } from '../types/adapter.js'
+import type { AdapterEstimate, AdapterUsage, EstimateRange } from '../types/adapter.js'
 
 export function sumNullable(a: number | null, b: number | null): number | null {
   return a === null || b === null ? null : a + b
@@ -45,6 +45,18 @@ export function sumEstimate(a: AdapterEstimate, b: AdapterEstimate): AdapterEsti
       paidEquivalentUsd: a.batch?.paidEquivalentUsd === null || b.batch?.paidEquivalentUsd === null ? null
         : (a.batch?.paidEquivalentUsd ?? 0) + (b.batch?.paidEquivalentUsd ?? 0),
     } }),
+    ...(a.range && b.range && { range: sumRange(a.range, b.range) }),
+  }
+}
+
+function sumRange(a: EstimateRange, b: EstimateRange): EstimateRange {
+  const calibrated = a.calibrated && b.calibrated
+  return {
+    low: sumNullable(a.low, b.low),
+    mid: sumNullable(a.mid, b.mid),
+    high: sumNullable(a.high, b.high),
+    calibrated,
+    ...(calibrated && { calibrationItems: Math.min(a.calibrationItems ?? 0, b.calibrationItems ?? 0) }),
   }
 }
 
@@ -67,7 +79,7 @@ const UsageSchema = z.object({
     cacheWrite5mTokens: nullableCount.optional(), cacheWrite1hTokens: nullableCount.optional(),
     costUsd: nullableCount, paidEquivalentUsd: nullableCount,
     model: z.string().optional(), pricingModel: z.string(),
-  })) })).optional(),
+  })), kind: z.enum(['translation', 'retry', 'review', 'flagged-review']).optional() })).optional(),
 })
 const errorUsageKey = Symbol.for('@bosdev/lexaflow/adapter-error-usage')
 const operationUsageKey = Symbol.for('@bosdev/lexaflow/adapter-operation-usage')

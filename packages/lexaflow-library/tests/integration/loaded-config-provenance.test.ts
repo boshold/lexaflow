@@ -152,7 +152,7 @@ describe('public loader to factory provenance', () => {
     await mkdir(cwd)
     const file = join(cwd, 'lexaflow.config.json')
     await writeFile(file, '{')
-    await expect(loadLexaflowConfig({ cwd, ...(explicit ? { configFile: file } : {}), requireAiProvider: false })).rejects.toMatchObject({ name: 'ConfigError', file, message: `Invalid shared configuration: ${file}` })
+    await expect(loadLexaflowConfig({ cwd, ...(explicit ? { configFile: file } : {}), requireAiProvider: false })).rejects.toMatchObject({ name: 'ConfigError', code: 'CONFIG_LOAD_FAILED', file, message: expect.stringContaining(`Cannot load config ${file}`) })
     expect(await readFile(file, 'utf8')).toBe('{')
   })
 })

@@ -9,12 +9,13 @@ import { AiConfigSchema } from '../../src/adapters/ai/schema.js'
 import { observeUsageError } from '../../src/adapters/ai/usage.js'
 import { ExecutionCleanupError, ExecutionStoppedError } from '../../src/core/execution-control.js'
 import { getErrorUsage } from '../../src/core/usage.js'
+import { translationConfig } from '../support/config.js'
 
 function adapterFor(runner: AgentRunner) {
   const model = createAgentLanguageModel('codex', undefined, runner)
   const { meta } = createSubscriptionDefinition('codex', runner, 'none')
   return new AiAdapter(AiConfigSchema.parse({ provider: 'codex', review: false }),
-    { concurrency: 1, retries: 0, failureMode: 'continue' }, { model, reviewModel: model, meta })
+    translationConfig({ concurrency: 1, retries: 0, failureMode: 'continue' }), { model, reviewModel: model, meta })
 }
 
 function fixture(resultAfterAbort?: AgentRunResult) {

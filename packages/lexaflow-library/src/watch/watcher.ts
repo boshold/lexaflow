@@ -6,6 +6,9 @@ import { RunStoppedError, UsageError } from '../core/errors.js'
 import { SourceCatalogError } from '../core/source-catalog.js'
 import { OutputSnapshotError } from '../core/output-snapshot.js'
 import { InspectionSnapshotError } from '../core/inspection-snapshot.js'
+import { WriteResourceError } from '../lock/coordinator.js'
+import { TransactionError } from '../lock/transaction.js'
+import { GroupLockError } from '../lock/v8-errors.js'
 import { createDebounce } from './debounce.js'
 import { createLogger } from '../utils/logger.js'
 import { isExcludedPath, isSourceFile, resolveWatchRoots } from '../utils/glob.js'
@@ -17,11 +20,26 @@ export interface WatcherOptions {
   translate: GroupEngine['translate']
   cwd: string
   translateOptions?: GroupTranslateOptions
+  /** Stop on SIGINT/SIGTERM. Off by default: a library does not own process signals. */
+  handleSignals?: boolean
+}
+
+const RETRY_ATTEMPTS = 5
+
+/** Another writer or a mid-merge lock: the change is retried instead of ending the session. A lock of another version never heals, so it ends it. */
+function isContention(error: unknown): boolean {
+  return error instanceof WriteResourceError || error instanceof GroupLockError && error.code !== 'LOCK_UNSUPPORTED_VERSION'
+    || error instanceof TransactionError && error.code === 'TRANSACTION_BUSY'
+    || error instanceof InspectionSnapshotError && error.code === 'CONCURRENT_MODIFICATION'
 }
 
 export function createWatcher(options: WatcherOptions): { start(): Promise<WatchSession>; stop(): Promise<void> } {
   const { config, translate, cwd } = options
   const snapshot = { ...options.translateOptions, ...(options.translateOptions?.locales === undefined ? {} : { locales: [...options.translateOptions.locales] }) }
+  const handleSignals = options.handleSignals === true
+  const retryDelayMs = Math.max(config.watch.debounce, 1000)
+  let retryTimer: ReturnType<typeof setTimeout> | undefined
+  let retries = 0
   const debounce = createDebounce(config.watch.debounce)
   let fsWatcher: FSWatcher | undefined
   let startPromise: Promise<WatchSession> | undefined
@@ -55,6 +73,7 @@ export function createWatcher(options: WatcherOptions): { start(): Promise<Watch
 
   function schedule(): void {
     if (stopping !== undefined) return
+    if (retryTimer !== undefined) { clearTimeout(retryTimer); retryTimer = undefined }
     queued = true
     if (active !== undefined) return
     active = (async () => {
@@ -62,6 +81,7 @@ export function createWatcher(options: WatcherOptions): { start(): Promise<Watch
         queued = false
         try {
           report(await translate({ ...snapshot, signal: control?.signal }))
+          retries = 0
         } catch (error) {
           if (error instanceof ExecutionCleanupError && error.result !== undefined && 'translated' in error.result) {
             report(error.result)
@@ -74,14 +94,27 @@ export function createWatcher(options: WatcherOptions): { start(): Promise<Watch
             return
           }
           if (error instanceof RunStoppedError) report(error.result)
+          else if (isContention(error)) retryLater(error)
           else if (error instanceof SourceCatalogError || error instanceof OutputSnapshotError
-            || (error instanceof InspectionSnapshotError && error.code === 'CONCURRENT_MODIFICATION')
             || (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT')) logger.warn(error instanceof Error ? error.message : 'Source changed during watch cycle')
           else { fail(error); return }
         }
       }
     })().finally(() => { active = undefined })
     void active.catch(fail)
+  }
+
+  function retryLater(error: unknown): void {
+    const message = error instanceof Error ? error.message : 'Write contention'
+    if (retries >= RETRY_ATTEMPTS) {
+      retries = 0
+      logger.warn(`${message}; gave up after ${RETRY_ATTEMPTS} retries, the next change triggers a new run`)
+      return
+    }
+    retries++
+    logger.warn(`${message}; retrying in ${retryDelayMs} ms (${retries}/${RETRY_ATTEMPTS})`)
+    if (retryTimer !== undefined) clearTimeout(retryTimer)
+    retryTimer = setTimeout(() => { retryTimer = undefined; schedule() }, retryDelayMs)
   }
 
   function handleFileEvent(action: string, path: string): void {
@@ -103,8 +136,11 @@ export function createWatcher(options: WatcherOptions): { start(): Promise<Watch
     stopping = Promise.resolve().then(async () => {
       debounce.cancel()
       queued = false
-      process.off('SIGINT', onSignal)
-      process.off('SIGTERM', onSignal)
+      if (retryTimer !== undefined) clearTimeout(retryTimer)
+      if (handleSignals) {
+        process.off('SIGINT', onSignal)
+        process.off('SIGTERM', onSignal)
+      }
       control?.signal.removeEventListener('abort', onAbort)
       controller.abort(new ExecutionStoppedError('CANCELLED'))
       rejectReady?.(failed ? failure : new ExecutionStoppedError('CANCELLED'))
@@ -156,8 +192,10 @@ export function createWatcher(options: WatcherOptions): { start(): Promise<Watch
           fsWatcher.on('unlink', path => handleFileEvent('removed', path))
           fsWatcher.on('error', fail)
           fsWatcher.on('ready', () => resolveReady?.())
-          process.on('SIGINT', onSignal)
-          process.on('SIGTERM', onSignal)
+          if (handleSignals) {
+            process.on('SIGINT', onSignal)
+            process.on('SIGTERM', onSignal)
+          }
           control.signal.addEventListener('abort', onAbort, { once: true })
           await ready
           control.throwIfStopped()

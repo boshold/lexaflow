@@ -1,25 +1,26 @@
 import { describe, it, expect } from 'vitest'
 import { validate } from '../../../src/core/validator.js'
 import type { TranslationEntry } from '../../../src/types/entry.js'
+import { validationConfig } from '../../support/config.js'
 import type { ValidationConfig } from '../../../src/types/config.js'
 
-const defaultConfig: ValidationConfig = {
+const defaultConfig = validationConfig({
   keyCollisions: true,
   crossFileCollisions: true,
   requiredSuffixes: [],
   orphanedKeys: 'warn',
   dollarCheck: true,
   consistentInterpolation: true,
-}
+})
 
-const disabledConfig: ValidationConfig = {
+const disabledConfig = validationConfig({
   keyCollisions: false,
   crossFileCollisions: false,
   requiredSuffixes: [],
   orphanedKeys: 'ignore',
   dollarCheck: false,
   consistentInterpolation: false,
-}
+})
 
 function entry(overrides: Partial<TranslationEntry> & { key: string; value: string }): TranslationEntry {
   return {

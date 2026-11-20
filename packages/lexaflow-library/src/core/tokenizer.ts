@@ -87,12 +87,23 @@ function unescapeXml(str: string): string {
   return str.replace(/&gt;/g, '>').replace(/&lt;/g, '<').replace(/&amp;/g, '&')
 }
 
+const BARE_VUE_LINK = new RegExp(String.raw`^@((?:\.\w+)?):(${VUE_LINKED_KEY})$`)
+/** vue-i18n reads every character but these as part of a bare linked key (`@:a.bと` is the key `a.bと`) */
+const ENDS_LINKED_KEY = /^(?:$|[\s{}@|()])/
+
+export interface DetokenizeConfig extends InterpolationConfig {
+  escapeLiteral?: (text: string) => string
+  /** Write a vue-i18n link followed by a key character as `@:{'key'}`, so the following text is not read as part of the key */
+  braceFusedLinks?: boolean
+}
+
 export function detokenize(
   tokenized: string,
-  targetConfig: InterpolationConfig & { escapeLiteral?: (text: string) => string },
+  targetConfig: DetokenizeConfig,
   variableSpacing?: ReadonlyMap<string, VariableSpacing>,
 ): string {
   const parts: string[] = []
+  const links = new Set<number>()
   const restoreText = (text: string) => {
     const decoded = unescapeXml(text)
     return targetConfig.escapeLiteral ? targetConfig.escapeLiteral(decoded) : decoded
@@ -102,12 +113,20 @@ export function detokenize(
     const content = match[2]!
     parts.push(restoreText(tokenized.slice(start, match.index)))
     const spacing = variableSpacing?.get(content)
+    if (!VARIABLE_NAME.test(content) && BARE_VUE_LINK.test(unescapeXml(content))) links.add(parts.length)
     parts.push(VARIABLE_NAME.test(content)
       ? `${targetConfig.prefix}${spacing?.before ?? ''}${content}${spacing?.after ?? ''}${targetConfig.suffix}`
       : unescapeXml(content))
     start = match.index + match[0].length
   }
   parts.push(restoreText(tokenized.slice(start)))
+  if (targetConfig.braceFusedLinks) {
+    for (const index of links) {
+      const link = parts[index]
+      if (link === undefined || ENDS_LINKED_KEY.test(parts.slice(index + 1).join('').charAt(0))) continue
+      parts[index] = link.replace(BARE_VUE_LINK, (_link, modifier: string, key: string) => `@${modifier}:{'${key}'}`)
+    }
+  }
   return parts.join('')
 }
 

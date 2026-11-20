@@ -24,7 +24,11 @@ export function createOwnedProcesses(control: ExecutionControl) {
       const deadline = deadlineAt
       const active = [...children]
       for (const [child] of active) signalChild(child, 'SIGTERM')
-      const timers = active.map(([child]) => setTimeout(() => signalChild(child, 'SIGKILL'), Math.max(0, Math.floor((deadline - Date.now()) / 2))))
+      const timers = active.map(([child]) => setTimeout(() => {
+        // A throw here would be uncaught; the shutdown deadline still reports a child that did not exit
+        try { signalChild(child, 'SIGKILL') }
+        catch { /* reported by the deadline */ }
+      }, Math.max(0, Math.floor((deadline - Date.now()) / 2))))
       let timeout: ReturnType<typeof setTimeout> | undefined
       try {
         await Promise.race([
@@ -49,7 +53,7 @@ export function createOwnedProcesses(control: ExecutionControl) {
     spawn(command: string, args: readonly string[], options: OwnedSpawnOptions): ChildProcessWithoutNullStreams {
       control.throwIfStopped()
       if (closing !== undefined) throw new AgentError('transient', 'Subscription process ownership has closed')
-      if (process.platform === 'win32') throw new AgentError('transient', 'Subscription process isolation currently requires POSIX process groups')
+      if (process.platform === 'win32') throw new AgentError('unsupported', 'Subscription providers are not supported on Windows: process isolation requires POSIX process groups')
       const child = spawn(command, [...args], { ...options, detached: true, stdio: ['pipe', 'pipe', 'pipe'] })
       const exited = new Promise<void>(resolve => {
         child.once('error', () => {})

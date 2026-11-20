@@ -22,7 +22,7 @@ async function fixture(targetLocales = ['de']) {
   await writeFile(join(cwd, 'sources/main.json'), '{"hello":"Hello"}')
   const adapter: TranslationAdapter = {
     name: 'watch-fixture', validateConfig() {}, checkStatus: vi.fn(async () => ({ available: true })),
-    translateBatch: vi.fn(async request => ({ translations: request.texts.map(text => ({ id: text.id, translatedValue: `${request.targetLocale} ${text.value}` })) })),
+    translateBatch: vi.fn<TranslationAdapter['translateBatch']>(async request => ({ translations: request.texts.map(text => ({ id: text.id, translatedValue: `${request.targetLocale} ${text.value}` })) })),
   }
   const config = LexaflowConfigSchema.parse({ sourceLocale: 'en', targetLocales, sourceFiles: ['sources/*.json'], outputDir: 'out', outputFormat: 'vue-i18n', lockFile: 'state.lock', adapter, watch: { debounce: 100 }, translation: { batchSize: 1 } })
   const engine = createEngine(config, { cwd })

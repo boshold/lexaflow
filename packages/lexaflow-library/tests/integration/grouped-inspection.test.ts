@@ -101,7 +101,7 @@ describe('grouped inspection', () => {
     await writeFile(f.sourceFile, JSON.stringify({ a: 'A changed', b: 'B changed', c: 'C' }))
     await writeFile(f.outputFile, JSON.stringify({ a: 'Ein', b: 'B changed', c: '' }))
     const before = await readFile(f.lockFile)
-    expect(await f.services.status()).toMatchObject({ locales: [{ handWritten: true, outdated: 1, drifted: 0, invalid: 1, protected: 2, countPending: 0 }] })
+    expect(await f.services.status()).toMatchObject({ locales: [{ handWritten: true, outdated: 1, drifted: 0, invalid: 1, protected: 3, countPending: 0 }] })
     expect((await f.qa()).findings).toEqual(expect.arrayContaining([expect.objectContaining({ key: 'b', check: 'unchanged' }), expect.objectContaining({ key: 'c', check: 'empty' })]))
     expect(await readFile(f.lockFile)).toEqual(before)
   })
@@ -223,7 +223,7 @@ describe('grouped inspection', () => {
     const { config, snapshot } = await inspectGrouped(f.context, 'require-current-lock')
     const group = snapshot.outputs[0]?.groups[0]
     if (!group?.observedHash) throw new Error('Missing group')
-    const lock = parseGroupLock(await readFile(f.lockFile, 'utf8'))
+    const lock = parseGroupLock(await readFile(f.lockFile, 'utf8'), f.lockFile)
     const state = lock.groups[group.id]?.targets.de
     if (!state) throw new Error('Missing state')
     const review = { valueHash: group.observedHash, inputHash: groupInputHash(group), policyHash: reviewPolicyHash(resolveGroupReviewPolicy(config, 'de')), structurallyValid: true }
@@ -243,7 +243,7 @@ describe('grouped inspection', () => {
     const { config, snapshot } = await inspectGrouped(f.context, 'require-current-lock')
     const group = snapshot.outputs[0]?.groups[0]
     if (!group?.observedHash) throw new Error('Missing group')
-    const lock = parseGroupLock(await readFile(f.lockFile, 'utf8'))
+    const lock = parseGroupLock(await readFile(f.lockFile, 'utf8'), f.lockFile)
     const storedGroup = lock.groups[group.id]
     const state = storedGroup?.targets.de
     if (!storedGroup || !state) throw new Error('Missing state')

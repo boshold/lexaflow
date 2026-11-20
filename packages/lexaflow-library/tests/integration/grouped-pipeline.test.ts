@@ -16,6 +16,7 @@ import { AiConfigSchema } from '../../src/adapters/ai/schema.js'
 import { outputItems } from '../unit/adapters/ai/forms.js'
 import { estimateAiRequest } from '../../src/adapters/ai/estimate.js'
 import { scriptedModel } from '../unit/adapters/ai/mock-model.js'
+import { translationConfig } from '../support/config.js'
 
 const directories: string[] = []
 afterEach(async () => {
@@ -30,7 +31,7 @@ async function fixture(source: unknown, overrides: Record<string, unknown> = {})
   const calls: TranslateBatchRequest[] = []
   const adapter: TranslationAdapter = {
     name: 'fake', checkStatus: vi.fn(async () => ({ available: true })), validateConfig: vi.fn(),
-    translateBatch: vi.fn(async request => {
+    translateBatch: vi.fn<TranslationAdapter['translateBatch']>(async request => {
       calls.push(request)
       return { translations: request.texts.map(text => ({ id: text.id, translatedValue: `DE ${text.value}` })) }
     }),
@@ -423,7 +424,7 @@ describe('internal grouped translation pipeline', () => {
         finishReason: { unified: 'stop', raw: 'stop' }, usage: { inputTokens: { total: 5, noCache: 5, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 5, text: 5, reasoning: 0 } }, warnings: [] }
     } })
     const createAdapter = () => {
-      const adapter = new AiAdapter(AiConfigSchema.parse({ provider: 'google', apiKey: 'not-a-real-key', review: false }), { concurrency: 1, retries: 0, failureMode: 'continue' },
+      const adapter = new AiAdapter(AiConfigSchema.parse({ provider: 'google', apiKey: 'not-a-real-key', review: false }), translationConfig({ concurrency: 1, retries: 0, failureMode: 'continue' }),
         { model, interpolation: { prefix: '{{', suffix: '}}' }, pipePlurals: true, pipePluralCategories: true, protectVueI18nSyntax: true })
       adapter.checkStatus = async () => ({ available: true })
       return adapter
@@ -622,7 +623,7 @@ describe('internal grouped translation pipeline', () => {
     const reviewModel = scriptedModel([{ json: { confirmedIds: ['1'], corrections: [] } }, { json: { confirmedIds: ['1'], corrections: [] } }])
     const createAdapter: NonNullable<GroupedPipelineContext['createAdapter']> = config => {
       const adapter = new AiAdapter(AiConfigSchema.parse({ ...config.ai, apiKey: 'not-a-real-key', reviewModel: 'gemini-2.5-pro' }),
-        { concurrency: 1, retries: 1, failureMode: 'continue' }, { model, reviewModel, pipePlurals: true, protectVueI18nSyntax: true })
+        translationConfig({ concurrency: 1, retries: 1, failureMode: 'continue' }), { model, reviewModel, pipePlurals: true, protectVueI18nSyntax: true })
       adapter.checkStatus = async () => ({ available: true })
       return adapter
     }

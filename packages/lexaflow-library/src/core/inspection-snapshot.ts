@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 import { z } from 'zod'
 import { GroupConfigSchema } from '../types/group-engine.js'
 import { parseGroupedDocument, renderSourceGroupedMessage, type RuntimeValue } from '../emitters/grouped.js'
-import { canonicalWriteResource, writeOwnerLiveness } from '../lock/coordinator.js'
+import { canonicalResourceCache, canonicalWriteResource, writeOwnerLiveness } from '../lock/coordinator.js'
 import { inspectTransactionGuards } from '../lock/recovery.js'
 import { transactionJournalPath, TransactionJournalSchema } from '../lock/transaction.js'
 import { emptyGroupLock, parseGroupLock } from '../lock/v8-codec.js'
@@ -118,8 +118,9 @@ export async function readInspectionSnapshot(request: InspectionRequest): Promis
           ))), null)
         }
       }
+      const canonicalOutput = canonicalResourceCache()
       const baseGroups = await Promise.all(buildRuntimeGroups(entries, trees, config)
-        .map(async group => ({ ...group, outputPath: await canonicalWriteResource(group.outputPath) })))
+        .map(async group => ({ ...group, outputPath: await canonicalOutput(group.outputPath) })))
       for (const group of baseGroups) files.set(group.outputPath, null)
       const documents = new Map<string, RuntimeValue>()
       const hintFiles = new Set(baseGroups.filter(isCountHintCandidate).map(group => group.outputPath))
@@ -135,7 +136,7 @@ export async function readInspectionSnapshot(request: InspectionRequest): Promis
       }
       countHints = countMessageHints(baseGroups, group => documents.get(group.outputPath), config)
       const groups = countHints.size === 0 ? baseGroups : await Promise.all(buildRuntimeGroups(entries, trees, config, countHints)
-        .map(async group => ({ ...group, outputPath: await canonicalWriteResource(group.outputPath) })))
+        .map(async group => ({ ...group, outputPath: await canonicalOutput(group.outputPath) })))
       const byFile = new Map<string, typeof groups>([...files.keys()].map(file => [file, []]))
       for (const group of groups) byFile.get(group.outputPath)?.push(group)
       for (const [file, definitions] of byFile) {
@@ -168,7 +169,7 @@ export async function readInspectionSnapshot(request: InspectionRequest): Promis
       if (!journal.success) throw new InspectionSnapshotError('RECOVERY_REQUIRED', [...markers.keys()])
       const guards = await inspectTransactionGuards(journal.data)
       if (guards.some(guard => guard.state === 'unknown'
-        || guard.owner !== null && writeOwnerLiveness(guard.owner.pid) !== 'dead')) active = true
+        || guard.owner !== null && writeOwnerLiveness(guard.owner) !== 'dead')) active = true
       else abandoned = true
     }
     // Guard probing may cross journal cleanup or recovery-owner rebinding.

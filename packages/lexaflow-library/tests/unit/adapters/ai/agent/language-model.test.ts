@@ -17,7 +17,7 @@ function fakeRunner(result: Partial<AgentRunResult> = {}): AgentRunner & { reque
   return {
     requests,
     preflight: vi.fn(async () => {}),
-    run: vi.fn(async (request: AgentRunRequest) => {
+    run: vi.fn(async (request: AgentRunRequest): Promise<AgentRunResult> => {
       requests.push(request)
       return {
         text: JSON.stringify({ items: [{ id: '1', text: 'Hallo' }] }),
@@ -245,7 +245,7 @@ describe('generateText over an agent model', () => {
       prompt: 'x', maxRetries: 0, output: Output.object({ schema: Schema }),
       onEnd(result) { observed.push(result.providerMetadata) },
     })
-    await expect(promise).rejects.toSatisfy(error => NoObjectGeneratedError.isInstance(error) && error.usage.inputTokens === undefined && error.usage.outputTokens === 0)
+    await expect(promise).rejects.toSatisfy(error => NoObjectGeneratedError.isInstance(error) && error.usage?.inputTokens === undefined && error.usage?.outputTokens === 0)
     expect(observed).toEqual([{ lexaflow: { usageObservations: observations } }])
   })
 

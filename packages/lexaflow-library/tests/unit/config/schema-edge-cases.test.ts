@@ -152,7 +152,7 @@ describe('LexaflowConfigSchema — edge cases', () => {
       ...minimalConfig,
       adapter,
     })
-    expect((result.adapter as Record<string, unknown>).customProp).toBe('preserved')
+    expect(result.adapter).toMatchObject({ customProp: 'preserved' })
   })
 
   it('accepts config with deepl section', () => {

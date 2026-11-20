@@ -9,6 +9,7 @@ import type { RateLimitClock } from '../../src/adapters/ai/rate-limit.js'
 import { batchStatePath, readBatchState } from '../../src/core/batch-state.js'
 import { runGroupedPipeline, type GroupedPipelineContext } from '../../src/core/grouped-pipeline.js'
 import { FakeBatches } from '../unit/adapters/ai/batch-fake.js'
+import { translationConfig } from '../support/config.js'
 
 vi.mock('../../src/utils/logger.js', () => ({ createLogger: () => ({ warn: vi.fn(), debug: vi.fn(), info: vi.fn(), error: vi.fn() }) }))
 const directories: string[] = []
@@ -58,7 +59,7 @@ describe('grouped pipeline: Message Batch resume after a partial commit', () => 
     const priceLookup = ({ inputTokens, outputTokens }: { inputTokens: number; outputTokens: number }) => inputTokens + outputTokens === 0 ? 0 : 1
     const run = (calls: string[]) => {
       const adapter = new AiAdapter(AiConfigSchema.parse({ provider: 'anthropic', apiKey: 'not-a-real-key', tier: 'paid', model: 'claude-sonnet-5-5', review: false, batchSize: 1 }),
-        { concurrency: 1, retries: 1, failureMode: 'continue' }, { model: syncModel(calls), batchClient: client, clock: fakeClock(), priceLookup })
+        translationConfig({ concurrency: 1, retries: 1, failureMode: 'continue' }), { model: syncModel(calls), batchClient: client, clock: fakeClock(), priceLookup })
       vi.spyOn(adapter, 'checkStatus').mockResolvedValue({ available: true })
       const context: GroupedPipelineContext = { cwd, config, sources: [{ file: 'source.json', namespace: '' }], createAdapter: () => adapter }
       return context

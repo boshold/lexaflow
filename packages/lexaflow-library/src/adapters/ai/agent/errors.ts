@@ -10,6 +10,8 @@ export type AgentErrorKind =
   | 'transient'
   | 'invalid-output'
   | 'tool-use'
+  /** The platform cannot run the provider (Windows) */
+  | 'unsupported'
 
 export class AgentError extends Error {
   readonly resetAt?: number

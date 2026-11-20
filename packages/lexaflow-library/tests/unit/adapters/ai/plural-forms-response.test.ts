@@ -4,6 +4,7 @@ import { AiConfigSchema } from '../../../../src/adapters/ai/schema.js'
 import type { PluralForm } from '../../../../src/types/entry.js'
 import { scriptedModel } from './mock-model.js'
 import type { ScriptedResponse } from './mock-model.js'
+import { translationConfig } from '../../../support/config.js'
 
 vi.mock('../../../../src/utils/logger.js', () => ({ createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn() }) }))
 
@@ -18,7 +19,7 @@ function adapter(responses: ScriptedResponse[], retries = 1) {
   const ai = AiConfigSchema.parse({ provider: 'google', apiKey: 'not-a-real-key', review: false })
   return {
     model,
-    adapter: new AiAdapter(ai, { concurrency: 1, retries, failureMode: 'continue' }, { model, reviewModel: model, pipePlurals: true, pipePluralCategories: true, interpolation: { prefix: '{', suffix: '}' } }),
+    adapter: new AiAdapter(ai, translationConfig({ concurrency: 1, retries, failureMode: 'continue' }), { model, reviewModel: model, pipePlurals: true, pipePluralCategories: true, interpolation: { prefix: '{', suffix: '}' } }),
   }
 }
 
@@ -79,7 +80,7 @@ describe('plural forms keyed by category', () => {
     const result = await translate(target, 'en', ['one', 'other'])
 
     expect(result.translations).toEqual([])
-    expect(result.errors[0]?.error).toContain('no forms list')
+    expect(result.errors?.[0]?.error).toContain('no forms list')
   })
 
   it('writes equal forms of a one-form source as one form', async () => {
@@ -95,13 +96,13 @@ describe('plural forms keyed by category', () => {
 
     const result = await translate(target, 'cs', ['one', 'few', 'other'], 'Gesamt: <x id="1">count</x>', true)
 
-    expect(result.errors[0]?.error).toContain('category one, few missing')
+    expect(result.errors?.[0]?.error).toContain('category one, few missing')
   })
 
   it('keeps the text response for items without categories in the same batch', async () => {
     const model = scriptedModel([{ json: { items: [{ id: '1', text: 'n soubor | n soubory | n souborů', forms: [] }, { id: '2', text: 'Uložit', forms: [] }] } }])
     const ai = AiConfigSchema.parse({ provider: 'google', apiKey: 'not-a-real-key', review: false })
-    const target = new AiAdapter(ai, { concurrency: 1, retries: 0, failureMode: 'continue' }, { model, pipePlurals: true, pipePluralCategories: true })
+    const target = new AiAdapter(ai, translationConfig({ concurrency: 1, retries: 0, failureMode: 'continue' }), { model, pipePlurals: true, pipePluralCategories: true })
 
     const result = await target.translateBatch({
       sourceLocale: 'de',
@@ -121,10 +122,11 @@ describe('plural forms keyed by category', () => {
 
 describe('one-form label next to a count message', () => {
   const c = '<x id="1">count</x>'
-  const mixed = (label: string): ScriptedResponse => ({ json: { items: [
-    { id: '1', text: '', forms: [['one', `${c} výpůjčka`], ['few', `${c} výpůjčky`], ['other', `${c} výpůjček`]].map(([category, text]) => ({ category, text })) },
-    { id: '2', text: label, forms: [] },
-  ] } })
+  // The label is sent in a plain batch first, the count message in a plural batch of its own
+  const mixed = (label: string): ScriptedResponse[] => [
+    { json: { items: [{ id: '1', text: label }] } },
+    { json: { items: [{ id: '1', text: '', forms: [['one', `${c} výpůjčka`], ['few', `${c} výpůjčky`], ['other', `${c} výpůjček`]].map(([category, text]) => ({ category, text })) }] } },
+  ]
 
   function translateMixed(target: ReturnType<typeof adapter>['adapter']) {
     return target.translateBatch({
@@ -138,29 +140,27 @@ describe('one-form label next to a count message', () => {
   }
 
   it('sends the single form of the label and collapses equal forms without a retry', async () => {
-    const { adapter: target, model } = adapter([mixed(`Půjčky (${c}) | Půjčky (${c}) | Půjčky (${c})`)])
+    const { adapter: target, model } = adapter(mixed(`Půjčky (${c}) | Půjčky (${c}) | Půjčky (${c})`))
 
     const result = await translateMixed(target)
 
-    expect(result.translations).toEqual([
+    expect(result.translations).toEqual(expect.arrayContaining([
       { id: 'app::loans', translatedValue: `${c} výpůjčka | ${c} výpůjčky | ${c} výpůjček` },
       { id: 'app::shelf', translatedValue: `Půjčky (${c})` },
-    ])
+    ]))
     expect(result.collapsedForms).toBe(1)
-    expect(model.doGenerateCalls).toHaveLength(1)
-    const prompt = JSON.stringify(model.doGenerateCalls[0]!.prompt)
-    expect(prompt).toContain('pipeForms\\":1')
-    expect(prompt).toContain('formRule')
+    expect(model.doGenerateCalls).toHaveLength(2)
+    expect(JSON.stringify(model.doGenerateCalls[0]!.prompt.filter(message => message.role === 'user'))).not.toContain('pipeCategories')
   })
 
   it('retries a label answered with different forms', async () => {
-    const { adapter: target, model } = adapter([mixed(`Půjčka (${c}) | Půjčky (${c})`), { json: { items: [{ id: '2', text: `Půjčky (${c})` }] } }])
+    const { adapter: target, model } = adapter([...mixed(`Půjčka (${c}) | Půjčky (${c})`), { json: { items: [{ id: '1', text: `Půjčky (${c})` }] } }])
 
     const result = await translateMixed(target)
 
     expect(result.translations).toContainEqual({ id: 'app::shelf', translatedValue: `Půjčky (${c})` })
     expect(result.collapsedForms).toBeUndefined()
-    expect(model.doGenerateCalls).toHaveLength(2)
+    expect(model.doGenerateCalls).toHaveLength(3)
   })
 })
 

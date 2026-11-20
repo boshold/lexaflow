@@ -252,7 +252,7 @@ describe('controlled utility scheduling', () => {
   it('retains one absolute deadline across retry backoff and the next held attempt', async () => {
     const held = Promise.withResolvers<string>()
     const run = vi.fn<() => Promise<string>>().mockRejectedValueOnce(new Error('transient')).mockImplementation(() => held.promise)
-    const failed = expect(withRetry(run, { deadlineAt: 2_500, retries: 3, shouldRetry: () => true, waitFor: () => undefined })).rejects.toMatchObject({ code: 'DEADLINE_EXCEEDED' })
+    const failed = expect(withRetry(run, { deadlineAt: 2_500, retries: 3, shouldRetry: () => true, waitFor: () => undefined, random: () => 0 })).rejects.toMatchObject({ code: 'DEADLINE_EXCEEDED' })
     await vi.advanceTimersByTimeAsync(2_000)
     expect(run).toHaveBeenCalledTimes(2)
     await vi.advanceTimersByTimeAsync(500)

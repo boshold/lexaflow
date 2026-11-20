@@ -1,6 +1,7 @@
 export type { WatchSession } from './group-engine.js'
 import type { GroupHumanEdits, GroupTranslationMode } from './group-engine.js'
 import type { QaCheck } from './qa.js'
+import type { PendingReason } from './work-planner.js'
 import type { AdapterEstimate, AdapterUsage, BatchPrepareResult, BatchSizeChange } from './adapter.js'
 import type { ExecutionControlOptions } from '../core/execution-control.js'
 
@@ -38,6 +39,15 @@ export interface TranslateOptions extends ExecutionControlOptions {
   batchAdopt?: string
 }
 
+/** A pending group as listed by `translate --check`, `--dry` and `status` */
+export interface PendingGroup {
+  locale: string
+  namespace: string
+  /** Runtime key, segments joined with `.` */
+  key: string
+  reason: PendingReason
+}
+
 export interface TranslateResult {
   toTranslate: number
   protected: number
@@ -49,6 +59,12 @@ export interface TranslateResult {
   deadlineExceeded?: true
   translated: number
   pending: number
+  /** Outdated adopted or accepted values of hand-written locales; not pending */
+  outdatedProtected?: number
+  /** `--check` and `--dry`: pending groups, at most 50 per locale */
+  pendingGroups?: PendingGroup[]
+  /** `--check` and `--dry`: pending groups left out of `pendingGroups`, per locale (only locales that hit the cap) */
+  pendingGroupsOmitted?: Record<string, number>
   skipped: number
   failed: number
   errors: Array<{
@@ -61,7 +77,7 @@ export interface TranslateResult {
   duration: number
   usage?: { perLocale: Record<string, AdapterUsage>; total: AdapterUsage }
   estimate?: { perLocale: Record<string, AdapterEstimate>; total: AdapterEstimate }
-  stopped?: { reason: 'quota' | 'budget' | 'batch'; message: string; pending: number }
+  stopped?: { reason: 'quota' | 'budget' | 'batch' | 'fatal'; message: string; pending: number }
   /** With `batch`: the Message Batch of this run */
   batch?: BatchPrepareResult & { message?: string }
   /** Values per locale written although they echo the source (names, codes, loanwords) */
@@ -99,6 +115,12 @@ export interface LocaleStatus {
   translated: number
   missing: number
   outdated: number
+  /** Outdated adopted or accepted values of a hand-written locale; not pending */
+  outdatedProtected?: number
+  /** Pending groups of the locale, at most 50 */
+  pendingGroups?: PendingGroup[]
+  /** Pending groups of the locale left out of `pendingGroups` */
+  pendingGroupsOmitted?: number
   drifted: number
   coverage: number
   /** Listed in `handWrittenLocales`: hand edits are not drift */

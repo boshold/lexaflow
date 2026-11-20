@@ -58,7 +58,7 @@ describe('installed CLI consumer CI recipes', () => {
       await writeFile(join(cwd, `locales/${locale}.json`), JSON.stringify(present[locale]))
     }
     const result = await recipe(cwd, env, scope)
-    expect(result.code, result.stderr).toBe(3)
+    expect(result.code, result.stderr).toBe(1)
     const report = Report.parse(JSON.parse(await readFile(join(cwd, 'translation-artifact/result.json'), 'utf8')))
     expect(report).toMatchObject({ translated: scope === 'pr' ? 1 : 3, pending: 0, failed: 0, sourceFilesWritten: 1 })
     const localeReport = z.object({ perLocale: z.record(z.string(), z.unknown()) })
@@ -74,10 +74,10 @@ describe('installed CLI consumer CI recipes', () => {
     const requests = (await readFile(join(cwd, 'requests.jsonl'), 'utf8')).trim().split('\n').map(line => z.object({ locale: z.string(), keys: z.array(z.string()) }).parse(JSON.parse(line)))
     expect(requests.map(request => request.locale).sort()).toEqual(scope === 'pr' ? ['en'] : ['en', 'fr', 'pl'])
     expect(requests.every(request => request.keys.every(key => key === 'missing'))).toBe(true)
-    expect(await readFile(join(cwd, 'translation-artifact/exit-code'), 'utf8')).toBe('3\n')
+    expect(await readFile(join(cwd, 'translation-artifact/exit-code'), 'utf8')).toBe('1\n')
     expect(await readFile(join(cwd, 'translation-artifact/.lexaflow-lock.json'), 'utf8')).toBe(await readFile(join(cwd, '.lexaflow-lock.json'), 'utf8'))
     const second = await run([...flags, ...(scope === 'pr' ? ['--locales', 'en'] : [])])
-    expect(second.code).toBe(3)
+    expect(second.code).toBe(1)
     expect(Report.parse(JSON.parse(second.stdout))).toMatchObject({ translated: 0, pending: 0, failed: 0 })
     const lockSchema = z.object({ version: z.literal(8), groups: z.record(z.string(), z.unknown()) })
     const originalGroups = lockSchema.parse(JSON.parse(beforeLock)).groups
@@ -114,7 +114,7 @@ describe('installed CLI consumer CI recipes', () => {
     await writeFile(join(cwd, 'locales/en.json'), JSON.stringify({ ...await target(cwd, 'en'), human: 'Human wording' }))
     const args = ['--provider', 'ai', '--ai-provider', 'anthropic', '--mode', 'incremental', '--locales', 'en', '--keys', 'human', '--force', '--non-interactive', '--json']
     const preserve = await run([...args, '--human-edits', 'preserve'])
-    expect(preserve.code).toBe(3)
+    expect(preserve.code).toBe(1)
     expect((await target(cwd, 'en')).human).toBe('Human wording')
     const replace = await run([...args, '--human-edits', 'replace'])
     expect(replace.code, replace.stderr || replace.stdout).toBe(0)

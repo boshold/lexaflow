@@ -1,6 +1,7 @@
-import { jsonSchema, zodSchema, type Schema } from 'ai'
+import { asSchema, jsonSchema, zodSchema, type FlexibleSchema, type Schema } from 'ai'
 import { z } from 'zod'
 import type { PluralForm } from '../../types/entry.js'
+import type { ResponseShape } from './prompt.js'
 
 const PluralCategorySchema = z.enum(['zero', 'one', 'two', 'few', 'many', 'other'])
 
@@ -124,4 +125,23 @@ export interface ModelText {
 /** The answer as one string, for logs and for the previous attempt of a retry */
 export function attemptText(answer: ModelText): string {
   return answer.forms && answer.forms.length > 0 ? JSON.stringify(answer.forms) : answer.text
+}
+
+async function jsonOf<T>(schema: FlexibleSchema<T>): Promise<string> {
+  return JSON.stringify(await asSchema(schema).jsonSchema)
+}
+
+const schemaJson = new Map<string, Promise<string>>()
+
+/** JSON of the output schema a request of `kind` and `shape` sends, as the API receives it */
+export function responseSchemaJson(kind: 'translation' | 'review', shape: ResponseShape): Promise<string> {
+  const key = `${kind}\0${shape.name}`
+  let json = schemaJson.get(key)
+  if (json === undefined) {
+    json = kind === 'review'
+      ? shape.plural ? jsonOf(pluralReviewSchema(shape.categories)) : jsonOf(ReviewResponseSchema)
+      : shape.plural ? jsonOf(pluralTranslationSchema(shape.categories)) : jsonOf(TranslationResponseSchema)
+    schemaJson.set(key, json)
+  }
+  return json
 }

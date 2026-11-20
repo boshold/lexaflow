@@ -469,6 +469,15 @@ describe('codex runner run()', () => {
     expect(sdk.calls.map(call => call.threads[0]?.options.modelReasoningEffort)).toEqual(['minimal', 'low'])
   })
 
+  it('remembers a rejected minimal effort per model and asks for low at once', async () => {
+    sdk.results = [new Error("Unsupported value: 'minimal' is not supported for reasoning.effort with this model."), turn(), turn(), turn()]
+    const runner = createCodexRunner()
+    await runner.run(request({ reasoning: 'none' }))
+    await runner.run(request({ reasoning: 'none' }))
+    await runner.run(request({ reasoning: 'none', model: 'other-model' }))
+    expect(sdk.calls.map(call => call.threads[0]?.options.modelReasoningEffort)).toEqual(['minimal', 'low', 'low', 'minimal'])
+  })
+
   it('maps a missing SDK module to sdk-missing', async () => {
     const missing = Object.assign(new Error("Cannot find package '@openai/codex-sdk'"), { code: 'ERR_MODULE_NOT_FOUND' })
     const runner = createCodexRunner({ importSdk: () => Promise.reject(missing) })

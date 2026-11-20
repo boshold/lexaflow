@@ -1,4 +1,4 @@
-import type { LexaflowConfig } from '../types/config.js'
+import type { AdapterConfig, LexaflowConfig } from '../types/config.js'
 import { ConfigError } from '../core/errors.js'
 import { z } from 'zod'
 import { resolveEnvVars } from '../utils/env.js'
@@ -37,7 +37,7 @@ function isResolvedConfig(input: unknown): boolean {
 }
 
 /** True when `config.ai` is already a flat config for the provider the loader selected. */
-export function isAiProviderSelected(config: LexaflowConfig): boolean {
+export function isAiProviderSelected(config: AdapterConfig): boolean {
   return hasMarker(config, AI_PROVIDER_SELECTED)
 }
 
@@ -45,6 +45,11 @@ export type IssuePathFormatter = (path: readonly PropertyKey[]) => string
 
 function defaultPathFormatter(path: readonly PropertyKey[]): string {
   return path.map(String).join('.')
+}
+
+/** Zod issues as one ConfigError naming each field path; never quotes the values. */
+export function configIssuesError(issues: readonly z.core.$ZodIssue[], formatPath: IssuePathFormatter = defaultPathFormatter): ConfigError {
+  return new ConfigError(`Invalid lexaflow config:\n${issues.map(issue => `  - ${formatPath(issue.path)}: ${issue.message}`).join('\n')}`)
 }
 
 function parseConfig(
@@ -55,12 +60,7 @@ function parseConfig(
 ): LexaflowConfig {
   const result = LexaflowConfigSchema.safeParse(input)
 
-  if (!result.success) {
-    const issues = result.error.issues
-      .map((issue) => `  - ${formatPath(issue.path)}: ${issue.message}`)
-      .join('\n')
-    throw new ConfigError(`Invalid lexaflow config:\n${issues}`)
-  }
+  if (!result.success) throw configIssuesError(result.error.issues, formatPath)
 
   Object.defineProperty(result.data, RESOLVED_CONFIG, { value: true, enumerable: true })
   if (aiProviderSelected) Object.defineProperty(result.data, AI_PROVIDER_SELECTED, { value: true, enumerable: true })
@@ -113,7 +113,7 @@ function resolveInputEnv(input: unknown, deferKey = false): unknown {
   }
 }
 
-export function isDeeplKeyDeferred(config: LexaflowConfig): boolean {
+export function isDeeplKeyDeferred(config: AdapterConfig): boolean {
   return deferredDeeplKey(config)
 }
 

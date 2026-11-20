@@ -1,5 +1,6 @@
 import type { TranslateBatchRequest } from '../../types/adapter.js'
 import { countTokens } from './tokens.js'
+import { formCategories } from './prompt.js'
 
 export type AiRequestText = TranslateBatchRequest['texts'][number]
 
@@ -59,6 +60,17 @@ function itemForBatch(text: AiRequestText, id: string): AiBatchItem {
   }
 }
 
+/** Context travels per item, so one request holds several contexts; items of one context stay adjacent */
+function byContext<T extends { text: AiRequestText }>(entries: readonly T[]): T[] {
+  const groups = new Map<string | undefined, T[]>()
+  for (const entry of entries) {
+    const group = groups.get(entry.text.context)
+    if (group) group.push(entry)
+    else groups.set(entry.text.context, [entry])
+  }
+  return [...groups.values()].flat()
+}
+
 export async function buildBatches(texts: AiRequestText[], options: BatchOptions): Promise<AiBatch[]> {
   if (texts.length === 0) return []
 
@@ -79,14 +91,9 @@ export async function buildBatches(texts: AiRequestText[], options: BatchOptions
     }
   }
 
-  // Context travels per item, so one request holds several contexts; items of one context stay adjacent
-  const byContext = new Map<string | undefined, Array<{ text: AiRequestText; requestIds: string[] }>>()
-  for (const entry of unique) {
-    const group = byContext.get(entry.text.context)
-    if (group) group.push(entry)
-    else byContext.set(entry.text.context, [entry])
-  }
-  const ordered = [...byContext.values()].flat()
+  // Plural-shaped items get batches of their own: in a plural-shaped request the model answers every item with forms
+  const plural = (entry: { text: AiRequestText }) => formCategories(entry.text) !== undefined
+  const ordered = [...byContext(unique.filter(entry => !plural(entry))), ...byContext(unique.filter(plural))]
   const batches: AiBatch[] = []
   let current: Array<{ text: AiRequestText; requestIds: string[] }> = []
   let currentTokens = 0
@@ -102,7 +109,8 @@ export async function buildBatches(texts: AiRequestText[], options: BatchOptions
 
   for (const entry of ordered) {
     const itemTokens = await measure(JSON.stringify(itemForBatch(entry.text, String(current.length + 1))))
-    if (current.length > 0 && (current.length >= batchSize || currentTokens + itemTokens > maxTokens)) {
+    const shapeChanges = current[0] !== undefined && plural(current[0]) !== plural(entry)
+    if (current.length > 0 && (shapeChanges || current.length >= batchSize || currentTokens + itemTokens > maxTokens)) {
       flush()
     }
     current.push(entry)

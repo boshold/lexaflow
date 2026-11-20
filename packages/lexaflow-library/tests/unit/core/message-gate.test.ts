@@ -65,13 +65,14 @@ describe('restored message gate', () => {
     expect(codes(validateCandidateGroup(input, '{person} {0} {0}', {}))).toContain('MESSAGE_PLACEHOLDERS_INVALID')
   })
 
-  it('keeps protected literal spelling and exact quoted/modifier links', () => {
+  it('keeps protected literal spelling and links by modifier and key', () => {
     const input = group("Use {'|'} {'@'} @.upper:{'product.name'}")
     const valid = "Nutze {'|'} {'@'} @.upper:{'product.name'}"
     expect(validateCandidateGroup(input, valid, {}).accepted).toBe(true)
     expect(codes(validateCandidateGroup(input, "Nutze {'|'} @.upper:{'product.name'}", {}))).toContain('MESSAGE_LITERALS_INVALID')
     expect(codes(validateCandidateGroup(input, "Nutze {'|'} {'@'} @.lower:{'product.name'}", {}))).toContain('MESSAGE_LINKS_INVALID')
-    expect(codes(validateCandidateGroup(input, "Nutze {'|'} {'@'} @.upper:product.name", {}))).toContain('MESSAGE_LINKS_INVALID')
+    expect(codes(validateCandidateGroup(input, "Nutze {'|'} {'@'} @.upper:product.name", {}))).not.toContain('MESSAGE_LINKS_INVALID')
+    expect(codes(validateCandidateGroup(input, "Nutze {'|'} {'@'} @.upper:product.title", {}))).toContain('MESSAGE_LINKS_INVALID')
   })
 
   it('restores configured source interpolation and escaped literals before comparison', () => {
@@ -194,7 +195,8 @@ describe('restored message gate', () => {
     const definition = group('Hello {{name}}')
     const observed = { ...definition, present: true, observedValue: 'Old invalid value', valid: false }
     expect(validateCandidateGroup(observed, 'Hallo {name}', { producer: 'adopt' }).accepted).toBe(true)
-    expect(validateCandidateGroup({ ...observed, valid: true }, 'Hallo', { producer: 'adopt' }).accepted).toBe(false)
+    const observedValid = { ...observed, valid: true }
+    expect(validateCandidateGroup(observedValid, 'Hallo', { producer: 'adopt' }).accepted).toBe(false)
     expect(observed.observedValue).toBe('Old invalid value')
   })
 

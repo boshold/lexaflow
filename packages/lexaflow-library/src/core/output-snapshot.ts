@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { z } from 'zod'
 import { parseGroupedDocument, readGroupedValue, type GroupedObservation, type RuntimeValue } from '../emitters/grouped.js'
-import { RuntimeGroupSchema, type ObservedRuntimeGroup, type RuntimeGroup } from '../types/runtime-group.js'
+import type { ObservedRuntimeGroup, RuntimeGroup } from '../types/runtime-group.js'
 import type { MessageDiagnostic, MessagePolicy } from '../types/message-gate.js'
 import { validateCandidateGroup } from './message-gate.js'
 import { splitPipePluralForms } from './tokenizer.js'
@@ -67,10 +67,9 @@ export async function readSourceSnapshot(file: string, io: SnapshotIO = defaultI
 }
 
 export async function readOutputSnapshot(
-  file: string, inputGroups: readonly RuntimeGroup[], options: OutputSnapshotOptions = {},
+  file: string, definitions: readonly RuntimeGroup[], options: OutputSnapshotOptions = {},
 ): Promise<OutputSnapshot> {
   const path = resolve(z.string().min(1).parse(file))
-  const definitions = RuntimeGroupSchema.array().parse(inputGroups)
   const ids = new Set<string>()
   for (const group of definitions) {
     if (resolve(group.outputPath) !== path || ids.has(group.id)) {

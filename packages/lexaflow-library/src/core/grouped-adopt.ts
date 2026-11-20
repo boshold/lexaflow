@@ -10,6 +10,7 @@ import type { TargetState } from '../lock/v8-schema.js'
 import type { AdoptLocaleResult, AdoptOptions } from '../types/engine.js'
 import { GroupConfigSchema, type GroupAdoptResult, type GroupEngineServices } from '../types/group-engine.js'
 import { OUTPUT_PATH_PRESETS, renderPathPattern } from '../utils/path-pattern.js'
+import { unreadableLockReplaced } from './lock-reset.js'
 import { readInspectionSnapshot } from './inspection-snapshot.js'
 import { groupInputHash } from './runtime-groups.js'
 
@@ -79,7 +80,8 @@ export async function adoptGroupedOutputs(context: GroupedAdoptContext, input: A
       ...await Promise.all(configFiles.map(snapshot))]
     let lockSnapshot: TransactionSnapshot = { file: lockFile, hash: inspection.lock.bytes === null ? null : fingerprint(inspection.lock.bytes) }
     let revision = original?.revision ?? null
-    let resetPending = options.resetLock === true
+    const resetLock = options.resetLock === true
+    let replaceUnreadableLock = resetLock && inspection.lock.status !== 'current' && inspection.lock.status !== 'absent'
     const plans = locales.map(locale => {
       const origins = { machine: 0, baseline: 0, human: 0 }
       const counts: AdoptLocaleResult = { locale, adopted: 0, handEdited: 0, unchanged: 0, missing: 0, origins }
@@ -114,7 +116,7 @@ export async function adoptGroupedOutputs(context: GroupedAdoptContext, input: A
     let stopped = false
     for (const { locale, counts, patches } of plans) {
       if (stopped) { resetCounts(counts); continue }
-      if (options.dry || patches.length === 0 && !resetPending) continue
+      if (options.dry || patches.length === 0 && !resetLock) continue
       if (!lease) throw new Error('Mutating adoption requires a write lease')
       let durableCommit = false
       try {
@@ -123,7 +125,7 @@ export async function adoptGroupedOutputs(context: GroupedAdoptContext, input: A
             .flatMap(output => output.bytes === undefined ? [] : [{ kind: 'authoring' as const,
               snapshot: { file: output.file, hash: output.hash ?? null }, bytes: output.bytes }]),
           project: { snapshot: lockSnapshot, expectedRevision: revision ?? (inspection.lock.bytes === null ? 0 : null), patches,
-            ...(resetPending ? { resetLock: true } : {}) }, lease,
+            ...(resetLock ? { resetLock: true } : {}) }, lease,
           barrier: async (point, journal) => {
             if (point === 'committed') {
               durableCommit = true
@@ -136,7 +138,11 @@ export async function adoptGroupedOutputs(context: GroupedAdoptContext, input: A
           } })
         result.written ||= committed.changed
         revision = committed.revision
-        resetPending = false
+        if (resetLock && original !== undefined) result.cleared += Object.values(original.groups).filter(group => Object.hasOwn(group.targets, locale)).length
+        if (replaceUnreadableLock) {
+          replaceUnreadableLock = false
+          result.diagnostics.push(unreadableLockReplaced(lockFile, config.targetLocales, locales))
+        }
       } catch (error) {
         const recoveryRequired = durableCommit || (await snapshot(transactionJournalPath(lockFile))).hash !== null
         if (recoveryRequired) result.diagnostics.push({ code: 'RECOVERY_REQUIRED', file: lockFile, severity: 'error', message: 'Adoption transaction requires recovery' })

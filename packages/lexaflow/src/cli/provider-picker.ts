@@ -6,7 +6,6 @@ import type { AiProvider, ProviderDetection } from '@bosdev/lexaflow-library'
 import { consola } from 'consola'
 import { z } from 'zod'
 
-export const EXIT_CANCELLED = 130
 export const LOCAL_CONFIG_FILE = 'lexaflow.config.local.json'
 export const LOCAL_CONFIG_IGNORE = 'lexaflow.config.local.*'
 // Any other local config would shadow the .json or be shadowed by it.

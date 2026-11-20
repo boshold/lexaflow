@@ -52,10 +52,10 @@ describe('grouped import handler with standalone service', () => {
     expect(test.lines()).toHaveLength(1)
   })
 
-  it('reports committed cleanup failure as written with exit 3 and one result', async () => {
+  it('reports committed cleanup failure as written with exit 1 and one result', async () => {
     await fs.writeFile(path.join(root, 'runtime.json'), '{"hello":"Hello"}')
     const test = harness({ transactionBarrier: (point) => { if (point === 'committed') throw new Error('cleanup interrupted') } })
-    expect(await test.handlers.import({ format: 'vue-i18n', input: 'runtime.json', output: 'source.json' })).toBe(3)
+    expect(await test.handlers.import({ format: 'vue-i18n', input: 'runtime.json', output: 'source.json' })).toBe(1)
     expect(test.json()).toMatchObject({ imported: 1, written: true, diagnostics: [{ code: 'RECOVERY_REQUIRED', severity: 'error' }] })
     expect(JSON.parse(await fs.readFile(path.join(root, 'source.json'), 'utf8'))).toEqual({ hello: 'Hello' })
     expect(test.lines()).toHaveLength(1)

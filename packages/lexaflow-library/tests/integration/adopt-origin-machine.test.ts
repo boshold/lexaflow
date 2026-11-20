@@ -29,7 +29,7 @@ async function fixture(overrides: Record<string, unknown> = {}) {
   const config = { sourceLocale: 'de', targetLocales: ['es', 'fr'], sourceFiles: ['source.json'], outputDir: 'out', outputFormat: 'vue-i18n', adapter: 'fake', ...overrides }
   const calls: string[] = []
   const adapter: TranslationAdapter = { name: 'fake', checkStatus: vi.fn(async () => ({ available: true })), validateConfig: vi.fn(),
-    translateBatch: vi.fn(async request => ({ translations: request.texts.map(text => {
+    translateBatch: vi.fn<TranslationAdapter['translateBatch']>(async request => ({ translations: request.texts.map(text => {
       calls.push(`${request.targetLocale}:${text.value}`)
       return { id: text.id, translatedValue: `${request.targetLocale} ${text.value}` }
     }) })) }
@@ -114,7 +114,7 @@ describe('adopt --origin machine', () => {
     expect(await f.origin(item, 'fr')).toBe('human')
   })
 
-  it('leaves an invalid present value unaccepted on a reset with origin machine and exits 3', async () => {
+  it('leaves an invalid present value unaccepted on a reset with origin machine and exits 1', async () => {
     const f = await fixture()
     await f.write('fr', { demo: { item: 'Supprimer le fichier {', other: 'Ouvrir le fichier' } })
     const result = await adoptGroupedOutputs(f.context, { locales: ['fr'], resetLock: true, origin: 'machine' })
@@ -127,7 +127,7 @@ describe('adopt --origin machine', () => {
     const sink = new Writable({ write(_chunk, _encoding, done) { done() } })
     const handlers = createGroupedCommandHandlers({ engineFactory: async () => ({ engine, sourceLocale: 'de' }), importCatalog: unavailable,
       reporter: createJsonReporter({ json: true, stdout: sink, stderr: sink, env: {}, isTTY: false }), cwd: f.cwd, env: {} })
-    expect(await handlers.adopt({ locales: 'fr', resetLock: true, origin: 'machine', json: true })).toBe(3)
+    expect(await handlers.adopt({ locales: 'fr', resetLock: true, origin: 'machine', json: true })).toBe(1)
     expect(await f.origin(item, 'fr')).toBeUndefined()
   })
 

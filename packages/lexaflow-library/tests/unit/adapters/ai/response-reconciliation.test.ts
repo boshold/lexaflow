@@ -4,6 +4,7 @@ import { AiConfigSchema } from '../../../../src/adapters/ai/schema.js'
 import { reconcileRows } from '../../../../src/adapters/ai/response.js'
 import type { ReviewRequest, TranslateBatchRequest } from '../../../../src/types/adapter.js'
 import { scriptedModel, type ScriptedResponse } from './mock-model.js'
+import { translationConfig } from '../../../support/config.js'
 
 const log = vi.hoisted(() => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn() }))
 vi.mock('../../../../src/utils/logger.js', () => ({ createLogger: () => log }))
@@ -16,7 +17,7 @@ const reviewRequest: ReviewRequest = { ...request, texts: texts.map(item => ({ .
 function fixture(responses: ScriptedResponse[], retries = 0, pipePluralCategories?: boolean) {
   const model = scriptedModel(responses)
   const adapter = new AiAdapter(AiConfigSchema.parse({ provider: 'anthropic', apiKey: 'fixture', review: false }),
-    { concurrency: 1, retries, failureMode: 'continue' }, { model, reviewModel: model, pipePlurals: true, pipePluralCategories })
+    translationConfig({ concurrency: 1, retries, failureMode: 'continue' }), { model, reviewModel: model, pipePlurals: true, pipePluralCategories })
   return { adapter, model }
 }
 

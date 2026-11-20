@@ -441,14 +441,31 @@ describe('local process-crash transaction recovery', () => {
     await recoverPendingTransaction(fixture.request)
   })
 
-  it.each(['anchor', 'lock', 'resources', 'artifact', 'duplicate', 'symlink'] as const)('rejects unsafe %s ownership without touching evidence', async which => {
+  it('never replaces a destination edited externally while an earlier resource was replaced', async () => {
+    const fixture = await projectFixture()
+    await expect(commitGroupTransaction({ ...fixture.plan, barrier: async (point, journal) => {
+      if (point === 'after-replace' && journal.resources.filter(resource => resource.replaced).length === 1) await fs.writeFile(fixture.second, 'external edit')
+    } })).rejects.toMatchObject({ code: 'OUTPUT_CHANGED' })
+    expect(await fs.readFile(fixture.second, 'utf8')).toBe('external edit')
+    expect(await fs.readFile(fixture.first, 'utf8')).toBe(fixture.after[0])
+  })
+
+  it('recovers a project journal naming resources outside the current scope under extra guards', async () => {
+    const fixture = await projectFixture()
+    await interrupt(fixture.plan, 'after-replace', 1)
+    expect(await recoverPendingTransaction({ ...fixture.request, resources: [fixture.lock] })).toMatchObject({ recovered: true, outcome: 'after', revision: 5 })
+    expect(await fs.readFile(fixture.first, 'utf8')).toBe(fixture.after[0])
+    expect(await fs.readFile(fixture.second, 'utf8')).toBe(fixture.after[1])
+    expect((await fs.readdir(root)).sort()).toEqual(['en-first.json', 'en-second.json', 'lexaflow.lock.json'])
+  })
+
+  it.each(['anchor', 'lock', 'artifact', 'duplicate', 'symlink'] as const)('rejects unsafe %s ownership without touching evidence', async which => {
     const fixture = await projectFixture()
     await interrupt(fixture.plan, 'prepared')
     const journal = await readJournal(fixture.lock)
     let request = fixture.request
     if (which === 'anchor') request = { ...request, anchor: fixture.first }
     if (which === 'lock') request = { ...request, projectLockPath: fixture.first }
-    if (which === 'resources') request = { ...request, resources: [fixture.lock] }
     if (which === 'artifact') journal.resources[0]!.stagedPath = path.join(root, 'unrelated.stage')
     if (which === 'duplicate') journal.resources.push(journal.resources[0]!)
     if (which === 'symlink') {
@@ -644,9 +661,16 @@ describe('explicit project lock rebuild', () => {
     await expectNoJournal(fixture.lock)
   })
 
-  it('resets valid state without reusing old baselines or decreasing revision', async () => {
+  it('resets valid state of the transaction locale only, without reusing old baselines or decreasing revision', async () => {
     const fixture = await projectFixture()
     expect(await commitGroupTransaction({ ...fixture.plan, outputs: [], project: {
+      snapshot: fixture.plan.project!.snapshot, expectedRevision: 4, resetLock: true,
+    } })).toMatchObject({ changed: false, revision: 4 })
+    expect(parseGroupLock(await fs.readFile(fixture.lock, 'utf8'), fixture.lock)).toEqual(fixture.previous)
+    await expect(commitGroupTransaction({ ...fixture.plan, locale: null, outputs: [], project: {
+      snapshot: fixture.plan.project!.snapshot, expectedRevision: 4, resetLock: true,
+    } })).rejects.toMatchObject({ code: 'TRANSACTION_INVALID' })
+    expect(await commitGroupTransaction({ ...fixture.plan, locale: 'fr', outputs: [], project: {
       snapshot: fixture.plan.project!.snapshot, expectedRevision: 4, resetLock: true,
     } })).toMatchObject({ changed: true, revision: 5 })
     expect(parseGroupLock(await fs.readFile(fixture.lock, 'utf8'), fixture.lock)).toEqual({ ...emptyGroupLock(), revision: 5 })

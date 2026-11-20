@@ -1,3 +1,4 @@
+import { AiConfigSchema } from '../../../src/adapters/ai/schema.js'
 import { describe, it, expect, vi } from 'vitest'
 
 vi.mock('deepl-node', () => ({
@@ -12,6 +13,7 @@ vi.mock('deepl-node', () => ({
 import { resolveAdapter } from '../../../src/adapters/registry.js'
 import { DeepLAdapter } from '../../../src/adapters/deepl/adapter.js'
 import { AiAdapter } from '../../../src/adapters/ai/adapter.js'
+import { RequestPlanner } from '../../../src/adapters/ai/plan.js'
 import { ConfigError } from '../../../src/core/errors.js'
 import { buildDefaultConfig } from '../../../src/config/defaults.js'
 import { parseEnvResolvedConfig, resolveConfig } from '../../../src/config/resolve.js'
@@ -124,11 +126,12 @@ describe('resolveAdapter', () => {
       ...minimalConfig,
       outputFormat,
       output: { ...minimalConfig.output, ...(pipePlurals ? { pipePlurals } : {}) },
-      ai: { provider: 'google', apiKey: 'secret' },
+      ai: AiConfigSchema.parse({ provider: 'google', apiKey: 'secret' }),
     })
     const wiring = (config: LexaflowConfig) => {
       const adapter = resolveAdapter('ai', config)
-      const instructions: unknown = Reflect.get(adapter, 'instructions')
+      const planner: unknown = Reflect.get(adapter, 'planner')
+      const instructions = planner instanceof RequestPlanner ? planner.instructionsFor('de').translation : undefined
       return {
         cldrRule: typeof instructions === 'string' && instructions.includes('for each listed plural category of the target language'),
         pipeRule: typeof instructions === 'string' && instructions.includes('separates the plural forms'),

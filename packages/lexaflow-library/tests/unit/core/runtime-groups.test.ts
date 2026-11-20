@@ -8,6 +8,7 @@ import type { LexaflowConfig } from '../../../src/types/config.js'
 import type { RuntimeGroup } from '../../../src/types/runtime-group.js'
 import { ObservedRuntimeGroupSchema, RuntimeGroupSchema } from '../../../src/types/runtime-group.js'
 import type { SourceCatalog } from '../../../src/types/source-tree.js'
+import { testConfig } from '../../support/config.js'
 
 function config(): LexaflowConfig {
   return { ...buildDefaultConfig(), sourceLocale: 'de', targetLocales: ['en'], outputDir: '/project/output' }
@@ -343,7 +344,7 @@ describe('whole-group source fingerprints', () => {
     const left = config()
     const right = config()
     right.adapter = 'ai'
-    right.ai = { provider: 'anthropic', model: 'different', glossary: { en: { title: 'heading' } }, customInstructions: ['New style'], formality: 'more' }
+    right.ai = testConfig({ ai: { provider: 'anthropic', model: 'different', glossary: { en: { title: 'heading' } }, customInstructions: ['New style'], formality: 'more' } }).ai
     right.handWrittenLocales = ['en']
     right.validation.orphanedKeys = 'error'
     Object.assign(right.validation, { htmlMessages: 'reject', linkFallbackLocales: ['de', 'en'] })

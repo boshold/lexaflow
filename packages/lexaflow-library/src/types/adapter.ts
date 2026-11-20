@@ -1,3 +1,5 @@
+import type { AdmissionResult } from '../core/checks/admission.js'
+import type { MessageDiagnostic } from './message-gate.js'
 import type { ConsistencyIndex } from '../core/consistency.js'
 import type { LeftoverIndex } from '../core/leftover.js'
 import type { ContextVariant, PluralForm } from './entry.js'
@@ -20,8 +22,13 @@ export interface UsageObservationEvidence {
   paidEquivalentUsd: number | null
 }
 
+/** What an AI request was for */
+export type UsageRequestKind = 'translation' | 'retry' | 'review' | 'flagged-review'
+
 export interface AdapterUsageAttempt {
   observations: UsageObservationEvidence[]
+  /** AI adapter: what the request was for */
+  kind?: UsageRequestKind
 }
 
 export interface AdapterUsage {
@@ -48,6 +55,17 @@ export interface AdapterEstimate {
   billing?: UsageBilling
   /** With `batch`: the share sent as a Message Batch at batch prices (part of the totals); the rest is synchronous follow-ups */
   batch?: { requests: number; paidEquivalentUsd: number | null }
+  /** Likely spread of `paidEquivalentUsd` (= `mid`); `calibrated` once earlier runs of this model and language corrected it */
+  range?: EstimateRange
+}
+
+export interface EstimateRange {
+  low: number | null
+  mid: number | null
+  high: number | null
+  calibrated: boolean
+  /** Items of earlier runs behind the correction */
+  calibrationItems?: number
 }
 
 export interface AdapterCapabilities {
@@ -108,6 +126,11 @@ export interface TranslateBatchRequest extends ExecutionControlOptions {
    * (tokenized). Their flags are not sent again. The engine builds it from the lock
    */
   reviewedChecks?: (id: string, translation: string) => ReadonlySet<string>
+  /**
+   * Admission of answers by request id (tokenized, invisible characters stripped): the shared admission checks and
+   * the write gate of each answer's group. Without it the adapter runs the admission-stage text checks alone
+   */
+  admit?: (answers: ReadonlyMap<string, string>, producer: 'translation' | 'review') => ReadonlyMap<string, AdmissionResult>
   /** `review: 'flagged'`: translations of the locale by source for the `inconsistent` flag; the engine builds it */
   consistency?: ConsistencyIndex
   /**
@@ -166,8 +189,11 @@ export interface TranslateBatchResult {
   billedCharacters?: number
   errors?: Array<{ id: string; error: string }>
   usage?: AdapterUsage
-  /** `notReviewed`: the stop came in the flagged review, after every translation; that many items were not reviewed */
-  aborted?: { reason: 'quota' | 'budget'; message: string; notReviewed?: number }
+  /**
+   * `notReviewed`: the stop came in the flagged review, after every translation; that many items were not reviewed.
+   * `fatal`: the review model cannot be used (not found, auth); `message` names the cause
+   */
+  aborted?: { reason: 'quota' | 'budget' | 'fatal'; message: string; notReviewed?: number }
   /** Values written although they echo the source, after a single-item request with the echo hint */
   acceptedEchoes?: number
   /** Request ids of the accepted echoes */
@@ -181,6 +207,8 @@ export interface TranslateBatchResult {
   droppedForms?: number
   /** Answers accepted without a retry after their mis-decoded characters were repaired; review corrections are not counted */
   repairedEncoding?: number
+  /** Notes on the call for the run's diagnostics (e.g. `ADMISSION_SOFT_BUDGET_EXHAUSTED`) */
+  diagnostics?: MessageDiagnostic[]
   /** `review: 'flagged'`: items the qa checks flagged for review, of all items */
   reviewFlagged?: { flagged: number; total: number }
   /**

@@ -7,13 +7,16 @@ import { mergeGroupedValues, parseGroupedDocument, readGroupedValue, serializeGr
 import type { RuntimeGroup } from '../types/runtime-group.js'
 import { SourcePathSchema, type SourcePath } from '../types/source-tree.js'
 import { assertWriteLease, canonicalWriteResource, withWriteResources, writeResourceGuardPath, type WriteLease } from './coordinator.js'
-import { emptyGroupLock, parseGroupLock, renderGroupLock, serializeGroupLockPayload, withGroupTargets } from './v8-codec.js'
+import { emptyGroupLock, parseGroupLock, renderGroupLock, renderValidatedGroupLockPayload, serializeGroupLockPayload, withGroupTargets, withValidatedGroupTargets } from './v8-codec.js'
 import { GroupLockError } from './v8-errors.js'
 import { GroupHashSchema, GroupLockSchema, type GroupLock, type TargetState } from './v8-schema.js'
+import { hasCode } from '../utils/error-code.js'
+import { isPathPrefix } from '../utils/source-path.js'
 
 const AbsolutePathSchema = z.string().min(1).refine(value => path.isAbsolute(value) && path.resolve(value) === value)
 const RevisionSchema = z.number().int().nonnegative()
-export const TransactionOwnerSchema = z.strictObject({ pid: z.number().int().positive(), startedAt: z.iso.datetime(), token: z.uuid() })
+export const TransactionOwnerSchema = z.strictObject({ pid: z.number().int().positive(), startedAt: z.iso.datetime(), token: z.uuid(),
+  hostname: z.string().optional(), machineId: z.string().optional(), bootId: z.string().optional(), pidNamespace: z.string().optional(), processStart: z.string().optional() })
 export const TransactionResourceSchema = z.strictObject({
   path: AbsolutePathSchema,
   beforeHash: GroupHashSchema.nullable(),
@@ -149,9 +152,6 @@ export function transactionArtifactPath(resource: string, id: string, kind: 'sta
 function fingerprint(bytes: Uint8Array | string): string {
   return createHash('sha256').update(bytes).digest('hex')
 }
-function hasCode(error: unknown, code: string): boolean {
-  return error instanceof Error && 'code' in error && error.code === code
-}
 async function readBytes(file: string): Promise<Uint8Array | null> {
   try { return await fs.readFile(file) }
   catch (cause) { if (hasCode(cause, 'ENOENT')) return null; throw cause }
@@ -185,12 +185,16 @@ interface PreparedWrite {
   after: Uint8Array | string
 }
 
-function pruneRuntimeDocument(document: RuntimeValue, output: Extract<TransactionOutput, { kind: 'runtime' }>): RuntimeValue {
+function pruneRuntimeDocument(document: RuntimeValue, output: RuntimeTransactionOutput): RuntimeValue {
   for (const prune of output.prunes ?? []) {
     const address = SourcePathSchema.parse(prune.path)
+    const current = readGroupedValue(document, address)
+    // Removing a scalar leaf that blocks a new nested message (`a` -> `a.b`) is allowed.
+    const blockingLeaf = prune.kind === 'property' && current.present && current.blockedAt === undefined
+      && (typeof current.value !== 'object' || current.value === null)
     const overlaps = output.groups.some(group => output.values.has(group.id)
       && address.every((segment, index) => group.runtimeKey[index] === segment)
-      && (prune.kind === 'property' || typeof group.runtimeKey[address.length] === 'number'
+      && (prune.kind === 'property' ? !blockingLeaf || group.runtimeKey.length === address.length : typeof group.runtimeKey[address.length] === 'number'
         && Number(group.runtimeKey[address.length]) >= prune.length))
     if (overlaps) throw new TransactionError('TRANSACTION_INVALID', output.snapshot.file, 'Pruned addresses cannot also receive values')
     if (prune.kind === 'array-tail') {
@@ -208,9 +212,45 @@ function pruneRuntimeDocument(document: RuntimeValue, output: Extract<Transactio
         throw new TransactionError('TRANSACTION_INVALID', output.snapshot.file, 'Property prune requires an object parent; array indices cannot be removed')
       }
       delete parent.value[key]
+      // A namespace emptied by the prune gives way to a new leaf at its path (`a.b` -> `a`)
+      let path = address.slice(0, -1)
+      while (path.length > 0 && output.groups.some(group => output.values.has(group.id) && group.runtimeKey.length === path.length && isPathPrefix(path, group.runtimeKey))) {
+        const empty = readGroupedValue(document, path)
+        const holder = readGroupedValue(document, path.slice(0, -1))
+        const last = path.at(-1)
+        if (typeof last !== 'string' || !isEmptyObject(empty.value) || holder.value === null || typeof holder.value !== 'object' || Array.isArray(holder.value)) break
+        delete holder.value[last]
+        path = path.slice(0, -1)
+      }
     }
   }
   return document
+}
+
+function isEmptyObject(value: unknown): boolean {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) && Object.keys(value).length === 0
+}
+
+function withoutLocale(lock: GroupLock, locale: string): GroupLock {
+  const groups: GroupLock['groups'] = {}
+  for (const [id, group] of Object.entries(lock.groups)) {
+    const targets = Object.fromEntries(Object.entries(group.targets).filter(([key]) => key !== locale))
+    if (Object.keys(targets).length > 0) Object.defineProperty(groups, id, { value: { targets }, enumerable: true, configurable: true, writable: true })
+  }
+  return { ...lock, groups }
+}
+
+export type RuntimeTransactionOutput = Extract<TransactionOutput, { kind: 'runtime' }>
+
+/** Applies prunes, then values, to a copy of the original runtime document. */
+export function renderRuntimeOutput(original: RuntimeValue | undefined, output: RuntimeTransactionOutput): RuntimeValue {
+  const existing = original === undefined
+    ? output.prunes?.length ? pruneRuntimeDocument({}, output) : undefined
+    : pruneRuntimeDocument(structuredClone(original), output)
+  return mergeGroupedValues(output.groups, output.values, {
+    ...(existing === undefined ? {} : { existing }),
+    ...(output.containers === undefined ? {} : { containers: output.containers }),
+  })
 }
 
 /** Recoverable local-process commits; arbitrary external editor races remain possible. */
@@ -267,13 +307,7 @@ export async function commitGroupTransaction(plan: GroupTransactionPlan): Promis
         after = typeof output.bytes === 'string' ? output.bytes : Uint8Array.from(output.bytes)
       } else {
         const original = before === null ? undefined : parseGroupedDocument(Buffer.from(before).toString('utf8'))
-        const existing = original === undefined
-          ? output.prunes?.length ? pruneRuntimeDocument({}, output) : undefined
-          : pruneRuntimeDocument(structuredClone(original), output)
-        const document = mergeGroupedValues(output.groups, output.values, {
-          ...(existing === undefined ? {} : { existing }),
-          ...(output.containers === undefined ? {} : { containers: output.containers }),
-        })
+        const document = renderRuntimeOutput(original, output)
         if (before !== null && isDeepStrictEqual(original, document)) continue
         after = serializeGroupedDocument(document)
       }
@@ -297,18 +331,22 @@ export async function commitGroupTransaction(plan: GroupTransactionPlan): Promis
         throw new TransactionError('LOCK_CHANGED', lockPath, 'Original project revision no longer matches')
       }
       beforeRevision = trusted ? lock.revision : null
-      let next = plan.project.mergeLock === undefined
-        ? plan.project.resetLock === true ? { ...emptyGroupLock(), revision: lock.revision } : lock
-        : GroupLockSchema.parse(plan.project.mergeLock)
+      if (plan.project.resetLock === true && trusted && plan.locale === null) {
+        throw new TransactionError('TRANSACTION_INVALID', lockPath, 'Resetting a readable lock requires a locale')
+      }
+      // A readable lock resets only the transaction locale; an unreadable one is replaced wholesale.
+      let next = plan.project.mergeLock !== undefined ? GroupLockSchema.parse(plan.project.mergeLock)
+        : plan.project.resetLock !== true ? lock
+          : trusted && plan.locale !== null ? withoutLocale(lock, plan.locale) : { ...emptyGroupLock(), revision: lock.revision }
       const patches = plan.project.patches ?? []
       if (patches.length > 0) {
         if (plan.locale === null || new Set(patches.map(patch => patch.id)).size !== patches.length) {
           throw new TransactionError('TRANSACTION_INVALID', lockPath, 'Target patches require a locale and unique group IDs')
         }
-        next = withGroupTargets(next, plan.locale, patches)
+        next = plan.project.mergeLock === undefined ? withValidatedGroupTargets(next, plan.locale, patches) : withGroupTargets(next, plan.locale, patches)
       }
       const payload = serializeGroupLockPayload(next)
-      const payloadChanged = payload !== serializeGroupLockPayload(lock)
+      const payloadChanged = payload !== renderValidatedGroupLockPayload(lock)
       if (!trusted || writes.length > 0 || payloadChanged) {
         if (plan.project.mergeLock !== undefined && next.revision <= lock.revision) {
           throw new TransactionError('TRANSACTION_INVALID', lockPath, 'Merged revision must advance the current project revision')

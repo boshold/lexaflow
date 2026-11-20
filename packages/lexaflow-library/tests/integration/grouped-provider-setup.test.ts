@@ -8,6 +8,7 @@ import { createAgentLanguageModel, type AgentRunner } from '../../src/adapters/a
 import { createSubscriptionDefinition } from '../../src/adapters/ai/providers/subscription.js'
 import { AiConfigSchema } from '../../src/adapters/ai/schema.js'
 import { ConfigError } from '../../src/core/errors.js'
+import { translationConfig } from '../support/config.js'
 
 const directories: string[] = []
 const secret = 'untrusted-provider-secret'
@@ -23,7 +24,7 @@ function adapterFor(error: unknown) {
   return {
     runner,
     adapter: new AiAdapter(AiConfigSchema.parse({ provider: 'codex', review: false }),
-      { concurrency: 1, retries: 0, failureMode: 'continue' }, { model, reviewModel: model, meta }),
+      translationConfig({ concurrency: 1, retries: 0, failureMode: 'continue' }), { model, reviewModel: model, meta }),
   }
 }
 

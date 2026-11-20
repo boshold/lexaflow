@@ -8,6 +8,8 @@ import type { TranslationEntry } from '../../../src/types/entry.js'
 import { AiAdapter } from '../../../src/adapters/ai/adapter.js'
 import { AiConfigSchema } from '../../../src/adapters/ai/schema.js'
 import { scriptedModel } from '../adapters/ai/mock-model.js'
+import { translationConfig } from '../../support/config.js'
+import { testEntry } from '../../support/entry.js'
 
 const SOURCE = [
   'Invoice',
@@ -23,7 +25,7 @@ const SOURCE = [
 ]
 
 function entries(values: string[] = SOURCE): TranslationEntry[] {
-  return values.map((value, index) => ({ key: `k${index}`, value, namespace: '' }))
+  return values.map((value, index) => testEntry({ key: `k${index}`, value, namespace: '' }))
 }
 
 function estimate(requests: number, cost: number | null): AdapterEstimate {
@@ -223,7 +225,7 @@ describe('suggestGlossary', () => {
   it('sends the note of a suggested term with its request', async () => {
     const model = scriptedModel([{ json: { items: [{ id: '1', text: 'Rechnungsblatt' }] } }])
     const ai = AiConfigSchema.parse({ provider: 'google', apiKey: 'not-a-real-key', review: false, termNotes: { Invoice: 'a bill for payment, never a list of goods' } })
-    const adapter = new AiAdapter(ai, { concurrency: 1, retries: 0, failureMode: 'continue' }, { model })
+    const adapter = new AiAdapter(ai, translationConfig({ concurrency: 1, retries: 0, failureMode: 'continue' }), { model })
     await suggestGlossary(context(adapter, { entries: entries(['Invoice', 'Create invoice']) }), { locales: ['de'], maxTerms: 1 })
     expect(JSON.stringify(model.doGenerateCalls[0]?.prompt)).toContain('a bill for payment, never a list of goods')
   })

@@ -28,7 +28,7 @@ async function adoptedPluralTarget() {
   const lockFile = join(cwd, '.lexaflow-lock.json')
   expect(parseGroupLock(await readFile(lockFile, 'utf8'), lockFile).groups[loans]?.targets.es?.origin).toBe('baseline')
   const adapter: TranslationAdapter = { name: 'fake', validateConfig: vi.fn(), checkStatus: async () => ({ available: true }),
-    translateBatch: vi.fn(async request => ({ translations: request.texts.map(text => ({ id: text.id, translatedValue: 'Préstamos (<x id="1">count</x>)' })) })) }
+    translateBatch: vi.fn<TranslationAdapter['translateBatch']>(async request => ({ translations: request.texts.map(text => ({ id: text.id, translatedValue: 'Préstamos (<x id="1">count</x>)' })) })) }
   const context = { cwd, config, sources, createAdapter: () => adapter }
   const validate = () => createGroupedInspectionServices({ cwd, config, sources }).validate()
   const output = async () => z.record(z.string(), z.string()).parse(JSON.parse(await readFile(join(cwd, 'out/es.json'), 'utf8')))

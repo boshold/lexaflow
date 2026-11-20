@@ -149,8 +149,8 @@ describe('execution control across module copies', () => {
     const { observeUsageError } = await import('../../../src/adapters/ai/usage.js')
     const original = new first.ExecutionStoppedError('DEADLINE_EXCEEDED')
     const descriptors = Object.getOwnPropertyDescriptors(original)
-    const usage = { requests: 1, inputTokens: null, outputTokens: null, costUsd: 0, model: 'fixture' }
-    for (const clone of [withUsage(original, usage), observeUsageError(original, [{ inputTokens: null }])]) {
+    const usage = { requests: 1, inputTokens: null, outputTokens: null, costUsd: 0, paidEquivalentUsd: 0, model: 'fixture' }
+    for (const clone of [withUsage(original, usage), observeUsageError(original, [{ inputTokens: null, outputTokens: null }])]) {
       expect(second.isExecutionStopped(clone)).toBe(true)
       expect(clone).toMatchObject({ code: 'DEADLINE_EXCEEDED', stoppedAt: 0, message: 'Execution deadline exceeded' })
     }

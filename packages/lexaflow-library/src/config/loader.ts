@@ -1,8 +1,8 @@
 import { SUPPORTED_EXTENSIONS, loadConfig } from 'c12'
 import { createDefu } from 'defu'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { isDeepStrictEqual } from 'node:util'
-import { dirname, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { z } from 'zod'
 import { ConfigError } from '../core/errors.js'
 import type {
@@ -15,10 +15,11 @@ import type {
 } from '../types/config.js'
 import { resolveEnvVars } from '../utils/env.js'
 import { createLogger } from '../utils/logger.js'
+import type { LexaflowConfigInput } from '../api/define-config.js'
 import { normalizeAiFileConfig } from './ai-normalize.js'
 import { resolveAiProvider, resolveAiEstimateConfig, selectAiProvider } from './ai-provider.js'
 import type { AiProviderSelectionInput } from './ai-provider.js'
-import { buildDefaultConfig, defaultAdapter } from './defaults.js'
+import { buildConfigDefaults, defaultAdapter } from './defaults.js'
 import { DEFERRED_AI_KEYS, parseEnvResolvedConfig, resolveAiEnv, resolveDeeplEnv, deferDeeplKey, isDeeplKeyDeferred, resolveDeferredDeeplKey } from './resolve.js'
 
 const logger = createLogger('config')
@@ -80,8 +81,33 @@ function applyConfigEdits(original: unknown, baseline: unknown, current: unknown
   return Object.fromEntries(values)
 }
 
-class ConfigLoadError extends ConfigError {
-  constructor(readonly file: string) { super(`Invalid shared configuration: ${file}`) }
+/** Load or syntax failure of a config file; the message never quotes file content. */
+export class ConfigLoadError extends ConfigError {
+  readonly code = 'CONFIG_LOAD_FAILED'
+  readonly line?: number
+  readonly column?: number
+  constructor(readonly file: string, cause: unknown) {
+    const { reason, line, column } = describeLoadFailure(cause, file)
+    super(`Cannot load config ${file}${line === undefined ? '' : `:${line}:${column ?? 1}`}: ${reason}`, { cause })
+    if (line !== undefined) this.line = line
+    if (column !== undefined) this.column = column
+  }
+}
+
+/**
+ * Parser messages can quote source text (V8 JSON excerpts, YAML/TOML code frames), which may hold keys:
+ * keep the first line only, without excerpts and paths.
+ */
+function describeLoadFailure(error: unknown, file: string): { reason: string; line?: number; column?: number } {
+  const message = (error instanceof Error ? error.message : String(error)).replace(/, (?:\.\.\.)?".*? is not valid JSON/s, ' (not valid JSON)')
+  const afterFile = message.includes(`${file}:`) ? message.slice(message.indexOf(`${file}:`) + file.length) : undefined
+  const position = (afterFile === undefined ? undefined : /^:(\d+):(\d+)/.exec(afterFile))
+    ?? [/\((\d+):(\d+)\)/, /line (\d+) column (\d+)/].map(pattern => pattern.exec(message)).find(match => match !== null)
+  const firstLine = (message.split(file).join('').split('\n').find(line => line.trim() !== '') ?? '')
+    .replace(/^\s*ParseError:\s*/, '').replace(/^[:\s]+|[:\s]+$/g, '')
+  const name = error instanceof Error && !['Error', 'SyntaxError', 'ParseError'].includes(error.name) && !firstLine.startsWith(error.name) ? `${error.name}: ` : ''
+  const reason = `${name}${firstLine}`.slice(0, 300) || 'unknown error'
+  return position ? { reason, line: Number(position[1]), column: Number(position[2]) } : { reason }
 }
 
 // Arrays replace instead of concatenating.
@@ -94,7 +120,10 @@ const mergeReplacingArrays = createDefu((target, key, value) => {
 
 export interface LoadConfigOptions {
   configFile?: string
-  overrides?: Partial<LexaflowConfig>
+  /** Deep-merged over the config files; arrays replace */
+  overrides?: LexaflowConfigInput
+  /** Defaults of an integration: under the config files, over the built-in defaults */
+  defaults?: LexaflowConfigInput
   cwd?: string
   aiProvider?: string
   aiModel?: string
@@ -105,8 +134,23 @@ export interface LoadConfigOptions {
   ) => Promise<AiProvider | undefined>
 }
 
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
+const UNSUPPORTED_REPLACEMENT = 'import the shared settings and spread them in lexaflow.config.ts'
+
+/** c12 rc files, `extends` and `$env` sections are not loaded; reject them instead of silently using defaults. */
+function rejectUnsupportedKeys(config: unknown, file: string | undefined): void {
+  const parsed = RecordSchema.safeParse(config)
+  if (!parsed.success || file === undefined) return
+  const key = Object.keys(parsed.data).find(name => name === 'extends' || (name.startsWith('$') && name !== '$schema'))
+  if (key === undefined) return
+  const kind = key === 'extends' ? 'extends is not loaded' : 'environment sections are not loaded'
+  throw new ConfigLoadError(file, new Error(`"${key}" is not supported (${kind}); ${UNSUPPORTED_REPLACEMENT}`))
+}
+
+function rejectRcFiles(dirs: readonly string[]): void {
+  for (const dir of new Set(dirs)) {
+    const rc = existsSync(dir) ? readdirSync(dir).find(name => name.startsWith('.lexaflowrc')) : undefined
+    if (rc !== undefined) throw new ConfigLoadError(join(dir, rc), new Error(`rc files are not loaded; ${UNSUPPORTED_REPLACEMENT}`))
+  }
 }
 
 async function loadLocalConfig(dir: string): Promise<{ config: Record<string, unknown>; file?: string }> {
@@ -120,10 +164,12 @@ async function loadLocalConfig(dir: string): Promise<{ config: Record<string, un
       globalRc: false,
       packageJson: false,
       dotenv: false,
+      envName: false,
       extend: false,
     })
   } catch (error) {
-    throw new ConfigError(`Invalid local config ${resolve(dir, LOCAL_CONFIG_NAME)}.*: ${errorMessage(error)}`)
+    const requested = resolve(dir, LOCAL_CONFIG_NAME)
+    throw new ConfigLoadError(SUPPORTED_EXTENSIONS.map(extension => requested + extension).find(existsSync) ?? `${requested}.*`, error)
   }
   const file = loaded._configFile
   const parsed = RecordSchema.safeParse(loaded.config ?? {})
@@ -194,16 +240,25 @@ async function loadConfigSources(options: Pick<LoadConfigOptions, 'configFile' |
     cwd,
     configFile: options.configFile,
     dotenv: true,
-  }).catch(() => {
+    // Only the shared and the local file count; rejectUnsupportedKeys and rejectRcFiles refuse the rest.
+    rcFile: false,
+    globalRc: false,
+    packageJson: false,
+    envName: false,
+    extend: false,
+  }).catch((error: unknown) => {
     const requested = resolve(cwd, options.configFile ?? 'lexaflow.config')
     const file = existsSync(requested) ? requested : SUPPORTED_EXTENSIONS.map(extension => requested + extension).find(existsSync) ?? requested
-    throw new ConfigLoadError(file)
+    throw new ConfigLoadError(file, error)
   })
 
   const sharedDir = sharedFile !== undefined
     ? dirname(sharedFile)
     : options.configFile !== undefined ? dirname(resolve(cwd, options.configFile)) : cwd
   const local = await loadLocalConfig(sharedDir)
+  rejectRcFiles([cwd, sharedDir])
+  rejectUnsupportedKeys(fileConfig, sharedFile)
+  rejectUnsupportedKeys(local.config, local.file)
 
   const sharedAi = normalizeFileAi(fileConfig?.ai, sharedFile)
   const localAi = normalizeFileAi(local.config.ai, local.file)
@@ -260,8 +315,7 @@ export async function loadLexaflowConfigWithSources(options: LoadConfigOptions =
     deepl: options.overrides?.deepl ?? local.config.deepl ?? fileConfig?.deepl,
   })
   const { ai: _ai, deepl, ...rest } = {
-    ...mergeReplacingArrays({}, local.config, fileConfig ?? {}, buildDefaultConfig()),
-    ...options.overrides,
+    ...mergeReplacingArrays({}, options.overrides ?? {}, local.config, fileConfig ?? {}, options.defaults ?? {}, buildConfigDefaults()),
     ...(adapter && { adapter }),
   }
   const resolvedBase = resolveEnvVars(rest)

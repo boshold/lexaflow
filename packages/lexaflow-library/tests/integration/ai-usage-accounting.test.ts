@@ -8,6 +8,7 @@ import { scriptedModel } from '../unit/adapters/ai/mock-model.js'
 import { getErrorUsage } from '../../src/core/usage.js'
 import { ExecutionStoppedError } from '../../src/core/execution-control.js'
 import { AiConfigSchema } from '../../src/adapters/ai/schema.js'
+import { translationConfig } from '../support/config.js'
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -31,7 +32,7 @@ describe('operation usage accounting', () => {
         }
       } })
       const ai = AiConfigSchema.parse({ provider: 'anthropic', apiKey: 'fixture', review: false })
-      const adapter = new AiAdapter(ai, { concurrency: 1, retries: 0, failureMode: 'continue' }, { model })
+      const adapter = new AiAdapter(ai, translationConfig({ concurrency: 1, retries: 0, failureMode: 'continue' }), { model })
       adapter.checkStatus = async () => ({ available: true })
       const controller = new AbortController()
       const pending = runPipeline({ cwd, config: { sourceLocale: 'en', targetLocales: ['de', 'fr'], sourceFiles: ['source.json'], outputDir: 'out', outputFormat: 'vue-i18n', adapter: 'ai', ai },
@@ -49,9 +50,9 @@ describe('operation usage accounting', () => {
   })
 
   it('counts failed-then-success retries once each with unknown failure measurements', async () => {
-    const model = scriptedModel([new TypeError('Transient'), { json: { items: [{ id: '1', text: 'Hallo' }] } }])
+    const model = scriptedModel([Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }), { json: { items: [{ id: '1', text: 'Hallo' }] } }])
     const adapter = new AiAdapter(AiConfigSchema.parse({ provider: 'anthropic', apiKey: 'fixture', review: false }),
-      { concurrency: 1, retries: 1, failureMode: 'continue' }, { model })
+      translationConfig({ concurrency: 1, retries: 1, failureMode: 'continue' }), { model })
     const result = await adapter.translateBatch({ texts: [{ id: '1', key: 'hello', value: 'Hello' }], sourceLocale: 'en', targetLocale: 'de' })
     expect(model.doGenerateCalls).toHaveLength(2)
     expect(result.usage).toMatchObject({ requests: 2, inputTokens: null, outputTokens: null, costUsd: null })
@@ -61,7 +62,7 @@ describe('operation usage accounting', () => {
   it('counts normally returned truncation once and retains measured tokens', async () => {
     const model = scriptedModel([{ json: { items: [] }, finishReason: 'length' }])
     const adapter = new AiAdapter(AiConfigSchema.parse({ provider: 'anthropic', apiKey: 'fixture', review: false }),
-      { concurrency: 1, retries: 0, failureMode: 'continue' }, { model })
+      translationConfig({ concurrency: 1, retries: 0, failureMode: 'continue' }), { model })
     const result = await adapter.translateBatch({ texts: [{ id: '1', key: 'hello', value: 'Hello' }], sourceLocale: 'en', targetLocale: 'de' })
     expect(model.doGenerateCalls).toHaveLength(1)
     expect(result.usage).toMatchObject({ requests: 1, inputTokens: 10, outputTokens: 5 })
@@ -78,7 +79,7 @@ describe('operation usage accounting', () => {
       return new Promise<never>(() => {})
     } })
     const adapter = new AiAdapter(AiConfigSchema.parse({ provider: 'anthropic', apiKey: 'fixture', review: false }),
-      { concurrency: 1, retries: 0, failureMode: 'continue' }, { model })
+      translationConfig({ concurrency: 1, retries: 0, failureMode: 'continue' }), { model })
     const controller = new AbortController()
     const request = { texts: [{ id: '1', key: 'hello', value: 'Hello' }], sourceLocale: 'en', targetLocale: 'de', signal: controller.signal }
     const first = adapter.translateBatch(request).catch((error: unknown) => error)
@@ -113,7 +114,7 @@ describe('operation usage accounting', () => {
       },
     })
     const adapter = new AiAdapter(AiConfigSchema.parse({ provider: 'anthropic', apiKey: 'fixture', review: false }),
-      { concurrency: 1, retries: 0, failureMode: 'continue' }, { model })
+      translationConfig({ concurrency: 1, retries: 0, failureMode: 'continue' }), { model })
     const request = { texts: [{ id: '1', key: 'hello', value: 'Hello' }], sourceLocale: 'en', targetLocale: 'de' }
     const controller = new AbortController()
     const first = adapter.translateBatch({ ...request, signal: controller.signal })

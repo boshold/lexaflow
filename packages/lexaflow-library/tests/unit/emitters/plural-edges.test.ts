@@ -10,6 +10,7 @@ import { finalizeGroupedMessage, pipeFormEdges, renderSourceGroupedMessage } fro
 import { VueI18nEmitter } from '../../../src/emitters/vue-i18n.js'
 import type { LexaflowConfig } from '../../../src/types/config.js'
 import type { RuntimeGroup } from '../../../src/types/runtime-group.js'
+import { testEntry } from '../../support/entry.js'
 
 function group(value: unknown, locale = 'en', changes: (config: LexaflowConfig) => void = () => {}, source = false): RuntimeGroup {
   const config: LexaflowConfig = { ...buildDefaultConfig(), sourceLocale: 'de', targetLocales: [locale], outputDir: '/project/out',
@@ -92,9 +93,9 @@ describe('plural form edge spaces', () => {
   it('ignores space literals in qa and verifier literal parity', () => {
     const ctx: QaValueContext = { sourceLocale: 'de', targetLocale: 'en', sourceInterpolation: { prefix: '{', suffix: '}' },
       output: new VueI18nEmitter().getInterpolationConfig(), pipePlurals: 'source', glossary: {}, qa: {} }
-    expect(checkValue({ key: 'label', namespace: '', value: 'Anhang: | Anhänge: ' }, "Attachment:{' '} | Attachments: ", ctx)
+    expect(checkValue(testEntry({ key: 'label', namespace: '', value: 'Anhang: | Anhänge: ' }), "Attachment:{' '} | Attachments: ", ctx)
       .filter(finding => finding.check === 'literal')).toEqual([])
-    expect(checkValue({ key: 'label', namespace: '', value: "Anhang:{' '} | Anhänge: " }, 'Attachment: | Attachments: ', ctx)
+    expect(checkValue(testEntry({ key: 'label', namespace: '', value: "Anhang:{' '} | Anhänge: " }), 'Attachment: | Attachments: ', ctx)
       .filter(finding => finding.check === 'literal')).toEqual([])
     expect(verifyItem({ source: 'Datei | Dateien', translation: "File{' '} | Files", interpolation: { prefix: '{', suffix: '}' }, protectVueI18nSyntax: true }).ok).toBe(true)
   })

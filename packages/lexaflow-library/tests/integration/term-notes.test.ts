@@ -7,6 +7,7 @@ import { AiConfigSchema } from '../../src/adapters/ai/schema.js'
 import { runPipeline } from '../../src/core/engine.js'
 import type { AiConfig, LexaflowConfig } from '../../src/types/config.js'
 import { scriptedModel } from '../unit/adapters/ai/mock-model.js'
+import { testConfig, translationConfig, validationConfig } from '../support/config.js'
 
 const testDirs: string[] = []
 
@@ -14,7 +15,7 @@ afterEach(() => {
   for (const dir of testDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 
-const translation = { concurrency: 1, retries: 0, failureMode: 'continue' } as const
+const translation = translationConfig({ concurrency: 1, retries: 0, failureMode: 'continue' })
 const sources = [{ file: 'common.json', namespace: 'common' }]
 function readyAdapter(ai: AiConfig, model: ReturnType<typeof scriptedModel>): AiAdapter {
   const adapter = new AiAdapter(ai, translation, { model })
@@ -27,7 +28,7 @@ function setup(termNotes: Record<string, string>): { dir: string; config: Lexafl
   testDirs.push(dir)
   const ai = AiConfigSchema.parse({ provider: 'google', apiKey: 'not-a-real-key', review: false, termNotes })
   writeFileSync(join(dir, 'common.json'), JSON.stringify({ pointer: 'Mouse', water: 'Water' }))
-  const config: LexaflowConfig = {
+  const config = testConfig({
     sourceLocale: 'en',
     targetLocales: ['de'],
     sourceFiles: ['common.json'],
@@ -39,10 +40,10 @@ function setup(termNotes: Record<string, string>): { dir: string; config: Lexafl
     output: { namespaceMode: 'merge', indent: 2, sortKeys: true, flatKeys: false },
     watch: { debounce: 500 },
     translation,
-    validation: { keyCollisions: true, crossFileCollisions: true, requiredSuffixes: [], orphanedKeys: 'ignore', dollarCheck: true, consistentInterpolation: true },
+    validation: validationConfig({ keyCollisions: true, crossFileCollisions: true, requiredSuffixes: [], orphanedKeys: 'ignore', dollarCheck: true, consistentInterpolation: true }),
     adapter: 'ai',
     ai,
-  }
+  })
   return { dir, config, ai }
 }
 

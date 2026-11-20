@@ -1,35 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { AdapterUsage, LexaflowEngine, SuggestGlossaryOptions, SuggestGlossaryResult } from '@bosdev/lexaflow-library'
+import { Writable } from 'node:stream'
+import { ConfigError, resolveConfig, withAdapterUsage } from '@bosdev/lexaflow-library'
+import type { AdapterUsage, LexaflowConfig, SuggestGlossaryOptions, SuggestGlossaryResult } from '@bosdev/lexaflow-library'
+import { createGroupedCommandHandlers } from '../../src/cli/grouped-commands.js'
+import { createJsonReporter } from '../../src/cli/json-reporter.js'
+import { writeFileAtomic } from '../../src/cli/atomic-write.js'
 import { createFakeGroupEngine } from '../helpers/group-engine.js'
-
-const loggerLog = vi.hoisted(() => vi.fn())
-const loggerError = vi.hoisted(() => vi.fn())
-const loggerWarn = vi.hoisted(() => vi.fn())
-
-vi.mock('@bosdev/lexaflow-library', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@bosdev/lexaflow-library')>()
-  return {
-    ...actual,
-    adapterCapabilities: actual.adapterCapabilities,
-    effectiveTier: actual.effectiveTier,
-    isAiProvider: actual.isAiProvider,
-    GLOSSARY_REFERENCE_MODES: actual.GLOSSARY_REFERENCE_MODES,
-    parseSourceFile: actual.parseSourceFile,
-    serializeSourceFile: actual.serializeSourceFile,
-    createLoadedEngine: vi.fn(),
-    loadLexaflowConfigWithSources: vi.fn(),
-    createLogger: vi.fn(() => ({ info: vi.fn(), warn: loggerWarn, error: loggerError, debug: vi.fn(), log: loggerLog })),
-  }
-})
-
-import { ConfigError, createLoadedEngine, loadLexaflowConfigWithSources, resolveConfig, withAdapterUsage } from '@bosdev/lexaflow-library'
-import { glossarySuggestHandler } from '../../src/cli/commands/glossary.js'
-
-const mockLoadConfig = vi.mocked(loadLexaflowConfigWithSources)
-const mockCreateEngine = vi.mocked(createLoadedEngine)
 
 function result(overrides: Partial<SuggestGlossaryResult> = {}): SuggestGlossaryResult {
   return {
@@ -43,39 +22,46 @@ function result(overrides: Partial<SuggestGlossaryResult> = {}): SuggestGlossary
   }
 }
 
-function engineReturning(value: SuggestGlossaryResult): LexaflowEngine & { suggestGlossary: ReturnType<typeof vi.fn> } {
-  const suggestGlossary = vi.fn(async (_options: SuggestGlossaryOptions) => value)
-  const engine = { ...createFakeGroupEngine({ suggestGlossary }), suggestGlossary }
-  mockCreateEngine.mockReturnValue(engine)
-  return engine
+let dir: string
+beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'lexaflow-glossary-')) })
+afterEach(() => rmSync(dir, { recursive: true, force: true }))
+
+function harness(value: SuggestGlossaryResult | Error = result(), options: { json?: boolean; config?: LexaflowConfig } = {}) {
+  let stdout = ''
+  let stderr = ''
+  const reporter = createJsonReporter({ json: options.json ?? false, isTTY: false, env: {},
+    stdout: new Writable({ write(chunk: Buffer, _encoding, done) { stdout += chunk.toString(); done() } }),
+    stderr: new Writable({ write(chunk: Buffer, _encoding, done) { stderr += chunk.toString(); done() } }),
+  })
+  const suggestGlossary = vi.fn(async (_options: SuggestGlossaryOptions) => { if (value instanceof Error) throw value; return value })
+  const engine = createFakeGroupEngine({ suggestGlossary })
+  const config = options.config ?? resolveConfig({ targetLocales: [], sourceFiles: [], outputFormat: 'i18next', adapter: 'ai', ai: {} })
+  const engineFactory = vi.fn(async () => ({ engine, sourceLocale: 'en', config }))
+  const handlers = createGroupedCommandHandlers({ engineFactory, importCatalog: vi.fn(), reporter, cwd: dir, env: {}, writeFile: writeFileAtomic })
+  return { suggest: (input: Record<string, unknown>) => handlers.glossarySuggest(input), suggestGlossary, engineFactory, stdout: () => stdout, stderr: () => stderr }
 }
 
-describe('glossarySuggestHandler', () => {
-  let dir: string
-
-  beforeEach(() => {
-    vi.clearAllMocks()
-    dir = mkdtempSync(join(tmpdir(), 'lexaflow-glossary-'))
-    mockLoadConfig.mockResolvedValue({ config: resolveConfig({ targetLocales: [], sourceFiles: [], outputFormat: 'i18next', adapter: 'ai', ai: {} }), cwd: dir, configFiles: [] })
-  })
-
-  afterEach(() => rmSync(dir, { recursive: true, force: true }))
-
-  it('requires --locales and a supported --out file', async () => {
-    expect(await glossarySuggestHandler({ out: join(dir, 'g.json') })).toBe(2)
-    expect(await glossarySuggestHandler({ locales: 'es' })).toBe(2)
-    expect(await glossarySuggestHandler({ locales: 'es', out: join(dir, 'g.ts') })).toBe(2)
-    expect(await glossarySuggestHandler({ locales: 'es', out: join(dir, 'g.json'), maxCost: '-1' })).toBe(2)
-    expect(mockCreateEngine).not.toHaveBeenCalled()
+describe('glossary suggest', () => {
+  it.each([
+    [{ out: 'g.json' }, '--locales: is required'],
+    [{ locales: 'es' }, '--out: is required'],
+    [{ locales: 'es', out: 'g.ts' }, '--out: must end in .json, .json5, .yaml or .yml'],
+    [{ locales: 'es', out: 'g.json', maxCost: '-1' }, '--max-cost: expected a positive number'],
+    [{ locales: 'es', out: 'g.json', maxTerms: '1.5' }, '--max-terms: expected a positive integer'],
+    [{ locales: 'es', out: 'g.json', referenceMode: 'copy' }, '--reference-mode: Invalid option'],
+  ])('rejects %j before loading the config', async (input, message) => {
+    const test = harness()
+    expect(await test.suggest(input)).toBe(2)
+    expect(test.stderr()).toContain(`INVALID_OPTIONS: ${message}`)
+    expect(test.engineFactory).not.toHaveBeenCalled()
   })
 
   it('passes the existing file to the engine and writes the merged glossary, keeping other locales', async () => {
     const out = join(dir, 'glossary.json')
     writeFileSync(out, JSON.stringify({ es: { Save: 'Guardar (file)' }, de: { Save: 'Speichern' } }))
-    const engine = engineReturning(result())
-
-    expect(await glossarySuggestHandler({ locales: 'es', out, fromGlossary: 'de', maxTerms: '20', maxCost: '0.5' })).toBe(0)
-    expect(engine.suggestGlossary).toHaveBeenCalledWith({
+    const test = harness()
+    expect(await test.suggest({ locales: 'es', out: 'glossary.json', fromGlossary: 'de', maxTerms: '20', maxCost: '0.5' })).toBe(0)
+    expect(test.suggestGlossary).toHaveBeenCalledWith({
       locales: ['es'],
       existing: { es: { Save: 'Guardar (file)' }, de: { Save: 'Speichern' } },
       fromGlossary: 'de',
@@ -86,103 +72,91 @@ describe('glossarySuggestHandler', () => {
       es: { Invoice: 'Factura', Save: 'Guardar (file)' },
       de: { Save: 'Speichern' },
     })
-    expect(loggerLog).toHaveBeenCalledWith(`Wrote ${out}: es +1. Review it, then import it as ai.glossary.`)
+    expect(test.stdout()).toBe('Wrote glossary.json: es +1. Review it, then import it as ai.glossary.\n')
+    expect(test.stderr()).toBe('2 candidate term(s) from the de glossary\n')
   })
 
-  it('passes --reference-mode, rejects unknown modes and prints copy warnings', async () => {
-    const out = join(dir, 'glossary.json')
-    const engine = engineReturning(result({ warnings: ['tr: most suggestions equal the es reference'] }))
-    expect(await glossarySuggestHandler({ locales: 'tr', out, fromGlossary: 'es', referenceMode: 'none' })).toBe(0)
-    expect(engine.suggestGlossary).toHaveBeenCalledWith(expect.objectContaining({ fromGlossary: 'es', referenceMode: 'none' }))
-    expect(loggerWarn).toHaveBeenCalledWith('Warning: tr: most suggestions equal the es reference')
+  it('emits one JSON result with the file and whether it was written', async () => {
+    const test = harness(result(), { json: true })
+    expect(await test.suggest({ locales: 'es', out: 'g.json', json: true })).toBe(0)
+    expect(JSON.parse(test.stdout())).toMatchObject({ added: { es: { Invoice: 'Factura' } }, file: join(dir, 'g.json'), written: true })
+  })
 
-    expect(await glossarySuggestHandler({ locales: 'tr', out, fromGlossary: 'es', referenceMode: 'copy' })).toBe(2)
-    expect(loggerError).toHaveBeenCalledWith('Invalid --reference-mode: expected hint, pivot, none')
+  it('passes --reference-mode and prints copy warnings to stderr', async () => {
+    const test = harness(result({ warnings: ['tr: most suggestions equal the es reference'] }))
+    expect(await test.suggest({ locales: 'tr', out: 'glossary.json', fromGlossary: 'es', referenceMode: 'none' })).toBe(0)
+    expect(test.suggestGlossary).toHaveBeenCalledWith(expect.objectContaining({ fromGlossary: 'es', referenceMode: 'none', maxTerms: 50 }))
+    expect(test.stderr()).toContain('Warning: tr: most suggestions equal the es reference')
   })
 
   it('writes YAML for a .yaml file', async () => {
-    const out = join(dir, 'glossary.yaml')
-    engineReturning(result())
-    expect(await glossarySuggestHandler({ locales: 'es', out, wrap: true })).toBe(0)
-    expect(readFileSync(out, 'utf-8')).toBe('es:\n  Invoice: Factura\n')
+    expect(await harness().suggest({ locales: 'es', out: 'glossary.yaml', wrap: true })).toBe(0)
+    expect(readFileSync(join(dir, 'glossary.yaml'), 'utf-8')).toBe('es:\n  Invoice: Factura\n')
   })
 
   it('writes only new suggestions, not the entries of ai.glossary (#48)', async () => {
-    const out = join(dir, 'glossary.json')
-    // result.glossary holds config entries too (Save); the file gets only the added ones
-    engineReturning(result({ glossary: { es: { Invoice: 'Factura', Save: 'Guardar' }, fr: { Save: 'Enregistrer' } }, added: { es: { Invoice: 'Factura' } } }))
-    expect(await glossarySuggestHandler({ locales: 'es,fr', out })).toBe(0)
-    expect(JSON.parse(readFileSync(out, 'utf-8'))).toEqual({ es: { Invoice: 'Factura' } })
+    const test = harness(result({ glossary: { es: { Invoice: 'Factura', Save: 'Guardar' }, fr: { Save: 'Enregistrer' } }, added: { es: { Invoice: 'Factura' } } }))
+    expect(await test.suggest({ locales: 'es,fr', out: 'glossary.json' })).toBe(0)
+    expect(JSON.parse(readFileSync(join(dir, 'glossary.json'), 'utf-8'))).toEqual({ es: { Invoice: 'Factura' } })
   })
 
   it('writes a flat term map for one locale and extends an existing flat file', async () => {
     const out = join(dir, 'glossary.json')
-    const engine = engineReturning(result({ added: { es: { Kran: 'Grúa' } } }))
-    expect(await glossarySuggestHandler({ locales: 'es', out })).toBe(0)
+    expect(await harness(result({ added: { es: { Kran: 'Grúa' } } })).suggest({ locales: 'es', out: 'glossary.json' })).toBe(0)
     expect(JSON.parse(readFileSync(out, 'utf-8'))).toEqual({ Kran: 'Grúa' })
-
-    engineReturning(result({ added: { es: { Gabel: 'Horquilla' } } }))
-    expect(await glossarySuggestHandler({ locales: 'es', out })).toBe(0)
+    const second = harness(result({ added: { es: { Gabel: 'Horquilla' } } }))
+    expect(await second.suggest({ locales: 'es', out: 'glossary.json' })).toBe(0)
     expect(JSON.parse(readFileSync(out, 'utf-8'))).toEqual({ Gabel: 'Horquilla', Kran: 'Grúa' })
-    expect(engine.suggestGlossary).toHaveBeenCalledWith(expect.objectContaining({ existing: {} }))
-
-    expect(await glossarySuggestHandler({ locales: 'es,fr', out })).toBe(3)
-    expect(loggerError).toHaveBeenCalledWith('Glossary suggestion failed:', expect.objectContaining({ message: expect.stringContaining('file needs exactly one locale') }))
+    const twoLocales = harness()
+    expect(await twoLocales.suggest({ locales: 'es,fr', out: 'glossary.json' })).toBe(2)
+    expect(twoLocales.stderr()).toContain(`GLOSSARY_INVALID: ${out}: a flat { "<term>": "<translation>" } file needs exactly one locale`)
   })
 
-  it('--dry writes nothing', async () => {
-    const out = join(dir, 'glossary.json')
-    const engine = engineReturning(result({ added: {}, pending: 2 }))
-
-    expect(await glossarySuggestHandler({ locales: 'es', out, dry: true })).toBe(0)
-    expect(engine.suggestGlossary).toHaveBeenCalledWith(expect.objectContaining({ dry: true }))
-    expect(existsSync(out)).toBe(false)
+  it('--dry writes nothing and needs no provider', async () => {
+    const test = harness(result({ added: {}, pending: 2 }))
+    expect(await test.suggest({ locales: 'es', out: 'glossary.json', dry: true })).toBe(0)
+    expect(test.suggestGlossary).toHaveBeenCalledWith(expect.objectContaining({ dry: true }))
+    expect(test.engineFactory).toHaveBeenCalledWith(expect.objectContaining({ requireAiProvider: false }))
+    expect(existsSync(join(dir, 'glossary.json'))).toBe(false)
   })
 
-  it('exits 4 when the budget stops the run and 3 on term errors, after writing what was added', async () => {
+  it('exits 4 when the budget stops the run and 1 on term errors, after writing what was added', async () => {
     const out = join(dir, 'glossary.json')
-    engineReturning(result({ stopped: { reason: 'budget', message: 'Estimate $0.06 exceeds budget $0.05; nothing sent', pending: 2 }, added: {} }))
-    expect(await glossarySuggestHandler({ locales: 'es', out, maxCost: '0.05' })).toBe(4)
+    const stopped = harness(result({ stopped: { reason: 'budget', message: 'Estimate $0.06 exceeds budget $0.05; nothing sent', pending: 2 }, added: {} }))
+    expect(await stopped.suggest({ locales: 'es', out: 'glossary.json', maxCost: '0.05' })).toBe(4)
     expect(existsSync(out)).toBe(false)
-
-    engineReturning(result({ errors: [{ locale: 'es', term: 'Save', error: 'invalid output' }] }))
-    expect(await glossarySuggestHandler({ locales: 'es', out })).toBe(3)
+    const failed = harness(result({ errors: [{ locale: 'es', term: 'Save', error: 'invalid output' }] }))
+    expect(await failed.suggest({ locales: 'es', out: 'glossary.json' })).toBe(1)
     expect(existsSync(out)).toBe(true)
   })
 
   it('renders unknown measurements without hiding subscription zero after a quota stop', async () => {
-    const out = join(dir, 'glossary.json')
     const row: AdapterUsage = { requests: 1, inputTokens: null, outputTokens: 0, cacheReadTokens: null, costUsd: 0, paidEquivalentUsd: null, model: 'claude-future', billing: 'subscription' }
-    engineReturning(result({ usage: { perLocale: { es: row }, total: row }, stopped: { reason: 'quota', message: 'Plan limit reached', pending: 1 } }))
-    expect(await glossarySuggestHandler({ locales: 'es', out })).toBe(4)
-    expect(loggerLog).toHaveBeenCalledWith(expect.stringMatching(/es\s+1\s+unknown\s+0\s+unknown\s+\$0\.0000 \(list unknown\)/))
-    expect(loggerLog).toHaveBeenCalledWith('Plan limit reached. 1 term(s) pending.')
-    expect(loggerError).not.toHaveBeenCalled()
-    expect(JSON.parse(readFileSync(out, 'utf-8'))).toEqual({ Invoice: 'Factura' })
+    const test = harness(result({ usage: { perLocale: { es: row }, total: row }, stopped: { reason: 'quota', message: 'Plan limit reached', pending: 1 } }))
+    expect(await test.suggest({ locales: 'es', out: 'glossary.json' })).toBe(4)
+    expect(test.stdout()).toMatch(/es\s+1\s+unknown\s+0\s+unknown\s+\$0\.0000 \(list unknown\)/)
+    expect(test.stdout()).toContain('Plan limit reached. 1 term(s) pending.')
+    expect(JSON.parse(readFileSync(join(dir, 'glossary.json'), 'utf-8'))).toEqual({ Invoice: 'Factura' })
   })
 
   it.each([false, true])('renders carried usage on a thrown error without changing its classification, userError=%s', async userError => {
-    const out = join(dir, 'glossary.json')
-    mockLoadConfig.mockResolvedValue({ config: resolveConfig({ targetLocales: [], sourceFiles: [], outputFormat: 'i18next', adapter: 'ai', ai: { provider: 'claude-code', model: 'claude-future' } }), cwd: dir, configFiles: [] })
+    const config = resolveConfig({ targetLocales: [], sourceFiles: [], outputFormat: 'i18next', adapter: 'ai', ai: { provider: 'claude-code', model: 'claude-future' } })
     const row: AdapterUsage = { requests: 2, inputTokens: 120, outputTokens: null, cacheReadTokens: 0, costUsd: 0, paidEquivalentUsd: null, model: 'claude-future', billing: 'subscription' }
     const error = withAdapterUsage(userError ? new ConfigError('Provider configuration invalid') : new Error('Provider refused tool activity'), row)
-    const engine = engineReturning(result())
-    engine.suggestGlossary.mockRejectedValue(error)
-
-    expect(await glossarySuggestHandler({ locales: 'es', out })).toBe(userError ? 2 : 3)
-    expect(loggerLog).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Usage (claude-code/claude-future, tier: subscription)'))
-    expect(loggerLog).toHaveBeenCalledWith(expect.stringMatching(/Total\s+2\s+120\s+unknown\s+0\s+\$0\.0000 \(list unknown\)/))
-    if (userError) expect(loggerError).toHaveBeenCalledExactlyOnceWith('Provider configuration invalid')
-    else expect(loggerError).toHaveBeenCalledExactlyOnceWith('Glossary suggestion failed:', error)
-    expect(existsSync(out)).toBe(false)
+    const test = harness(error, { config })
+    expect(await test.suggest({ locales: 'es', out: 'glossary.json' })).toBe(userError ? 2 : 1)
+    expect(test.stderr()).toContain('Usage (claude-code/claude-future, tier: subscription)')
+    expect(test.stderr()).toMatch(/Total\s+2\s+120\s+unknown\s+0\s+\$0\.0000 \(list unknown\)/)
+    expect(test.stderr()).toContain(userError ? 'CONFIG_INVALID: Provider configuration invalid' : 'INTERNAL_ERROR: Internal error (Error)')
+    expect(test.stderr()).not.toContain('Provider refused tool activity')
+    expect(existsSync(join(dir, 'glossary.json'))).toBe(false)
   })
 
   it('rejects an output file with the wrong shape', async () => {
-    const out = join(dir, 'glossary.json')
-    writeFileSync(out, JSON.stringify({ es: 5 }))
-    engineReturning(result())
-    expect(await glossarySuggestHandler({ locales: 'es', out })).toBe(3)
-    expect(loggerError).toHaveBeenCalledWith('Glossary suggestion failed:', expect.objectContaining({ message: expect.stringContaining('expected { "<term>": "<translation>" } or { "<locale>"') }))
-    expect(loggerLog).not.toHaveBeenCalled()
+    writeFileSync(join(dir, 'glossary.json'), JSON.stringify({ es: 5 }))
+    const test = harness()
+    expect(await test.suggest({ locales: 'es', out: 'glossary.json' })).toBe(2)
+    expect(test.stderr()).toContain('expected { "<term>": "<translation>" } or { "<locale>"')
+    expect(test.suggestGlossary).not.toHaveBeenCalled()
   })
 })

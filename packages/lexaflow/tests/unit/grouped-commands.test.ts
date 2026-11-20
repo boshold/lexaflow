@@ -21,7 +21,7 @@ function harness(overrides: Partial<GroupEngine> = {}, options: { env?: NodeJS.P
     stderr: new Writable({ write(chunk: Buffer, _encoding, done) { stderr += chunk.toString(); done() } }),
     env: {}, isTTY: false,
   })
-  const handlers = createGroupedCommandHandlers({ engineFactory, importCatalog, reporter, baseline, cwd: '/project', env: options.env ?? {}, globalConfig: options.globalConfig, executionControl: options.executionControl })
+  const handlers = createGroupedCommandHandlers({ engineFactory, importCatalog, reporter, baseline, fileExists: () => true, cwd: '/project', env: options.env ?? {}, globalConfig: options.globalConfig, executionControl: options.executionControl })
   return { engine, engineFactory, importCatalog, baseline, reporter, handlers, stdout: () => stdout, stderr: () => stderr, json: (): unknown => JSON.parse(stdout) }
 }
 
@@ -131,7 +131,7 @@ describe('injected grouped routes', () => {
     expect(await invalid.handlers.adopt({})).toBe(2)
     expect(invalid.engineFactory).not.toHaveBeenCalled()
     const test = harness({ adopt: vi.fn(async () => adoptResult({ invalid: 1 })) })
-    expect(await test.handlers.adopt({ locales: 'en', dry: true, resetLock: true })).toBe(3)
+    expect(await test.handlers.adopt({ locales: 'en', dry: true, resetLock: true })).toBe(1)
     expect(test.engine.adopt).toHaveBeenCalledWith({ locales: ['en'], dry: true, resetLock: true })
     expect(test.json()).toMatchObject({ invalid: 1 })
     expect(test.stdout().trim().split('\n')).toHaveLength(1)
@@ -155,16 +155,16 @@ describe('injected grouped routes', () => {
   it.each(['RECOVERY_REQUIRED', 'SOURCE_CHANGED', 'OUTPUT_CHANGED'])('retains partial adoption JSON and fails on %s', async code => {
     const result = adoptResult({ written: true, diagnostics: [{ code, severity: 'error', message: code }] })
     const test = harness({ adopt: vi.fn(async () => result) })
-    expect(await test.handlers.adopt({ locales: 'fr' })).toBe(3)
+    expect(await test.handlers.adopt({ locales: 'fr' })).toBe(1)
     expect(test.json()).toEqual(result)
     expect(test.stdout().trim().split('\n')).toHaveLength(1)
     expect(test.stdout()).not.toContain('"error":')
   })
 
-  it.each([false, true])('reports merge persistence diagnostics once with exit3, written=%s', async written => {
+  it.each([false, true])('reports merge persistence diagnostics once with exit 1, written=%s', async written => {
     const result = { added: 1, unchanged: 0, conflicts: [], written, diagnostics: [{ code: 'RECOVERY_REQUIRED', severity: 'error' as const, message: 'Local recovery required' }] }
     const test = harness({ mergeLocks: async () => result })
-    expect(await test.handlers.merge({ sources: ['input.lock=shop'] })).toBe(3)
+    expect(await test.handlers.merge({ sources: ['input.lock=shop'] })).toBe(1)
     expect(test.json()).toEqual(result)
     expect(test.stdout().trim().split('\n')).toHaveLength(1)
   })
@@ -200,7 +200,7 @@ describe('partial results and safe failures', () => {
     const failed = async (): Promise<never> => { throw new ExecutionCleanupError(result) }
     for (const json of [true, false]) {
       const test = harness(operation === 'translate' ? { translate: failed } : { review: failed }, { json })
-      expect(await test.handlers[operation]({})).toBe(3)
+      expect(await test.handlers[operation]({})).toBe(1)
       expect(test.stderr()).toContain('CLEANUP_TIMEOUT')
       if (json) {
         expect(test.json()).toMatchObject(result)
@@ -246,7 +246,7 @@ describe('partial results and safe failures', () => {
       const running = test.handlers[command]({})
       await started.promise
       await vi.advanceTimersByTimeAsync(100)
-      expect(await running).toBe(3)
+      expect(await running).toBe(1)
       expect(test.json()).toEqual({ error: { code: 'DEADLINE_EXCEEDED', message: 'Command deadline exceeded.' } })
       expect(test.stdout().trim().split('\n')).toHaveLength(1)
       expect(vi.getTimerCount()).toBe(0)
@@ -276,14 +276,14 @@ describe('partial results and safe failures', () => {
     const executionControl = { signal: controller.signal, deadlineAt: Date.now() + 60_000 }
     const result = reviewResult({ deadlineExceeded: true })
     const test = harness({ review: vi.fn(async () => result) }, { executionControl })
-    expect(await test.handlers.review({})).toBe(3)
+    expect(await test.handlers.review({})).toBe(1)
     expect(test.engine.review).toHaveBeenCalledWith(expect.objectContaining(executionControl))
     expect(test.json()).toEqual(result)
     expect(test.stdout().trim().split('\n')).toHaveLength(1)
   })
   it.each([
     ['CANCELLED', 130, 'Command cancelled.'],
-    ['DEADLINE_EXCEEDED', 3, 'Command deadline exceeded.'],
+    ['DEADLINE_EXCEEDED', 1, 'Command deadline exceeded.'],
   ])('maps a pre-result %s safely', async (code, exit, message) => {
     const test = harness({ translate: vi.fn(async () => { throw Object.assign(new Error('raw credential details'), { name: 'ExecutionStoppedError', code }) }) })
     expect(await test.handlers.translate({})).toBe(exit)
@@ -291,10 +291,13 @@ describe('partial results and safe failures', () => {
     expect(test.stdout().trim().split('\n')).toHaveLength(1)
   })
   it.each([
-    [{ pending: 2 }, {}, 3], [{ pending: 2 }, { dry: true }, 0], [{ pending: 2 }, { check: true }, 3],
-    [{ failed: 1 }, {}, 3], [{ cancelled: true }, {}, 130], [{ deadlineExceeded: true }, {}, 3],
+    [{ pending: 2 }, {}, 1], [{ pending: 2 }, { dry: true }, 0], [{ pending: 2 }, { check: true }, 3],
+    [{ failed: 1 }, {}, 1], [{ failed: 1, pending: 1 }, { check: true }, 1], [{ cancelled: true }, {}, 130], [{ deadlineExceeded: true }, {}, 1],
     [{ stopped: { reason: 'budget', message: 'Stopped', pending: 2 } }, {}, 4],
     [{ translated: 1 }, { ci: true }, 3],
+    // Core reports a failed locale write as failed > 0 with a WRITE_FAILED diagnostic: always 1, also under --check
+    [{ failed: 1, diagnostics: [{ code: 'WRITE_FAILED', severity: 'error', message: 'Locale de not written' }] }, {}, 1],
+    [{ failed: 1, pending: 1, diagnostics: [{ code: 'WRITE_FAILED', severity: 'error', message: 'Locale de not written' }] }, { check: true }, 1],
   ] satisfies Array<[Parameters<typeof translationResult>[0], Record<string, unknown>, number]>)('keeps normal partial JSON and exit mapping', async (patch, options, exit) => {
     const result = translationResult(patch)
     const test = harness({ translate: vi.fn(async () => result) })
@@ -311,21 +314,27 @@ describe('partial results and safe failures', () => {
   })
 
   it.each([
-    [new ConfigError('secret credential'), 'CONFIG_INVALID'],
-    [new LockFileError('secret lock contents'), 'LOCK_INVALID'],
-    [Object.assign(new Error('raw lock payload'), { name: 'GroupLockError', code: 'LOCK_UNSUPPORTED_VERSION' }), 'LOCK_VERSION_UNSUPPORTED'],
-    [{ name: 'GroupCommandError', code: 'SOURCE_INVALID', message: 'Source file is invalid.', exitCode: 2 } satisfies GroupCommandError, 'SOURCE_INVALID'],
-  ])('maps supported domain errors without raw details', async (error, code) => {
+    [new ConfigError('Invalid lexaflow config:\n  - deepl.apiKey: environment variable "DEEPL_API_KEY" is not set'), 'CONFIG_INVALID', 'environment variable "DEEPL_API_KEY" is not set'],
+    [new ConfigError('AI_KEY_MISSING: no API key for provider "openai"; set OPENAI_API_KEY or ai.providers.openai.apiKey'), 'AI_KEY_MISSING', 'set OPENAI_API_KEY'],
+    [new LockFileError('Lock file .lexaflow-lock.json is not valid JSON'), 'LOCK_INVALID', 'is not valid JSON'],
+    [{ name: 'GroupCommandError', code: 'SOURCE_INVALID', message: 'Source file is invalid.', exitCode: 2 } satisfies GroupCommandError, 'SOURCE_INVALID', 'Source file is invalid.'],
+  ])('shows the actionable message of user errors', async (error, code, message) => {
     const test = harness({ validate: vi.fn(async () => { throw error }) })
     expect(await test.handlers.validate({})).toBe(2)
-    expect(test.json()).toMatchObject({ error: { code } })
-    expect(test.stdout()).not.toMatch(/secret|credential|raw lock payload/)
+    expect(test.json()).toMatchObject({ error: { code, message: expect.stringContaining(message) } })
+  })
+
+  it('keeps raw details of domain errors out of the output', async () => {
+    const test = harness({ validate: vi.fn(async () => { throw Object.assign(new Error('raw lock payload'), { name: 'GroupLockError', code: 'LOCK_UNSUPPORTED_VERSION' }) }) })
+    expect(await test.handlers.validate({})).toBe(2)
+    expect(test.json()).toMatchObject({ error: { code: 'LOCK_VERSION_UNSUPPORTED' } })
+    expect(test.stdout()).not.toContain('raw lock payload')
   })
 
   it('redacts an arbitrary SDK exception and uses a normal terminal summary', async () => {
     const test = harness({ validate: vi.fn(async () => { throw new Error('sk-test-secret and raw prompt') }) })
-    expect(await test.handlers.validate({})).toBe(3)
-    expect(test.json()).toEqual({ error: { code: 'INTERNAL_ERROR', message: 'Command failed.' } })
+    expect(await test.handlers.validate({})).toBe(1)
+    expect(test.json()).toEqual({ error: { code: 'INTERNAL_ERROR', message: 'Internal error (Error). Rerun with --verbose for details.' } })
     const terminal = harness({}, { json: false })
     await terminal.handlers.translate({})
     expect(terminal.stdout()).toBe('0 translated, 0 pending, 0 failed\n')
@@ -339,7 +348,7 @@ describe('partial results and safe failures', () => {
   ])('preserves validated affected paths without raw domain exception text', async (fields, code, file) => {
     const error = Object.assign(new Error('private exception details'), fields)
     const test = harness({ status: vi.fn(async () => { throw error }) })
-    expect(await test.handlers.status({})).toBe(3)
+    expect(await test.handlers.status({})).toBe(1)
     expect(test.json()).toMatchObject({ error: { code, file } })
     expect(test.stdout()).not.toContain('private exception details')
   })
@@ -357,16 +366,16 @@ describe('partial results and safe failures', () => {
   ])('redacts malformed or unknown domain errors', async fields => {
     const error = Object.assign(new Error('private exception details'), fields)
     const test = harness({ status: vi.fn(async () => { throw error }) })
-    expect(await test.handlers.status({})).toBe(3)
-    expect(test.json()).toEqual({ error: { code: 'INTERNAL_ERROR', message: 'Command failed.' } })
+    expect(await test.handlers.status({})).toBe(1)
+    expect(test.json()).toEqual({ error: { code: 'INTERNAL_ERROR', message: `Internal error (${error.name}). Rerun with --verbose for details.` } })
     expect(test.stdout()).not.toMatch(/private|sdk-path|unknown/)
   })
 
   it('reports config loading errors from an injected factory once', async () => {
     const test = harness()
-    test.engineFactory.mockRejectedValue(new ConfigError('private env content'))
+    test.engineFactory.mockRejectedValue(new ConfigError('Invalid lexaflow config:\n  - outputFormat: Invalid option'))
     expect(await test.handlers.status({ config: 'invalid.ts' })).toBe(2)
-    expect(test.json()).toMatchObject({ error: { code: 'CONFIG_INVALID' } })
+    expect(test.json()).toEqual({ error: { code: 'CONFIG_INVALID', message: 'Invalid lexaflow config:\n  - outputFormat: Invalid option' } })
     expect(test.engine.status).not.toHaveBeenCalled()
   })
 })
@@ -447,11 +456,11 @@ describe('QA and review report contracts', () => {
     expect(missing.stdout()).not.toContain('private')
     const failedWrite = harness()
     failedWrite.baseline.write.mockRejectedValue(new Error('private filesystem details'))
-    expect(await failedWrite.handlers.qa({ writeBaseline: 'new.txt' })).toBe(3)
+    expect(await failedWrite.handlers.qa({ writeBaseline: 'new.txt' })).toBe(1)
     expect(failedWrite.json()).toMatchObject({ error: { code: 'WRITE_FAILED' } })
   })
 
-  it.each([{ since: 'main', baseline: 'old' }, { since: 'main', writeBaseline: 'new' }, { limit: '-1' }, { limit: '1.1' }, { limit: ' ' }])('rejects invalid QA options before I/O', async input => {
+  it.each([{ since: 'main', baseline: 'old' }, { since: 'main', writeBaseline: 'new' }, { limit: '-1' }, { limit: '1.1' }, { limit: ' ' }, { limit: '5', all: true }])('rejects invalid QA options before I/O', async input => {
     const test = harness()
     expect(await test.handlers.qa(input)).toBe(2)
     expect(test.engineFactory).not.toHaveBeenCalled()
@@ -467,7 +476,7 @@ describe('QA and review report contracts', () => {
     expect(test.json()).toMatchObject({ locales: [{ skipped: { handWritten: 1 } }] })
     expect(test.engineFactory).toHaveBeenCalledWith(expect.objectContaining({ requireAiProvider: false }))
     const failed = harness({ review: vi.fn(async () => reviewResult({ locales: [{ ...locale, failed: 1 }] })) })
-    expect(await failed.handlers.review({})).toBe(3)
+    expect(await failed.handlers.review({})).toBe(1)
     const invalid = harness()
     expect(await invalid.handlers.review({ checks: 'empty' })).toBe(2)
     expect(invalid.engineFactory).not.toHaveBeenCalled()
@@ -476,12 +485,12 @@ describe('QA and review report contracts', () => {
   it.each(['SOURCE_CHANGED', 'OUTPUT_CHANGED', 'LOCK_CHANGED', 'RECOVERY_REQUIRED'])('returns partial review JSON once and fails %s diagnostics', async code => {
     const result = reviewResult({ diagnostics: [{ code, severity: 'error', message: 'Review transaction requires attention' }] })
     const test = harness({ review: vi.fn(async () => result) })
-    expect(await test.handlers.review({})).toBe(3)
+    expect(await test.handlers.review({})).toBe(1)
     expect(test.json()).toEqual(result)
     expect(test.stdout().trim().split('\n')).toHaveLength(1)
   })
 
-  it.each([[{ cancelled: true }, 130], [{ deadlineExceeded: true }, 3], [{ stopped: { reason: 'quota', message: 'Quota' } }, 4]] satisfies Array<[Parameters<typeof reviewResult>[0], number]>)('maps partial review outcomes', async (patch, code) => {
+  it.each([[{ cancelled: true }, 130], [{ deadlineExceeded: true }, 1], [{ stopped: { reason: 'quota', message: 'Quota' } }, 4]] satisfies Array<[Parameters<typeof reviewResult>[0], number]>)('maps partial review outcomes', async (patch, code) => {
     const test = harness({ review: vi.fn(async () => reviewResult(patch)) })
     expect(await test.handlers.review({})).toBe(code)
     expect(test.json()).toEqual(reviewResult(patch))
@@ -504,7 +513,7 @@ describe('isolated root integration', () => {
     let exit = 0
     const program = new Command()
     program.command('translate').option('--json').action(async opts => { exit = await test.handlers.translate(opts) })
-    expect(await runReportedCommand(program, ['translate', '--json'], test.reporter, () => exit)).toBe(3)
+    expect(await runReportedCommand(program, ['translate', '--json'], test.reporter, () => exit)).toBe(1)
     expect(test.json()).toMatchObject({ pending: 2 })
     expect(test.stdout()).not.toContain('"error":')
   })
@@ -512,15 +521,38 @@ describe('isolated root integration', () => {
 
 describe('grouped terminal compatibility reports', () => {
   const usage = { requests: 2, inputTokens: 100, outputTokens: 20, costUsd: 0.01, paidEquivalentUsd: 0.02, model: 'fake/model' }
+  it.each([false, true])('prints the dry-run estimate range, or passes it through unchanged in JSON, with json=%s', async json => {
+    const range = { low: 0.017, mid: 0.021, high: 0.028, calibrated: true, calibrationItems: 250 }
+    const estimate = { perLocale: { de: { ...usage, range } }, total: { ...usage, range } }
+    const test = harness({ translate: vi.fn(async () => translationResult({ estimate })) }, { json })
+    expect(await test.handlers.translate({ dry: true, json })).toBe(0)
+    if (json) expect(test.json()).toEqual(expect.objectContaining({ estimate }))
+    else expect(test.stdout()).toContain('Range total: $0.021 (0.017–0.028, calibrated from 250 items)')
+  })
+
+  it.each([false, true])('exits 1 on a fatal stop with the message and a fix hint, json=%s', async json => {
+    const stopped = { reason: 'fatal' as const, message: 'Review model rejected the request', pending: 2 }
+    const result = translationResult({ translated: 3, pending: 2, stopped })
+    const test = harness({ translate: vi.fn(async () => result) }, { json })
+    expect(await test.handlers.translate({ json })).toBe(1)
+    if (json) {
+      expect(test.json()).toEqual(expect.objectContaining({ stopped }))
+      expect(test.json()).not.toHaveProperty('error')
+    } else {
+      expect(test.stdout()).toContain('Error: Review model rejected the request. 3 translated, 2 pending. Completed translations are written; fix the review model or its credentials, then rerun.')
+      expect(test.stdout()).not.toContain('Run again later')
+    }
+  })
+
   it('retains usage, flagged/echo/batch telemetry and hand-written/count reports', async () => {
     const test = harness({ translate: vi.fn(async () => translationResult({
-      handWritten: ['fr'], countPending: 2,
+      handWritten: ['fr'], countPending: 2, outdatedProtected: 3,
       usage: { perLocale: { fr: usage }, total: usage },
       acceptedEchoes: { fr: 1 }, acceptedEchoIds: { fr: ['opaque-id'] },
       reviewFlagged: { fr: { flagged: 1, total: 2 } }, batchSizeChanges: { fr: [{ afterBatch: 1, from: 40, to: 20 }] },
     })) }, { json: false })
     expect(await test.handlers.translate({})).toBe(0)
-    for (const text of ['Usage', 'Hand-written: fr', '2 count message(s)', '1 of 2', 'opaque-id', '40', '20']) expect(test.stdout()).toContain(text)
+    for (const text of ['Usage', 'Hand-written: fr', '3 outdated hand-written value(s) kept; update them by hand or adopt them', '2 count message(s)', '1 of 2', 'opaque-id', '40', '20']) expect(test.stdout()).toContain(text)
   })
   it('retains dry review counts, memory/hand-written skips and offline estimates', async () => {
     const test = harness({ review: vi.fn(async () => reviewResult({
@@ -534,16 +566,16 @@ describe('grouped terminal compatibility reports', () => {
   })
   it('keeps partial translation diagnostics as one result and fails the command', async () => {
     const test = harness({ translate: vi.fn(async () => translationResult({ diagnostics: [{ code: 'OUTPUT_CHANGED', message: 'Edits preserved', severity: 'error', file: '/output.json' }] })) })
-    expect(await test.handlers.translate({})).toBe(3)
+    expect(await test.handlers.translate({})).toBe(1)
     expect(test.json()).toMatchObject({ diagnostics: [{ code: 'OUTPUT_CHANGED' }] })
     expect(test.stdout().trim().split('\n')).toHaveLength(1)
   })
 
   it.each([
     [{ cancelled: true }, 130],
-    [{ deadlineExceeded: true }, 3],
+    [{ deadlineExceeded: true }, 1],
     [{ stopped: { reason: 'quota', message: 'Plan limit reached', pending: 2 } }, 4],
-    [{ diagnostics: [{ code: 'PROVIDER_ERROR', message: 'Provider request failed', severity: 'error' }] }, 3],
+    [{ diagnostics: [{ code: 'PROVIDER_ERROR', message: 'Provider request failed', severity: 'error' }] }, 1],
   ] satisfies Array<[Parameters<typeof translationResult>[0] & Parameters<typeof reviewResult>[0], number]>)('retains nullable failed-attempt usage in partial JSON and terminal reports: %j', async (patch, exit) => {
     const row: AdapterUsage = { requests: 2, inputTokens: null, outputTokens: 0, cacheReadTokens: null, costUsd: 0, paidEquivalentUsd: null, model: 'claude-future', billing: 'subscription' }
     const partialUsage = { perLocale: { fr: row }, total: row }
@@ -587,22 +619,40 @@ describe('actionable terminal inspection reports', () => {
   })
   it.each([false, true])('retains hand-written status, drift and coverage with json=%s', async json => {
     const result = statusResult({ totalKeys: 4, locales: [
-      { locale: 'de', translated: 2, missing: 1, outdated: 1, drifted: 0, coverage: 50, handWritten: true, invalid: 0, protected: 2, untracked: 0, countPending: 0 },
+      { locale: 'de', translated: 2, missing: 1, outdated: 1, outdatedProtected: 2, drifted: 0, coverage: 50, handWritten: true, invalid: 0, protected: 2, untracked: 0, countPending: 0 },
       { locale: 'fr', translated: 3, missing: 0, outdated: 0, drifted: 1, coverage: 75, invalid: 0, protected: 0, untracked: 0, countPending: 0 },
     ] })
     const test = harness({ status: vi.fn(async () => result) }, { json })
     expect(await test.handlers.status({ json })).toBe(0)
     if (json) expect(test.json()).toEqual(result)
     else {
-      expect(test.stdout()).toContain('de: 2 present, 1 missing, 1 outdated, 0 drifted, 50% coverage (hand-written)')
+      expect(test.stdout()).toContain('de: 2 present, 1 missing, 1 outdated, 2 outdated hand-written (kept), 0 drifted, 50% coverage (hand-written)')
       expect(test.stdout()).toContain('fr: 3 present, 0 missing, 0 outdated, 1 drifted, 75% coverage\n')
     }
     expect(test.stderr()).toBe('')
   })
+  it.each([false, true])('lists pending groups under status with json=%s (#90)', async json => {
+    const pendingGroups = [{ locale: 'de', namespace: '', key: 'home.title', reason: 'missing' as const }]
+    const result = statusResult({ totalKeys: 1, locales: [{ locale: 'de', translated: 0, missing: 1, outdated: 0, drifted: 0, coverage: 0, invalid: 0, protected: 0, untracked: 0, countPending: 0, pendingGroups, pendingGroupsOmitted: 0 }] })
+    const test = harness({ status: vi.fn(async () => result) }, { json })
+    expect(await test.handlers.status({ json })).toBe(0)
+    if (json) expect(test.json()).toEqual(result)
+    else expect(test.stdout()).toContain('de: 0 present, 1 missing, 0 outdated, 0 drifted, 0% coverage\nPending de (1):\n  missing: home.title\n')
+  })
+
+  it.each([false, true])('lists pending groups under translate --check with json=%s (#90)', async json => {
+    const pendingGroups = [{ locale: 'fr', namespace: 'app', key: 'title', reason: 'stale' as const }]
+    const result = translationResult({ pending: 51, pendingGroups, pendingGroupsOmitted: { fr: 50 } })
+    const test = harness({ translate: vi.fn(async () => result) }, { json })
+    expect(await test.handlers.translate({ check: true, json })).toBe(3)
+    if (json) expect(test.json()).toEqual(expect.objectContaining({ pendingGroups, pendingGroupsOmitted: { fr: 50 } }))
+    else expect(test.stdout()).toContain('Pending fr (51):\n  stale: app::title\n  ...and 50 more; use --json for the list')
+  })
+
   it.each([false, true])('retains locale adoption counts and the dry notice with json=%s', async json => {
     const result = adoptResult({ locales: [{ locale: 'de', adopted: 2, handEdited: 1, unchanged: 3, missing: 1, origins: { machine: 0, baseline: 0, human: 0 } }], invalid: 1 })
     const test = harness({ adopt: vi.fn(async () => result) }, { json })
-    expect(await test.handlers.adopt({ locales: 'de', dry: true, json })).toBe(3)
+    expect(await test.handlers.adopt({ locales: 'de', dry: true, json })).toBe(1)
     if (json) expect(test.json()).toEqual(result)
     else {
       expect(test.stdout()).toContain('de: 2 adopted (1 hand edit(s), kept by translate --force), 3 unchanged, 1 missing')
@@ -611,11 +661,11 @@ describe('actionable terminal inspection reports', () => {
   })
 })
 
-it('retains only the safe config filename when reporting loader syntax errors', async () => {
-  const error = Object.assign(new ConfigError('Parser snippet with private text'), { file: '/project/broken.json', cause: new Error('Private parser details') })
+it('reports the file and position of loader syntax errors without their cause', async () => {
+  const error = Object.assign(new ConfigError('Cannot load config /project/broken.json:3:5: Unexpected token'), { code: 'CONFIG_LOAD_FAILED', file: '/project/broken.json', line: 3, column: 5, cause: new Error('Private parser details') })
   const test = harness({ validate: vi.fn(async () => { throw error }) })
-  expect(await test.handlers.validate({ json: true })).toBe(2)
-  expect(test.json()).toEqual({ error: { code: 'CONFIG_INVALID', message: 'Configuration is invalid.', file: '/project/broken.json' } })
-  expect(test.stdout()).not.toMatch(/private|Parser|cause/i)
+  expect(await test.handlers.validate({ json: true, verbose: true })).toBe(2)
+  expect(test.json()).toEqual({ error: { code: 'CONFIG_LOAD_FAILED', message: 'Cannot load config /project/broken.json:3:5: Unexpected token', file: '/project/broken.json', line: 3, column: 5 } })
+  expect(test.stdout()).not.toMatch(/private|cause/i)
   expect(test.stdout().trim().split('\n')).toHaveLength(1)
 })

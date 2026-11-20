@@ -13,3 +13,7 @@ peerDependencyRules:
   # ai-tokenizer declares ai@^5 but works with ai@7.
   allowedVersions:
     ai-tokenizer>ai: "7"
+
+# Pulled in by the nuxt peer dependency; its postinstall is not needed.
+allowBuilds:
+  esbuild: false

@@ -15,6 +15,7 @@ import { z } from 'zod'
 import { scriptedModel, translatorModel } from '../unit/adapters/ai/mock-model.js'
 import { parseGroupLock } from '../../src/lock/v8-codec.js'
 import { createGroupId } from '../../src/utils/identity.js'
+import { testConfig, translationConfig } from '../support/config.js'
 
 const testDirs: string[] = []
 
@@ -39,7 +40,7 @@ describe('AI adapter engine integration', () => {
       return rows.map(row => row.id === member.id ? { ...row, text: 'Artikel ohne Platzhalter' } : row)
     })
     const ai = AiConfigSchema.parse({ provider: 'anthropic', apiKey: 'fixture', review: false })
-    const adapter = new AiAdapter(ai, { concurrency: 1, retries: 0, failureMode: 'continue' }, { model, pipePlurals: true, pipePluralCategories: true })
+    const adapter = new AiAdapter(ai, translationConfig({ concurrency: 1, retries: 0, failureMode: 'continue' }), { model, pipePlurals: true, pipePluralCategories: true })
     adapter.checkStatus = async () => ({ available: true })
     const config = { sourceLocale: 'en', targetLocales: ['de'], sourceFiles: ['source.json'], outputDir: 'out', outputFormat: 'vue-i18n',
       adapter: 'ai', ai, output: { pipePlurals: 'cldr' }, translation: { concurrency: 1, retries: 0, failureMode: 'continue' } }
@@ -76,7 +77,7 @@ describe('AI adapter engine integration', () => {
       review: false,
       batchSize: 10,
     })
-    const translation = { concurrency: 1, retries: 2, failureMode: 'continue' } as const
+    const translation = translationConfig({ concurrency: 1, retries: 2, failureMode: 'continue' })
     const model = scriptedModel([{
       json: {
         items: [
@@ -91,7 +92,7 @@ describe('AI adapter engine integration', () => {
       priceLookup: tokens => (tokens.inputTokens + tokens.outputTokens * 2) / 1_000_000,
     })
     adapter.checkStatus = async () => ({ available: true })
-    const config: LexaflowConfig = {
+    const config = testConfig({
       sourceLocale: 'en',
       targetLocales: ['de'],
       sourceFiles: ['common.json'],
@@ -113,7 +114,7 @@ describe('AI adapter engine integration', () => {
       },
       adapter: 'ai',
       ai,
-    }
+    })
 
     const result = await runPipeline({
       config,
@@ -156,7 +157,7 @@ describe('AI adapter engine integration', () => {
       testDirs.push(dir)
       writeFileSync(join(dir, 'common.json'), JSON.stringify({ hello: 'Hello', bye: 'Goodbye' }))
       const ai: AiConfig = AiConfigSchema.parse({ provider: 'claude-code', review: options.review ?? false, batchSize: 1 })
-      const translation: TranslationConfig = { concurrency: 4, retries: 2, failureMode: 'continue' }
+      const translation: TranslationConfig = translationConfig({ concurrency: 4, retries: 2, failureMode: 'continue' })
       const runner = {
         preflight: vi.fn(async () => {}),
         run: vi.fn(async (request: AgentRunRequest) => {
@@ -172,7 +173,7 @@ describe('AI adapter engine integration', () => {
         meta: definition.meta,
         priceLookup: options.priceLookup,
       })
-      const config: LexaflowConfig = {
+      const config = testConfig({
         sourceLocale: 'en',
         targetLocales: ['de'],
         sourceFiles: ['common.json'],
@@ -194,7 +195,7 @@ describe('AI adapter engine integration', () => {
         },
         adapter: 'ai',
         ai,
-      }
+      })
       return { dir, runner, run: (maxCost?: number) => runPipeline(
         { config, adapter, sources: [{ file: 'common.json', namespace: 'common' }], cwd: dir },
         maxCost === undefined ? {} : { maxCost },
@@ -240,7 +241,7 @@ describe('AI adapter engine integration', () => {
     it('stops at list price when a price is known', async () => {
       const { runner, run } = setup({ steps: [echo('Übersetzt'), echo('Übersetzt')], priceLookup: () => 10 })
       const result = await run(5)
-      expect(result.stopped).toMatchObject({ reason: 'budget', message: 'Estimate $20.00 exceeds budget $5.00; nothing sent' })
+      expect(result.stopped).toMatchObject({ reason: 'budget', message: 'Estimate up to $26.00 exceeds budget $5.00; nothing sent' })
       expect(result.estimate?.total).toMatchObject({ costUsd: 0, paidEquivalentUsd: 20 })
       expect(runner.run).not.toHaveBeenCalled()
     })

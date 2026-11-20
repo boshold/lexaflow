@@ -30,7 +30,7 @@ const ReviewPolicySchema = z.object({
 })
 
 /** Checks added after check revision 6: they count only at a severity other than their default, so existing review memory stays valid */
-const LATER_CHECKS: ReadonlySet<string> = new Set<QaCheck>(['quotes', 'invisible'])
+const LATER_CHECKS: ReadonlySet<string> = new Set<QaCheck>(['quotes', 'invisible', 'uxxxx', 'control', 'entity', 'artefact', 'duplicate', 'truncation'])
 
 function hashedSeverity(configured: Partial<Record<QaCheck, string>> | undefined): Record<string, string> {
   const defaults: Record<string, string> = DEFAULT_SEVERITY

@@ -1,5 +1,6 @@
-import { effectiveTier, isAiProvider, parseGroupId } from '@bosdev/lexaflow-library'
-import type { AdapterEstimate, LexaflowConfig, TranslateResult, UsageBilling } from '@bosdev/lexaflow-library'
+import { PendingReasonSchema, effectiveTier, isAiProvider, parseGroupId } from '@bosdev/lexaflow-library'
+import { EXIT_CODES } from './exit-codes.js'
+import type { AdapterEstimate, EstimateRange, LexaflowConfig, PendingGroup, TranslateResult, UsageBilling } from '@bosdev/lexaflow-library'
 
 type UsageReport = NonNullable<TranslateResult['usage']>
 type EstimateReport = NonNullable<TranslateResult['estimate']>
@@ -24,7 +25,7 @@ function formatNumber(value: number | null | undefined): string {
   return value == null ? 'unknown' : value.toLocaleString('en-US')
 }
 
-function formatCost(row: ReportRow): string {
+function formatCost(row: Pick<ReportRow, 'costUsd' | 'paidEquivalentUsd'>): string {
   const cost = row.costUsd === null ? 'unknown' : `$${row.costUsd.toFixed(4)}`
   const equivalent = row.paidEquivalentUsd === null ? 'unknown' : `$${row.paidEquivalentUsd.toFixed(4)}`
   return `${cost} (list ${equivalent})`
@@ -66,14 +67,96 @@ function renderRow(label: string, row: ReportRow, showCache: boolean): string {
 }
 
 export function renderUsage(report: UsageReport, context: ReportContext): string {
-  return renderTable('Usage', report.perLocale, report.total, context)
+  return [renderTable('Usage', report.perLocale, report.total, context), ...renderModelUsage(report.total)].join('\n')
+}
+
+type Observation = NonNullable<UsageReport['total']['attempts']>[number]['observations'][number]
+
+interface ModelUsage {
+  requests: number
+  inputTokens: number | null
+  outputTokens: number | null
+  costUsd: number | null
+  paidEquivalentUsd: number | null
+}
+
+function addObservation(sum: ModelUsage, row: Observation): ModelUsage {
+  return {
+    requests: sum.requests,
+    inputTokens: sumNullable([sum.inputTokens, row.inputTokens]),
+    outputTokens: sumNullable([sum.outputTokens, row.outputTokens]),
+    costUsd: sumNullable([sum.costUsd, row.costUsd]),
+    paidEquivalentUsd: sumNullable([sum.paidEquivalentUsd, row.paidEquivalentUsd]),
+  }
+}
+
+/** Rows per pricing model when translation and review used different models; empty for a single-model run */
+function renderModelUsage(total: UsageReport['total']): string[] {
+  const models = new Map<string, ModelUsage>()
+  for (const attempt of total.attempts ?? []) {
+    const seen = new Set<string>()
+    for (const row of attempt.observations) {
+      const current = models.get(row.pricingModel) ?? { requests: 0, inputTokens: 0, outputTokens: 0, costUsd: 0, paidEquivalentUsd: 0 }
+      const next = addObservation(current, row)
+      if (!seen.has(row.pricingModel)) next.requests++
+      seen.add(row.pricingModel)
+      models.set(row.pricingModel, next)
+    }
+  }
+  if (models.size < 2) return []
+  return ['By model:', ...[...models].map(([model, row]) =>
+    `  ${model}: ${row.requests} request(s), ${formatNumber(row.inputTokens)} input tok, ${formatNumber(row.outputTokens)} output tok, ${formatCost(row)}`)]
 }
 
 export function renderEstimate(report: EstimateReport, context: ReportContext): string {
-  return renderTable('Estimate', report.perLocale, report.total, context)
+  return [renderTable('Estimate', report.perLocale, report.total, context), ...renderRanges(report)].join('\n')
+}
+
+function sumNullable(values: ReadonlyArray<number | null>): number | null {
+  let sum = 0
+  for (const value of values) {
+    if (value === null) return null
+    sum += value
+  }
+  return sum
+}
+
+function formatRange(label: string, range: EstimateRange): string {
+  const amount = (value: number | null) => value === null ? 'unknown' : value.toFixed(3)
+  const mid = range.mid === null ? 'unknown' : `$${amount(range.mid)}`
+  const basis = range.calibrated ? `calibrated from ${range.calibrationItems ?? 0} items` : 'uncalibrated'
+  return `Range ${label}: ${mid} (${amount(range.low)}–${amount(range.high)}, ${basis})`
+}
+
+function renderRanges(report: EstimateReport): string[] {
+  const perLocale = Object.entries(report.perLocale).flatMap(([locale, row]) => row.range === undefined ? [] : [{ locale, range: row.range }])
+  const total = report.total.range
+  return [...perLocale.map(entry => formatRange(entry.locale, entry.range)), ...(total === undefined ? [] : [formatRange('total', total)])]
 }
 
 const MAX_LISTED_ECHOES = 20
+const MAX_LISTED_PENDING = 10
+
+/** Pending groups of one locale by reason: the first ten, the rest (and those beyond the engine's cap) counted */
+export function renderPendingGroups(locale: string, groups: readonly PendingGroup[], omitted = 0): string[] {
+  const total = groups.length + omitted
+  if (total === 0) return []
+  const listed = groups.slice(0, MAX_LISTED_PENDING)
+  const lines = PendingReasonSchema.options.flatMap(reason => {
+    const keys = listed.filter(group => group.reason === reason).map(group => group.namespace ? `${group.namespace}::${group.key}` : group.key)
+    return keys.length > 0 ? [`  ${reason}: ${keys.join(', ')}`] : []
+  })
+  const rest = total - listed.length
+  return [`Pending ${locale} (${total}):`, ...lines, ...(rest > 0 ? [`  ...and ${rest} more; use --json for the list`] : [])]
+}
+
+/** `translate --check`/`--dry`: pending groups of every locale in the result */
+export function renderTranslatePending(result: Pick<TranslateResult, 'pendingGroups' | 'pendingGroupsOmitted'>): string[] {
+  const groups = result.pendingGroups ?? []
+  const omitted = result.pendingGroupsOmitted ?? {}
+  const locales = [...new Set([...groups.map(group => group.locale), ...Object.keys(omitted)])]
+  return locales.flatMap(locale => renderPendingGroups(locale, groups.filter(group => group.locale === locale), omitted[locale]))
+}
 
 /** Display a portable runtime GroupId; retain opaque custom IDs unchanged. */
 export function formatEntryId(id: string): string {
@@ -177,7 +260,20 @@ export function renderBudgetLine(maxCost: number, estimate: AdapterEstimate): st
   return `Budget: $${maxCost.toFixed(2)}, estimate ${cost} at list price, ${status}`
 }
 
-export function renderStop(result: TranslateResult): string {
+interface StopInfo {
+  reason: string
+  message: string
+}
+
+/** Stops that a later run continues */
+const RETRY_LATER_REASONS = new Set(['quota', 'budget', 'batch'])
+
+/** 4 for quota, budget and batch stops; 1 for fatal and unknown reasons */
+export function stopExitCode(stopped: StopInfo): number {
+  return RETRY_LATER_REASONS.has(stopped.reason) ? EXIT_CODES.STOPPED : EXIT_CODES.FAILED
+}
+
+export function renderStop(result: Pick<TranslateResult, 'translated' | 'failed' | 'pending'> & { stopped?: StopInfo }): string {
   const stopped = result.stopped
   if (!stopped) return ''
 
@@ -193,6 +289,10 @@ export function renderStop(result: TranslateResult): string {
     ...(result.failed > 0 ? [`${result.failed} failed`] : []),
     `${result.pending} pending`,
   ].join(', ')
+  if (!RETRY_LATER_REASONS.has(stopped.reason)) {
+    const fix = stopped.reason === 'fatal' ? '; fix the review model or its credentials, then rerun' : ''
+    return `Error: ${stopped.message}. ${counts}. Completed translations are written${fix}.`
+  }
   if (stopped.reason === 'batch') return `Stopped: ${stopped.message}. ${counts}.`
   if (stopped.reason === 'budget') {
     return `Stopped: ${stopped.message}. ${counts}. Raise translation.maxCost or rerun later.`

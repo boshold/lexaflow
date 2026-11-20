@@ -121,7 +121,8 @@ describe('grouped adoption', () => {
     expect(await readFile(join(f.cwd, 'out/de.json'), 'utf8')).toBe(f.output)
   })
 
-  it.each([[], ['en'], ['unknown']])('rejects invalid locale selection %j without writes', async locales => {
+  const invalidSelections: string[][] = [[], ['en'], ['unknown']]
+  it.each(invalidSelections.map(locales => ({ locales })))('rejects invalid locale selection $locales without writes', async ({ locales }) => {
     const f = await fixture()
     const before = await readdir(f.cwd, { recursive: true })
     await expect(adoptGroupedOutputs(f.context, { locales })).rejects.toMatchObject({ code: 'INVALID_OPTIONS' })
@@ -172,14 +173,18 @@ describe('grouped adoption', () => {
     expect(await readFile(join(f.cwd, 'out/de.json'), 'utf8')).toBe(f.output)
   })
 
-  it('resets valid v8 monotonically and rebuilds only requested baselines', async () => {
+  it('resets valid v8 monotonically, rebuilds only requested baselines and keeps other locales', async () => {
     const f = await fixture(undefined, undefined, { targetLocales: ['de', 'fr'] })
     await writeFile(join(f.cwd, 'out/fr.json'), '{"hello":"Bonjour"}')
     await adoptGroupedOutputs(f.context, { locales: ['de', 'fr'] })
     const before = await f.lock()
+    expect(await adoptGroupedOutputs(f.context, { locales: ['de'], resetLock: true })).toMatchObject({ written: false, cleared: 1, locales: [{ adopted: 1, handEdited: 0 }] })
+    expect(await f.lock()).toEqual(before)
+    await writeFile(join(f.cwd, 'out/de.json'), '{"hello":"Servus"}')
     expect(await adoptGroupedOutputs(f.context, { locales: ['de'], resetLock: true })).toMatchObject({ written: true, locales: [{ adopted: 1, handEdited: 0 }] })
     expect((await f.lock()).revision).toBe(before.revision + 1)
-    expect((await f.lock()).groups[hello]?.targets.fr).toBeUndefined()
+    expect((await f.lock()).groups[hello]?.targets.de?.origin).toBe('baseline')
+    expect((await f.lock()).groups[hello]?.targets.fr).toEqual(before.groups[hello]?.targets.fr)
   })
 
   it.each(['{"version":7,"entries":{}}', 'invalid JSON'])('translation reset reuses explicit rebuild for %s while check/dry stay read-only', async old => {

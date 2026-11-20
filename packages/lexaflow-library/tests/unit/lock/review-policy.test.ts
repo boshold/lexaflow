@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest'
-import { buildDefaultConfig } from '../../../src/config/defaults.js'
 import { buildSourceCatalog } from '../../../src/core/source-catalog.js'
 import { buildRuntimeGroups, groupInputHash } from '../../../src/core/runtime-groups.js'
 import { QA_CHECKS } from '../../../src/types/qa.js'
@@ -10,6 +9,7 @@ import type { TargetState } from '../../../src/lock/v8-schema.js'
 import { TargetStateSchema } from '../../../src/lock/v8-schema.js'
 import { emptyGroupLock, parseGroupLock, serializeGroupLock, withGroupTarget } from '../../../src/lock/v8-codec.js'
 import { createGroupId } from '../../../src/utils/identity.js'
+import { testConfig } from '../../support/config.js'
 
 const target: TargetState = { valueHash: 'a'.repeat(64), inputHash: 'b'.repeat(64), origin: 'machine' }
 const context = { valueHash: target.valueHash, inputHash: target.inputHash, policyHash: reviewPolicyHash({}), structurallyValid: true }
@@ -24,8 +24,8 @@ describe('group review policy', () => {
     expect(reviewPolicyHash({ qa: { severity: { encoding: 'off' } }, glossary: { a: 'b' } })).toBe('eebdea81fda8426a84122f01482eefbb5e4a45092f49e9efd47d2656074a8342')
   })
 
-  it('hashes canonical resolved policy and all seventeen QA checks', () => {
-    expect(QA_CHECKS).toHaveLength(17)
+  it('hashes canonical resolved policy and all QA checks', () => {
+    expect(QA_CHECKS).toHaveLength(23)
     expect(reviewPolicyHash({ glossary: { b: 'B', a: 'A' } })).toBe(reviewPolicyHash({ glossary: { a: 'A', b: 'B' } }))
     expect(reviewPolicyHash({})).toBe(reviewPolicyHash({
       qa: { severity: DEFAULT_SEVERITY, script: { allow: [] }, pluralForms: { minLengthRatio: 0.4 }, leftover: { minLength: 5, ignore: [] },
@@ -106,9 +106,8 @@ describe('group review policy', () => {
   it('keeps input hashes portable and independent of review policy', () => {
     function input(file: string, outputDir: string, policyRatio: number, scriptAllow: string[], termNotes: AiConfig['termNotes'], model: string) {
       const catalog = buildSourceCatalog({ page: { $one: 'Eine Seite', $other: 'Viele Seiten', $context: 'Page count' } }, { file, namespace: 'app' })
-      const config = { ...buildDefaultConfig(), sourceLocale: 'de', targetLocales: ['en'], outputDir,
-        ai: { ...buildDefaultConfig().ai, termNotes, model },
-        qa: { pluralForms: { minLengthRatio: policyRatio }, script: { allow: scriptAllow } } }
+      const config = testConfig({ sourceLocale: 'de', targetLocales: ['en'], outputDir, ai: { termNotes, model },
+        qa: { pluralForms: { minLengthRatio: policyRatio }, script: { allow: scriptAllow } } })
       return buildRuntimeGroups(catalog.entries, new Map([[file, catalog.tree]]), config).map(groupInputHash)
     }
     const original = input('/first/source.json', '/first/output', 0.4, [], {}, 'first')

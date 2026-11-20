@@ -7,6 +7,7 @@ import { BatchApiError } from './batch-client.js'
 import type { BatchClient, BatchInfo, BatchResultLine } from './batch-client.js'
 import type { RateLimitClock } from './rate-limit.js'
 import { BATCH_PRICE_FACTOR } from './usage.js'
+import { isNetworkError } from '../../utils/retry.js'
 
 /** Documented limits: 100,000 requests or 256 MB per batch; split earlier to stay clear of the size limit */
 export const BATCH_MAX_REQUESTS = 100_000
@@ -20,6 +21,14 @@ const POLL_GROWTH = 1.5
 const ADOPT_BEFORE_MS = 10 * 60_000
 const ADOPT_AFTER_MS = 10 * 60_000
 const ADOPT_MAX_PAGES = 10
+/** Retries of a read-only Batches API call after a 429, 5xx or network error: 5, 10, 20, 40, 80 s */
+const TRANSIENT_RETRIES = 5
+const TRANSIENT_FIRST_MS = 5_000
+
+function isTransientBatchError(error: unknown): boolean {
+  if (error instanceof BatchApiError) return error.status === 429 || error.status >= 500
+  return isNetworkError(error)
+}
 
 export interface CapturedRequest {
   customId: string
@@ -205,7 +214,7 @@ export class BatchRunner {
       const info = ended.get(record)
       if (info === undefined) continue
       throwIfExecutionStopped(this.options)
-      const lines = await waitForExecution(this.options.client.results(info, this.options.signal), this.options)
+      const lines = await this.transient(() => this.options.client.results(info, this.options.signal))
       for (const line of lines) {
         const known = recorded.get(line.custom_id)
         if (line.result.type === 'succeeded') {
@@ -277,9 +286,9 @@ export class BatchRunner {
       }
       const id = record.id
       if (id === null) continue
-      let info = await waitForExecution(this.options.client.retrieve(id, this.options.signal), this.options)
+      let info = await this.transient(() => this.options.client.retrieve(id, this.options.signal))
       if (info.processing_status === 'in_progress') {
-        info = await waitForExecution(this.options.client.cancel(id, this.options.signal), this.options)
+        info = await this.transient(() => this.options.client.cancel(id, this.options.signal))
         messages.push(`Cancel requested for batch ${id}`)
       }
       record.status = info.processing_status
@@ -346,7 +355,7 @@ export class BatchRunner {
     const known = new Set(state.batches.map(entry => entry.id).filter(id => id !== null))
     let match: BatchInfo | undefined
     if (adopt !== undefined && !known.has(adopt)) {
-      const info = await waitForExecution(this.options.client.retrieve(adopt, this.options.signal), this.options)
+      const info = await this.transient(() => this.options.client.retrieve(adopt, this.options.signal))
       if (total(info) !== record.requests.length) {
         throw new BatchStateError('BATCH_ADOPT_AMBIGUOUS', `Batch ${adopt} has ${total(info)} request(s), the record ${record.requests.length}`, this.options.stateFile)
       }
@@ -356,7 +365,7 @@ export class BatchRunner {
       const matches: BatchInfo[] = []
       let afterId: string | undefined
       for (let page = 0; page < ADOPT_MAX_PAGES; page++) {
-        const listed = await waitForExecution(this.options.client.list({ limit: 100, ...(afterId === undefined ? {} : { afterId }) }, this.options.signal), this.options)
+        const listed = await this.transient(() => this.options.client.list({ limit: 100, ...(afterId === undefined ? {} : { afterId }) }, this.options.signal))
         for (const info of listed.data) {
           const created = Date.parse(info.created_at)
           if (!known.has(info.id) && created >= submittedAt - ADOPT_BEFORE_MS && created <= submittedAt + ADOPT_AFTER_MS && total(info) === record.requests.length) matches.push(info)
@@ -385,7 +394,8 @@ export class BatchRunner {
     let delay = POLL_FIRST_MS
     for (;;) {
       throwIfExecutionStopped(this.options)
-      const info = await waitForExecution(this.options.client.retrieve(record.id, this.options.signal), this.options)
+      const id = record.id
+      const info = await this.transient(() => this.options.client.retrieve(id, this.options.signal))
       if (record.status !== info.processing_status) {
         record.status = info.processing_status
         await writeBatchState(this.options.stateFile, state)
@@ -401,6 +411,23 @@ export class BatchRunner {
       if (this.options.clock.now() + delay > deadline) return undefined
       await waitForExecution(this.options.clock.sleep(delay, this.options), this.options)
       delay = Math.min(delay * POLL_GROWTH, POLL_MAX_MS)
+    }
+  }
+
+  /** A read-only call that rides out short API or network outages during long polling */
+  private async transient<T>(call: () => Promise<T>): Promise<T> {
+    let delay = TRANSIENT_FIRST_MS
+    for (let attempt = 0; ; attempt++) {
+      throwIfExecutionStopped(this.options)
+      try {
+        return await waitForExecution(call(), this.options)
+      } catch (error) {
+        if (attempt >= TRANSIENT_RETRIES || !isTransientBatchError(error)) throw error
+        throwIfExecutionStopped(this.options)
+        this.options.log(`Batches API call failed (${error instanceof Error ? error.message : String(error)}); retrying in ${delay / 1_000}s`)
+        await waitForExecution(this.options.clock.sleep(delay, this.options), this.options)
+        delay *= 2
+      }
     }
   }
 

@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { emitSourceGroupedDocument, renderSourceGroupedMessage } from '../emitters/grouped.js'
-import { canonicalWriteResource } from '../lock/coordinator.js'
+import { canonicalResourceCache, canonicalWriteResource } from '../lock/coordinator.js'
 import type { GroupConfig } from '../types/group-engine.js'
 import type { RuntimeGroup } from '../types/runtime-group.js'
 import type { SourceCatalog } from '../types/source-tree.js'
@@ -18,6 +18,7 @@ export async function planSourceArtifacts(groups: readonly RuntimeGroup[], catal
     })))
     byFile.set(file, [])
   }
+  const canonicalOutput = canonicalResourceCache()
   for (const group of groups) {
     const result = validateCandidateGroup(group, renderSourceGroupedMessage(group), { producer: 'source', htmlMessages: config.validation.htmlMessages })
     if (!result.accepted) {
@@ -28,7 +29,7 @@ export async function planSourceArtifacts(groups: readonly RuntimeGroup[], catal
         file: group.sourceMembers[0]?.entry.file, key: group.runtimeKey.join('.'), locale: config.sourceLocale,
       })
     }
-    const file = await canonicalWriteResource(group.outputPath)
+    const file = await canonicalOutput(group.outputPath)
     const list = byFile.get(file) ?? []
     list.push({ ...group, outputPath: file })
     byFile.set(file, list)

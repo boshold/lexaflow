@@ -9,14 +9,11 @@ import { parseSourceFile, serializeSourceFile } from '../parsers/detect.js'
 import { GroupImportOptionsSchema, type GroupImportOptions, type GroupImportResult } from '../types/group-engine.js'
 import { readSourceSnapshot, type SourceSnapshot } from './output-snapshot.js'
 import { convertRuntimeToSource, RuntimeSourceConversionError } from './runtime-source-conversion.js'
+import { hasCode } from '../utils/error-code.js'
 
 export interface SourceImportContext {
   knownSource?: unknown
   transactionBarrier?: GroupTransactionPlan['barrier']
-}
-
-function hasCode(error: unknown, code: string): boolean {
-  return error instanceof Error && 'code' in error && error.code === code
 }
 
 async function destinationSnapshot(file: string): Promise<SourceSnapshot | null> {

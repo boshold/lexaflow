@@ -5,6 +5,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { AiAdapter, AiConfigSchema, loadLexaflowConfigWithSources } from '@bosdev/lexaflow-library'
 import type { LexaflowConfig, TranslationConfig } from '@bosdev/lexaflow-library'
+import { createSecretRedactor } from '../../src/cli/redact.js'
 import { createRuntimeHandlers } from '../../src/cli/grouped-runtime.js'
 
 vi.mock('@bosdev/lexaflow-library', async (importOriginal) => {
@@ -56,7 +57,7 @@ function fakeModel(answer: (items: PromptItem[]) => PromptItem[]) {
 }
 
 beforeAll(async () => {
-  const adapter = new AiAdapter(AiConfigSchema.parse({ provider: 'google', apiKey: 'not-a-real-key', review: false }), { concurrency: 1, retries: 0, failureMode: 'continue' })
+  const adapter = new AiAdapter(AiConfigSchema.parse({ provider: 'google', apiKey: 'not-a-real-key', review: false }), { mode: 'incremental', humanEdits: 'preserve', concurrency: 1, retries: 0, failureMode: 'continue' })
   await adapter.estimate({ sourceLocale: 'en', targetLocale: 'de', texts: [{ id: 'warmup', key: 'warmup', value: 'Hello' }] })
 }, 30_000)
 
@@ -73,11 +74,12 @@ async function translateWith(answer: (items: PromptItem[]) => PromptItem[]) {
   writeFileSync(join(dir, 'common.json'), JSON.stringify({ edit: 'Lieferung bearbeiten', order: 'Kran {{count}} bestellen' }))
   vi.spyOn(process, 'cwd').mockReturnValue(dir)
   const ai = AiConfigSchema.parse({ provider: 'google', apiKey: 'not-a-real-key', review: false, rateLimit: { rpm: 100_000, tpm: 100_000_000 } })
-  const translation: TranslationConfig = { concurrency: 1, retries: 1, failureMode: 'continue' }
+  const translation: TranslationConfig = { mode: 'incremental', humanEdits: 'preserve', concurrency: 1, retries: 1, failureMode: 'continue' }
   const fake = fakeModel(answer)
   const config: LexaflowConfig = {
     sourceLocale: 'de',
     targetLocales: ['es'],
+    handWrittenLocales: [],
     sourceFiles: ['common.json'],
     outputFormat: 'i18next',
     outputDir: join(dir, 'output'),
@@ -88,6 +90,8 @@ async function translateWith(answer: (items: PromptItem[]) => PromptItem[]) {
     watch: { debounce: 500 },
     translation,
     validation: {
+      linkFallbackLocales: {},
+      htmlMessages: 'allow',
       keyCollisions: true,
       crossFileCollisions: true,
       requiredSuffixes: [],
@@ -101,7 +105,7 @@ async function translateWith(answer: (items: PromptItem[]) => PromptItem[]) {
   if (typeof config.adapter !== 'string') vi.spyOn(config.adapter, 'checkStatus').mockResolvedValue({ available: true })
   vi.mocked(loadLexaflowConfigWithSources).mockResolvedValue({ config, cwd: dir, configFiles: [] })
   let result: unknown
-  const code = await createRuntimeHandlers({ reporter: { json: true, progressEnabled: false, result: async value => { result = value }, error: async error => { result = error; return 3 }, log: async () => {} } }).translate({ nonInteractive: true })
+  const code = await createRuntimeHandlers({ reporter: { json: true, verbose: false, redact: createSecretRedactor({}), progressEnabled: false, result: async value => { result = value }, error: async error => { result = error; return 99 }, log: async () => {} } }).translate({ nonInteractive: true })
   return { code, calls: fake.calls, dir, result }
 }
 
@@ -118,9 +122,9 @@ describe('translate with a provider that echoes the source', () => {
     })
   })
 
-  it('exits with 3 for real verify failures', async () => {
+  it('exits with 1 for real verify failures', async () => {
     const { code } = await translateWith(items => items.map(item => ({ id: item.id, text: 'Pedir grúa' })))
 
-    expect(code).toBe(3)
+    expect(code).toBe(1)
   })
 })

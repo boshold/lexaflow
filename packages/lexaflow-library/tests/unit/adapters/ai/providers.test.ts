@@ -1,7 +1,9 @@
+import type { LanguageModel } from 'ai'
 import { APICallError, RetryError } from 'ai'
 import { describe, expect, it, vi } from 'vitest'
 import { effectiveTier, PROVIDER_INFO } from '../../../../src/adapters/ai/provider-info.js'
 import { getProviderDefinition, resolveProvider } from '../../../../src/adapters/ai/providers/index.js'
+import { anthropicBaseUrl } from '../../../../src/adapters/ai/providers/anthropic.js'
 import { AiConfigSchema } from '../../../../src/adapters/ai/schema.js'
 
 function callError(options: {
@@ -45,21 +47,24 @@ function config(provider: 'google' | 'mistral' | 'anthropic' | 'openai', overrid
 describe('resolveProvider', () => {
   it('resolves provider and review defaults', () => {
     const google = resolveProvider(config('google'))
-    expect(google.model.modelId).toBe('gemini-3.6-flash')
-    expect(google.reviewModel.modelId).toBe('gemini-3.6-flash')
+    expect(modelIdOf(google.model)).toBe('gemini-3.6-flash')
+    expect(modelIdOf(google.reviewModel)).toBe('gemini-3.6-flash')
 
     const mistral = resolveProvider(config('mistral', {
       model: 'mistral-large-latest',
       reviewModel: 'mistral-small-latest',
     }))
-    expect(mistral.model.modelId).toBe('mistral-large-latest')
-    expect(mistral.reviewModel.modelId).toBe('mistral-small-latest')
+    expect(modelIdOf(mistral.model)).toBe('mistral-large-latest')
+    expect(modelIdOf(mistral.reviewModel)).toBe('mistral-small-latest')
   })
 
   it('returns documented rate-limit defaults', () => {
     const google = resolveProvider(config('google')).meta
-    expect(google.limits('free', 'gemini-3.6-flash')).toEqual({ rpm: 5, tpm: 250_000 })
-    expect(google.limits('paid', 'gemini-3.6-flash')).toEqual({ rpm: 150, tpm: 1_000_000 })
+    expect(google.limits('free', 'gemini-3.6-flash')).toEqual({ rpm: 10, tpm: 250_000 })
+    expect(google.limits('paid', 'gemini-3.6-flash')).toEqual({ rpm: 1_000, tpm: 1_000_000 })
+    expect(google.limits('paid', 'gemini-3.6-flash-preview-11-2026')).toEqual({ rpm: 1_000, tpm: 1_000_000 })
+    expect(google.limits('free', 'gemini-3.5-flash-lite')).toEqual({ rpm: 15, tpm: 250_000 })
+    expect(google.limits('paid', 'gemini-3.5-flash-lite')).toEqual({ rpm: 4_000, tpm: 4_000_000 })
     expect(google.limits('free', 'gemini-2.5-flash')).toEqual({ rpm: 10, tpm: 250_000 })
     expect(google.limits('paid', 'gemini-2.5-flash')).toEqual({ rpm: 1_000, tpm: 1_000_000 })
     expect(google.limits('free', 'gemini-2.5-pro')).toEqual({ rpm: 5, tpm: 250_000 })
@@ -126,8 +131,8 @@ describe('provider info', () => {
 
   it('creates models from the config with the provider default model', () => {
     const definition = getProviderDefinition('mistral')
-    expect(definition.createModel(config('mistral'), undefined).modelId).toBe('mistral-small-latest')
-    expect(definition.createModel(config('mistral'), 'mistral-large-latest').modelId).toBe('mistral-large-latest')
+    expect(modelIdOf(definition.createModel(config('mistral'), undefined))).toBe('mistral-small-latest')
+    expect(modelIdOf(definition.createModel(config('mistral'), 'mistral-large-latest'))).toBe('mistral-large-latest')
   })
 })
 
@@ -259,17 +264,17 @@ describe('Anthropic provider', () => {
       defaultTier: 'paid',
       defaultModel: 'claude-haiku-5-5',
       pricingProviderId: 'anthropic',
-      requestOverheadTokens: 300,
+      requestOverheadTokens: 184,
       inputTokenFactor: 1.58,
-      outputTokenFactor: 1.6,
+      outputTokenFactor: 1.75,
       explicitPromptCache: true,
     })
     expect(effectiveTier({ provider: 'anthropic' })).toBe('paid')
   })
 
   it('resolves the default and configured models', () => {
-    expect(resolveProvider(config('anthropic')).model.modelId).toBe('claude-haiku-5-5')
-    expect(resolveProvider(config('anthropic', { model: 'claude-sonnet-5' })).model.modelId).toBe('claude-sonnet-5')
+    expect(modelIdOf(resolveProvider(config('anthropic')).model)).toBe('claude-haiku-5-5')
+    expect(modelIdOf(resolveProvider(config('anthropic', { model: 'claude-sonnet-5' })).model)).toBe('claude-sonnet-5')
   })
 
   it('builds the model metadata status request', () => {
@@ -277,6 +282,14 @@ describe('Anthropic provider', () => {
       url: 'https://api.anthropic.com/v1/models/claude-haiku-5-5',
       headers: { 'x-api-key': 'secret', 'anthropic-version': '2023-06-01' },
     })
+  })
+
+  it('sends the status request and the model to ANTHROPIC_BASE_URL like the batch path', () => {
+    vi.stubEnv('ANTHROPIC_BASE_URL', ' https://proxy.test/anthropic/v1/ ')
+    try {
+      expect(meta.statusRequest?.('secret', 'claude-haiku-5-5')?.url).toBe('https://proxy.test/anthropic/v1/models/claude-haiku-5-5')
+      expect(anthropicBaseUrl()).toBe('https://proxy.test/anthropic/v1')
+    } finally { vi.unstubAllEnvs() }
   })
 
   it('defaults to usage tier 2 limits', () => {
@@ -347,8 +360,8 @@ describe('OpenAI provider', () => {
   })
 
   it('resolves the default and configured models', () => {
-    expect(resolveProvider(config('openai')).model.modelId).toBe('gpt-6-luna')
-    expect(resolveProvider(config('openai', { model: 'gpt-6' })).model.modelId).toBe('gpt-6')
+    expect(modelIdOf(resolveProvider(config('openai')).model)).toBe('gpt-6-luna')
+    expect(modelIdOf(resolveProvider(config('openai', { model: 'gpt-6' })).model)).toBe('gpt-6')
   })
 
   it('builds the model metadata status request', () => {
@@ -400,3 +413,8 @@ describe('OpenAI provider', () => {
     })
   })
 })
+
+/** A resolved model is an id or a model object */
+function modelIdOf(model: LanguageModel): string {
+  return typeof model === 'string' ? model : model.modelId
+}

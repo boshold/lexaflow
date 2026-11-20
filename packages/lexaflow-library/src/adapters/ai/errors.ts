@@ -18,3 +18,11 @@ export class BudgetExhaustedError extends Error {
     this.name = 'BudgetExhaustedError'
   }
 }
+
+/** An AI request got no answer within `ai.requestTimeoutMs`; it is retried like a transient failure */
+export class RequestTimeoutError extends Error {
+  constructor(readonly timeoutMs: number) {
+    super(`request timed out after ${Math.round(timeoutMs / 1_000)}s`)
+    this.name = 'RequestTimeoutError'
+  }
+}

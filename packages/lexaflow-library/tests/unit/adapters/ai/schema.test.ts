@@ -2,6 +2,12 @@ import { describe, expect, it } from 'vitest'
 import { AiConfigSchema, AiFileConfigSchema, AiProviderSettingsSchema } from '../../../../src/adapters/ai/schema.js'
 
 describe('AiConfigSchema', () => {
+  it('accepts a request timeout between 1 s and 1 h', () => {
+    expect(AiConfigSchema.parse({ provider: 'google', requestTimeoutMs: 60_000 }).requestTimeoutMs).toBe(60_000)
+    expect(AiFileConfigSchema.parse({ requestTimeoutMs: 60_000 }).requestTimeoutMs).toBe(60_000)
+    expect(AiConfigSchema.safeParse({ provider: 'google', requestTimeoutMs: 10 }).success).toBe(false)
+  })
+
   it('accepts review true, false and flagged', () => {
     for (const review of [true, false, 'flagged'] as const) {
       expect(AiConfigSchema.parse({ provider: 'google', apiKey: 'secret', review }).review).toBe(review)

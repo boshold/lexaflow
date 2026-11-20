@@ -108,8 +108,10 @@ describe('strict output snapshots', () => {
     expect(result.groups.every(group => group.present && group.valid)).toBe(true)
     expect(result.groups.map(group => group.runtimeKey)).toEqual(expect.arrayContaining([['a.b'], ['a', 'b'], ['numeric', '0'], ['array', 0, 0], ['__proto__'], ['constructor']]))
     expect(result.document).toEqual(JSON.parse(content))
-    expect(Object.hasOwn(result.document ?? {}, '__proto__')).toBe(true)
-    expect(readGroupedValue(result.document ?? {}, ['orphan', 'other', 0])).toEqual({ present: true, value: 42 })
+    const document = result.document
+    if (typeof document !== 'object' || document === null || Array.isArray(document)) throw new Error('Expected an object document')
+    expect(Object.hasOwn(document, '__proto__')).toBe(true)
+    expect(readGroupedValue(document, ['orphan', 'other', 0])).toEqual({ present: true, value: 42 })
   })
 
   it('does not mistake inherited object members for present leaves', async () => {

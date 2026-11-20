@@ -30,7 +30,7 @@ async function fixture(locales = ['de', 'fr', 'es']) {
   const calls: TranslateBatchRequest[] = []
   const adapter: TranslationAdapter = {
     name: 'fake', validateConfig() {}, checkStatus: vi.fn(async () => ({ available: true })),
-    translateBatch: vi.fn(async request => {
+    translateBatch: vi.fn<TranslationAdapter['translateBatch']>(async request => {
       calls.push(request)
       return { translations: request.texts.map(text => ({ id: text.id, translatedValue: `Translated ${text.value}` })) }
     }),
@@ -120,7 +120,7 @@ describe('public execution control', () => {
     const held = deferred<TranslateBatchResult>()
     const controller = new AbortController()
     let lateRequest: TranslateBatchRequest | undefined
-    f.adapter.translateBatch = vi.fn(async request => {
+    f.adapter.translateBatch = vi.fn<TranslationAdapter['translateBatch']>(async request => {
       f.calls.push(request)
       if (request.targetLocale === 'fr') { lateRequest = request; entered.resolve(); return held.promise }
       return { translations: request.texts.map(text => ({ id: text.id, translatedValue: `Translated ${text.value}` })),
@@ -280,7 +280,7 @@ describe('public execution control', () => {
     const held = deferred<ReviewResult>()
     const controller = new AbortController()
     const requests: ReviewRequest[] = []
-    f.adapter.review = vi.fn(async request => {
+    f.adapter.review = vi.fn<NonNullable<TranslationAdapter['review']>>(async request => {
       requests.push(request)
       if (request.targetLocale === 'fr') { entered.resolve(); return held.promise }
       return { corrections: [], confirmedIds: request.texts.map(text => text.id), failed: 0, dropped: 0, notSent: 0 }

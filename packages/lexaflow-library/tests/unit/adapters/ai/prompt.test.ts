@@ -22,7 +22,7 @@ import type { PluralForm } from '../../../../src/types/entry.js'
 
 const GlossarySchema = z.object({ glossary: z.record(z.string(), z.string()) })
 
-function config(overrides: Partial<AiConfig> = {}): AiConfig {
+function config(overrides: Partial<z.input<typeof AiConfigSchema>> = {}): AiConfig {
   return AiConfigSchema.parse({ provider: 'google', apiKey: 'not-a-real-key', ...overrides })
 }
 

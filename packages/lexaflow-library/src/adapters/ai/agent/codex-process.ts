@@ -66,7 +66,7 @@ export async function createCodexEnvironment(cwd: string, source: NodeJS.Process
 
 export async function createCodexProcess(cwd: string, control: ExecutionControl, options: CodexProcessOptions) {
   control.throwIfStopped()
-  if (process.platform === 'win32') throw new AgentError('transient', 'Subscription process isolation currently requires POSIX process groups')
+  if (process.platform === 'win32') throw new AgentError('unsupported', 'Subscription providers are not supported on Windows: process isolation requires POSIX process groups')
   const env = await createCodexEnvironment(cwd, options.env)
   const path = join(cwd, 'codex-bridge.cjs')
   await writeFile(path, `#!${process.execPath}\n${BRIDGE}`, { mode: 0o700 })

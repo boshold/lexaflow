@@ -23,7 +23,7 @@ async function fixture(overrides: Record<string, unknown> = {}) {
   const order: string[] = []
   const calls: TranslateBatchRequest[] = []
   const batch: AdapterBatchSupport = {
-    prepare: vi.fn(async request => {
+    prepare: vi.fn<AdapterBatchSupport['prepare']>(async request => {
       order.push(`prepare ${request.requests.map(item => item.targetLocale).join(',')}`)
       return prepared()
     }),
@@ -35,7 +35,7 @@ async function fixture(overrides: Record<string, unknown> = {}) {
   }
   const adapter: TranslationAdapter = {
     name: 'custom-test', validateConfig: vi.fn(), checkStatus: vi.fn(async () => ({ available: true })), batch,
-    translateBatch: vi.fn(async request => {
+    translateBatch: vi.fn<TranslationAdapter['translateBatch']>(async request => {
       order.push(`translate ${request.targetLocale}`)
       calls.push(request)
       return { translations: request.texts.map(text => ({ id: text.id, translatedValue: `${request.targetLocale} ${text.value}` })) }
@@ -160,13 +160,13 @@ describe('grouped pipeline with Message Batches', () => {
 
   it('admits the follow-ups against the cap minus the batch already paid for all locales', async () => {
     const f = await fixture()
-    const usage = { requests: 4, inputTokens: 4000, outputTokens: 400, costUsd: 0, paidEquivalentUsd: 0.3, billing: 'paid' as const }
+    const usage = { requests: 4, inputTokens: 4000, outputTokens: 400, costUsd: 0, paidEquivalentUsd: 0.3, model: 'test-model', billing: 'paid' as const }
     vi.mocked(f.batch.prepare).mockResolvedValue({ ...prepared({ costUsd: 0.3 }), usage, usageByLocale: { de: usage } })
     const budgets: Array<{ maxCostUsd: number; spentUsd: number } | undefined> = []
     vi.mocked(f.adapter.translateBatch).mockImplementation(async request => {
       budgets.push(request.budget)
       return { translations: request.texts.map(text => ({ id: text.id, translatedValue: `${request.targetLocale} ${text.value}` })),
-        usage: { requests: 1, inputTokens: 10, outputTokens: 10, costUsd: 0, paidEquivalentUsd: 0.05, billing: 'paid' } }
+        usage: { requests: 1, inputTokens: 10, outputTokens: 10, costUsd: 0, paidEquivalentUsd: 0.05, model: 'test-model', billing: 'paid' } }
     })
     const result = await runGroupedPipeline(f.context, { batch: true, maxCost: 0.4 })
     expect(budgets).toEqual([{ maxCostUsd: 0.4, spentUsd: 0.3 }, { maxCostUsd: 0.4, spentUsd: expect.closeTo(0.35, 10) }])

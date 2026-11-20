@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { collapseEqualPipeForms, detokenize, splitPipePluralForms, tokenize } from '../core/tokenizer.js'
-import { RuntimeGroupSchema, type RuntimeGroup } from '../types/runtime-group.js'
+import type { RuntimeGroup } from '../types/runtime-group.js'
 import { SourceMetadataSchema, SourcePathSchema, SourceTreeSchema, type SourcePath, type SourceTree } from '../types/source-tree.js'
 import { compareCodeUnits } from '../utils/compare.js'
 import { escapeVueI18nLiteral } from './utils.js'
@@ -160,8 +160,7 @@ function requireDenseArrays(value: RuntimeValue, path: SourcePath = []): void {
   } else if (objectValue(value)) for (const [key, child] of Object.entries(value)) requireDenseArrays(child, [...path, key])
 }
 
-function groupDefinitions(input: readonly RuntimeGroup[]): RuntimeGroup[] {
-  const groups = RuntimeGroupSchema.array().parse(input)
+function groupDefinitions(groups: readonly RuntimeGroup[]): readonly RuntimeGroup[] {
   const first = groups[0]
   const ids = new Set<string>()
   const leaves = new Set<string>()
@@ -348,8 +347,7 @@ export function projectSourceGroupedMessage(input: RuntimeGroup): string {
   return renderSourceMessage(input, true)
 }
 
-function renderSourceMessage(input: RuntimeGroup, sourceSyntax: boolean): string {
-  const group = RuntimeGroupSchema.parse(input)
+function renderSourceMessage(group: RuntimeGroup, sourceSyntax: boolean): string {
   const vue = group.render.format !== 'i18next'
   const outputInterpolation = (isRaw: boolean | undefined) => ({
     ...(sourceSyntax ? group.render.sourceInterpolation : group.render.interpolation),

@@ -8,6 +8,7 @@ import { runPipeline } from '../../src/core/engine.js'
 import { pluralRulesFor } from '../../src/core/plurals.js'
 import type { TranslationAdapter } from '../../src/types/adapter.js'
 import type { LexaflowConfig } from '../../src/types/config.js'
+import { testConfig, translationConfig, validationConfig } from '../support/config.js'
 
 const dirs: string[] = []
 afterEach(() => {
@@ -48,7 +49,7 @@ describe('vue-i18n round trip', () => {
       greeting: 'Hello {{name}}',
       files: 'one file | {{count}} files',
     }))
-    const config: LexaflowConfig = {
+    const config = testConfig({
       sourceLocale: 'en',
       targetLocales: ['pl'],
       sourceFiles: ['common.json'],
@@ -59,10 +60,10 @@ describe('vue-i18n round trip', () => {
       contextSeparator: ' > ',
       output: { namespaceMode: 'merge', indent: 2, sortKeys: true, flatKeys: false, pipePlurals: 'cldr' },
       watch: { debounce: 500 },
-      translation: { concurrency: 1, retries: 0, failureMode: 'continue' },
-      validation: { keyCollisions: true, crossFileCollisions: true, requiredSuffixes: [], orphanedKeys: 'ignore', dollarCheck: false, consistentInterpolation: true },
+      translation: translationConfig({ concurrency: 1, retries: 0, failureMode: 'continue' }),
+      validation: validationConfig({ keyCollisions: true, crossFileCollisions: true, requiredSuffixes: [], orphanedKeys: 'ignore', dollarCheck: false, consistentInterpolation: true }),
       adapter: 'mock',
-    }
+    })
     const result = await runPipeline({ config, adapter, sources: [{ file: 'common.json', namespace: 'common' }], cwd: dir })
     expect(result.failed).toBe(0)
 
@@ -110,7 +111,7 @@ describe('vue-i18n round trip', () => {
         return { translations: request.texts.map(text => ({ id: text.id, translatedValue: text.value })) }
       },
     }
-    const config: LexaflowConfig = {
+    const config = testConfig({
       sourceLocale: 'en',
       targetLocales: ['de'],
       sourceFiles: ['common.json'],
@@ -121,10 +122,10 @@ describe('vue-i18n round trip', () => {
       contextSeparator: ' > ',
       output: { namespaceMode: 'merge', indent: 2, sortKeys: true, flatKeys: false },
       watch: { debounce: 500 },
-      translation: { concurrency: 1, retries: 0, failureMode: 'continue' },
-      validation: { keyCollisions: true, crossFileCollisions: true, requiredSuffixes: [], orphanedKeys: 'ignore', dollarCheck: false, consistentInterpolation: true },
+      translation: translationConfig({ concurrency: 1, retries: 0, failureMode: 'continue' }),
+      validation: validationConfig({ keyCollisions: true, crossFileCollisions: true, requiredSuffixes: [], orphanedKeys: 'ignore', dollarCheck: false, consistentInterpolation: true }),
       adapter: 'mock',
-    }
+    })
     const result = await runPipeline({ config, adapter: identity, sources: [{ file: 'common.json', namespace: 'common' }], cwd: dir })
     expect(result.failed).toBe(0)
 

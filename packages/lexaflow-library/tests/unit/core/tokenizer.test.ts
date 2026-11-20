@@ -127,29 +127,29 @@ describe('detectLinkedMessages', () => {
     const messages = detectLinkedMessages('Welcome to $t(app.name)')
 
     expect(messages).toHaveLength(1)
-    expect(messages[0].type).toBe('i18next')
-    expect(messages[0].raw).toBe('$t(app.name)')
-    expect(messages[0].key).toBe('app.name')
+    expect(messages[0]?.type).toBe('i18next')
+    expect(messages[0]?.raw).toBe('$t(app.name)')
+    expect(messages[0]?.key).toBe('app.name')
   })
 
   it('vue-i18n linked message: @:key.path detected', () => {
     const messages = detectLinkedMessages('Welcome to @:app.name')
 
     expect(messages).toHaveLength(1)
-    expect(messages[0].type).toBe('vue-i18n')
-    expect(messages[0].raw).toBe('@:app.name')
-    expect(messages[0].key).toBe('app.name')
-    expect(messages[0].modifier).toBeUndefined()
+    expect(messages[0]?.type).toBe('vue-i18n')
+    expect(messages[0]?.raw).toBe('@:app.name')
+    expect(messages[0]?.key).toBe('app.name')
+    expect(messages[0]?.modifier).toBeUndefined()
   })
 
   it('vue-i18n linked message with modifier: @.upper:key.path detected', () => {
     const messages = detectLinkedMessages('Name: @.upper:user.name')
 
     expect(messages).toHaveLength(1)
-    expect(messages[0].type).toBe('vue-i18n')
-    expect(messages[0].raw).toBe('@.upper:user.name')
-    expect(messages[0].key).toBe('user.name')
-    expect(messages[0].modifier).toBe('upper')
+    expect(messages[0]?.type).toBe('vue-i18n')
+    expect(messages[0]?.raw).toBe('@.upper:user.name')
+    expect(messages[0]?.key).toBe('user.name')
+    expect(messages[0]?.modifier).toBe('upper')
   })
 
   it('mixed interpolation + linked messages', () => {
@@ -159,8 +159,8 @@ describe('detectLinkedMessages', () => {
     expect(result.tokens.size).toBe(1)
     expect(result.tokens.get(1)).toBe('name')
     expect(result.linkedMessages).toHaveLength(2)
-    expect(result.linkedMessages[0].type).toBe('i18next')
-    expect(result.linkedMessages[1].type).toBe('vue-i18n')
+    expect(result.linkedMessages[0]?.type).toBe('i18next')
+    expect(result.linkedMessages[1]?.type).toBe('vue-i18n')
     // Linked messages are preserved in tokenized output
     expect(result.tokenized).toContain('$t(help.page)')
     expect(result.tokenized).toContain('@:app.title')
@@ -393,5 +393,14 @@ describe('splitPipePluralForms and collapseEqualPipeForms', () => {
   it('keeps different forms and single forms', () => {
     expect(collapseEqualPipeForms('<x id="1">count</x> Datei | <x id="1">count</x> Dateien')).toBe('<x id="1">count</x> Datei | <x id="1">count</x> Dateien')
     expect(collapseEqualPipeForms(' Datei ')).toBe(' Datei ')
+  })
+})
+
+describe('detokenize braceFusedLinks', () => {
+  const config = { prefix: '{', suffix: '}', braceFusedLinks: true }
+  it('braces a link only when a key character follows', () => {
+    expect(detokenize('<x id="1">@:a.b</x>と<x id="2">@.lower:c</x>。<x id="3">@:d</x> e<x id="4">@:f</x>', config)).toBe("@:{'a.b'}と@.lower:{'c'}。@:d e@:f")
+    expect(detokenize('<x id="1">@:a</x>{\'@\'}', config)).toBe("@:a{'@'}")
+    expect(detokenize('<x id="1">@:a</x>x', { prefix: '{', suffix: '}' })).toBe('@:ax')
   })
 })

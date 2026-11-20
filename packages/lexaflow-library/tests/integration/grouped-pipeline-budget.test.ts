@@ -27,7 +27,7 @@ async function fixture(source: unknown = { hello: 'Hello' }, patch: Record<strin
   const calls: TranslateBatchRequest[] = []
   const adapter: TranslationAdapter = {
     name: 'custom-test', validateConfig: vi.fn(), checkStatus: vi.fn(async () => ({ available: true })),
-    translateBatch: vi.fn(async request => {
+    translateBatch: vi.fn<TranslationAdapter['translateBatch']>(async request => {
       calls.push(request)
       return { translations: request.texts.map(text => ({ id: text.id, translatedValue: `DE ${text.value}` })) }
     }),
@@ -58,7 +58,7 @@ describe('grouped pipeline budget and retained engine contracts', () => {
 
   it.each(['paid', 'subscription'] as const)('handles unknown prior %s spend without losing thrown usage', async billing => {
     const f = await fixture(undefined, { translation: { failureMode: 'continue' } })
-    f.adapter.translateBatch = vi.fn(async request => {
+    f.adapter.translateBatch = vi.fn<TranslationAdapter['translateBatch']>(async request => {
       if (request.targetLocale === 'de') throw withUsage(new Error('Failed after dispatch'), {
         requests: 1, inputTokens: null, outputTokens: 2, costUsd: billing === 'subscription' ? 0 : null, paidEquivalentUsd: null, model: 'test-model', billing,
       })
@@ -106,6 +106,29 @@ describe('grouped pipeline budget and retained engine contracts', () => {
     expect(f.createAdapter).not.toHaveBeenCalled()
     expect(f.adapter.translateBatch).toHaveBeenCalledTimes(dry ? 0 : 1)
     if (dry) expect(await readdir(f.cwd)).toEqual(['source.json'])
+  })
+
+  it('passes adapter diagnostics into the run result', async () => {
+    const f = await fixture(undefined, { targetLocales: ['de'] })
+    const note = { code: 'ADMISSION_SOFT_BUDGET_EXHAUSTED', severity: 'info' as const, locale: 'de', message: 'soft retry budget used up: 3 answer(s) accepted with soft findings; qa reports them' }
+    f.adapter.translateBatch = vi.fn<TranslationAdapter['translateBatch']>(async request => ({
+      translations: request.texts.map(text => ({ id: text.id, translatedValue: `DE ${text.value}` })), diagnostics: [note],
+    }))
+    const result = await runPipeline(f.context, {})
+    expect(result.diagnostics).toContainEqual(note)
+  })
+
+  it('gates maxCost on the high end of the estimate range, else on the list price', async () => {
+    const range = { low: 0.3, mid: 0.4, high: 0.6, calibrated: false }
+    const ranged = await fixture()
+    ranged.estimateOffline.mockResolvedValue(estimate({ costUsd: 0.4, paidEquivalentUsd: 0.4, range }))
+    const stopped = await runPipeline(ranged.context, { dry: true, maxCost: 1 })
+    expect(stopped.stopped).toMatchObject({ reason: 'budget', message: 'Estimate up to $1.20 exceeds budget $1.00; nothing sent' })
+    expect(stopped.estimate?.perLocale.de?.range).toEqual(range)
+
+    const plain = await fixture()
+    plain.estimateOffline.mockResolvedValue(estimate({ costUsd: 0.4, paidEquivalentUsd: 0.4 }))
+    expect((await runPipeline(plain.context, { dry: true, maxCost: 1 })).stopped).toBeUndefined()
   })
 
   it('public runPipeline keeps unpriced supplied subscription estimates advisory during dry runs', async () => {
@@ -221,7 +244,7 @@ describe('grouped pipeline budget and retained engine contracts', () => {
   it('passes the overridden budget with cumulative list-price spend rather than API spend', async () => {
     const f = await fixture(undefined, { translation: { maxCost: 9 } })
     f.estimateOffline.mockResolvedValue(estimate({ costUsd: 0.1, paidEquivalentUsd: 0.25 }))
-    f.adapter.translateBatch = vi.fn(async request => {
+    f.adapter.translateBatch = vi.fn<TranslationAdapter['translateBatch']>(async request => {
       f.calls.push(request)
       return { translations: request.texts.map(text => ({ id: text.id, translatedValue: `DE ${text.value}` })),
         usage: { requests: 1, inputTokens: 1, outputTokens: 1, costUsd: 0.1, paidEquivalentUsd: 0.25, model: 'test-model' } }
@@ -264,7 +287,7 @@ describe('grouped pipeline budget and retained engine contracts', () => {
 
   it('retains per-locale usage and nullable monetary totals end to end', async () => {
     const f = await fixture()
-    f.adapter.translateBatch = vi.fn(async request => ({
+    f.adapter.translateBatch = vi.fn<TranslationAdapter['translateBatch']>(async request => ({
       translations: request.texts.map(text => ({ id: text.id, translatedValue: `DE ${text.value}` })),
       usage: { requests: 2, inputTokens: 10, outputTokens: 4, ...(request.targetLocale === 'de' ? { cacheReadTokens: 3 } : {}),
         costUsd: request.targetLocale === 'de' ? 0.1 : null, paidEquivalentUsd: request.targetLocale === 'de' ? 0.2 : null, model: 'test-model' },
@@ -277,7 +300,7 @@ describe('grouped pipeline budget and retained engine contracts', () => {
 
   it('throws RunStoppedError with a safe complete partial result for CI adapter stops', async () => {
     const f = await fixture({ a: 'Alpha', b: 'Beta' }, { targetLocales: ['de'] })
-    f.adapter.translateBatch = vi.fn(async () => ({ translations: [], aborted: { reason: 'budget', message: 'SECRET_SENTINEL_sdk_body' } }))
+    f.adapter.translateBatch = vi.fn<TranslationAdapter['translateBatch']>(async () => ({ translations: [], aborted: { reason: 'budget', message: 'SECRET_SENTINEL_sdk_body' } }))
     const error: unknown = await runGroupedPipeline(f.context, { ci: true }).catch((caught: unknown) => caught)
     expect(error).toBeInstanceOf(RunStoppedError)
     if (!(error instanceof RunStoppedError)) throw new Error('Expected CI partial result')

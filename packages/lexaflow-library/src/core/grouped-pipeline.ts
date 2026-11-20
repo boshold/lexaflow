@@ -2,11 +2,11 @@ import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { z } from 'zod'
-import { renderGroupedMessage, renderSourceGroupedMessage } from '../emitters/grouped.js'
+import { parseGroupedDocument, renderGroupedMessage, renderSourceGroupedMessage, type RuntimeValue } from '../emitters/grouped.js'
 import { escapeVueI18nLiteral } from '../emitters/utils.js'
-import { canonicalWriteResource, withWriteResources, type WriteLease } from '../lock/coordinator.js'
+import { canonicalResourceCache, canonicalWriteResource, withWriteResources, type WriteLease } from '../lock/coordinator.js'
 import { recoverPendingTransaction } from '../lock/recovery.js'
-import { commitGroupTransaction, isReservedTransactionResource, transactionJournalPath, TransactionError, type GroupTransactionPlan, type TransactionOutput, type TransactionSnapshot } from '../lock/transaction.js'
+import { commitGroupTransaction, isReservedTransactionResource, transactionJournalPath, TransactionError, type GroupTransactionPlan, type RuntimeTransactionOutput, type TransactionOutput, type TransactionSnapshot } from '../lock/transaction.js'
 import { emptyGroupLock } from '../lock/v8-codec.js'
 import type { TargetState } from '../lock/v8-schema.js'
 import type { AdapterEstimate, TranslationAdapter, TranslateBatchRequest } from '../types/adapter.js'
@@ -26,6 +26,10 @@ import { createExecutionControl, isExecutionStopped, type ExecutionControl, type
 import { captureGroupedCleanup, finishGroupedCleanup, type GroupedCleanupState } from './grouped-cleanup.js'
 import { readInspectionSnapshot } from './inspection-snapshot.js'
 import { pluralProfileForGroup, validateCandidateGroup } from './message-gate.js'
+import { admitCandidate, restoreMemberAnswer } from './checks/admission.js'
+import { MessageDiagnosticSchema, type MessagePolicy } from '../types/message-gate.js'
+import { listPendingGroups } from './pending-groups.js'
+import { errorMessage, isolateWriteFailures, type WriteFailure } from './write-isolation.js'
 import { buildRuntimeGroups, buildSourceRuntimeGroups, groupInputHash } from './runtime-groups.js'
 import { planSourceArtifacts } from './source-artifacts.js'
 import { detokenize, splitPipePluralForms, tokenize } from './tokenizer.js'
@@ -33,6 +37,7 @@ import { consistencyIndexForLocale, leftoverIndexForLocale, unchangedInOtherLoca
 import { localeLanguage } from './locale-language.js'
 import { REVIEW_CHECKS } from './review-memory.js'
 import { planMessageWork } from './work-planner.js'
+import { unreadableLockReplaced } from './lock-reset.js'
 import { getOperationUsage, getErrorUsage, priorSpend, sumUsage, totalEstimate } from './usage.js'
 
 export interface GroupedPipelineContext {
@@ -55,6 +60,8 @@ const EstimateSchema = z.object({
   costUsd: z.number().nonnegative().nullable(), paidEquivalentUsd: z.number().nonnegative().nullable(), model: z.string(),
   billing: z.enum(['free', 'paid', 'subscription']).optional(),
   batch: z.object({ requests: z.number().int().nonnegative(), paidEquivalentUsd: z.number().nonnegative().nullable() }).optional(),
+  range: z.object({ low: z.number().nonnegative().nullable(), mid: z.number().nonnegative().nullable(), high: z.number().nonnegative().nullable(),
+    calibrated: z.boolean(), calibrationItems: z.number().nonnegative().optional() }).optional(),
 })
 const ResponseSchema = z.object({
   translations: z.array(z.object({ id: z.string(), translatedValue: z.string() })),
@@ -67,6 +74,7 @@ const ResponseSchema = z.object({
   collapsedForms: z.number().int().positive().optional(),
   droppedForms: z.number().int().positive().optional(),
   repairedEncoding: z.number().int().positive().optional(),
+  diagnostics: z.array(MessageDiagnosticSchema).optional(),
 })
 const ReviewCheckSchema = z.enum(REVIEW_CHECKS)
 const snapshotOf = (file: string, bytes: Uint8Array | null): TransactionSnapshot => ({ file, hash: bytes === null ? null : hash(bytes) })
@@ -80,6 +88,29 @@ async function bytesAt(file: string): Promise<Uint8Array | null> {
 function outputPath(config: GroupConfig, locale: string, namespace: string): string {
   return resolve(renderPathPattern(config.output.path ?? OUTPUT_PATH_PRESETS[config.output.namespaceMode], { outputDir: config.outputDir, locale, namespace }))
 }
+/** Policy of the write gate for generated values; admission uses the same one */
+export function generatedValuePolicy(config: GroupConfig, producer: 'translation' | 'review' = 'translation'): MessagePolicy & { producer: 'translation' | 'review' } {
+  return { producer, htmlMessages: config.validation.htmlMessages, qa: config.qa }
+}
+
+/** Admission of answers by member id: each group's answers with the write gate's policy */
+function admitterFor(groups: readonly RuntimeGroup[], config: GroupConfig): NonNullable<TranslateBatchRequest['admit']> {
+  const owner = new Map(groups.flatMap(group => group.members.map(member => [member.id, group] as const)))
+  return (answers, producer) => {
+    const byGroup = new Map<RuntimeGroup, Map<string, string>>()
+    for (const [id, answer] of answers) {
+      const group = owner.get(id)
+      if (group === undefined) continue
+      const own = byGroup.get(group) ?? new Map<string, string>()
+      byGroup.set(group, own.set(id, answer))
+    }
+    return new Map([...byGroup].flatMap(([group, own]) => {
+      const result = admitCandidate({ group, answers: own, policy: generatedValuePolicy(config, producer) })
+      return [...own.keys()].map(id => [id, result] as const)
+    }))
+  }
+}
+
 function requestFor(groups: readonly RuntimeGroup[], config: GroupConfig, skipReview: boolean, control?: ExecutionControlOptions, batch = false): TranslateBatchRequest {
   const texts = new Map<string, TranslateBatchRequest['texts'][number]>()
   for (const group of groups) for (const member of group.members) {
@@ -106,7 +137,7 @@ function requestFor(groups: readonly RuntimeGroup[], config: GroupConfig, skipRe
     })
   }
   const targetPluralForms = [...new Set(groups.flatMap(group => group.requiredForms))]
-  return { texts: [...texts.values()], sourceLocale: config.sourceLocale, targetLocale: groups[0]?.locale ?? '', skipReview,
+  return { texts: [...texts.values()], sourceLocale: config.sourceLocale, targetLocale: groups[0]?.locale ?? '', skipReview, admit: admitterFor(groups, config),
     ...(batch ? { batch: true } : {}),
     ...(control === undefined ? {} : { signal: control.signal, deadlineAt: control.deadlineAt, shutdownTimeoutMs: control.shutdownTimeoutMs }),
     ...(targetPluralForms.length ? { targetPluralForms } : {}) }
@@ -120,12 +151,6 @@ function memberOutputValues(group: RuntimeGroup, value: string): Map<string, str
     const part = parts[parts.length === 1 ? 0 : index]
     return part === undefined ? [] : [[member.id, part.trim()]]
   }))
-}
-
-function restoreMember(group: RuntimeGroup, member: RuntimeGroup['members'][number], value: string): string {
-  const source = tokenize(member.entry.value, group.render.sourceInterpolation, { protectVueI18nSyntax: group.render.format !== 'i18next' })
-  return detokenize(value, { ...group.render.interpolation,
-    ...(group.render.format === 'i18next' ? {} : { escapeLiteral: escapeVueI18nLiteral }) }, source.variableSpacing)
 }
 
 function inlineReviewCatalogs(config: GroupConfig, groups: readonly RuntimeGroup[], outputs: readonly OutputSnapshot[]) {
@@ -167,7 +192,7 @@ function addInlineReviewEvidence(request: TranslateBatchRequest, config: GroupCo
   request.reviewedChecks = (id, translation) => {
     const item = catalog.byId.get(id)
     if (!item || item.group.members.length !== 1) return new Set()
-    const candidate = renderGroupedMessage(item.group, new Map([[id, restoreMember(item.group, item.member, translation)]]))
+    const candidate = renderGroupedMessage(item.group, new Map([[id, restoreMemberAnswer(item.group, item.member, translation)]]))
     const gate = validateCandidateGroup(item.group, candidate, { producer: 'existing', htmlMessages: config.validation.htmlMessages })
     return acceptedGroupChecks(target(item.group), { valueHash: hash(candidate), inputHash: groupInputHash(item.group), policyHash, structurallyValid: gate.accepted })
   }
@@ -215,11 +240,12 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: G
     const configSnapshots = await Promise.all(configFiles.map(async file => snapshotOf(file, await bytesAt(file))))
     const entries = inspection.sources.flatMap(source => source.catalog.entries)
     const trees = new Map(inspection.sources.map(source => [source.catalog.file, source.catalog.tree]))
-    const groups = await Promise.all(buildRuntimeGroups(entries, trees, config, inspection.countHints).map(async group => ({ ...group, outputPath: await canonicalWriteResource(group.outputPath) })))
+    const canonicalOutput = canonicalResourceCache()
+    const groups = await Promise.all(buildRuntimeGroups(entries, trees, config, inspection.countHints).map(async group => ({ ...group, outputPath: await canonicalOutput(group.outputPath) })))
     const invalidSources = new Set(groups.filter(group => !validateCandidateGroup(group, renderSourceGroupedMessage(group), {
       producer: 'source', htmlMessages: config.validation.htmlMessages,
     }).accepted).map(pair))
-    const sourceGroups = await Promise.all(buildSourceRuntimeGroups(entries, trees, config).map(async group => ({ ...group, outputPath: await canonicalWriteResource(group.outputPath) })))
+    const sourceGroups = await Promise.all(buildSourceRuntimeGroups(entries, trees, config).map(async group => ({ ...group, outputPath: await canonicalOutput(group.outputPath) })))
     const artifacts = await planSourceArtifacts(sourceGroups, inspection.sources.map(source => source.catalog), config)
     const canonicalResources = new Map(resources.map(file => [file, file]))
     for (const source of sources) canonicalResources.set(source.file, source.file)
@@ -243,7 +269,7 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: G
       check: options.check, dry: options.dry, locales: options.locales, keys: options.keys, handWrittenLocales: config.handWrittenLocales,
     })
     const result: GroupTranslateResult = {
-      translated: 0, pending: plan.metrics.pending, skipped: plan.metrics.skipped, failed: 0, errors: [], duration: 0,
+      translated: 0, pending: plan.metrics.pending, outdatedProtected: plan.metrics.outdatedProtected, skipped: plan.metrics.skipped, failed: 0, errors: [], duration: 0,
       toTranslate: plan.metrics.toTranslate, protected: plan.metrics.protected, untracked: plan.metrics.untracked,
       invalid: plan.metrics.invalid, sourceFilesWritten: 0, diagnostics: plan.diagnostics,
       countPending: plan.metrics.countPending, handWritten: config.handWrittenLocales,
@@ -329,14 +355,17 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: G
           const message = `Cannot enforce maxCost: no price data for ${estimate.model}`
           if (unpriced.every(value => value.billing === 'subscription')) logger.warn(`${message}; continuing (subscription run)`)
           else result.stopped = { reason: 'budget', message, pending: result.pending }
-        } else if (estimate.paidEquivalentUsd > maxCostUsd) {
-          result.stopped = { reason: 'budget', message: `Estimate $${estimate.paidEquivalentUsd.toFixed(2)} exceeds budget $${maxCostUsd.toFixed(2)}; nothing sent`, pending: result.pending }
+        } else {
+          const high = estimate.range?.high ?? estimate.paidEquivalentUsd
+          const upTo = estimate.range?.high == null ? '' : 'up to '
+          if (high > maxCostUsd) result.stopped = { reason: 'budget', message: `Estimate ${upTo}$${high.toFixed(2)} exceeds budget $${maxCostUsd.toFixed(2)}; nothing sent`, pending: result.pending }
         }
       }
     }
     if (options.check || options.dry || result.stopped !== undefined) {
       stop()
-      return { ...result, duration: Date.now() - started }
+      const listed = options.check || options.dry ? listPendingGroups(plan.pending) : undefined
+      return { ...result, ...listed && { pendingGroups: listed.groups, pendingGroupsOmitted: listed.omitted }, duration: Date.now() - started }
     }
     if (lease === undefined) throw new Error('Mutating pipeline requires a write lease')
     const values = new Map<string, string>()
@@ -452,6 +481,7 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: G
         if (checked.collapsedForms !== undefined) result.collapsedForms = { ...result.collapsedForms, [locale]: (result.collapsedForms?.[locale] ?? 0) + checked.collapsedForms }
         if (checked.droppedForms !== undefined) result.droppedForms = { ...result.droppedForms, [locale]: (result.droppedForms?.[locale] ?? 0) + checked.droppedForms }
         if (checked.repairedEncoding !== undefined) result.repairedEncoding = { ...result.repairedEncoding, [locale]: (result.repairedEncoding?.[locale] ?? 0) + checked.repairedEncoding }
+        result.diagnostics.push(...checked.diagnostics ?? [])
         const seen = new Set<string>()
         const duplicates = new Set<string>()
         let unknown = false
@@ -489,18 +519,19 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: G
           for (const member of group.members) {
             const translated = translations.get(member.id)
             if (translated === undefined) continue
-            restored.set(member.id, restoreMember(group, member, translated))
+            restored.set(member.id, restoreMemberAnswer(group, member, translated))
           }
           const candidate = renderGroupedMessage(group, restored)
-          const gate = validateCandidateGroup(group, candidate, { producer: 'translation', htmlMessages: config.validation.htmlMessages, qa: config.qa })
+          const gate = validateCandidateGroup(group, candidate, generatedValuePolicy(config))
           result.diagnostics.push(...gate.diagnostics)
           if (gate.accepted) values.set(pair(group), gate.value)
-          else fail(group, 'Candidate refused by mandatory gate')
+          else fail(group, `Refused by the write gate: ${gate.diagnostics.filter(diagnostic => diagnostic.severity === 'error').map(diagnostic => diagnostic.message).join('; ')}`)
         }
         if (response.aborted) {
           const { reason, notReviewed } = response.aborted
-          const message = notReviewed === undefined ? `Translation stopped by ${reason}`
-            : `Translation stopped by ${reason} in the flagged review of ${locale}: ${notReviewed} item(s) not reviewed; every value of ${locale} was written`
+          const cause = reason === 'fatal' ? response.aborted.message : `Translation stopped by ${reason}`
+          const message = notReviewed === undefined ? cause
+            : `${cause} in the flagged review of ${locale}: ${notReviewed} item(s) not reviewed; every value of ${locale} was written`
           result.stopped = { reason, message, pending: result.pending }
           // Every value of the locale is written: its batch results are used up, and a stopped review does not resume
           if (notReviewed !== undefined && !leftPending && !unknown) settledLocales.add(locale)
@@ -536,7 +567,8 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: G
     const sourcesBefore = inspection.sources.map(source => ({ file: source.snapshot.file, hash: source.snapshot.hash }))
     let lockSnapshot = snapshotOf(lockFile, inspection.lock.bytes)
     let revision: number | null = originalLock?.revision ?? (inspection.lock.bytes === null ? 0 : null)
-    let resetPending = options.resetLock === true
+    const resetLock = options.resetLock === true
+    let replaceUnreadableLock = resetLock && inspection.lock.status !== 'current' && inspection.lock.status !== 'absent'
     const outputsBefore = new Map(inspection.outputs.map(output => [output.file, { file: output.file, hash: output.hash ?? null }]))
     const changed = async (snapshot: TransactionSnapshot) => snapshotOf(snapshot.file, await bytesAt(snapshot.file)).hash !== snapshot.hash
     const changedSources = new Set<string>()
@@ -582,6 +614,31 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: G
       const patches: { id: string; target?: TargetState }[] = []
       const outputs: TransactionOutput[] = []
       const completed: RuntimeGroup[] = []
+      const localePrunes = () => plan.prunes.filter(prune => !stopped && !globalChange && !changedOutputs.has(prune.file) && changedSources.size === 0
+        && prune.groups.every(group => group.locale === locale) && prune.required.every(group => values.has(pair(group))))
+      // One unwritable group (e.g. a blocked path) fails alone; the rest of the locale still commits.
+      for (let isolating = true; isolating;) {
+        isolating = false
+        const written = actions.filter(action => (action.kind === 'translate' || action.kind === 'raw') && values.has(pair(action.group))).map(action => action.group)
+        const candidatePrunes = localePrunes()
+        for (const file of new Set([...written.map(group => group.outputPath), ...candidatePrunes.map(prune => prune.file)])) {
+          const snapshot = outputsBefore.get(file)
+          if (!snapshot) continue
+          const fileGroups = groups.filter(group => group.outputPath === file && group.locale === locale)
+          const failures = await outputWriteFailures({ kind: 'runtime', snapshot, groups: fileGroups,
+            values: new Map(written.filter(group => group.outputPath === file).map(group => [group.id, values.get(pair(group)) ?? ''])),
+            prunes: candidatePrunes.filter(prune => prune.file === file).map(prune => prune.prune) })
+          for (const failure of failures) {
+            const group = fileGroups.find(item => item.id === failure.id)
+            if (!group) continue
+            values.delete(pair(group))
+            fail(group, failure.code)
+            result.diagnostics.push({ code: failure.code, file, id: group.id, locale, key: group.runtimeKey.map(String).join('.'), severity: 'error',
+              message: `Value not written: ${failure.message}` })
+            isolating = true
+          }
+        }
+      }
       for (const action of actions) {
         const candidate = values.get(pair(action.group))
         if ((action.kind === 'translate' || action.kind === 'raw') && candidate !== undefined) {
@@ -598,8 +655,7 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: G
           completed.push(action.group)
         } else if (action.kind === 'accept' || action.kind === 'record-drift') patches.push({ id: action.group.id, target: action.state })
       }
-      const prunes = plan.prunes.filter(prune => !stopped && !globalChange && !changedOutputs.has(prune.file) && changedSources.size === 0
-        && prune.groups.every(group => group.locale === locale) && prune.required.every(group => values.has(pair(group))))
+      const prunes = localePrunes()
       for (const prune of prunes) for (const group of prune.groups) patches.push({ id: group.id })
       const files = new Set([...completed.map(group => group.outputPath), ...prunes.map(prune => prune.file)])
       for (const file of files) {
@@ -609,7 +665,8 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: G
           values: new Map(completed.filter(group => group.outputPath === file).map(group => [group.id, values.get(pair(group)) ?? ''])),
           prunes: prunes.filter(prune => prune.file === file).map(prune => prune.prune) })
       }
-      if (patches.length === 0 && outputs.length === 0 && (!resetPending || stopped)) continue
+      const reset = resetLock && !stopped
+      if (patches.length === 0 && outputs.length === 0 && !reset) continue
       // Acceptance without an output mutation still compares the observed output.
       const acceptanceSnapshots = actions.filter(action => action.kind === 'accept' || action.kind === 'record-drift').flatMap(action => {
         const snapshot = outputsBefore.get(action.group.outputPath)
@@ -640,8 +697,8 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: G
       }
       try {
         const committed = await commitGroupTransaction({ locale, sources: [...dependencies(actions.map(action => action.group)), ...acceptanceSnapshots,
-          ...(prunes.length || resetPending ? sourcesBefore : [])], outputs,
-          project: { snapshot: lockSnapshot, expectedRevision: revision, patches, ...(resetPending ? { resetLock: true } : {}) }, lease,
+          ...(prunes.length || reset ? sourcesBefore : [])], outputs,
+          project: { snapshot: lockSnapshot, expectedRevision: revision, patches, ...(reset ? { resetLock: true } : {}) }, lease,
           barrier: async (point, journal) => {
             if (point === 'committed') {
               // P2 has persisted the final lock and committed journal at this boundary.
@@ -655,16 +712,20 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: G
             await context.transactionBarrier?.(point, journal)
           } })
         if (committed.revision !== null) revision = committed.revision
-        resetPending = false
+        if (replaceUnreadableLock) {
+          replaceUnreadableLock = false
+          result.diagnostics.push(unreadableLockReplaced(lockFile, config.targetLocales, options.locales ?? config.targetLocales))
+        }
         accountCommit()
       } catch (error) {
         const conflict = error instanceof TransactionError && ['SOURCE_CHANGED', 'OUTPUT_CHANGED', 'LOCK_CHANGED'].includes(error.code)
         recoveryRequired = durableCommit || await bytesAt(transactionJournalPath(lockFile)) !== null
-        if (!conflict && !recoveryRequired) throw error
-        const code = recoveryRequired ? 'RECOVERY_REQUIRED' : error instanceof TransactionError ? error.code : 'TRANSACTION_FAILED'
+        // A failed write fails this locale only; other locales still commit and usage stays reported.
+        const code = recoveryRequired ? 'RECOVERY_REQUIRED' : conflict ? error.code : 'WRITE_FAILED'
         if (durableCommit) accountCommit()
         else for (const group of completed) fail(group, code)
-        result.diagnostics.push({ code, file: error instanceof TransactionError ? error.file : lockFile, severity: 'error', message: code })
+        result.diagnostics.push({ code, file: error instanceof TransactionError ? error.file : writeErrorFile(error) ?? lockFile, locale, severity: 'error',
+          message: code === 'WRITE_FAILED' ? `Locale ${locale} not written: ${errorMessage(error)}` : code })
         if (recoveryRequired) break
       }
     }
@@ -694,7 +755,7 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: G
         recoveryRequired = durableCommit || await bytesAt(transactionJournalPath(lockFile)) !== null
         if (recoveryRequired) result.diagnostics.push({ code: 'RECOVERY_REQUIRED', file: lockFile, severity: 'error', message: 'Source artifact transaction requires recovery' })
         else if (error instanceof TransactionError && ['SOURCE_CHANGED', 'OUTPUT_CHANGED', 'LOCK_CHANGED'].includes(error.code)) result.diagnostics.push({ code: error.code, file: error.file, severity: 'error', message: error.message })
-        else throw error
+        else result.diagnostics.push({ code: 'WRITE_FAILED', file: writeErrorFile(error) ?? artifact.file, severity: 'error', message: `Source artifact not written: ${errorMessage(error)}` })
       }
     }
     stop()
@@ -742,6 +803,22 @@ export async function groupedWriteResources(context: Pick<GroupedPipelineContext
   const targetDestinations = await Promise.all(sources.flatMap(source => config.targetLocales.map(locale => canonicalWriteResource(outputPath(config, locale, source.namespace)))))
   if (targetDestinations.some(file => sources.some(source => source.file === file))) throw new Error('Output aliases source; resource roles collide')
   return { sources, lockFile, configFiles, resources }
+}
+
+const ErrorPathSchema = z.object({ path: z.string() })
+function writeErrorFile(error: unknown): string | undefined {
+  const parsed = ErrorPathSchema.safeParse(error)
+  return parsed.success ? parsed.data.path : undefined
+}
+/** Groups whose value cannot be merged into the current output file. */
+async function outputWriteFailures(output: RuntimeTransactionOutput): Promise<WriteFailure[]> {
+  const bytes = await bytesAt(output.snapshot.file)
+  // A changed or unreadable file is reported by the commit itself.
+  if ((bytes === null ? null : hash(bytes)) !== output.snapshot.hash) return []
+  let original: RuntimeValue | undefined
+  try { original = bytes === null ? undefined : parseGroupedDocument(Buffer.from(bytes).toString('utf8')) }
+  catch { return [] }
+  return isolateWriteFailures(original, output)
 }
 
 function authoredBlank(group: RuntimeGroup): boolean {

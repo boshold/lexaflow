@@ -1,19 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { LexaflowConfig } from '../../../src/types/config.js'
+import { testConfig } from '../../support/config.js'
 import type { GroupTranslateResult } from '../../../src/types/group-engine.js'
 import { RunStoppedError } from '../../../src/core/errors.js'
 import { ExecutionCleanupError } from '../../../src/core/execution-control.js'
-import {
-  DEFAULT_SOURCE_LOCALE,
-  DEFAULT_OUTPUT_DIR,
-  DEFAULT_LOCK_FILE,
-  DEFAULT_CONTEXT_SEPARATOR,
-  DEFAULT_INTERPOLATION,
-  DEFAULT_OUTPUT,
-  DEFAULT_WATCH,
-  DEFAULT_TRANSLATION,
-  DEFAULT_VALIDATION,
-} from '../../../src/config/defaults.js'
+import { WriteResourceError } from '../../../src/lock/coordinator.js'
+import { GroupLockError } from '../../../src/lock/v8-errors.js'
 
 let chokidarHandlers: Record<string, Array<(...args: unknown[]) => void>>
 const chokidarClose = vi.fn()
@@ -50,29 +42,15 @@ function emitChokidar(event: string, ...args: unknown[]) {
 }
 
 function mockConfig(overrides?: Partial<LexaflowConfig>): LexaflowConfig {
-  return {
-    sourceLocale: DEFAULT_SOURCE_LOCALE,
-    targetLocales: ['de'],
-    sourceFiles: ['src/**/*.json'],
-    outputFormat: 'vue-i18n',
-    outputDir: DEFAULT_OUTPUT_DIR,
-    lockFile: DEFAULT_LOCK_FILE,
-    interpolation: { ...DEFAULT_INTERPOLATION },
-    contextSeparator: DEFAULT_CONTEXT_SEPARATOR,
-    output: { ...DEFAULT_OUTPUT },
-    watch: { ...DEFAULT_WATCH },
-    translation: { ...DEFAULT_TRANSLATION },
-    validation: { ...DEFAULT_VALIDATION },
-    adapter: 'deepl',
-    ...overrides,
-  }
+  return { ...testConfig({ sourceFiles: ['src/**/*.json'], adapter: 'deepl' }), ...overrides }
 }
 
-function makeWatcher(overrides?: Partial<LexaflowConfig>) {
+function makeWatcher(overrides?: Partial<LexaflowConfig>, handleSignals?: boolean) {
   return createWatcher({
     config: mockConfig(overrides),
     translate: mockRunPipeline,
     cwd: '/tmp/test',
+    ...(handleSignals === undefined ? {} : { handleSignals }),
   })
 }
 
@@ -266,8 +244,73 @@ describe('createWatcher', () => {
     await startPromise
   })
 
-  it('SIGINT triggers graceful shutdown', async () => {
+  it('does not touch process signals by default', async () => {
+    const before = [process.listenerCount('SIGINT'), process.listenerCount('SIGTERM')]
     const watcher = makeWatcher()
+    const startPromise = watcher.start()
+    emitChokidar('ready')
+    await startPromise
+    expect([process.listenerCount('SIGINT'), process.listenerCount('SIGTERM')]).toEqual(before)
+    await watcher.stop()
+  })
+
+  it.each([
+    ['write guard contention', () => new WriteResourceError(['/tmp/test/lock'], 'Timed out waiting for write resources')],
+    ['conflicted lock', () => new GroupLockError('LOCK_INVALID_JSON', '/tmp/test/lock', 'Invalid lock JSON')],
+  ])('retries after %s instead of ending the session', async (_name, error) => {
+    mockRunPipeline.mockRejectedValueOnce(error()).mockRejectedValueOnce(error())
+    const watcher = makeWatcher()
+    const startPromise = watcher.start()
+    emitChokidar('ready')
+    const session = await startPromise
+    emitChokidar('change', 'src/test.json')
+    await vi.advanceTimersByTimeAsync(600)
+    expect(mockRunPipeline).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(mockRunPipeline).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(mockRunPipeline).toHaveBeenCalledTimes(3)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(mockRunPipeline).toHaveBeenCalledTimes(3)
+    expect(mockLogger.warn).toHaveBeenCalledWith(expect.stringContaining('retrying in 1000 ms (1/5)'))
+    await watcher.stop()
+    await expect(session.closed).resolves.toBeUndefined()
+  })
+
+  it('ends the session on a lock of an unsupported version', async () => {
+    const error = new GroupLockError('LOCK_UNSUPPORTED_VERSION', '/tmp/test/lock', 'Unsupported lock version')
+    mockRunPipeline.mockRejectedValue(error)
+    const watcher = makeWatcher()
+    const startPromise = watcher.start()
+    emitChokidar('ready')
+    const session = await startPromise
+    const closed = expect(session.closed).rejects.toBe(error)
+    emitChokidar('change', 'src/test.json')
+    await vi.advanceTimersByTimeAsync(600 + 2 * 1000)
+    await closed
+    expect(mockRunPipeline).toHaveBeenCalledOnce()
+  })
+
+  it('bounds contention retries and keeps watching', async () => {
+    mockRunPipeline.mockRejectedValue(new WriteResourceError(['/tmp/test/lock'], 'Timed out waiting for write resources'))
+    const watcher = makeWatcher()
+    const startPromise = watcher.start()
+    emitChokidar('ready')
+    const session = await startPromise
+    emitChokidar('change', 'src/test.json')
+    await vi.advanceTimersByTimeAsync(600 + 6 * 1000)
+    expect(mockRunPipeline).toHaveBeenCalledTimes(6)
+    expect(mockLogger.warn).toHaveBeenCalledWith(expect.stringContaining('gave up after 5 retries'))
+    mockRunPipeline.mockResolvedValue(emptyResult())
+    emitChokidar('change', 'src/test.json')
+    await vi.advanceTimersByTimeAsync(600)
+    expect(mockRunPipeline).toHaveBeenCalledTimes(7)
+    await watcher.stop()
+    await expect(session.closed).resolves.toBeUndefined()
+  })
+
+  it('SIGINT triggers graceful shutdown when signal handling is enabled', async () => {
+    const watcher = makeWatcher(undefined, true)
     const startPromise = watcher.start()
     emitChokidar('ready')
 
@@ -281,7 +324,7 @@ describe('createWatcher', () => {
   it('cleans up signal handlers after stop', async () => {
     const sigintBefore = process.listenerCount('SIGINT')
 
-    const watcher = makeWatcher()
+    const watcher = makeWatcher(undefined, true)
     const startPromise = watcher.start()
     emitChokidar('ready')
     await watcher.stop()

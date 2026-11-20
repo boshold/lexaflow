@@ -390,6 +390,9 @@ export function createCodexRunner(options: CodexRunnerOptions = {}): AgentRunner
     }
   }
 
+  /** Models that rejected the minimal effort: they get low at once */
+  const minimalRejected = new Set<string | undefined>()
+
   return {
     async run(request) {
       const control = createExecutionControl({ ...request, signal: request.abortSignal })
@@ -400,7 +403,8 @@ export function createCodexRunner(options: CodexRunnerOptions = {}): AgentRunner
         const sdk = await control.wait(loadSdk())
         const controlled = { ...input, abortSignal: control.signal }
         return await withTempDir('lexaflow-codex-', async cwd => {
-          const effort = codexReasoningEffort(input.reasoning)
+          const requested = codexReasoningEffort(input.reasoning)
+          const effort = requested === 'minimal' && minimalRejected.has(input.model) ? 'low' : requested
           try {
             let turn: CollectedTurn
             try {
@@ -408,6 +412,7 @@ export function createCodexRunner(options: CodexRunnerOptions = {}): AgentRunner
             } catch (error) {
               control.throwIfStopped()
               if (effort !== 'minimal' || !isUnsupportedMinimal(error)) throw error
+              minimalRejected.add(input.model)
               resumeExecutionAfterCleanup(control)
               if (turnObservations(state).length === 0) state.observations.push(unknownAgentUsage())
               turn = await runTurn(sdk, controlled, cwd, 'low', control, state)

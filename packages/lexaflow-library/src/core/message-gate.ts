@@ -1,9 +1,8 @@
 import { detectHtmlTag, type MessageNode } from '@intlify/message-compiler'
 import { compileVueMessage } from './vue-syntax.js'
-import { z } from 'zod'
 import { pipeFormEdges, renderSourceGroupedMessage } from '../emitters/grouped.js'
 import { CandidateGateResultSchema, MessagePolicySchema, type CandidateGateResult, type MessageDiagnostic, type MessagePolicy } from '../types/message-gate.js'
-import { ObservedRuntimeGroupSchema, RuntimeGroupSchema, type RuntimeGroup } from '../types/runtime-group.js'
+import type { RuntimeGroup } from '../types/runtime-group.js'
 import { generatedTextFailures } from './generated-text.js'
 import { localeListFor } from './locale-list.js'
 import { singletonMagnitudeForProfile, type ResolvedPluralProfile } from './plural-profile.js'
@@ -16,7 +15,15 @@ export type { CandidateGateResult, MessageDiagnostic, MessagePolicy } from '../t
 interface MessageForm {
   placeholders: Map<string, number>
   literals: string[]
-  links: { raw: string; key?: string }[]
+  links: MessageLink[]
+}
+
+interface MessageLink {
+  raw: string
+  key?: string
+  modifier?: string
+  /** Key as the tokenizer reads it, when the compiler fused following text into the key (`@:a.b.` is `a.b.`) */
+  intended?: string
 }
 
 // Compiler NodeTypes is a declaration-only const enum.
@@ -26,8 +33,6 @@ const LIST_NODE = 5
 const LINKED_NODE = 6
 const LINKED_KEY_NODE = 7
 const LITERAL_NODE = 9
-const GateGroupSchema = z.union([RuntimeGroupSchema, ObservedRuntimeGroupSchema])
-  .transform(group => RuntimeGroupSchema.strip().parse(group))
 
 function add(counts: Map<string, number>, key: string): void {
   counts.set(key, (counts.get(key) ?? 0) + 1)
@@ -51,12 +56,29 @@ function vueForm(value: string, message: MessageNode): MessageForm {
       }
       case LINKED_NODE: {
         const key = item.key.type === LINKED_KEY_NODE || item.key.type === LITERAL_NODE ? item.key.value : undefined
-        form.links.push({ raw: rawNode(value, item), ...(key === undefined ? {} : { key }) })
+        const raw = rawNode(value, item)
+        const intended = detectLinkedMessages(raw)[0]?.key
+        form.links.push({ raw, ...(key === undefined ? {} : { key }), ...(item.modifier?.value ? { modifier: item.modifier.value } : {}),
+          ...(intended !== undefined && intended !== key ? { intended } : {}) })
         break
       }
     }
   }
   return form
+}
+
+/** Same links by modifier and key: `@:a.b` equals `@:{'a.b'}`; a source key fused with following text also matches its intended key */
+function sameLinks(expected: readonly MessageLink[], actual: readonly MessageLink[]): boolean {
+  if (expected.length !== actual.length) return false
+  const left = [...actual]
+  return expected.every((link) => {
+    const index = left.findIndex(other => other.key === undefined || link.key === undefined
+      ? other.raw === link.raw
+      : (other.modifier ?? '') === (link.modifier ?? '') && (other.key === link.key || other.key === link.intended))
+    if (index < 0) return false
+    left.splice(index, 1)
+    return true
+  })
 }
 
 function sameValues(left: readonly string[], right: readonly string[]): boolean {
@@ -75,13 +97,48 @@ export function pluralProfileForGroup(group: RuntimeGroup): ResolvedPluralProfil
   }
 }
 
-function hasCycle(start: string, edges: readonly { from: string; to: string }[]): boolean {
+interface LinkIndex {
+  locale: string
+  ownedKeys: ReadonlySet<string>
+  reachesCycle: (start: string) => boolean
+}
+const LinkSnapshotSchema = MessagePolicySchema.shape.linkSnapshot
+// Keyed by the caller's snapshot object: one parse and index per snapshot, not per linked message.
+const linkIndexes = new WeakMap<object, LinkIndex | null>()
+
+function linkIndexFor(input: MessagePolicy['linkSnapshot']): LinkIndex | null | undefined {
+  if (input === undefined) return undefined
+  const cached = linkIndexes.get(input)
+  if (cached !== undefined) return cached
+  const parsed = LinkSnapshotSchema.safeParse(input)
+  const snapshot = parsed.success ? parsed.data : undefined
+  const index = snapshot === undefined ? null : {
+    locale: snapshot.locale,
+    ownedKeys: new Set(snapshot.ownedKeys.map(path => path.map(String).join('.'))),
+    reachesCycle: cycleDetector(snapshot.edges),
+  }
+  linkIndexes.set(input, index)
+  return index
+}
+
+function cycleDetector(edges: readonly { from: string; to: string }[]): (start: string) => boolean {
   const adjacency = new Map<string, string[]>()
   for (const edge of edges) {
     const targets = adjacency.get(edge.from) ?? []
     targets.push(edge.to)
     adjacency.set(edge.from, targets)
   }
+  const results = new Map<string, boolean>()
+  return start => {
+    const known = results.get(start)
+    if (known !== undefined) return known
+    const result = hasCycle(start, adjacency)
+    results.set(start, result)
+    return result
+  }
+}
+
+function hasCycle(start: string, adjacency: ReadonlyMap<string, readonly string[]>): boolean {
   const active = new Set<string>()
   const done = new Set<string>()
   const stack = [{ key: start, closing: false }]
@@ -102,14 +159,15 @@ function hasCycle(start: string, edges: readonly { from: string; to: string }[])
   return false
 }
 
-export function validateCandidateGroup(input: RuntimeGroup, candidate: string, inputPolicy: MessagePolicy): CandidateGateResult {
+/** Groups are validated once where they are built; observed groups may carry extra fields. */
+export function validateCandidateGroup(group: RuntimeGroup, candidate: string, inputPolicy: MessagePolicy): CandidateGateResult {
   const diagnostics: MessageDiagnostic[] = []
-  const groupInput = GateGroupSchema.safeParse(input)
-  const policyInput = MessagePolicySchema.safeParse(inputPolicy)
-  if (!groupInput.success || !policyInput.success || typeof candidate !== 'string') {
+  const { linkSnapshot: linkInput, ...policyFields } = inputPolicy
+  const policyInput = MessagePolicySchema.safeParse(policyFields)
+  const snapshot = linkIndexFor(linkInput)
+  if (!policyInput.success || snapshot === null || typeof candidate !== 'string') {
     return { accepted: false, diagnostics: [{ code: 'MESSAGE_INPUT_INVALID', severity: 'error', message: 'Invalid runtime group, message policy or candidate' }] }
   }
-  const group = groupInput.data
   const policy = policyInput.data
   const diagnostic = (code: string, message: string, severity: MessageDiagnostic['severity'] = 'error', form?: number) => {
     diagnostics.push({ code, message, severity, id: group.id, locale: group.locale, key: group.runtimeKey.map(String).join('.'), ...(form === undefined ? {} : { form }) })
@@ -152,6 +210,11 @@ export function validateCandidateGroup(input: RuntimeGroup, candidate: string, i
   const sourceForms = parse(source, true)
   const candidateForms = parse(candidate, false)
   if (!sourceForms || !candidateForms) return finish()
+  for (const link of new Map(sourceForms.flatMap(form => form.links).map(link => [link.raw, link])).values()) {
+    if (link.intended !== undefined && link.key !== undefined) {
+      diagnostic('SOURCE_LINK_KEY_FUSED', `Source ${link.raw} resolves the key "${link.key}" at runtime; write @:{'${link.intended}'} when "${link.intended}" is meant`, 'warning')
+    }
+  }
   const expectedCount = vue ? group.render.targetForms : 1
   if (sourceForms.length !== expectedCount) diagnostic('SOURCE_MESSAGE_INVALID', 'Rendered source does not fulfill its required form count')
   const collapsed = expectedCount > 1 && candidateForms.length === 1 && group.countMessage
@@ -209,7 +272,7 @@ export function validateCandidateGroup(input: RuntimeGroup, candidate: string, i
       if (wanted !== got && !optionalCount && !sharedCount) diagnostic('MESSAGE_PLACEHOLDERS_INVALID', `Placeholder ${key.slice(2)} requires multiplicity ${wanted}, received ${got}`, 'error', index)
     }
     if (!sameValues(expected.literals, actual.literals)) diagnostic('MESSAGE_LITERALS_INVALID', 'Protected literal tokens must remain exact', 'error', index)
-    if (!sameValues(expected.links.map(link => link.raw), actual.links.map(link => link.raw))) diagnostic('MESSAGE_LINKS_INVALID', 'Linked-message tokens and modifiers must remain exact', 'error', index)
+    if (!sameLinks(expected.links, actual.links)) diagnostic('MESSAGE_LINKS_INVALID', 'Linked-message tokens and modifiers must remain exact', 'error', index)
     const member = group.members[index] ?? group.members[0]
     if (member?.entry.maxLength !== undefined && (rawParts[collapsed ? 0 : index]?.length ?? 0) > member.entry.maxLength) {
       diagnostic('MESSAGE_MAX_LENGTH', `Message form exceeds its ${member.entry.maxLength} character limit`, 'error', index)
@@ -229,15 +292,14 @@ export function validateCandidateGroup(input: RuntimeGroup, candidate: string, i
     })) diagnostic(failure.code === 'encoding' ? 'MESSAGE_ENCODING_INVALID' : 'MESSAGE_SCRIPT_INVALID', failure.reason)
   }
   const links = candidateForms.flatMap(form => form.links)
-  const snapshot = policy.linkSnapshot
   for (const link of new Map(links.map(link => [link.raw, link])).values()) {
     if (!snapshot || link.key === undefined || snapshot.locale !== group.locale) {
       diagnostic('LINK_EXTERNAL_UNRESOLVED', `Static composition cannot establish availability of ${link.raw}`, 'warning')
-    } else if (!snapshot.ownedKeys.some(path => path.map(String).join('.') === link.key)) {
+    } else if (!snapshot.ownedKeys.has(link.key)) {
       diagnostic('LINK_TARGET_MISSING', `${link.raw} is absent from the supplied static hints; runtime loading or fallback may resolve it`, 'warning')
     }
   }
-  if (snapshot && hasCycle(JSON.stringify([group.locale, group.runtimeKey]), snapshot.edges)) {
+  if (snapshot && snapshot.reachesCycle(JSON.stringify([group.locale, group.runtimeKey]))) {
     diagnostic('LINK_CYCLE', 'The supplied static hints contain a reachable cycle; actual runtime composition must be checked separately', 'warning')
   }
   return finish()

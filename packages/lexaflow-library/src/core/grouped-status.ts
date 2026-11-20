@@ -3,7 +3,7 @@ import { ZodError } from 'zod'
 import { UsageError } from './errors.js'
 import { SourceCatalogError } from './source-catalog.js'
 import { OutputSnapshotError } from './output-snapshot.js'
-import { validateCandidateGroup } from './message-gate.js'
+import { validateCandidateGroup, type MessagePolicy } from './message-gate.js'
 import { detectLinkedMessages } from './tokenizer.js'
 import { GroupConfigSchema, type GroupEngineServices, type GroupHumanEdits } from '../types/group-engine.js'
 import type { StatusOptions } from '../types/engine.js'
@@ -12,6 +12,7 @@ import { readInspectionSnapshot, type InspectionRequest, type InspectionSnapshot
 import { planMessageWork } from './work-planner.js'
 import { buildSourceRuntimeGroups } from './runtime-groups.js'
 import { validate } from './validator.js'
+import { listPendingGroups } from './pending-groups.js'
 
 export interface GroupedInspectionContext {
   config: unknown
@@ -33,15 +34,22 @@ export async function inspectGrouped(context: GroupedInspectionContext, mode: In
     const target = linkTargets.get(JSON.stringify([group.locale, link.key]))
     return target ? [{ from: JSON.stringify([group.locale, group.runtimeKey]), to: JSON.stringify([target.locale, target.runtimeKey]), token: link.raw }] : []
   }))
+  // One snapshot object per locale, so the gate parses and indexes it once.
+  const linkSnapshots = new Map<string, NonNullable<MessagePolicy['linkSnapshot']>>()
+  const linkSnapshotFor = (locale: string) => {
+    let linkSnapshot = linkSnapshots.get(locale)
+    if (linkSnapshot === undefined) {
+      linkSnapshot = { locale, fallbackLocales: config.validation.linkFallbackLocales[locale] ?? [], edges, ownedKeys: keysByLocale.get(locale) ?? [] }
+      linkSnapshots.set(locale, linkSnapshot)
+    }
+    return linkSnapshot
+  }
   for (const output of snapshot.outputs) {
     output.diagnostics = output.diagnostics.filter(diagnostic => !diagnostic.code.startsWith('LINK_'))
     for (const { present: _present, valid: _valid, observedValue, observedHash: _hash, ...group } of output.groups) {
       if (observedValue === undefined || detectLinkedMessages(observedValue).length === 0) continue
-      const fallbackLocales = config.validation.linkFallbackLocales[group.locale] ?? []
       output.diagnostics.push(...validateCandidateGroup(group, observedValue, {
-        producer: 'existing', htmlMessages: config.validation.htmlMessages,
-        linkSnapshot: { locale: group.locale, fallbackLocales, edges,
-          ownedKeys: keysByLocale.get(group.locale) ?? [] },
+        producer: 'existing', htmlMessages: config.validation.htmlMessages, linkSnapshot: linkSnapshotFor(group.locale),
       }).diagnostics.filter(diagnostic => diagnostic.code.startsWith('LINK_')))
     }
   }
@@ -63,6 +71,7 @@ export function createGroupedInspectionServices(context: GroupedInspectionContex
       const unknown = options.locales?.filter(locale => !config.targetLocales.includes(locale)) ?? []
       if (unknown.length > 0) throw new UsageError(`status: not a target locale: ${unknown.join(', ')}`)
       const plan = inspectionPlan(snapshot, config.handWrittenLocales, options, config.translation.humanEdits)
+      const pending = listPendingGroups(plan.pending)
       return {
         totalKeys: buildSourceRuntimeGroups(snapshot.sources.flatMap(source => source.catalog.entries),
           new Map(snapshot.sources.map(source => [source.catalog.file, source.catalog.tree])), config).length,
@@ -70,7 +79,8 @@ export function createGroupedInspectionServices(context: GroupedInspectionContex
           const metrics = plan.locales[locale]
           const translated = metrics?.present ?? 0
           const missing = metrics?.missing ?? 0
-          return { locale, translated, missing, outdated: metrics?.outdated ?? 0, drifted: metrics?.drifted ?? 0,
+          return { locale, translated, missing, outdated: metrics?.outdated ?? 0, outdatedProtected: metrics?.outdatedProtected ?? 0,
+            pendingGroups: pending.groups.filter(group => group.locale === locale), pendingGroupsOmitted: pending.omitted[locale] ?? 0, drifted: metrics?.drifted ?? 0,
             coverage: translated + missing === 0 ? 100 : Math.round(100 * translated / (translated + missing)),
             invalid: metrics?.invalid ?? 0, protected: metrics?.protected ?? 0, untracked: metrics?.untracked ?? 0,
             countPending: metrics?.countPending ?? 0, ...(config.handWrittenLocales.includes(locale) ? { handWritten: true } : {}) }

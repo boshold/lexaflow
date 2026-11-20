@@ -19,7 +19,7 @@ const Messages = z.record(z.string(), z.string())
 /** Drops edge spaces like a model would; pipe items get one form per category. */
 const adapter = (): TranslationAdapter => ({
   name: 'fake', checkStatus: vi.fn(async () => ({ available: true })), validateConfig: vi.fn(),
-  translateBatch: vi.fn(async request => ({ translations: request.texts.map(text => ({ id: text.id,
+  translateBatch: vi.fn<TranslationAdapter['translateBatch']>(async request => ({ translations: request.texts.map(text => ({ id: text.id,
     translatedValue: text.pipePluralCategories && text.pluralForm === undefined && text.pipePluralCategories.length > 1
       ? text.pipePluralCategories.map(category => `${request.targetLocale} ${category} ${text.value.trim()}`).join(' | ')
       : `${request.targetLocale} ${text.value.trim()}` })) })),
@@ -85,7 +85,7 @@ describe('edge whitespace of plural forms', () => {
       adapter: 'fake', interpolation: { prefix: '{', suffix: '}' }, output: { pipePlurals: 'cldr' } }
     const values: string[] = []
     const dropping: TranslationAdapter = { name: 'fake', checkStatus: vi.fn(async () => ({ available: true })), validateConfig: vi.fn(),
-      translateBatch: vi.fn(async request => ({ translations: request.texts.map(text => {
+      translateBatch: vi.fn<TranslationAdapter['translateBatch']>(async request => ({ translations: request.texts.map(text => {
         values.push(text.value)
         return { id: text.id, translatedValue: splitPipePluralForms(text.value).map(form => `en ${form.replace(/<x id="\d+">\{' +'\}<\/x>/g, '').trim()}`).join(' | ') }
       }) })) }

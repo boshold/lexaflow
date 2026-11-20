@@ -1,9 +1,106 @@
 import { randomUUID } from 'node:crypto'
-import { promises as fs } from 'node:fs'
+import { promises as fs, readFileSync, readlinkSync } from 'node:fs'
+import { hostname } from 'node:os'
 import path from 'node:path'
 import { performance } from 'node:perf_hooks'
+import { z } from 'zod'
 
-export interface WriteOwner {
+// Imported by child processes without a loader: no relative imports in this file.
+/** Host, machine, boot, PID namespace and kernel start ticks of a guard owner; absent in older guard files. */
+export interface OwnerIdentity {
+  readonly hostname?: string
+  readonly machineId?: string
+  readonly bootId?: string
+  readonly pidNamespace?: string
+  readonly processStart?: string
+}
+
+export interface LocalIdentity extends OwnerIdentity {
+  readonly hostname: string
+  /** `/proc` belongs to this process's PID namespace (its `self` is our pid); otherwise start ticks prove nothing */
+  readonly procTrusted: boolean
+}
+
+export interface ProcessProbe {
+  exists(pid: number): 'yes' | 'no' | 'unknown'
+  startTicks(pid: number): string | undefined
+}
+
+export type Liveness = 'alive' | 'dead' | 'unknown'
+
+function readOptional(read: () => string): string | undefined {
+  try { return read().trim() || undefined } catch { return undefined }
+}
+
+/** Fields after `comm` of /proc/<pid>/stat; comm may contain spaces and parentheses */
+function statFields(pid: number | 'self'): { pid: string | undefined; fields: string[] } {
+  const stat = readOptional(() => readFileSync(`/proc/${pid}/stat`, 'utf8'))
+  if (stat === undefined) return { pid: undefined, fields: [] }
+  return { pid: stat.slice(0, stat.indexOf(' ')), fields: stat.slice(stat.lastIndexOf(')') + 2).split(' ') }
+}
+
+/** Start time in clock ticks since boot (field 22 of /proc/<pid>/stat) */
+function startTicks(pid: number | 'self'): string | undefined {
+  const ticks = statFields(pid).fields[19]
+  return ticks !== undefined && /^\d+$/.test(ticks) ? ticks : undefined
+}
+
+export const systemProbe: ProcessProbe = {
+  exists(pid) {
+    try { process.kill(pid, 0); return 'yes' }
+    catch (error) { return hasCode(error, 'ESRCH') ? 'no' : 'unknown' }
+  },
+  startTicks,
+}
+
+let local: LocalIdentity | undefined
+export function localIdentity(): LocalIdentity {
+  if (local !== undefined) return local
+  const linux = process.platform === 'linux'
+  const procTrusted = linux && statFields('self').pid === String(process.pid)
+  const fields: OwnerIdentity = {
+    ...linux ? optional('bootId', readOptional(() => readFileSync('/proc/sys/kernel/random/boot_id', 'utf8'))) : {},
+    ...linux ? optional('machineId', readOptional(() => readFileSync('/etc/machine-id', 'utf8'))) : {},
+    ...procTrusted ? optional('pidNamespace', readOptional(() => readlinkSync('/proc/self/ns/pid'))) : {},
+    ...procTrusted ? optional('processStart', startTicks('self')) : {},
+  }
+  local = { hostname: hostname(), procTrusted, ...fields }
+  return local
+}
+
+function optional<K extends keyof OwnerIdentity>(key: K, value: string | undefined): Partial<Record<K, string>> {
+  const result: Partial<Record<K, string>> = {}
+  if (value !== undefined) result[key] = value
+  return result
+}
+
+/**
+ * Conservative liveness of a guard owner; only `dead` lets a guard be reclaimed.
+ * - Other hostname or PID namespace: unknown.
+ * - Other boot id: dead only on the same machine id (a reboot), else unknown (another host with this hostname).
+ * - No such PID: dead. A live PID with other start ticks: dead (reused), unless `/proc` is foreign: unknown.
+ * Older records without these fields fall back to the PID alone.
+ */
+export function ownerLiveness(owner: OwnerIdentity & { readonly pid: number }, self: LocalIdentity, probe: ProcessProbe): Liveness {
+  const { pid } = owner
+  if (!Number.isSafeInteger(pid) || pid <= 0) return 'unknown'
+  if (owner.hostname !== undefined && owner.hostname !== self.hostname) return 'unknown'
+  if (owner.pidNamespace !== undefined && owner.pidNamespace !== self.pidNamespace) return 'unknown'
+  const sameBoot = owner.bootId === undefined || self.bootId === undefined || owner.bootId === self.bootId
+  if (!sameBoot) return owner.machineId !== undefined && owner.machineId === self.machineId ? 'dead' : 'unknown'
+  const exists = probe.exists(pid)
+  if (exists !== 'yes') return exists === 'no' ? 'dead' : 'unknown'
+  if (owner.processStart === undefined || owner.bootId === undefined) return 'alive'
+  if (!self.procTrusted) return 'unknown'
+  const live = probe.startTicks(pid)
+  return live !== undefined && live !== owner.processStart ? 'dead' : 'alive'
+}
+
+function hasCode(error: unknown, code: string): boolean {
+  return error instanceof Error && 'code' in error && error.code === code
+}
+
+export interface WriteOwner extends OwnerIdentity {
   readonly pid: number
   readonly startedAt: string
   readonly token: string
@@ -58,10 +155,6 @@ export async function assertWriteLease(lease: WriteLease, resources: readonly st
   }
 }
 
-function hasCode(error: unknown, code: string): boolean {
-  return error instanceof Error && 'code' in error && error.code === code
-}
-
 /** Resolve existing symlinks, including ancestors of a not-yet-created resource. */
 export async function canonicalWriteResource(resource: string): Promise<string> {
   return resolveCanonicalResource(resource, new Set())
@@ -91,6 +184,19 @@ async function resolveCanonicalResource(resource: string, links: Set<string>): P
   }
 }
 
+/** Resolves each distinct path once for one planning pass (many groups share an output file). */
+export function canonicalResourceCache(): (resource: string) => Promise<string> {
+  const resolved = new Map<string, Promise<string>>()
+  return resource => {
+    let canonical = resolved.get(resource)
+    if (canonical === undefined) {
+      canonical = canonicalWriteResource(resource)
+      resolved.set(resource, canonical)
+    }
+    return canonical
+  }
+}
+
 export function writeResourceGuardPath(canonicalResource: string): string {
   return `${canonicalResource}.lexaflow-write`
 }
@@ -99,19 +205,20 @@ function ownerFilename(owner: WriteOwner): string {
   return `${owner.pid}-${owner.token}.owner`
 }
 
-export function writeOwnerLiveness(pid: number): 'alive' | 'dead' | 'unknown' {
-  if (!Number.isSafeInteger(pid) || pid <= 0) return 'unknown'
-  try {
-    process.kill(pid, 0)
-    return 'alive'
-  } catch (error) {
-    return hasCode(error, 'ESRCH') ? 'dead' : 'unknown'
-  }
+function ownerIdentity(): OwnerIdentity {
+  const { procTrusted: _trusted, ...identity } = localIdentity()
+  return identity
 }
 
-function isDead(pid: number): boolean {
-  return writeOwnerLiveness(pid) === 'dead'
+/** Liveness of a guard owner on this machine; see {@link ownerLiveness}. */
+export function writeOwnerLiveness(owner: Pick<WriteOwner, 'pid'> & Partial<WriteOwner>): Liveness {
+  return ownerLiveness(owner, localIdentity(), systemProbe)
 }
+
+const OwnerRecordSchema = z.object({
+  pid: z.number(), token: z.string(), startedAt: z.string(),
+  hostname: z.string().optional(), machineId: z.string().optional(), bootId: z.string().optional(), pidNamespace: z.string().optional(), processStart: z.string().optional(),
+})
 
 async function removeEmptyDirectory(directory: string): Promise<void> {
   try {
@@ -134,17 +241,16 @@ async function reclaimDeadOwners(guard: string): Promise<void> {
     if (!match) continue
     const pid = Number(match[1])
     if (!Number.isSafeInteger(pid)) continue
+    let owner: z.infer<typeof OwnerRecordSchema>
     try {
-      const record: unknown = JSON.parse(await fs.readFile(path.join(guard, name), 'utf8'))
-      if (typeof record !== 'object' || record === null
-        || !('pid' in record) || record.pid !== pid
-        || !('token' in record) || record.token !== match[2]
-        || !('startedAt' in record) || typeof record.startedAt !== 'string') continue
+      const record = OwnerRecordSchema.safeParse(JSON.parse(await fs.readFile(path.join(guard, name), 'utf8')))
+      if (!record.success || record.data.pid !== pid || record.data.token !== match[2]) continue
+      owner = record.data
     } catch (error) {
       if (error instanceof SyntaxError || hasCode(error, 'ENOENT')) continue
       throw error
     }
-    if (!isDead(pid)) continue
+    if (writeOwnerLiveness(owner) !== 'dead') continue
     // Nonce-specific names remain safe if another reclaimer already reused the directory.
     try {
       await fs.unlink(path.join(guard, name))
@@ -201,7 +307,7 @@ export async function withWriteResources<T>(
   }
   const deadline = performance.now() + timeoutMs
   const canonical = [...new Set(await Promise.all(resources.map(canonicalWriteResource)))].sort()
-  const owner: WriteOwner = { pid: process.pid, startedAt: new Date().toISOString(), token: randomUUID() }
+  const owner: WriteOwner = { pid: process.pid, startedAt: new Date().toISOString(), token: randomUUID(), ...ownerIdentity() }
   const filename = ownerFilename(owner)
   const record = JSON.stringify(owner)
   const releases: (() => Promise<void>)[] = []

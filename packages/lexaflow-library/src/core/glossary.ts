@@ -41,7 +41,7 @@ export interface SuggestGlossaryResult {
   warnings: string[]
   estimate?: { perLocale: Record<string, AdapterEstimate>; total: AdapterEstimate }
   usage?: { perLocale: Record<string, AdapterUsage>; total: AdapterUsage }
-  stopped?: { reason: 'quota' | 'budget'; message: string; pending: number }
+  stopped?: { reason: 'quota' | 'budget' | 'fatal'; message: string; pending: number }
 }
 
 export interface SuggestGlossaryContext {

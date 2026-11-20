@@ -1,23 +1,19 @@
-import { filterGlossary } from '../adapters/ai/glossary.js'
 import { localeListFor } from './locale-list.js'
-import { containsInflected } from './term-patterns.js'
 import type { InterpolationConfig } from '../types/config.js'
 import type { OutputInterpolationConfig } from '../types/emitter.js'
 import type { PluralForm, TranslationEntry } from '../types/entry.js'
 import type { LeftoverWordCount, QaCheck, QaConfig, QaFinding, QaSeverity } from '../types/qa.js'
 import { entryId } from '../utils/composite-key.js'
-import { isExactEcho, localeLanguage } from './echo.js'
-import { misDecoded } from './encoding.js'
-import { strayQuote } from './quotes.js'
-import { invisibleCharacters } from './invisible.js'
-import { scriptIssues } from './script.js'
-import { alphabetIssues } from './alphabet.js'
+import { isExactEcho } from './echo.js'
 import { LeftoverIndex, normalizeWord, stemWord } from './leftover.js'
 import { ConsistencyIndex } from './consistency.js'
+import { REVIEW_CHECKS } from './review-memory.js'
+import { MIN_LENGTH_FOR_RATIO, runChecks, type UnchangedEvidence } from './checks/registry.js'
 import type { OtherTranslation } from './consistency.js'
 import { DEFAULT_COUNT_VARIABLES, pipePluralFormsFor, pipePluralTarget } from './plurals.js'
 import type { PluralDecimals } from './plurals.js'
 import type { PipePluralMode } from './plurals.js'
+import type { LinkedMessage } from './tokenizer.js'
 import { countPipePluralForms, detectLinkedMessages, detokenize, isSpaceLiteral, parseTokens, splitPipePluralForms, tokenize } from './tokenizer.js'
 
 export const DEFAULT_SEVERITY: Record<QaCheck, QaSeverity> = {
@@ -38,12 +34,17 @@ export const DEFAULT_SEVERITY: Record<QaCheck, QaSeverity> = {
   'inconsistent': 'info',
   'quotes': 'warning',
   'invisible': 'warning',
+  'uxxxx': 'warning',
+  'control': 'warning',
+  'entity': 'warning',
+  'artefact': 'info',
+  'duplicate': 'info',
+  'truncation': 'info',
 }
 
-export const DEFAULT_LENGTH_RATIO = { min: 0.3, max: 3 }
-export const DEFAULT_INTERNATIONAL_SHARE = 0.5
-const MIN_OTHER_LOCALES = 3
-const MIN_LENGTH_FOR_RATIO = 10
+export { DEFAULT_INTERNATIONAL_SHARE, DEFAULT_LENGTH_RATIO } from './checks/registry.js'
+/** Checks the flagged review records in the lock; newer checks are qa-only so older versions can still read the lock */
+const REVIEWABLE: ReadonlySet<QaCheck> = new Set(REVIEW_CHECKS)
 
 const VUE_LITERAL = /^\{'(?:[^'\\]|\\.)*'\}$/
 const MARKUP = /<\/?[A-Za-z][^<>]*>/g
@@ -102,6 +103,11 @@ function parts(value: string, interpolation: InterpolationConfig, protect: boole
   return tokenizedParts(tokenized, tokens, value)
 }
 
+/** `@:a.b` and `@:{'a.b'}` are the same link */
+function linkIdentity(link: LinkedMessage): string {
+  return link.type === 'vue-i18n' ? `@${link.modifier ? `.${link.modifier}` : ''}:${link.key}` : link.raw
+}
+
 /** Parts of a tokenized value (`<x id="n">…</x>`); `tokens` are its variables, `raw` the value before tokenizing */
 function tokenizedParts(tokenized: string, tokens: ReadonlyMap<number, string>, raw: string): ValueParts {
   const variables = [...tokens.values()]
@@ -117,7 +123,7 @@ function tokenizedParts(tokenized: string, tokens: ReadonlyMap<number, string>, 
   return {
     variables,
     literals: protectedTexts.filter(text => VUE_LITERAL.test(text) && !isSpaceLiteral(text)),
-    links: detectLinkedMessages(raw).map(link => link.raw),
+    links: detectLinkedMessages(raw).map(linkIdentity),
     markup: plainWithMarkup.match(MARKUP) ?? [],
     pipeForms: countPipePluralForms(tokenized),
     plain: plainWithMarkup.replace(MARKUP, ' '),
@@ -137,11 +143,6 @@ function difference(left: readonly string[], right: readonly string[]): string[]
   })
 }
 
-function letterCase(letter: string): 'upper' | 'lower' | undefined {
-  if (letter.toUpperCase() === letter.toLowerCase()) return undefined
-  return letter === letter.toUpperCase() ? 'upper' : 'lower'
-}
-
 export interface TextWarningContext {
   targetLocale: string
   /** Interpolation of the tokenized values; `flagTranslation` compares `unchangedAllowlist` with the detokenized source */
@@ -150,34 +151,11 @@ export interface TextWarningContext {
   qa: QaConfig
 }
 
-/** Evidence for an unchanged value, computed only for unchanged values */
-export interface UnchangedEvidence {
-  /** Another translation of the same source in this locale (`ConsistencyIndex.translatedElsewhere`) */
-  sameSource?: () => OtherTranslation | undefined
-  /** Other target locales with a value for the entry, and how many of them keep it unchanged */
-  otherLocales?: () => { unchanged: number; total: number }
-}
+export type { UnchangedEvidence } from './checks/registry.js'
 
 type TextFinding = { check: QaCheck; message: string; severity?: QaSeverity }
 
-/**
- * `unchanged` finding: a warning that names the translation of the same source elsewhere in the locale,
- * an `info` when most other locales keep the value too (an international word), otherwise as configured.
- */
-function unchangedFinding(qa: QaConfig, evidence: UnchangedEvidence | undefined): TextFinding {
-  const elsewhere = evidence?.sameSource?.()
-  if (elsewhere) {
-    return { check: 'unchanged', message: `same as the source; the same source is translated as "${elsewhere.translation}" in ${elsewhere.count} other values` }
-  }
-  const share = qa.unchanged?.internationalShare ?? DEFAULT_INTERNATIONAL_SHARE
-  const others = share < 1 ? evidence?.otherLocales?.() : undefined
-  if (others && others.total >= MIN_OTHER_LOCALES && others.unchanged / others.total >= share) {
-    return { check: 'unchanged', message: `same as the source (also in ${others.unchanged} of ${others.total} other locales)`, severity: 'info' }
-  }
-  return { check: 'unchanged', message: 'same as the source' }
-}
-
-/** The warning checks that only look at text: glossary, unchanged, length, capitalization, encoding, quotes, invisible, script, alphabet. */
+/** The qa-stage text checks of the registry: glossary, unchanged, length, capitalization, encoding, quotes, invisible, script, alphabet. */
 function textWarnings(
   sourceValue: string,
   /** Source as written in the source file, for `unchangedAllowlist` */
@@ -188,54 +166,11 @@ function textWarnings(
   ctx: TextWarningContext,
   evidence?: UnchangedEvidence,
 ): TextFinding[] {
-  const findings: TextFinding[] = []
-  const terms = filterGlossary(ctx.glossary, ctx.targetLocale, [source.plain])
-  const absent = Object.entries(terms).filter(([, translation]) => !containsInflected(output.plain, translation, ctx.targetLocale))
-  if (absent.length > 0) {
-    findings.push({ check: 'glossary', message: absent.map(([term, translation]) => `"${term}" should be "${translation}"`).join('; ') })
-  }
-
-  const allowlist = localeListFor(ctx.qa.unchangedAllowlist, ctx.targetLocale)
-  if (isExactEcho(source.plain, output.plain) && !allowlist.includes(rawSource) && ctx.qa.severity?.unchanged !== 'off') {
-    findings.push(unchangedFinding(ctx.qa, evidence))
-  }
-
-  const sourceLength = source.plain.trim().length
-  if (sourceLength >= MIN_LENGTH_FOR_RATIO) {
-    const ratio = output.plain.trim().length / sourceLength
-    const { min, max } = ctx.qa.lengthRatio ?? DEFAULT_LENGTH_RATIO
-    if (ratio < min || ratio > max) {
-      findings.push({ check: 'length', message: `length ratio ${ratio.toFixed(2)} outside ${min} to ${max}` })
-    }
-  }
-
-  const sourceLetter = source.leadingLetter
-  const targetLetter = output.leadingLetter
-  if (sourceLetter !== undefined && targetLetter !== undefined) {
-    const expected = letterCase(sourceLetter)
-    const actual = letterCase(targetLetter)
-    if (expected !== undefined && actual !== undefined && expected !== actual) {
-      findings.push({ check: 'capitalization', message: `starts with ${actual} case, the source with ${expected} case` })
-    }
-  }
-
-  const garbled = misDecoded(target, ctx.targetLocale)
-  const encoding = garbled !== undefined && misDecoded(sourceValue, ctx.targetLocale) === undefined
-  if (encoding) findings.push({ check: 'encoding', message: `mis-decoded characters "${garbled}"` })
-
-  const stray = strayQuote(source.plain, output.plain)
-  if (stray !== undefined) findings.push({ check: 'quotes', message: stray })
-  const invisible = invisibleCharacters(sourceValue, target, ctx.targetLocale)
-  if (invisible !== undefined) findings.push({ check: 'invisible', message: invisible })
-
-  const scripts = scriptIssues(source.plain, output.plain, ctx.targetLocale, localeListFor(ctx.qa.script?.allow, ctx.targetLocale))
-  if (scripts.length > 0) findings.push({ check: 'script', message: scripts.join('; ') })
-
-  // A mis-decoded value has letters outside the alphabet too; one finding is enough
-  const outside = encoding && ctx.qa.severity?.encoding !== 'off' ? [] : alphabetIssues(source.plain, output.plain, ctx.targetLocale, localeListFor(ctx.qa.alphabet?.allow, ctx.targetLocale))
-  if (outside.length > 0) findings.push({ check: 'alphabet', message: outside.join('; ') })
-
-  return findings
+  return runChecks('qa', {
+    source: { raw: sourceValue, plain: source.plain, ...(source.leadingLetter !== undefined && { leadingLetter: source.leadingLetter }) },
+    target: { raw: target, plain: output.plain, ...(output.leadingLetter !== undefined && { leadingLetter: output.leadingLetter }) },
+    targetLocale: ctx.targetLocale, qa: ctx.qa, glossary: ctx.glossary, rawSource, ...(evidence && { evidence }),
+  }).map(({ check, message, severity }) => ({ check, message, ...(severity && { severity }) }))
 }
 
 /** Locale-wide evidence for the flagged review pass, by request id */
@@ -279,6 +214,7 @@ export function flagTranslation(
   }
   const findings: Array<{ check: QaCheck; message: string }> = textWarnings(sourceTokenized, rawSource, translationTokenized, source, output, ctx, evidence)
     .filter((finding) => {
+      if (!REVIEWABLE.has(finding.check)) return false
       const configured = ctx.qa.severity?.[finding.check] ?? DEFAULT_SEVERITY[finding.check]
       const severity = configured === 'off' ? 'off' : finding.severity ?? configured
       return severity !== 'off' && severity !== 'info'

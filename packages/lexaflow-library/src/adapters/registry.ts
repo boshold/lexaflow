@@ -1,14 +1,15 @@
 import type { AdapterCapabilities, TranslationAdapter } from '../types/adapter.js'
-import type { AiConfig, LexaflowConfig } from '../types/config.js'
+import type { AdapterConfig, AiConfig } from '../types/config.js'
 import { DeepLAdapter } from './deepl/adapter.js'
 import { ConfigError } from '../core/errors.js'
 import { resolveAiProvider } from '../config/ai-provider.js'
 import { isAiProviderSelected, isDeeplKeyDeferred, resolveDeferredDeeplKey } from '../config/resolve.js'
 import { AiAdapter } from './ai/adapter.js'
+import { aiInstructionOptions } from './ai/plan.js'
 import { AiConfigSchema } from './ai/schema.js'
 import { DeepLConfigSchema } from '../config/schema.js'
 
-function resolvedAiConfig(config: LexaflowConfig): AiConfig {
+function resolvedAiConfig(config: AdapterConfig): AiConfig {
   if (isAiProviderSelected(config)) {
     const parsed = AiConfigSchema.safeParse(config.ai)
     if (!parsed.success) throw new ConfigError(`Invalid AI config: ${parsed.error.message}`)
@@ -21,11 +22,11 @@ function resolvedAiConfig(config: LexaflowConfig): AiConfig {
   return result.config
 }
 
-function isVueFormat(config: LexaflowConfig): boolean {
+function isVueFormat(config: AdapterConfig): boolean {
   return config.outputFormat === 'vue-i18n' || config.outputFormat === 'nuxt-i18n'
 }
 
-const BUILTIN_ADAPTERS: Record<string, (config: LexaflowConfig) => TranslationAdapter> = {
+const BUILTIN_ADAPTERS: Record<string, (config: AdapterConfig) => TranslationAdapter> = {
   deepl: (config) => {
     if (!config.deepl) {
       throw new ConfigError('DeepL adapter requires "deepl.apiKey" configuration')
@@ -36,8 +37,7 @@ const BUILTIN_ADAPTERS: Record<string, (config: LexaflowConfig) => TranslationAd
   },
   ai: config => new AiAdapter(resolvedAiConfig(config), config.translation, {
     interpolation: config.interpolation,
-    pipePlurals: isVueFormat(config),
-    pipePluralCategories: isVueFormat(config) && config.output.pipePlurals === 'cldr',
+    ...aiInstructionOptions(config),
     protectVueI18nSyntax: isVueFormat(config),
     ...(config.qa && { qa: config.qa }),
   }),
@@ -45,7 +45,7 @@ const BUILTIN_ADAPTERS: Record<string, (config: LexaflowConfig) => TranslationAd
 
 export function resolveAdapter(
   adapter: string | TranslationAdapter,
-  config: LexaflowConfig,
+  config: AdapterConfig,
 ): TranslationAdapter {
   if (typeof adapter === 'string') {
     const factory = BUILTIN_ADAPTERS[adapter]

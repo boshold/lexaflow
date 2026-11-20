@@ -16,8 +16,8 @@ async function fixture(source: unknown = { hello: 'Hello', menu: ['First', 'Seco
   await writeFile(join(cwd, 'source.json'), JSON.stringify(source))
   const adapter: TranslationAdapter = {
     name: 'opaque-provider', validateConfig: vi.fn(), checkStatus: vi.fn(async () => ({ available: true })),
-    translateBatch: vi.fn(async request => ({ translations: request.texts.map(text => ({ id: text.id, translatedValue: `DE ${text.value}` })) })),
-    review: vi.fn(async request => ({ corrections: [], confirmedIds: request.texts.map(text => text.id), failed: 0, dropped: 0, notSent: 0 })),
+    translateBatch: vi.fn<TranslationAdapter['translateBatch']>(async request => ({ translations: request.texts.map(text => ({ id: text.id, translatedValue: `DE ${text.value}` })) })),
+    review: vi.fn<NonNullable<TranslationAdapter['review']>>(async request => ({ corrections: [], confirmedIds: request.texts.map(text => text.id), failed: 0, dropped: 0, notSent: 0 })),
   }
   const config: Partial<LexaflowConfig> = { sourceLocale: 'en', sourceFiles: ['source.json'], targetLocales: ['de', 'fr'], outputDir: 'out', outputFormat: 'vue-i18n', adapter }
   const engine = createEngine(config, { cwd })
@@ -62,14 +62,16 @@ describe('grouped public engine activation', () => {
     await f.engine.translate({ locales: ['de'] })
     const correctedId = createGroupId('source', ['hello'])
     const ids = [correctedId, createGroupId('source', ['menu', 0]), createGroupId('source', ['menu', 1])]
-    vi.mocked(f.adapter.review).mockImplementation(async () => ({
+    const review = f.adapter.review
+    if (review === undefined) throw new Error('fixture adapter has no review')
+    vi.mocked(review).mockImplementation(async () => ({
       corrections: response === 'correction' ? [{ id: correctedId, translatedValue: 'Hallo' }] : [],
       confirmedIds: response === 'correction' ? ids.slice(1) : ids,
       failed: 0, dropped: 0, notSent: 0,
     }))
     const result = await f.engine.review({ locales: ['de'], checks: ['unchanged'] })
-    expect(f.adapter.review).toHaveBeenCalledTimes(1)
-    const request = vi.mocked(f.adapter.review).mock.calls[0]?.[0]
+    expect(review).toHaveBeenCalledTimes(1)
+    const request = vi.mocked(review).mock.calls[0]?.[0]
     expect(request?.texts.map(text => parseGroupId(text.id))).toEqual([['source', ['hello']], ['source', ['menu', 0]], ['source', ['menu', 1]]])
     expect(request?.texts.map(text => text.id)).toEqual(ids)
     expect(result.locales).toMatchObject([{ reviewed: 3, corrected: response === 'correction' ? 1 : 0, unchanged: response === 'correction' ? 2 : 3, failed: 0 }])

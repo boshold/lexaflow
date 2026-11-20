@@ -14,8 +14,8 @@ describe('countTokens', () => {
   })
 
   it('loads o200k_base lazily and reuses the tokenizer', async () => {
-    const count = vi.fn(() => 7)
-    const create = vi.fn()
+    const count = vi.fn((_text: string) => 7)
+    const create = vi.fn((_encoding: unknown) => undefined)
     vi.doMock('ai-tokenizer', () => ({
       Tokenizer: class {
         constructor(encoding: unknown) {
@@ -45,5 +45,20 @@ describe('countTokens', () => {
     const { countTokens } = await import('../../../../src/adapters/ai/tokens.js')
     await expect(countTokens('123456789')).resolves.toBe(3)
     await expect(countTokens('1234')).resolves.toBe(1)
+  })
+
+  it('warns once when it falls back', async () => {
+    const warn = vi.fn()
+    vi.doMock('../../../../src/utils/logger.js', () => ({ createLogger: () => ({ warn, debug: vi.fn(), info: vi.fn(), error: vi.fn() }) }))
+    vi.doMock('ai-tokenizer/encoding/o200k_base', () => {
+      throw new Error('encoding unavailable')
+    })
+
+    const { countTokens } = await import('../../../../src/adapters/ai/tokens.js')
+    await countTokens('first')
+    await countTokens('second')
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('estimate'))
+    vi.doUnmock('../../../../src/utils/logger.js')
   })
 })

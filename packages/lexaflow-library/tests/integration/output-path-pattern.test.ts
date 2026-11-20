@@ -10,6 +10,7 @@ import { createGroupId } from '../../src/utils/identity.js'
 import type { TranslationLock } from '../../src/lock/manager.js'
 import type { LexaflowConfig } from '../../src/types/config.js'
 import type { TranslateBatchRequest, TranslationAdapter } from '../../src/types/adapter.js'
+import { validationConfig } from '../support/config.js'
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 
@@ -70,14 +71,7 @@ function config(adapter: TranslationAdapter, overrides: Partial<LexaflowConfig> 
     lockFile: join(dir, 'i18n/lexaflow.lock.json'),
     interpolation: { prefix: '{', suffix: '}' },
     output: { namespaceMode: 'merge', path: '{outputDir}/{namespace}/{locale}.json', indent: 2, sortKeys: true, flatKeys: true },
-    validation: {
-      keyCollisions: true,
-      crossFileCollisions: false,
-      requiredSuffixes: [],
-      orphanedKeys: 'ignore',
-      dollarCheck: true,
-      consistentInterpolation: true,
-    },
+    validation: validationConfig({ crossFileCollisions: false, orphanedKeys: 'ignore' }),
     adapter,
     ...overrides,
   }

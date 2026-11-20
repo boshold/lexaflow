@@ -1,3 +1,4 @@
+import type { AdmissionResult } from '../../core/checks/admission.js'
 import type { EchoOptions } from '../../core/echo.js'
 import type { InterpolationConfig } from '../../types/config.js'
 import { createLogger } from '../../utils/logger.js'
@@ -25,8 +26,10 @@ export interface ReviewBatchContext {
   protectVueI18nSyntax?: boolean
   /** Echo check for corrections; a correction that repeats the source is dropped */
   echo?: (item: AiBatchItem) => EchoOptions
-  /** Mis-decoded characters and foreign-script letters drop a correction */
+  /** Strip invisible characters and repair mis-decoded ones in corrections */
   textChecks?: TextChecks
+  /** Admission of a correction (shared text checks and write gate); a refused one is dropped */
+  admit?: (item: AiBatchItem, text: string) => AdmissionResult
   request(items: ReviewItem[]): Promise<ReviewOutput>
   isStopError(error: unknown): boolean
 }
@@ -101,6 +104,7 @@ export async function reviewBatch(
       interpolation: ctx.interpolation,
       ...(ctx.echo && { echo: ctx.echo(original.item) }),
       ...(ctx.textChecks && { textChecks: ctx.textChecks }),
+      ...(ctx.admit && { admit: (text: string) => ctx.admit?.(original.item, text) ?? { ok: true } }),
       pluralProfile: original.item.pluralProfile,
       pluralFormIndex: original.item.pluralFormIndex,
       countVariables: original.item.countVariables,

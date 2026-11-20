@@ -1,6 +1,7 @@
 import { APICallError } from 'ai'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AiAdapter } from '../../../../src/adapters/ai/adapter.js'
+import { UNCALIBRATED_RANGE } from '../../../../src/adapters/ai/calibration.js'
 import { resolveProvider } from '../../../../src/adapters/ai/providers/index.js'
 import { AiConfigSchema } from '../../../../src/adapters/ai/schema.js'
 import { ConfigError } from '../../../../src/core/errors.js'
@@ -13,9 +14,11 @@ import { estimateAiRequest } from '../../../../src/adapters/ai/estimate.js'
 import { createSubscriptionDefinition } from '../../../../src/adapters/ai/providers/subscription.js'
 import type { PriceLookup } from '../../../../src/adapters/ai/usage.js'
 import { scriptedModel, translatorModel } from './mock-model.js'
+import { MockLanguageModelV4 } from 'ai/test'
 import { acceptsTemperature } from '../../../../src/adapters/ai/provider-info.js'
 import { misDecoded } from '../../../../src/core/encoding.js'
 import { garble } from '../../core/code-page-garble.js'
+import { translationConfig } from '../../../support/config.js'
 
 const loggerMocks = vi.hoisted(() => ({
   debug: vi.fn(),
@@ -27,7 +30,7 @@ vi.mock('../../../../src/utils/logger.js', () => ({
   createLogger: () => loggerMocks,
 }))
 
-const translation: TranslationConfig = { concurrency: 2, retries: 2, failureMode: 'continue' }
+const translation: TranslationConfig = translationConfig({ concurrency: 2, retries: 2, failureMode: 'continue' })
 
 function config(provider: 'google' | 'mistral' | 'anthropic' | 'openai', overrides: Record<string, unknown> = {}): AiConfig {
   return AiConfigSchema.parse({ provider, apiKey: 'not-a-real-key', review: false, ...overrides })
@@ -381,6 +384,33 @@ describe('AiAdapter', () => {
     expect(JSON.stringify(secondPrompt)).toContain('previous answer was not valid JSON')
   })
 
+  it('stops splitting when both halves of a batch keep returning invalid output', async () => {
+    let calls = 0
+    const model = new MockLanguageModelV4({ doGenerate: async () => {
+      calls++
+      return { content: [{ type: 'text', text: '"invalid"' }], finishReason: { unified: 'stop', raw: 'stop' },
+        usage: { inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 1, text: 1, reasoning: 0 } }, warnings: [] }
+    } })
+    const adapter = new AiAdapter(config('google', { batchSize: 16, rateLimit: { rpm: 100_000, tpm: 100_000_000 } }), translation, { model })
+
+    const result = await adapter.translateBatch(request(Array.from({ length: 16 }, (_, index) => `Item ${index}`)))
+    expect(result.errors).toHaveLength(16)
+    expect(result.errors?.[0]?.error).toContain('invalid structured output')
+    expect(calls).toBe(6)
+  })
+
+  it('does not retry items alone when most of a retry request fails verification the same way again', async () => {
+    const values = Array.from({ length: 10 }, (_, index) => `Open <x id="1">item ${index}</x>`)
+    const broken = output(...values.map((_, index) => `Öffnen ${index}`))
+    const model = scriptedModel([broken, broken])
+    const adapter = new AiAdapter(config('google', { batchSize: 10, rateLimit: { rpm: 100_000, tpm: 100_000_000 } }), { ...translation, retries: 3 }, { model })
+
+    const result = await adapter.translateBatch(request(values))
+    expect(model.doGenerateCalls).toHaveLength(2)
+    expect(result.errors).toHaveLength(10)
+    expect(result.errors?.[0]?.error).toMatch(/^verify: placeholder .* missing .*most items of the request failed the same way/)
+  })
+
   it('splits immediately on a length finish reason', async () => {
     const model = scriptedModel([
       { json: { items: [] }, finishReason: 'length' },
@@ -570,6 +600,48 @@ describe('AiAdapter', () => {
     expect(loggerMocks.warn).toHaveBeenCalledWith('de: review skipped for batch 1/1 (unavailable)')
   })
 
+  const notFound = () => new APICallError({ message: 'model not found', url: 'https://provider.test', requestBodyValues: {}, statusCode: 404 })
+  const typoReview = (review: true | 'flagged') => {
+    const reviewModel = scriptedModel([notFound(), notFound()])
+    const model = scriptedModel([output('Hallo'), output('Welt')])
+    const adapter = new AiAdapter(config('google', { review, reviewModel: 'typo-model', batchSize: 1 }), { ...translation, concurrency: 1 }, {
+      model, reviewModel, qa: { severity: { capitalization: 'warning' } },
+    })
+    return { adapter, reviewModel, model }
+  }
+
+  it('keeps the reviewed batch\'s paid translations, leaves later batches unsent and stops fatal (review: true)', async () => {
+    const { adapter, reviewModel, model } = typoReview(true)
+    const result = await adapter.translateBatch(request(['Hello', 'World']))
+    expect(result.translations.map(item => item.translatedValue)).toEqual(['Hallo'])
+    expect(result.errors).toBeUndefined()
+    expect(result.aborted).toMatchObject({ reason: 'fatal', message: expect.stringContaining('google: review model "typo-model" not found') })
+    expect(model.doGenerateCalls).toHaveLength(1)
+    expect(reviewModel.doGenerateCalls).toHaveLength(1)
+    expect(loggerMocks.warn).not.toHaveBeenCalledWith(expect.stringContaining('review skipped'))
+  })
+
+  it('keeps the paid translations and stops fatal once when the flagged review model is not found', async () => {
+    const { adapter, reviewModel } = typoReview('flagged')
+    const result = await adapter.translateBatch(request(['settings page', 'other page']))
+    expect(result.translations.map(item => item.translatedValue)).toEqual(['Hallo', 'Welt'])
+    expect(result.aborted).toMatchObject({ reason: 'fatal', message: expect.stringContaining('google: review model "typo-model" not found'), notReviewed: 2 })
+    expect(reviewModel.doGenerateCalls).toHaveLength(1)
+    expect(loggerMocks.warn).not.toHaveBeenCalledWith(expect.stringContaining('review skipped'))
+  })
+
+  it('fails a review run once on a rejected API key', async () => {
+    const unauthorized = () => new APICallError({ message: 'invalid key', url: 'https://provider.test', requestBodyValues: {}, statusCode: 401 })
+    const reviewModel = scriptedModel([unauthorized(), unauthorized()])
+    const adapter = new AiAdapter(config('google', { batchSize: 1 }), { ...translation, concurrency: 1 }, { model: scriptedModel([]), reviewModel })
+
+    await expect(adapter.review({
+      sourceLocale: 'en', targetLocale: 'de',
+      texts: ['Hello', 'World'].map((value, index) => ({ id: `app::key${index}`, key: `key${index}`, value, translation: value, flags: [] })),
+    })).rejects.toThrow('Provider rejected API key')
+    expect(reviewModel.doGenerateCalls).toHaveLength(1)
+  })
+
   it('stops after a review budget check and keeps first-pass translations', async () => {
     const fixedPrice = ({ inputTokens, outputTokens }: { inputTokens: number; outputTokens: number }) =>
       inputTokens + outputTokens === 0 ? 0 : 0.6
@@ -744,7 +816,7 @@ describe('AiAdapter', () => {
       isRetryable: true,
     })
     const model = scriptedModel([unavailable(), unavailable(), unavailable(), output('Hallo')])
-    const adapter = new AiAdapter(config('google'), { ...translation, retries: 3 }, { model })
+    const adapter = new AiAdapter(config('google'), { ...translation, retries: 3 }, { model, random: () => 0 })
     const pending = adapter.translateBatch(request())
     await vi.advanceTimersByTimeAsync(0)
     expect(model.doGenerateCalls).toHaveLength(1)
@@ -764,6 +836,107 @@ describe('AiAdapter', () => {
     })
     expect(model.doGenerateCalls).toHaveLength(4)
     vi.useRealTimers()
+  })
+
+  it('does not retry a programming error, but retries a connection reset', async () => {
+    vi.useFakeTimers()
+    const broken = scriptedModel([new TypeError('x is not a function'), output('Hallo')])
+    const failing = new AiAdapter(config('google'), translation, { model: broken })
+    const failed = failing.translateBatch(request())
+    await vi.runAllTimersAsync()
+    await expect(failed).resolves.toMatchObject({ errors: [{ error: 'x is not a function' }] })
+    expect(broken.doGenerateCalls).toHaveLength(1)
+
+    const reset = scriptedModel([Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }), output('Hallo')])
+    const adapter = new AiAdapter(config('google'), translation, { model: reset })
+    const pending = adapter.translateBatch(request())
+    await vi.runAllTimersAsync()
+    await expect(pending).resolves.toMatchObject({ translations: [{ translatedValue: 'Hallo' }] })
+    expect(reset.doGenerateCalls).toHaveLength(2)
+  })
+
+  it('keeps collected and single-item retries within translation.concurrency', async () => {
+    let active = 0
+    let peak = 0
+    const model = new MockLanguageModelV4({
+      doGenerate: async () => {
+        active++
+        peak = Math.max(peak, active)
+        await new Promise(resolve => setImmediate(resolve))
+        active--
+        return {
+          content: [{ type: 'text', text: JSON.stringify({ items: [] }) }],
+          finishReason: { unified: 'stop', raw: 'stop' },
+          usage: { inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 1, text: 1, reasoning: 0 } },
+          warnings: [],
+        }
+      },
+    })
+    const adapter = new AiAdapter(config('google', { batchSize: 40, rateLimit: { rpm: 100_000, tpm: 100_000_000 } }), { ...translation, concurrency: 2, retries: 3 }, { model })
+    const result = await adapter.translateBatch(request(Array.from({ length: 30 }, (_, index) => `Item ${index}`)))
+    expect(result.errors).toHaveLength(30)
+    expect(model.doGenerateCalls.length).toBeGreaterThan(30)
+    expect(peak).toBeLessThanOrEqual(2)
+  })
+
+  it('times out a stalled request, aborts it and retries; the timed-out attempt is counted', async () => {
+    vi.useFakeTimers()
+    const signals: Array<AbortSignal | undefined> = []
+    const answers = scriptedModel([output('Hallo')])
+    const model = new MockLanguageModelV4({
+      doGenerate: async (options) => {
+        signals.push(options.abortSignal)
+        if (signals.length === 1) return new Promise<never>(() => undefined)
+        return answers.doGenerate(options)
+      },
+    })
+    const fixedPrice = ({ inputTokens, outputTokens }: { inputTokens: number; outputTokens: number }) =>
+      inputTokens + outputTokens === 0 ? 0 : 0.1
+    const adapter = new AiAdapter(config('google', { requestTimeoutMs: 5_000 }), translation, { model, priceLookup: fixedPrice, random: () => 0 })
+    const pending = adapter.translateBatch({ ...request(), budget: { maxCostUsd: 10, spentUsd: 0 } })
+    await vi.waitFor(() => expect(signals).toHaveLength(1))
+    expect(signals[0]?.aborted).toBe(false)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(signals[0]?.aborted).toBe(true)
+    await vi.advanceTimersByTimeAsync(2_000)
+    const result = await pending
+    expect(result).toMatchObject({ translations: [{ translatedValue: 'Hallo' }], usage: { requests: 2 } })
+    expect(result.usage?.paidEquivalentUsd).toBeCloseTo(0.2)
+    expect(loggerMocks.debug).toHaveBeenCalledWith('Retrying translation request in 2.0s (1/2)')
+  })
+
+  it('applies a default translation request timeout of 120 s', async () => {
+    vi.useFakeTimers()
+    let calls = 0
+    const model = new MockLanguageModelV4({ doGenerate: async () => { calls++; return new Promise<never>(() => undefined) } })
+    const adapter = new AiAdapter(config('google'), { ...translation, retries: 0 }, { model })
+    const pending = adapter.translateBatch(request())
+    await vi.waitFor(() => expect(calls).toBe(1))
+    await vi.advanceTimersByTimeAsync(119_000)
+    expect(calls).toBe(1)
+    await vi.advanceTimersByTimeAsync(1_000)
+    await expect(pending).resolves.toMatchObject({ errors: [{ id: 'app::key0', error: expect.stringContaining('timed out after 120s') }] })
+  })
+
+  it('lowers the batch size after batches keep timing out', async () => {
+    vi.useFakeTimers()
+    let calls = 0
+    const translator = translatorModel(items => items.map(item => ({ id: item.id, text: `DE ${item.text}` })))
+    const model = new MockLanguageModelV4({
+      doGenerate: async (options) => ++calls <= 2 ? new Promise<never>(() => undefined) : translator.doGenerate(options),
+    })
+    const adapter = new AiAdapter(config('google', { batchSize: 10, requestTimeoutMs: 1_000, rateLimit: { rpm: 100_000, tpm: 100_000_000 } }), { ...translation, concurrency: 1, retries: 0 }, { model })
+    const pending = adapter.translateBatch(request(Array.from({ length: 30 }, (_, index) => `Item ${index}`)))
+    let done = false
+    void pending.finally(() => { done = true })
+    await vi.waitFor(async () => {
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(done).toBe(true)
+    })
+    const result = await pending
+    expect(result.batchSizeChanges).toEqual([{ afterBatch: 2, from: 10, to: 5 }])
+    expect(result.errors).toHaveLength(20)
+    expect(result.translations).toHaveLength(10)
   })
 
   it('retries 5xx API failures', async () => {
@@ -950,6 +1123,25 @@ describe('AiAdapter', () => {
     expect(model.doGenerateCalls).toHaveLength(1)
   })
 
+  it.each([
+    { name: '5xx', error: () => new APICallError({ message: 'unavailable', url: 'https://provider.test', requestBodyValues: {}, statusCode: 503 }), cost: 0.2 },
+    { name: '429', error: () => rateLimitError(), cost: 0.1 },
+  ])('retries a failed $name request under maxCost and prices it conservatively', async ({ error, cost }) => {
+    vi.useFakeTimers()
+    const fixedPrice = ({ inputTokens, outputTokens }: { inputTokens: number; outputTokens: number }) =>
+      inputTokens + outputTokens === 0 ? 0 : 0.1
+    const model = scriptedModel([error(), output('Hallo')])
+    const adapter = new AiAdapter(config('google', { tier: 'paid' }), translation, { model, priceLookup: fixedPrice })
+    const pending = adapter.translateBatch({ ...request(), budget: { maxCostUsd: 10, spentUsd: 0 } })
+    await vi.runAllTimersAsync()
+
+    const result = await pending
+    expect(result).toMatchObject({ translations: [{ translatedValue: 'Hallo' }], usage: { requests: 2 } })
+    expect(result.aborted).toBeUndefined()
+    expect(result.usage?.paidEquivalentUsd).toBeCloseTo(cost)
+    expect(result.usage?.costUsd).toBeCloseTo(cost)
+  })
+
   it('stops before the first request when budget pricing is unknown', async () => {
     const model = scriptedModel([output('Unused')])
     const adapter = new AiAdapter(config('google', { model: 'unknown' }), translation, {
@@ -1063,7 +1255,7 @@ describe('AiAdapter', () => {
       output('Hallo <x id="1">name</x>', 'Tschüss'),
       output('Tschüss <x id="1">name</x>'),
     ])
-    const adapter = new AiAdapter(config('google', { batchSize: 1 }), { concurrency: 1, retries: 2, failureMode: 'continue' }, { model })
+    const adapter = new AiAdapter(config('google', { batchSize: 1 }), translationConfig({ concurrency: 1, retries: 2, failureMode: 'continue' }), { model })
     const result = await adapter.translateBatch(request(['Hello <x id="1">name</x>', 'Bye <x id="1">name</x>', 'Plain']))
 
     expect(result.translations).toEqual(expect.arrayContaining([
@@ -1082,12 +1274,12 @@ describe('AiAdapter', () => {
       ['2', 'Bye <x id="1">name</x>', 'Tschüss'],
     ])
     expect(collected.items.every(item => item.problem.length > 0)).toBe(true)
-    expect(result.usage.requests).toBe(5)
+    expect(result.usage?.requests).toBe(5)
   })
 
   it('stops retrying an item of a collected retry after the configured attempts', async () => {
     const model = scriptedModel([output('Hallo'), output('Tschüss'), output('Hallo', 'Tschüss'), output('Hallo again'), output('Tschüss again')])
-    const adapter = new AiAdapter(config('google', { batchSize: 1 }), { concurrency: 1, retries: 2, failureMode: 'continue' }, { model })
+    const adapter = new AiAdapter(config('google', { batchSize: 1 }), translationConfig({ concurrency: 1, retries: 2, failureMode: 'continue' }), { model })
     const result = await adapter.translateBatch(request(['Hello <x id="1">name</x>', 'Bye <x id="1">name</x>']))
 
     expect(result.translations).toEqual([])
@@ -1098,7 +1290,7 @@ describe('AiAdapter', () => {
 
   it('fails at once without a collected request when retries is 0', async () => {
     const model = scriptedModel([output('Hallo', 'Tschüss')])
-    const adapter = new AiAdapter(config('google', { batchSize: 2 }), { concurrency: 1, retries: 0, failureMode: 'continue' }, { model })
+    const adapter = new AiAdapter(config('google', { batchSize: 2 }), translationConfig({ concurrency: 1, retries: 0, failureMode: 'continue' }), { model })
     const result = await adapter.translateBatch(request(['Hello <x id="1">name</x>', 'Bye <x id="1">name</x>']))
 
     expect(result.translations).toEqual([])
@@ -1109,7 +1301,7 @@ describe('AiAdapter', () => {
   it('leaves collected retries without result when the budget stops before they are sent', async () => {
     const model = scriptedModel([output('Hallo'), output('Tschüss'), output('Einfach'), output('Should not run')])
     const fixedPrice = ({ inputTokens, outputTokens }: { inputTokens: number; outputTokens: number }) => inputTokens + outputTokens === 0 ? 0 : 0.6
-    const adapter = new AiAdapter(config('google', { batchSize: 1 }), { concurrency: 1, retries: 2, failureMode: 'continue' }, { model, priceLookup: fixedPrice })
+    const adapter = new AiAdapter(config('google', { batchSize: 1 }), translationConfig({ concurrency: 1, retries: 2, failureMode: 'continue' }), { model, priceLookup: fixedPrice })
     const result = await adapter.translateBatch({ ...request(['Hello <x id="1">name</x>', 'Bye <x id="1">name</x>', 'Plain']), budget: { maxCostUsd: 2, spentUsd: 0 } })
 
     expect(result).toMatchObject({ translations: [{ id: 'app::key2', translatedValue: 'Einfach' }], aborted: { reason: 'budget' } })
@@ -1126,7 +1318,7 @@ describe('AiAdapter', () => {
     ])
     const adapter = new AiAdapter(
       config('google', { batchSize: 1 }),
-      { concurrency: 1, retries: 2, failureMode: 'abort' },
+      translationConfig({ concurrency: 1, retries: 2, failureMode: 'abort' }),
       { model },
     )
 
@@ -1146,7 +1338,7 @@ describe('AiAdapter', () => {
     ])
     const adapter = new AiAdapter(
       config('google', { batchSize: 2 }),
-      { concurrency: 1, retries: 2, failureMode: 'abort' },
+      translationConfig({ concurrency: 1, retries: 2, failureMode: 'abort' }),
       { model },
     )
 
@@ -1170,7 +1362,7 @@ describe('AiAdapter', () => {
     ])
     const adapter = new AiAdapter(
       config('google', { batchSize: 2 }),
-      { concurrency: 1, retries: 2, failureMode: 'abort' },
+      translationConfig({ concurrency: 1, retries: 2, failureMode: 'abort' }),
       { model },
     )
 
@@ -1344,7 +1536,52 @@ describe('AiAdapter with a subscription provider', () => {
     expect(runner.requests[0]).toMatchObject({ model: 'claude-haiku-5-5', reasoning: 'low' })
   })
 
-  it('admits a request with the token factors of the dry estimate', async () => {
+  it('aborts a stalled agent run at the request timeout and retries it', async () => {
+    vi.useFakeTimers()
+    let stalled: AbortSignal | undefined
+    const { adapter, runner } = subscription('codex', [
+      runRequest => new Promise<never>((_, reject) => {
+        stalled = runRequest.abortSignal
+        runRequest.abortSignal?.addEventListener('abort', () => reject(new Error('child killed')), { once: true })
+      }),
+      result(itemsText('Hallo')),
+    ], { overrides: { requestTimeoutMs: 10_000 } })
+    const pending = adapter.translateBatch(request())
+    await vi.waitFor(() => expect(runner.requests).toHaveLength(1))
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(stalled?.aborted).toBe(true)
+    await vi.advanceTimersByTimeAsync(3_000)
+    await expect(pending).resolves.toMatchObject({ translations: [{ translatedValue: 'Hallo' }], usage: { requests: 2 } })
+  })
+
+  it('gives agent runs a 15 min default timeout and waits for the child to exit before the one retry', async () => {
+    vi.useFakeTimers()
+    const events: string[] = []
+    const stalledRun = (name: string) => (runRequest: { abortSignal?: AbortSignal }) => new Promise<never>((_, reject) => {
+      events.push(`start ${name}`)
+      // The child takes 5 s to exit after the abort
+      runRequest.abortSignal?.addEventListener('abort', () => setTimeout(() => {
+        events.push(`exit ${name}`)
+        reject(new Error('child killed'))
+      }, 5_000), { once: true })
+    })
+    const { adapter, runner } = subscription('codex', [stalledRun('a'), stalledRun('b'), result(itemsText('Hallo'))])
+    const pending = adapter.translateBatch(request())
+    await vi.waitFor(() => expect(runner.requests).toHaveLength(1))
+    await vi.advanceTimersByTimeAsync(899_000)
+    expect(events).toEqual(['start a'])
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(events).toEqual(['start a'])
+    await vi.advanceTimersByTimeAsync(4_000)
+    expect(events).toEqual(['start a'])
+    await vi.advanceTimersByTimeAsync(1_000 + 3_000)
+    expect(events).toEqual(['start a', 'exit a', 'start b'])
+    await vi.advanceTimersByTimeAsync(905_000 + 10_000)
+    await expect(pending).resolves.toMatchObject({ errors: [{ id: 'app::key0', error: expect.stringContaining('timed out after 900s') }] })
+    expect(runner.requests).toHaveLength(2)
+  })
+
+  it('admits a request at the high end of the dry estimate\'s range', async () => {
     const priced: Array<{ inputTokens: number; outputTokens: number }> = []
     const recording: PriceLookup = (tokens) => {
       if (tokens.inputTokens + tokens.outputTokens > 0) priced.push({ inputTokens: tokens.inputTokens, outputTokens: tokens.outputTokens })
@@ -1360,7 +1597,8 @@ describe('AiAdapter with a subscription provider', () => {
 
     expect(result.aborted).toMatchObject({ reason: 'budget' })
     expect(estimate.requests).toBe(1)
-    expect(Math.abs(priced[0]!.inputTokens - estimate.inputTokens)).toBeLessThanOrEqual(1)
+    const high = UNCALIBRATED_RANGE.high
+    expect(priced[0]).toEqual({ inputTokens: Math.ceil((estimate.inputTokens ?? 0) * high), outputTokens: Math.ceil((estimate.outputTokens ?? 0) * high) })
   })
 
   it('reports a subscription budget stop as billed $0 on the subscription', async () => {
@@ -1448,12 +1686,12 @@ describe('AiAdapter with a subscription provider', () => {
     expect(runner.run).toHaveBeenCalledTimes(2)
   })
 
-  it('aborts on tool use during review', async () => {
+  it.each([true, 'flagged'] as const)('aborts on tool use during review (review: %s)', async (review) => {
     const { adapter } = subscription('claude-code', [
-      result(itemsText('Hallo')),
+      result(itemsText('settings page')),
       new AgentError('tool-use', 'tool'),
-    ], { overrides: { review: true } })
-    await expect(adapter.translateBatch(request())).rejects.toThrow(/^AI_AGENT_TOOL_USE/)
+    ], { overrides: { review } })
+    await expect(adapter.translateBatch(request(['settings page']))).rejects.toThrow(/^AI_AGENT_TOOL_USE/)
   })
 
   it('does not retry non-transient agent errors and retries transient ones', async () => {
@@ -1629,7 +1867,7 @@ describe('AiAdapter with a subscription provider', () => {
       priceLookup: () => 0,
     })
     expect(agent.requests).toBe(plain.requests)
-    expect(agent.inputTokens - plain.inputTokens).toBe(plain.requests * 1300)
+    expect(known(agent.inputTokens) - known(plain.inputTokens)).toBe(plain.requests * 1300)
     expect(agent).toMatchObject({ billing: 'subscription', costUsd: 0 })
   })
 })
@@ -1757,3 +1995,9 @@ describe('AiAdapter execution control', () => {
     expect(calls[0]?.abortSignal).toBeInstanceOf(AbortSignal)
   })
 })
+
+/** A token count the test needs known */
+function known(value: number | null | undefined): number {
+  if (value === null || value === undefined) throw new Error('unknown token count')
+  return value
+}

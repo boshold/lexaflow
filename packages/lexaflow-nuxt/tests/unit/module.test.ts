@@ -6,6 +6,7 @@ import type { ValidationResult } from '../../../lexaflow-library/src/types/valid
 import { ConfigError } from '../../../lexaflow-library/src/core/errors.js'
 import { GroupEngineError } from '../../../lexaflow-library/src/api/group-engine.js'
 import type { WatchSession } from '../../../lexaflow-library/src/types/group-engine.js'
+import type { LoadConfigOptions } from '../../../lexaflow-library/src/config/loader.js'
 
 const successfulResult: TranslateResult = { translated: 0, pending: 0, skipped: 0, failed: 0, errors: [], duration: 0, toTranslate: 0, protected: 0, untracked: 0, invalid: 0, sourceFilesWritten: 0, diagnostics: [] }
 const mockWatchSession: WatchSession = {
@@ -19,12 +20,16 @@ const mockEngine = {
   watch: vi.fn(async (): Promise<WatchSession> => mockWatchSession),
   stopWatch: vi.fn(async () => {}),
 }
-const mockLogger = { error: vi.fn() }
+const mockLogger = { error: vi.fn(), warn: vi.fn() }
 
-const mockCreateEngine = vi.fn((_config: Partial<import('../../../lexaflow-library/src/types/config.js').LexaflowConfig>, _options: { cwd: string }) => mockEngine)
+const mockCreateAdapter = vi.fn(async () => ({}))
+const mockLoad = vi.fn(async (options: LoadConfigOptions) => ({ config: {}, cwd: options.cwd ?? '', configFiles: [], createAdapter: mockCreateAdapter }))
+const mockCreateEngine = vi.fn((_loaded: unknown) => mockEngine)
+const loadOptions = (overrides: LoadConfigOptions['overrides'], configFile?: string) => ({ cwd: '/synthetic/project-a', configFile, overrides, defaults: { outputFormat: 'nuxt-i18n' }, requireAiProvider: false })
 
 vi.mock('@bosdev/lexaflow-library', () => ({
-  createEngine: mockCreateEngine,
+  loadLexaflowConfigWithSources: mockLoad,
+  createLoadedEngine: mockCreateEngine,
   GroupEngineError,
   ConfigError,
 }))
@@ -74,9 +79,10 @@ describe('lexaflow-nuxt module', () => {
 
   it('creates engine with config overrides', async () => {
     const nuxt = createMockNuxt()
-    await capturedSetup!({ watchOnDev: true, targetLocales: ['de'] }, nuxt)
+    await capturedSetup!({ watchOnDev: true, targetLocales: ['de'], configFile: 'i18n/lexaflow.config.ts' }, nuxt)
 
-    expect(mockCreateEngine).toHaveBeenCalledWith({ targetLocales: ['de'] }, { cwd: '/synthetic/project-a' })
+    expect(mockLoad).toHaveBeenCalledWith(loadOptions({ targetLocales: ['de'] }, 'i18n/lexaflow.config.ts'))
+    expect(mockCreateEngine).toHaveBeenCalledWith(await mockLoad.mock.results[0]!.value)
   })
 
   it('defers DeepL API key readiness through createEngine', async () => {
@@ -97,13 +103,11 @@ describe('lexaflow-nuxt module', () => {
     expect(await engine.status()).toMatchObject({ totalKeys: 0 })
   })
 
-  it('does not pass watchOnDev to createEngine', async () => {
+  it('does not pass module options to the loader overrides', async () => {
     const nuxt = createMockNuxt()
     await capturedSetup!({ watchOnDev: true, sourceLocale: 'en' }, nuxt)
 
-    const passedConfig = mockCreateEngine.mock.calls[0]![0]
-    expect(passedConfig).not.toHaveProperty('watchOnDev')
-    expect(passedConfig).toEqual({ sourceLocale: 'en' })
+    expect(mockLoad.mock.calls[0]![0].overrides).toEqual({ sourceLocale: 'en' })
   })
 
   it('dev mode: registers watch on ready and stopWatch on close', async () => {
@@ -277,7 +281,7 @@ describe('lexaflow-nuxt module', () => {
     const cwd = process.cwd()
     const translation = { ...DEFAULT_TRANSLATION, mode: 'missing', humanEdits: 'preserve' } satisfies NonNullable<NuxtLexaflowOptions['translation']>
     await capturedSetup!({ watchOnDev: true, translateOnBuild: true, translation }, createMockNuxt())
-    expect(mockCreateEngine).toHaveBeenCalledWith({ translation }, { cwd: '/synthetic/project-a' })
+    expect(mockLoad).toHaveBeenCalledWith(loadOptions({ translation }))
     expect(process.cwd()).toBe(cwd)
   })
 
@@ -318,17 +322,25 @@ describe('lexaflow-nuxt module', () => {
     expect(mockEngine.validate.mock.invocationCallOrder[0]).toBeLessThan(mockEngine.translate.mock.invocationCallOrder[0]!)
   })
 
+  it('warns about outdated hand-written values without failing the build', async () => {
+    mockEngine.translate.mockResolvedValueOnce({ ...successfulResult, outdatedProtected: 2 })
+    const nuxt = createMockNuxt()
+    await capturedSetup!({ translateOnBuild: true }, nuxt)
+    await expect(nuxt.triggerHook('build:before')).resolves.toBeUndefined()
+    expect(mockLogger.warn).toHaveBeenCalledExactlyOnceWith('2 outdated hand-written value(s) kept; update them by hand or adopt them.')
+  })
+
   const failures: Array<[Partial<TranslateResult>, string, number]> = [
-    [{ pending: 1, protected: 1 }, 'TRANSLATIONS_PENDING', 3],
-    [{ failed: 1 }, 'PROVIDER_ERROR', 3],
+    [{ pending: 1, protected: 1 }, 'TRANSLATIONS_PENDING', 1],
+    [{ failed: 1 }, 'PROVIDER_ERROR', 1],
     [{ diagnostics: [{ code: 'AI_SDK_MISSING', severity: 'error', message: 'private' }] }, 'PROVIDER_NOT_READY', 2],
-    [{ diagnostics: [{ code: 'SOURCE_CHANGED', severity: 'error', message: 'private' }] }, 'SOURCE_CHANGED', 3],
-    [{ errors: [{ key: 'x', locale: 'en', error: 'private' }] }, 'PROVIDER_ERROR', 3],
+    [{ diagnostics: [{ code: 'SOURCE_CHANGED', severity: 'error', message: 'private' }] }, 'SOURCE_CHANGED', 1],
+    [{ errors: [{ key: 'x', locale: 'en', error: 'private' }] }, 'PROVIDER_ERROR', 1],
     [{ stopped: { reason: 'quota', pending: 1, message: 'private' } }, 'QUOTA_STOPPED', 4],
     [{ stopped: { reason: 'budget', pending: 1, message: 'private' } }, 'BUDGET_STOPPED', 4],
     [{ cancelled: true }, 'CANCELLED', 130],
-    [{ deadlineExceeded: true }, 'DEADLINE_EXCEEDED', 3],
-    [{ diagnostics: [{ code: 'MESSAGE_SYNTAX_INVALID', severity: 'error', message: 'private' }] }, 'QA_FINDINGS', 3],
+    [{ deadlineExceeded: true }, 'DEADLINE_EXCEEDED', 1],
+    [{ diagnostics: [{ code: 'MESSAGE_SYNTAX_INVALID', severity: 'error', message: 'private' }] }, 'QA_FINDINGS', 1],
   ]
   it.each(failures)('rejects unsuccessful opt-in %j with %s', async (partial, code, exitCode) => {
     mockEngine.translate.mockResolvedValueOnce({ ...successfulResult, ...partial })
@@ -373,23 +385,46 @@ describe('lexaflow-nuxt module', () => {
   })
 
 
-  it('types and redacts constructor configuration errors', async () => {
-    mockCreateEngine.mockImplementationOnce(() => { throw new ConfigError('private config') })
-    await expect(capturedSetup!({}, createMockNuxt())).rejects.toMatchObject({ code: 'CONFIG_INVALID', exitCode: 2, message: 'Translation configuration is invalid.' })
+  it('types config loading errors and keeps their actionable message', async () => {
+    mockLoad.mockRejectedValueOnce(new ConfigError('Invalid lexaflow config:\n  - targetLocales: Invalid input'))
+    await expect(capturedSetup!({}, createMockNuxt())).rejects.toMatchObject({ code: 'CONFIG_INVALID', exitCode: 2, message: 'Translation configuration is invalid: Invalid lexaflow config:\n  - targetLocales: Invalid input' })
+    mockCreateEngine.mockImplementationOnce(() => { throw new ConfigError('Source files a.json and b.json both map to namespace "a"') })
+    await expect(capturedSetup!({}, createMockNuxt())).rejects.toMatchObject({ code: 'CONFIG_INVALID', message: expect.stringContaining('both map to namespace') })
   })
 
-  it('types and redacts deferred configuration errors', async () => {
-    mockEngine.validate.mockRejectedValueOnce(new ConfigError('private source pattern'))
+  it('types deferred configuration errors', async () => {
+    mockEngine.validate.mockRejectedValueOnce(new ConfigError('Source file x.json does not match source.path'))
     const nuxt = createMockNuxt()
     await capturedSetup!({}, nuxt)
-    await expect(nuxt.triggerHook('build:before')).rejects.toMatchObject({ code: 'CONFIG_INVALID', exitCode: 2, message: 'Translation configuration is invalid.' })
+    await expect(nuxt.triggerHook('build:before')).rejects.toMatchObject({ code: 'CONFIG_INVALID', exitCode: 2, message: 'Translation configuration is invalid: Source file x.json does not match source.path' })
   })
 
-  it('types and redacts opted-in missing credentials', async () => {
-    mockEngine.translate.mockRejectedValueOnce(new ConfigError('private credential reference'))
+  it('types opted-in missing credentials with the variable name', async () => {
+    mockEngine.translate.mockRejectedValueOnce(new ConfigError('AI_KEY_MISSING: no API key for provider "anthropic"; set ANTHROPIC_API_KEY or ai.providers.anthropic.apiKey'))
     const nuxt = createMockNuxt()
     await capturedSetup!({ translateOnBuild: true }, nuxt)
-    await expect(nuxt.triggerHook('build:before')).rejects.toMatchObject({ code: 'PROVIDER_NOT_READY', exitCode: 2, message: 'The selected translation provider is not ready.' })
+    await expect(nuxt.triggerHook('build:before')).rejects.toMatchObject({ code: 'PROVIDER_NOT_READY', exitCode: 2, message: expect.stringContaining('set ANTHROPIC_API_KEY') })
+  })
+
+  it('reports a missing key once at dev startup, keeps the server running and starts no watcher', async () => {
+    mockCreateAdapter.mockRejectedValueOnce(new ConfigError('AI_KEY_MISSING: no API key for provider "anthropic"; set ANTHROPIC_API_KEY or ai.providers.anthropic.apiKey'))
+    const nuxt = createMockNuxt(true)
+    await capturedSetup!({ watchOnDev: true }, nuxt)
+    await expect(nuxt.triggerHook('ready')).resolves.toBeUndefined()
+    await nuxt.triggerHook('ready')
+    expect(mockEngine.watch).not.toHaveBeenCalled()
+    expect(mockLogger.error).toHaveBeenCalledExactlyOnceWith('Translation watcher not started: AI_KEY_MISSING: no API key for provider "anthropic"; set ANTHROPIC_API_KEY or ai.providers.anthropic.apiKey')
+    await nuxt.triggerHook('close')
+  })
+
+  it('resolves no provider without watchOnDev or translateOnBuild', async () => {
+    const dev = createMockNuxt(true)
+    await capturedSetup!({}, dev)
+    const build = createMockNuxt(false)
+    await capturedSetup!({}, build)
+    await build.triggerHook('build:before')
+    expect(mockCreateAdapter).not.toHaveBeenCalled()
+    expect(mockEngine.translate).not.toHaveBeenCalled()
   })
 
 })

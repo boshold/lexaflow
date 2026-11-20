@@ -168,7 +168,7 @@ function buildGroups(
     const previous = identities.get(member.id)
     if (previous) fail(entry, `Source member ${member.id} also occurs at ${previous.file}:${JSON.stringify(previous.sourcePath)}`, true)
     identities.set(member.id, entry)
-    const familyId = canonicalJson([entry.namespace, member.logicalPath, entry.contextVariant ?? null])
+    const familyId = canonicalInputJson([entry.namespace, member.logicalPath, entry.contextVariant ?? null])
     const family = families.get(familyId) ?? []
     family.push(member)
     families.set(familyId, family)
@@ -307,6 +307,35 @@ export function buildSourceRuntimeGroups(
   return buildGroups(entries, trees, config, [config.sourceLocale], true)
 }
 
+function canonicalJsonPart(value: unknown): string | undefined {
+  if (value === null || typeof value === 'boolean' || typeof value === 'string') return JSON.stringify(value)
+  if (typeof value === 'number') return Number.isFinite(value) ? JSON.stringify(value) : undefined
+  if (typeof value !== 'object') return undefined
+  const parts: string[] = []
+  if (Array.isArray(value)) {
+    for (let index = 0; index < value.length; index++) {
+      const part = Object.hasOwn(value, index) ? canonicalJsonPart(value[index]) : undefined
+      if (part === undefined) return undefined
+      parts.push(part)
+    }
+    return `[${parts.join(',')}]`
+  }
+  const prototype: unknown = Object.getPrototypeOf(value)
+  if (prototype !== Object.prototype && prototype !== null) return undefined
+  const entries = new Map<string, unknown>(Object.entries(value))
+  for (const key of [...entries.keys()].sort(compareCodeUnits)) {
+    const part = canonicalJsonPart(entries.get(key))
+    if (part === undefined) return undefined
+    parts.push(`${JSON.stringify(key)}:${part}`)
+  }
+  return `{${parts.join(',')}}`
+}
+
+/** Same bytes as canonicalJson for plain JSON values without its per-node schema parse; anything else defers to it. */
+export function canonicalInputJson(value: unknown): string {
+  return canonicalJsonPart(value) ?? canonicalJson(value)
+}
+
 export function groupInputHash(group: RuntimeGroup): string {
   const memberInput = (member: RuntimeSourceMember) => ({
     id: member.id,
@@ -321,7 +350,7 @@ export function groupInputHash(group: RuntimeGroup): string {
     plural: member.entry.pluralForm ?? null,
     gender: member.entry.contextVariant ?? null,
   })
-  return createHash('sha256').update(canonicalJson({
+  return createHash('sha256').update(canonicalInputJson({
     id: group.id,
     runtimeKey: group.runtimeKey,
     sourceMembers: [...group.sourceMembers].sort(memberOrder).map(memberInput),

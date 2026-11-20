@@ -12,6 +12,7 @@ import { CLEAN_SENTENCES, ENCODING_CASES } from './encoding-cases.js'
 import { SCRIPT_CASES } from './script-cases.js'
 import { ALPHABET_CASES, MIXED_CORPUS } from './alphabet-cases.js'
 import { misDecodedFinding } from '../../../src/core/encoding.js'
+import { testEntry } from '../../support/entry.js'
 
 const vue = new VueI18nEmitter().getInterpolationConfig()
 
@@ -29,7 +30,7 @@ function ctx(overrides: Partial<QaValueContext> = {}): QaValueContext {
 }
 
 function entry(value: string, overrides: Partial<TranslationEntry> = {}): TranslationEntry {
-  return { key: 'orders.title', namespace: 'admin', value, ...overrides }
+  return testEntry({ key: 'orders.title', namespace: 'admin', value, ...overrides })
 }
 
 function checks(source: string, target: string, context: QaValueContext = ctx(), overrides: Partial<TranslationEntry> = {}): string[] {
@@ -39,6 +40,13 @@ function checks(source: string, target: string, context: QaValueContext = ctx(),
 describe('checkValue', () => {
   it('passes a clean translation', () => {
     expect(checks('Hello {name}, you have @:common.items.', 'Hallo {name}, du hast @:common.items.')).toEqual([])
+  })
+
+  it('placeholders: a bracketed link equals the bare one', () => {
+    expect(checks('Accept the @:legal.terms now', "Akzeptiere jetzt die @:{'legal.terms'}")).toEqual([])
+    expect(checks('See @.lower:legal.terms', "Siehe @:{'legal.terms'}")).toEqual([
+      'placeholders: linked message @.lower:legal.terms missing; linked message @:legal.terms extra',
+    ])
   })
 
   it('placeholders: missing, extra and renamed placeholders, linked messages and tags', () => {
@@ -240,7 +248,7 @@ describe('checkValue', () => {
     expect(checks('Tire pressure', 'Presión de los neumáticos', spanish)).toEqual([])
     expect(checks('Tire', 'Neumáticos', spanish)).toEqual([])
     expect(checks('Rent a pallet truck', 'Alquilar transpaletas manuales', spanish)).toEqual([])
-    expect(checks('Rent a pallet truck', 'Alquilar  Transpaleta   manual', spanish)).toEqual([])
+    expect(checks('Rent a pallet truck', 'Alquilar  Transpaleta   manual', spanish)).toEqual(['control: doubled spaces'])
     // true negatives: other word, more than three extra letters, words in another order, word fragment
     expect(checks('Rent a pallet truck', 'Alquilar una apiladora', spanish)).toEqual(['glossary: "pallet truck" should be "transpaleta manual"'])
     expect(checks('Rent a pallet truck', 'Alquilar manual transpaleta', spanish)).toEqual(['glossary: "pallet truck" should be "transpaleta manual"'])

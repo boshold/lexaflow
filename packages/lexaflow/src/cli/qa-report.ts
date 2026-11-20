@@ -4,14 +4,6 @@ import type { LeftoverWordCount, QaCheck, QaFinding } from '@bosdev/lexaflow-lib
 export const DEFAULT_QA_LIMIT = 20
 export const LEFTOVER_WORDS_LIMIT = 10
 
-
-
-function location(finding: QaFinding): string {
-  const variant = [finding.pluralForm, finding.contextVariant].filter(Boolean).join(', ')
-  const key = finding.namespace ? `${finding.namespace}::${finding.key}` : finding.key
-  return `[${finding.locale}] ${key}${variant ? ` (${variant})` : ''}`
-}
-
 /** Locale x check counts, only for checks with findings. */
 export function renderQaSummary(findings: readonly QaFinding[], locales: readonly string[]): string[] {
   const checks = QA_CHECKS.filter(check => findings.some(finding => finding.check === check))

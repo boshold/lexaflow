@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { totalEstimate, type AdapterEstimate, type AdapterUsage, type TranslateResult } from '@bosdev/lexaflow-library'
-import { formatEntryId, renderAcceptedEchoes, renderBatchEstimate, renderBatchRun, renderBatchSizeChanges, renderCollapsedForms, renderDroppedForms, renderRepairedEncoding, renderReviewFlagged, renderBudgetLine, renderEstimate, renderStop, renderUsage } from '../../src/cli/report.js'
+import { formatEntryId, renderAcceptedEchoes, renderBatchEstimate, renderBatchRun, renderBatchSizeChanges, renderCollapsedForms, renderDroppedForms, renderRepairedEncoding, renderReviewFlagged, renderBudgetLine, renderEstimate, renderPendingGroups, renderStop, renderUsage, stopExitCode } from '../../src/cli/report.js'
 import { translationResult } from '../helpers/group-engine.js'
 
 const usage = (overrides: Partial<AdapterUsage> = {}): AdapterUsage => ({
@@ -56,6 +56,74 @@ describe('CLI reports', () => {
       de                 9     14,204       5,131  unknown (list unknown)
       Total              9     14,204       5,131  unknown (list unknown)"
     `)
+  })
+
+  it('prints the estimate range per locale and the total range', () => {
+    const de = estimate({ paidEquivalentUsd: 0.021, range: { low: 0.017, mid: 0.021, high: 0.028, calibrated: false } })
+    const fr = estimate({ paidEquivalentUsd: 0.01, range: { low: 0.009, mid: 0.01, high: 0.011, calibrated: true, calibrationItems: 400 } })
+    const total = estimate({ paidEquivalentUsd: 0.031, range: { low: 0.026, mid: 0.031, high: 0.039, calibrated: false } })
+    const lines = renderEstimate({ perLocale: { de, fr }, total }, { provider: 'google', tier: 'paid' }).split('\n')
+    expect(lines.slice(-3)).toEqual([
+      'Range de: $0.021 (0.017–0.028, uncalibrated)',
+      'Range fr: $0.010 (0.009–0.011, calibrated from 400 items)',
+      'Range total: $0.031 (0.026–0.039, uncalibrated)',
+    ])
+  })
+
+  it('prints no range without range data', () => {
+    expect(renderEstimate({ perLocale: { de: estimate() }, total: estimate() }, { provider: 'google', tier: 'paid' })).not.toContain('Range')
+  })
+
+  it('lists usage per pricing model when a run used several models (#78)', () => {
+    const observation = (pricingModel: string, inputTokens: number, outputTokens: number, costUsd: number) => ({ pricingModel, inputTokens, outputTokens, costUsd, paidEquivalentUsd: costUsd })
+    const total = usage({ model: 'multiple', requests: 3, inputTokens: 3_500, outputTokens: 350, costUsd: 0.03, paidEquivalentUsd: 0.03, attempts: [
+      { observations: [observation('claude-haiku-5-5', 1_000, 100, 0.005)] },
+      { observations: [observation('claude-haiku-5-5', 1_000, 100, 0.005)] },
+      { observations: [observation('claude-sonnet-5', 1_500, 150, 0.02)] },
+    ] })
+    const lines = renderUsage({ perLocale: { de: total }, total }, { provider: 'anthropic', tier: 'paid' }).split('\n')
+    expect(lines.slice(-3)).toEqual([
+      'By model:',
+      '  claude-haiku-5-5: 2 request(s), 2,000 input tok, 200 output tok, $0.0100 (list $0.0100)',
+      '  claude-sonnet-5: 1 request(s), 1,500 input tok, 150 output tok, $0.0200 (list $0.0200)',
+    ])
+  })
+
+  it('adds no model rows for a single-model run or unknown token counts propagate', () => {
+    const one = usage({ attempts: [{ observations: [{ pricingModel: 'gemini-2.5-flash', inputTokens: 10, outputTokens: 1, costUsd: 0, paidEquivalentUsd: 0 }] }] })
+    expect(renderUsage({ perLocale: { de: one }, total: one }, { provider: 'google', tier: 'free' })).not.toContain('By model')
+    const mixed = usage({ model: 'multiple', attempts: [
+      { observations: [{ pricingModel: 'a', inputTokens: null, outputTokens: 1, costUsd: null, paidEquivalentUsd: null }] },
+      { observations: [{ pricingModel: 'b', inputTokens: 2, outputTokens: 1, costUsd: 0.001, paidEquivalentUsd: 0.001 }] },
+    ] })
+    expect(renderUsage({ perLocale: {}, total: mixed }, { provider: 'x', tier: 'paid' })).toContain('  a: 1 request(s), unknown input tok, 1 output tok, unknown (list unknown)')
+  })
+
+  it('exits 4 only for retry-later stops; fatal and unknown reasons exit 1', () => {
+    for (const reason of ['quota', 'budget', 'batch']) expect(stopExitCode({ reason, message: 'x' })).toBe(4)
+    for (const reason of ['fatal', 'something-new']) expect(stopExitCode({ reason, message: 'x' })).toBe(1)
+  })
+
+  it('renders a fatal stop as an error that keeps the written translations', () => {
+    const stopped = { reason: 'fatal', message: 'Review failed: invalid response schema' }
+    expect(renderStop({ translated: 3, failed: 0, pending: 2, stopped }))
+      .toBe('Error: Review failed: invalid response schema. 3 translated, 2 pending. Completed translations are written; fix the review model or its credentials, then rerun.')
+  })
+
+  it('lists pending groups per locale grouped by reason, at most 10, with the rest counted (#90)', () => {
+    const group = (key: string, reason: 'missing' | 'stale' | 'count', namespace = '') => ({ locale: 'de', namespace, key, reason })
+    const groups = [group('a', 'stale'), group('b', 'missing', 'admin'), ...Array.from({ length: 10 }, (_, index) => group(`k${index}`, 'missing')), group('c', 'count')]
+    expect(renderPendingGroups('de', groups, 5)).toEqual([
+      'Pending de (18):',
+      '  missing: admin::b, k0, k1, k2, k3, k4, k5, k6, k7',
+      '  stale: a',
+      '  ...and 8 more; use --json for the list',
+    ])
+  })
+
+  it('lists nothing without pending groups and counts groups beyond the cap alone', () => {
+    expect(renderPendingGroups('de', [], 0)).toEqual([])
+    expect(renderPendingGroups('fr', [], 3)).toEqual(['Pending fr (3):', '  ...and 3 more; use --json for the list'])
   })
 
   it('renders accepted echoes per locale', () => {

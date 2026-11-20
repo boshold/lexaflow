@@ -49,6 +49,11 @@ export function serializeGroupLockPayload(lock: GroupLock): string {
   return renderGroups(validate(lock, '<lock>'))
 }
 
+/** For a lock this caller just parsed or validated; skips the second schema pass. */
+export function renderValidatedGroupLockPayload(lock: GroupLock): string {
+  return renderGroups(lock)
+}
+
 export function renderGroupLock(revision: number, payload: string): string {
   return `{\n  "version": 8,\n  "revision": ${GroupLockSchema.shape.revision.parse(revision)},\n  "groups": {\n${payload}    "~": null\n  }\n}\n`
 }
@@ -75,7 +80,11 @@ export interface GroupTargetPatch { readonly id: string, readonly target?: Targe
 
 /** Revision changes belong to the committing transaction, not payload assembly. */
 export function withGroupTargets(lock: GroupLock, locale: string, patches: readonly GroupTargetPatch[]): GroupLock {
-  const valid = validate(lock, '<lock>')
+  return withValidatedGroupTargets(validate(lock, '<lock>'), locale, patches)
+}
+
+/** `withGroupTargets` for a lock this caller just parsed or validated; patches are still parsed. */
+export function withValidatedGroupTargets(valid: GroupLock, locale: string, patches: readonly GroupTargetPatch[]): GroupLock {
   z.string().min(1).parse(locale)
   const groups = { ...valid.groups }
   const touched = new Set<string>()

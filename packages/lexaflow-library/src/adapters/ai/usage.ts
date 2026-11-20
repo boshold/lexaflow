@@ -2,7 +2,7 @@ import { calcPrice } from '@pydantic/genai-prices'
 import { NoObjectGeneratedError, wrapLanguageModel, type LanguageModel } from 'ai'
 import { z } from 'zod'
 import { sumNullable, sumUsage } from '../../core/usage.js'
-import type { AdapterUsage, TranslateBatchRequest, UsageBilling, UsageObservationEvidence } from '../../types/adapter.js'
+import type { AdapterUsage, TranslateBatchRequest, UsageBilling, UsageObservationEvidence, UsageRequestKind } from '../../types/adapter.js'
 
 export interface UsageTokens {
   inputTokens: number
@@ -188,6 +188,7 @@ export class UsageMeter {
   private usage: AdapterUsage
   private readonly rows: AdapterUsage[] = []
   private readonly pending = new Set<number>()
+  private readonly kinds = new Map<number, UsageRequestKind>()
   private currentModelId: string
   private readonly providerName: string
   private readonly pricingProviderId: string
@@ -204,14 +205,16 @@ export class UsageMeter {
     this.usage = this.empty()
   }
 
-  begin(): number {
+  begin(kind?: UsageRequestKind): number {
     const index = this.rows.length
-    this.add(undefined)
+    if (kind !== undefined) this.kinds.set(index, kind)
+    this.add(undefined, this.configuredModelId, undefined, undefined, kind)
     this.pending.add(index)
     return index
   }
 
-  add(source: unknown, modelId = this.configuredModelId, listPriceUsd?: number, attemptIndex?: number): void {
+  add(source: unknown, modelId = this.configuredModelId, listPriceUsd?: number, attemptIndex?: number, requestKind?: UsageRequestKind): void {
+    const kind = requestKind ?? (attemptIndex === undefined ? undefined : this.kinds.get(attemptIndex))
     const observations = usageObservationsOf(source, listPriceUsd)
     const evidence: UsageObservationEvidence[] = observations.map(observation => {
       const pricingModel = observation.modelId ?? modelId
@@ -242,7 +245,7 @@ export class UsageMeter {
     }), { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd: 0, paidEquivalentUsd: 0 })
     const models = new Set(evidence.map(row => row.model ?? row.pricingModel))
     const model = models.size === 1 ? evidence[0]!.model ?? evidence[0]!.pricingModel : 'multiple'
-    const row = { ...total, requests: 1, model, billing: this.billing, attempts: [{ observations: evidence }] }
+    const row = { ...total, requests: 1, model, billing: this.billing, attempts: [{ observations: evidence, ...(kind === undefined ? {} : { kind }) }] }
     if (attemptIndex === undefined) this.rows.push(row)
     else { this.rows[attemptIndex] = row; this.pending.delete(attemptIndex) }
     this.usage = this.sumRows(this.rows)
@@ -257,7 +260,7 @@ export class UsageMeter {
   get modelId(): string { return this.currentModelId }
 
   snapshot(): AdapterUsage {
-    return { ...this.usage, attempts: this.usage.attempts?.map(attempt => ({ observations: attempt.observations.map(row => ({ ...row })) })) }
+    return { ...this.usage, attempts: this.usage.attempts?.map(attempt => ({ ...attempt, observations: attempt.observations.map(row => ({ ...row })) })) }
   }
 
   priceOf(tokens: UsageTokens, modelId = this.configuredModelId): number | null {

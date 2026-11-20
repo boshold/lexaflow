@@ -61,6 +61,11 @@ export type GroupImportOptions = z.infer<typeof GroupImportOptionsSchema>
 export interface GroupImportResult { imported: number; written: boolean; diagnostics: GroupDiagnostic[] }
 export type GroupImportCatalog = (options: GroupImportOptions) => Promise<GroupImportResult>
 
+export interface GroupWatchOptions extends GroupTranslateOptions {
+  /** Stop the session on SIGINT/SIGTERM (default false); for CLI processes, not for embedding hosts */
+  handleSignals?: boolean
+}
+
 export interface WatchSession {
   closed: Promise<void>
   stop(): Promise<void>
@@ -75,7 +80,7 @@ export interface GroupEngineServices {
   adopt(options: AdoptOptions): Promise<GroupAdoptResult>
   suggestGlossary(options: SuggestGlossaryOptions): Promise<SuggestGlossaryResult>
   mergeLocks(options: MergeLocksOptions): Promise<GroupMergeLocksResult>
-  watch(options?: GroupTranslateOptions): Promise<WatchSession>
+  watch(options?: GroupWatchOptions): Promise<WatchSession>
   stopWatch(): Promise<void>
 }
 export interface GroupEngine extends GroupEngineServices {}

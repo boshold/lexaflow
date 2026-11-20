@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Writable } from 'node:stream'
-import type { LoadConfigOptions } from '@bosdev/lexaflow-library'
 import { createFakeGroupEngine } from '../helpers/group-engine.js'
 
-const mocks = vi.hoisted(() => ({ load: vi.fn(), engine: vi.fn(), picker: vi.fn() }))
+const mocks = vi.hoisted(() => ({ load: vi.fn(), engine: vi.fn(), picker: vi.fn(), status: vi.fn() }))
 vi.mock('@bosdev/lexaflow-library', async importOriginal => ({
   ...await importOriginal<typeof import('@bosdev/lexaflow-library')>(),
   loadLexaflowConfigWithSources: mocks.load,
+  loadAiProviderStatus: mocks.status,
   createLoadedEngine: mocks.engine,
 }))
 vi.mock('../../src/cli/provider-picker.js', () => ({ pickAiProvider: mocks.picker }))
@@ -50,20 +50,38 @@ describe('real grouped CLI bindings', () => {
     expect(f.loaded.createAdapter).not.toHaveBeenCalled()
     expect(mocks.picker).not.toHaveBeenCalled()
   })
-  it('offers the deferred interactive picker only for an interactive command', async () => {
+  it('picks the provider before any work for an interactive command that may need it', async () => {
     Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: true })
     Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: true })
+    const detections = [{ provider: 'openai', kind: 'api', label: 'OpenAI', state: 'ready' }]
+    mocks.status.mockResolvedValue({ configDir: '/config/root', selection: null, detections })
     const f = fixture(false)
+    mocks.picker.mockImplementation(async () => {
+      expect(mocks.engine).not.toHaveBeenCalled()
+      return 'openai'
+    })
     expect(await f.handlers.translate({})).toBe(0)
-    const options: LoadConfigOptions = mocks.load.mock.calls[0]![0]
-    expect(options.onUnresolvedAiProvider).toBeTypeOf('function')
-    mocks.picker.mockResolvedValue('openai')
-    expect(await options.onUnresolvedAiProvider?.([], { configDir: '/config/root' })).toBe('openai')
-    expect(mocks.picker).toHaveBeenCalledWith([], { cwd: '/config/root' })
+    expect(mocks.picker).toHaveBeenCalledExactlyOnceWith(detections, { cwd: '/config/root' })
+    expect(mocks.load).toHaveBeenLastCalledWith(expect.objectContaining({ aiProvider: 'openai', requireAiProvider: false }))
+    for (const call of mocks.load.mock.calls) expect(call[0]).not.toHaveProperty('onUnresolvedAiProvider')
     mocks.picker.mockResolvedValue(undefined)
-    await expect(options.onUnresolvedAiProvider?.([], { configDir: '/config/root' })).rejects.toMatchObject({ code: 'CANCELLED', exitCode: 130 })
-    const offline = fixture(false)
-    await offline.handlers.translate({ nonInteractive: true })
-    expect(mocks.load.mock.lastCall?.[0]).not.toHaveProperty('onUnresolvedAiProvider')
+    const json = fixture(true)
+    expect(await json.handlers.translate({})).toBe(0)
+    const prompted = fixture(false)
+    expect(await prompted.handlers.translate({})).toBe(130)
+    expect(mocks.engine).toHaveBeenCalledTimes(2)
+  })
+  it('never prompts for check, dry, non-interactive or provider-free runs', async () => {
+    Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: true })
+    Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: true })
+    mocks.status.mockResolvedValue({ configDir: '/config/root', selection: null, detections: [] })
+    for (const options of [{ check: true }, { dry: true }, { nonInteractive: true }, { aiProvider: 'openai' }]) {
+      const f = fixture(false)
+      expect(await f.handlers.translate(options)).toBe(0)
+    }
+    const status = fixture(false)
+    expect(await status.handlers.status({})).toBe(0)
+    expect(mocks.status).not.toHaveBeenCalled()
+    expect(mocks.picker).not.toHaveBeenCalled()
   })
 })

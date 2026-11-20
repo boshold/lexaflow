@@ -8,6 +8,7 @@ import { createAgentLanguageModel, type AgentRunRequest, type AgentRunner } from
 import { createSubscriptionDefinition } from '../../src/adapters/ai/providers/subscription.js'
 import { AiConfigSchema } from '../../src/adapters/ai/schema.js'
 import { countTokens } from '../../src/adapters/ai/tokens.js'
+import { translationConfig } from '../support/config.js'
 
 // Tokenizer startup precedes the cancellation and cleanup clocks.
 beforeAll(async () => { await countTokens('Hello') }, 30_000)
@@ -63,7 +64,7 @@ describe('grouped cleanup timeout results', () => {
       const model = createAgentLanguageModel('codex', undefined, runner)
       const { meta } = createSubscriptionDefinition('codex', runner, 'none')
       const adapter = new AiAdapter(AiConfigSchema.parse({ provider: 'codex', review: false }),
-        { concurrency: 1, retries: 0, failureMode: 'continue' }, { model, reviewModel: model, meta })
+        translationConfig({ concurrency: 1, retries: 0, failureMode: 'continue' }), { model, reviewModel: model, meta })
       const engine = createEngine({ ...config, adapter }, { cwd })
       const caller = new AbortController()
       const deadlineAt = Date.now() + 30_000

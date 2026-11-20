@@ -64,6 +64,7 @@ describe('grouped runtime document codec', () => {
   it('roundtrips prototype-like keys as data without changing object prototypes', () => {
     const document = parseGroupedDocument('{"__proto__":{"polluted":"data"},"constructor":{"prototype":"data"},"toString":"text"}')
     const output = parseGroupedDocument(serializeGroupedDocument(document))
+    if (typeof output !== 'object' || output === null) throw new Error('Expected a document object')
     expect(Object.getPrototypeOf(output)).toBe(Object.prototype)
     expect(Object.hasOwn(output, '__proto__')).toBe(true)
     expect(readGroupedValue(output, ['__proto__', 'polluted'])).toEqual({ present: true, value: 'data' })

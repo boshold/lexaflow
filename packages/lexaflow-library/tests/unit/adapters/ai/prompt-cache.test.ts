@@ -7,6 +7,7 @@ import { AiConfigSchema } from '../../../../src/adapters/ai/schema.js'
 import { priceLookup } from '../../../../src/adapters/ai/usage.js'
 import type { TranslateBatchRequest } from '../../../../src/types/adapter.js'
 import type { AiConfig } from '../../../../src/types/config.js'
+import { translationConfig } from '../../../support/config.js'
 
 const recorded = vi.hoisted((): number[] => [])
 
@@ -171,7 +172,7 @@ describe('AiAdapter prompt caching', () => {
     const gate = deferred()
     const { model, calls } = recordingModel(gate.promise)
     recorded.length = 0
-    const adapter = new AiAdapter(config('anthropic'), { concurrency: 4, retries: 0, failureMode: 'continue' }, { model })
+    const adapter = new AiAdapter(config('anthropic'), translationConfig({ concurrency: 4, retries: 0, failureMode: 'continue' }), { model })
     const running = adapter.translateBatch(request(6))
     for (let turn = 0; turn < 1000 && calls.length === 0; turn++) await new Promise(resolve => setImmediate(resolve))
     for (let turn = 0; turn < 50; turn++) await new Promise(resolve => setImmediate(resolve))
@@ -181,7 +182,7 @@ describe('AiAdapter prompt caching', () => {
     expect(calls).toHaveLength(3)
     expect(calls[0]!.system).toMatchObject({ role: 'system', providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } } })
     expect(result.translations).toHaveLength(6)
-    expect(result.usage.attempts?.flatMap(attempt => attempt.observations.map(row => [row.cacheWriteTokens, row.cacheReadTokens])))
+    expect(result.usage?.attempts?.flatMap(attempt => attempt.observations.map(row => [row.cacheWriteTokens, row.cacheReadTokens])))
       .toEqual([[1800, 0], [0, 1800], [0, 1800]])
     // cache reads do not count toward the input token limit
     expect(recorded).toEqual([2020, 220, 220])
@@ -189,17 +190,17 @@ describe('AiAdapter prompt caching', () => {
 
   it('prices cache writes and reads from the usage fields', async () => {
     const { model } = recordingModel()
-    const adapter = new AiAdapter(config('anthropic'), { concurrency: 1, retries: 0, failureMode: 'continue' }, { model })
+    const adapter = new AiAdapter(config('anthropic'), translationConfig({ concurrency: 1, retries: 0, failureMode: 'continue' }), { model })
     const result = await adapter.translateBatch(request(4))
     // claude-sonnet-5-5: input $2, cache write $2.50, cache read $0.10, output $10 per MTok
     const write = (200 * 2 + 1800 * 2.5 + 20 * 10) / 1_000_000
     const read = (200 * 2 + 1800 * 0.1 + 20 * 10) / 1_000_000
-    expect(result.usage.paidEquivalentUsd).toBeCloseTo(write + read, 10)
+    expect(result.usage?.paidEquivalentUsd).toBeCloseTo(write + read, 10)
   })
 
   it('sends the only request of a prefix without a marker', async () => {
     const { model, calls } = recordingModel()
-    const adapter = new AiAdapter(config('anthropic'), { concurrency: 1, retries: 0, failureMode: 'continue' }, { model })
+    const adapter = new AiAdapter(config('anthropic'), translationConfig({ concurrency: 1, retries: 0, failureMode: 'continue' }), { model })
     await adapter.translateBatch(request(2))
     expect(calls).toHaveLength(1)
     expect(calls[0]!.system).toEqual(expect.not.objectContaining({ providerOptions: expect.anything() }))
@@ -207,10 +208,26 @@ describe('AiAdapter prompt caching', () => {
     expect(estimate.cacheReadTokens).toBeUndefined()
   })
 
+  it('marks a prefix an earlier call sent within the cache TTL: the next locale with the same instructions reads it', async () => {
+    const { model, calls } = recordingModel()
+    let now = Date.parse('2026-11-20T10:00:00.000Z')
+    const adapter = new AiAdapter(config('anthropic'), translationConfig({ concurrency: 1, retries: 0, failureMode: 'continue' }), {
+      model, clock: { now: () => now, sleep: async () => {} },
+    })
+    const marked = expect.objectContaining({ providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } } })
+    const plain = expect.not.objectContaining({ providerOptions: expect.anything() })
+    await adapter.translateBatch({ ...request(2), targetLocale: 'fr' })
+    now += PROMPT_CACHE_TTL_MS - 1
+    await adapter.translateBatch({ ...request(2), targetLocale: 'de' })
+    now += PROMPT_CACHE_TTL_MS + 1
+    await adapter.translateBatch({ ...request(2), targetLocale: 'pl' })
+    expect(calls.map(call => call.system)).toEqual([plain, marked, plain])
+  })
+
   it('sends plain instructions with promptCache off and for other providers', async () => {
     for (const [provider, overrides] of [['anthropic', { promptCache: false }], ['google', { model: 'gemini-3.6-flash' }]] as const) {
       const { model, calls } = recordingModel()
-      const adapter = new AiAdapter(config(provider, overrides), { concurrency: 2, retries: 0, failureMode: 'continue' }, { model })
+      const adapter = new AiAdapter(config(provider, overrides), translationConfig({ concurrency: 2, retries: 0, failureMode: 'continue' }), { model })
       await adapter.translateBatch(request(4))
       expect(calls.map(call => call.system)).toEqual([
         expect.not.objectContaining({ providerOptions: expect.anything() }),

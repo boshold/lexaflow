@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { joinForms, verifyItem } from '../../../../src/adapters/ai/verify.js'
-import type { TextChecks } from '../../../../src/adapters/ai/verify.js'
+import { joinForms, textAdmission, verifyItem } from '../../../../src/adapters/ai/verify.js'
+import type { TextChecks, VerifyItemInput } from '../../../../src/adapters/ai/verify.js'
 import type { EchoOptions } from '../../../../src/core/echo.js'
 import type { ResolvedPluralProfile } from '../../../../src/core/plural-profile.js'
 import type { InterpolationConfig } from '../../../../src/types/config.js'
@@ -14,6 +14,14 @@ const englishProfile: ResolvedPluralProfile = {
 
 function verify(source: string, translation: string, maxLength?: number) {
   return verifyItem({ source, translation, maxLength, interpolation })
+}
+
+/** The adapter's fallback admission, with the qa settings the text checks stand for */
+function admitted(input: VerifyItemInput): VerifyItemInput {
+  const checks = input.textChecks
+  if (checks === undefined) return input
+  const severity = Object.fromEntries((['encoding', 'script', 'quotes', 'invisible'] as const).filter(check => checks[check] !== true).map(check => [check, 'off' as const]))
+  return { ...input, admit: text => textAdmission(input.source, text, checks.targetLocale, { severity, script: { allow: [...checks.allow ?? []] } }) }
 }
 
 describe('AI translation verifier', () => {
@@ -490,7 +498,7 @@ describe('AI translation verifier echo check', () => {
 describe('AI translation verifier encoding and script checks', () => {
   const checks = (targetLocale: string, overrides: Partial<TextChecks> = {}): TextChecks => ({ targetLocale, encoding: true, script: true, allow: [], ...overrides })
   const failures = (source: string, translation: string, textChecks: TextChecks): string[] => {
-    const result = verifyItem({ source, translation, interpolation, textChecks })
+    const result = verifyItem(admitted({ source, translation, interpolation, textChecks }))
     return result.ok ? [] : result.failures.map(failure => `${failure.code}: ${failure.reason}`)
   }
 
@@ -498,11 +506,11 @@ describe('AI translation verifier encoding and script checks', () => {
     expect(failures('The café', 'Das Caf\uFFFD', checks('de'))).toEqual([
       'encoding: encoding: mis-decoded characters "\uFFFD"; write every character as proper Unicode text',
     ])
-    expect(verifyItem({ source: 'The shelf', translation: 'Das BÃ¼cherregal', interpolation, textChecks: checks('de') })).toEqual({ ok: true, text: 'Das Bücherregal', repairedEncoding: true })
+    expect(verifyItem(admitted({ source: 'The shelf', translation: 'Das BÃ¼cherregal', interpolation, textChecks: checks('de') }))).toEqual({ ok: true, text: 'Das Bücherregal', repairedEncoding: true })
     // "é" is no letter of the German alphabet: not repaired, retried
-    expect(verifyItem({ source: 'The café', translation: 'Das CafĂ©', interpolation, textChecks: checks('de') }).ok).toBe(false)
+    expect(verifyItem(admitted({ source: 'The café', translation: 'Das CafĂ©', interpolation, textChecks: checks('de') })).ok).toBe(false)
     // "ĂŠ" reads as "Ê" through windows-1250 and "é" through iso-8859-2: not repaired, retried
-    expect(verifyItem({ source: 'The café', translation: 'Das CafĂŠ', interpolation, textChecks: checks('de') }).ok).toBe(false)
+    expect(verifyItem(admitted({ source: 'The café', translation: 'Das CafĂŠ', interpolation, textChecks: checks('de') })).ok).toBe(false)
     expect(failures('Тихий доРјик', 'Тихий доРјик', checks('ru'))).toEqual([])
     expect(failures('The café', 'Das CafĂŠ', checks('de', { encoding: false }))).toEqual([])
     expect(failures('Once more', 'ÎNCĂ\u00A0O DATĂ', checks('ro'))).toEqual([])

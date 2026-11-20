@@ -127,6 +127,16 @@ describe('initHandler', () => {
     }
   })
 
+  it('git-ignores the local estimate calibration data next to any lock file', async () => {
+    execFileSync('git', ['init', '-q'], { cwd: testDir })
+    expect(await initHandler({})).toBe(0)
+    mkdirSync(resolve(testDir, 'i18n'))
+    for (const file of ['.lexaflow-calibration.json', 'i18n/.lexaflow-calibration.json']) {
+      writeFileSync(resolve(testDir, file), '{}')
+      expect(spawnSync('git', ['check-ignore', '-q', file], { cwd: testDir }).status).toBe(0)
+    }
+  })
+
   it('does not create .gitignore outside a git repo', async () => {
     await initHandler({})
     expect(existsSync(resolve(testDir, '.gitignore'))).toBe(false)

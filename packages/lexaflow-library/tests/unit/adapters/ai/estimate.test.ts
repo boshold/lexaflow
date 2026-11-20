@@ -1,13 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AiAdapter } from '../../../../src/adapters/ai/adapter.js'
-import { estimateAiRequest, estimateAiReview, FLAGGED_REVIEW_SHARE, RETRY_BATCH_SIZE, RETRY_SHARE } from '../../../../src/adapters/ai/estimate.js'
+import { lengthRatio, REASONING_TOKENS_PER_ITEM } from '../../../../src/adapters/ai/cost-model.js'
+import { estimateAiRequest, estimateAiReview, FLAGGED_REVIEW_SHARE, RETRY_BATCH_SIZE, RETRY_SECOND_ROUND_SHARE, RETRY_SHARE } from '../../../../src/adapters/ai/estimate.js'
 import { AiConfigSchema } from '../../../../src/adapters/ai/schema.js'
 import type { TranslateBatchRequest } from '../../../../src/types/adapter.js'
 import type { AiConfig, TranslationConfig } from '../../../../src/types/config.js'
 import type { PriceLookup } from '../../../../src/adapters/ai/usage.js'
 import { scriptedModel } from './mock-model.js'
+import { translationConfig } from '../../../support/config.js'
 
-const translation: TranslationConfig = { concurrency: 2, retries: 2, failureMode: 'continue' }
+const translation: TranslationConfig = translationConfig({ concurrency: 2, retries: 2, failureMode: 'continue' })
 const price: PriceLookup = (tokens, model) => {
   const multiplier = model === 'review-model' ? 3 : 1
   return multiplier * (tokens.inputTokens + tokens.outputTokens * 2) / 1_000_000
@@ -52,17 +54,23 @@ describe('estimateAiRequest', () => {
     expect(result).toMatchInlineSnapshot(`
       {
         "billing": "paid",
-        "costUsd": 0.000448,
-        "inputTokens": 412,
+        "costUsd": 0.000512,
+        "inputTokens": 474,
         "model": "google/translation-model",
-        "outputTokens": 18,
-        "paidEquivalentUsd": 0.000448,
+        "outputTokens": 19,
+        "paidEquivalentUsd": 0.000512,
+        "range": {
+          "calibrated": false,
+          "high": 0.0006656,
+          "low": 0.0004096,
+          "mid": 0.000512,
+        },
         "requests": 2,
       }
     `)
   })
 
-  it('adds one review request and thinking allowance per batch', async () => {
+  it('adds one review request per batch and a thinking allowance per item', async () => {
     const withoutReview = await estimateAiRequest(request(), {
       config: config(),
       model: 'translation-model',
@@ -85,8 +93,8 @@ describe('estimateAiRequest', () => {
     })
 
     expect(withReview.requests).toBe(withoutReview.requests * 2)
-    expect(withReview.inputTokens).toBeGreaterThan(withoutReview.inputTokens)
-    expect(withReview.outputTokens - withoutThinking.outputTokens).toBe(withoutReview.requests * 256)
+    expect(withReview.inputTokens).toBeGreaterThan(known(withoutReview.inputTokens))
+    expect(known(withReview.outputTokens) - known(withoutThinking.outputTokens)).toBe(request().texts.length * REASONING_TOKENS_PER_ITEM.low)
     expect(withReview.paidEquivalentUsd).toBeGreaterThan(withoutReview.paidEquivalentUsd ?? 0)
   })
 
@@ -105,8 +113,8 @@ describe('estimateAiRequest', () => {
     // 4 translation batches; 2% of 40 items, rounded up = 1 flagged item in one review batch
     expect(flagged.requests).toBe(without.requests + 1)
     expect(all.requests).toBe(without.requests * 2)
-    expect(flagged.inputTokens).toBeGreaterThan(without.inputTokens)
-    expect(flagged.inputTokens).toBeLessThan(all.inputTokens)
+    expect(flagged.inputTokens).toBeGreaterThan(known(without.inputTokens))
+    expect(flagged.inputTokens).toBeLessThan(known(all.inputTokens))
     // ai.reviewFlaggedShare: 30% of 40 items = 12 flagged items in two review batches
     const share = await estimateAiRequest(many, { ...options, config: config({ batchSize: 10, review: 'flagged', reviewFlaggedShare: 0.3 }) })
     expect(share.requests).toBe(without.requests + 2)
@@ -122,8 +130,9 @@ describe('estimateAiRequest', () => {
     })
     expect(RETRY_SHARE).toBe(0.01)
     expect(RETRY_BATCH_SIZE).toBe(10)
-    // 15 batches; 15 retried items in requests of 10 and 5
-    expect(result.requests).toBe(15 + 2)
+    // 15 batches; 15 retried items in requests of 10 and 5; a second round sends 30% of them one by one
+    expect(RETRY_SECOND_ROUND_SHARE).toBe(0.3)
+    expect(result.requests).toBe(15 + 2 + 4)
   })
 
   it('returns null costs when model pricing is unknown', async () => {
@@ -147,8 +156,9 @@ describe('estimateAiRequest', () => {
     })
 
     expect(result.requests).toBe(6)
-    expect(result.inputTokens).toBe(120)
-    expect(result.paidEquivalentUsd).toBeCloseTo(120 / 1_000_000, 12)
+    // instructions, payload and output schema of 10 each
+    expect(result.inputTokens).toBe(180)
+    expect(result.paidEquivalentUsd).toBeCloseTo(180 / 1_000_000, 12)
   })
 
   it('adds the JSON around each returned item to the output estimate', async () => {
@@ -174,8 +184,8 @@ describe('estimateAiRequest', () => {
       countTokens: () => 10,
     })
 
-    // value ceil(10 * forms * 1.3), plus 10 per response item (a plural one with its forms list), and 10 for {"items":[]}
-    expect(result.outputTokens).toBe(Math.ceil(10 * categories.length * 1.3) + 10 + 10)
+    // value ceil(10 * forms * language ratio) once (a plural item answers in its forms), plus 10 for the item and 10 for {"items":[]}
+    expect(result.outputTokens).toBe(Math.ceil(10 * categories.length * lengthRatio(targetLocale)) + 10 + 10)
   })
 
   it('applies the anthropic token factors and request overhead', async () => {
@@ -186,12 +196,13 @@ describe('estimateAiRequest', () => {
       config: AiConfigSchema.parse({ provider: 'anthropic', apiKey: 'not-a-real-key', review: false, batchSize: 2 }),
     })
 
-    // 2 requests; google: instructions 10 + payload 10; anthropic: input ceil(10 * 1.58) = 16 each, plus 300
-    expect(google).toMatchObject({ requests: 2, inputTokens: 2 * 20 })
-    expect(anthropic).toMatchObject({ requests: 2, inputTokens: 2 * (32 + 300) })
-    // output, 2 + 1 items: values ceil(20 * 1.3) + 2 * 10 + 10 and ceil(10 * 1.3) + 10 + 10; anthropic: ceil(10 * 1.6) = 16
-    expect(google.outputTokens).toBe(26 + 20 + 10 + 13 + 10 + 10)
-    expect(anthropic.outputTokens).toBe(Math.ceil(32 * 1.3) + 32 + 16 + Math.ceil(16 * 1.3) + 16 + 16)
+    // 2 requests; google: instructions, payload and schema 10 each; anthropic: ceil(10 * 1.58) = 16 each, plus 184
+    expect(google).toMatchObject({ requests: 2, inputTokens: 2 * 30 })
+    expect(anthropic).toMatchObject({ requests: 2, inputTokens: 2 * (48 + 184) })
+    // output, 2 + 1 items: each item 10 plus its answer ceil(10 * 1.25) for de, and 10 per request for {"items":[]}
+    expect(google.outputTokens).toBe(3 * (10 + 13) + 2 * 10)
+    // anthropic: every count ceil(10 * 1.75) = 18, an answer ceil(18 * 1.25) = 23
+    expect(anthropic.outputTokens).toBe(3 * (18 + 23) + 2 * 18)
   })
 
   it('estimates through the adapter without model or fetch calls', async () => {
@@ -213,7 +224,7 @@ describe('estimateAiRequest', () => {
     const options = { config: perLocale, model: 'translation-model', priceLookup: price, countTokens: measure }
     const polish = await estimateAiRequest({ ...request(), targetLocale: 'pl' }, options)
     const french = await estimateAiRequest({ ...request(), targetLocale: 'fr' }, options)
-    expect(polish.inputTokens).toBeGreaterThan(french.inputTokens)
+    expect(polish.inputTokens).toBeGreaterThan(known(french.inputTokens))
   })
 
   it('counts the notes of the terms in a batch', async () => {
@@ -222,7 +233,7 @@ describe('estimateAiRequest', () => {
     const unrelated = await estimateAiRequest(request(), options({ Mouse: 'the pointing device, never the animal' }))
     const matching = await estimateAiRequest(request(), options({ Dashboard: 'the screen with all panels at once' }))
     expect(unrelated.inputTokens).toBe(without.inputTokens)
-    expect(matching.inputTokens).toBeGreaterThan(without.inputTokens)
+    expect(matching.inputTokens).toBeGreaterThan(known(without.inputTokens))
   })
 
   it('plans review requests per source and translation, as the review sends them', async () => {
@@ -237,3 +248,9 @@ describe('estimateAiRequest', () => {
     expect((await review('Zurück')).requests).toBe(2)
   })
 })
+
+/** A token count the test needs known */
+function known(value: number | null | undefined): number {
+  if (value === null || value === undefined) throw new Error('unknown token count')
+  return value
+}

@@ -6,6 +6,7 @@ import { assertWriteLease, canonicalWriteResource, withWriteResources, writeReso
 import { isReservedTransactionResource, persistTransactionJournal, transactionJournalPath, TransactionJournalSchema, TransactionOwnerSchema, withTransactionJournalMutation, type TransactionJournal, type TransactionResource } from './transaction.js'
 import { parseGroupLock } from './v8-codec.js'
 import { GroupLockError } from './v8-errors.js'
+import { hasCode } from '../utils/error-code.js'
 
 export interface RecoveryScope {
   readonly anchor: string
@@ -59,9 +60,6 @@ export interface RecoveryResult {
   revision: number | null
 }
 
-function hasCode(error: unknown, code: string): boolean {
-  return error instanceof Error && 'code' in error && error.code === code
-}
 function hash(bytes: Uint8Array): string {
   return createHash('sha256').update(bytes).digest('hex')
 }
@@ -109,23 +107,36 @@ async function snapshot(file: string): Promise<FileSnapshot> {
   }
 }
 
+/** `file` is `root` or below it; both are canonical absolute paths */
+function insideTree(root: string, file: string): boolean {
+  const relative = path.relative(root, file)
+  return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
+}
+
 async function journalSnapshot(scope: CanonicalScope): Promise<{ journal: TransactionJournal; hash: string } | null> {
   const captured = await snapshot(scope.journalPath)
   if (captured.bytes === null || captured.hash === null) return null
   let journal: TransactionJournal
   try { journal = TransactionJournalSchema.parse(JSON.parse(Buffer.from(captured.bytes).toString('utf8'))) }
   catch { conflict([scope.journalPath], 'Malformed transaction journal') }
-  if (journal.projectLockPath !== scope.projectLockPath || journal.resources.some(resource => !scope.resources.includes(resource.path))
-    || journal.resources.some(resource => resource.path === scope.journalPath)
+  // A project journal may name outputs outside the current config scope (removed locale/namespace, changed
+  // output.path); its own hash-checked resources are recovered under extra guards.
+  if (journal.projectLockPath !== scope.projectLockPath
+    || scope.projectLockPath === null && journal.resources.some(resource => !scope.resources.includes(resource.path))
+    || journal.resources.some(resource => resource.path === scope.journalPath || isReservedTransactionResource(resource.path))
     || scope.projectLockPath === null && (journal.locale !== null || journal.resources.length !== 1 || journal.resources[0]?.path !== scope.anchor)) {
     conflict([scope.journalPath, ...journal.resources.map(resource => resource.path)], 'Journal does not belong to this recovery scope')
   }
+  const projectRoot = scope.projectLockPath === null ? null : path.dirname(scope.projectLockPath)
+  const escaping = projectRoot === null ? [] : journal.resources.filter(resource => !scope.resources.includes(resource.path) && !insideTree(projectRoot, resource.path))
+  if (escaping.length > 0) conflict(escaping.map(resource => resource.path), `Journal names files outside the project directory ${projectRoot}; refusing recovery`)
   for (const resource of journal.resources) {
     if (await canonicalWriteResource(resource.path) !== resource.path) conflict([resource.path], 'Transaction resource alias changed')
   }
   const paths = [scope.journalPath, ...journal.resources.flatMap(resource => [resource.path, resource.stagedPath,
     ...(resource.backupPath === null ? [] : [resource.backupPath])])]
-  if (new Set(paths).size !== paths.length || paths.some(file => scope.resources.some(resource => file === writeResourceGuardPath(resource)))) {
+  const guarded = [...scope.resources, ...journal.resources.map(resource => resource.path)]
+  if (new Set(paths).size !== paths.length || paths.some(file => guarded.some(resource => file === writeResourceGuardPath(resource)))) {
     conflict(paths, 'Transaction paths overlap recovery evidence or guards')
   }
   return { journal, hash: captured.hash }
@@ -215,9 +226,20 @@ export async function inspectPendingTransaction(scope: RecoveryScope): Promise<T
 /** Local process-crash recovery; no cross-file atomicity, NFS or power-loss guarantee. Call before replanning. */
 export async function recoverPendingTransaction(request: RecoveryRequest): Promise<RecoveryResult> {
   const canonical = await canonicalScope(request)
-  const recover = async (lease: WriteLease): Promise<RecoveryResult> => {
+  const outsideScope = async () => (await journalSnapshot(canonical))?.journal.resources.map(resource => resource.path)
+    .filter(resource => !canonical.resources.includes(resource)) ?? []
+  const recover = async (lease: WriteLease, held: readonly string[]): Promise<RecoveryResult> => {
+    await assertWriteLease(lease, canonical.resources)
+    const outside = await outsideScope()
+    if (outside.length === 0) return recoverJournal(lease)
+    if (outside.every(resource => held.includes(resource))) return recoverJournal(lease, lease, outside)
+    // Holding the caller's guards out of sorted order: one attempt, never a wait that could deadlock
+    return withWriteResources(outside, extra => recoverJournal(lease, extra, outside), { ...request.control, timeoutMs: 0 })
+  }
+  const recoverJournal = async (lease: WriteLease, extra?: WriteLease, outside: readonly string[] = []): Promise<RecoveryResult> => {
     const validateLease = async () => {
       await assertWriteLease(lease, canonical.resources)
+      if (extra !== undefined) await assertWriteLease(extra, outside)
       const current = await canonicalScope(request)
       if (JSON.stringify(current) !== JSON.stringify(canonical)) conflict(canonical.resources, 'Recovery resource aliases changed')
     }
@@ -225,6 +247,9 @@ export async function recoverPendingTransaction(request: RecoveryRequest): Promi
     const captured = await journalSnapshot(canonical)
     if (captured === null) return { recovered: false, outcome: 'none', revision: null }
     const { journal } = captured
+    if (journal.resources.some(resource => !canonical.resources.includes(resource.path) && !outside.includes(resource.path))) {
+      conflict([canonical.journalPath], 'Transaction journal changed while acquiring its resources')
+    }
     let journalHash = captured.hash
     let observed = await inspectResources(journal)
     const outcome = recoveryOutcome(journal, observed)
@@ -281,6 +306,9 @@ export async function recoverPendingTransaction(request: RecoveryRequest): Promi
     await fs.unlink(canonical.journalPath)
     return { recovered: true, outcome, revision: outcome === 'after' ? journal.afterRevision : journal.beforeRevision }
   }
-  const operation = (lease: WriteLease) => withTransactionJournalMutation(canonical.journalPath, canonical.resources, () => recover(lease))
-  return request.lease === undefined ? withWriteResources(canonical.resources, operation, request.control) : operation(request.lease)
+  const operation = (lease: WriteLease, held: readonly string[]) => withTransactionJournalMutation(canonical.journalPath, canonical.resources, () => recover(lease, held))
+  if (request.lease !== undefined) return operation(request.lease, [])
+  // Own acquisition: every guard in one sorted pass; a journal that changes meanwhile is a conflict
+  const outside = await outsideScope()
+  return withWriteResources([...canonical.resources, ...outside], lease => operation(lease, outside), request.control)
 }

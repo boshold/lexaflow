@@ -1,6 +1,7 @@
 import { Writable } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createProgram, resolveConfigOption } from '../../src/cli/index.js'
+import { createProgram } from '../../src/cli/index.js'
+import { resolveConfig } from '@bosdev/lexaflow-library'
 import type { GroupExecutionControl } from '@bosdev/lexaflow-library'
 import { createJsonReporter, runReportedCommand } from '../../src/cli/json-reporter.js'
 import { createFakeGroupEngine, translationResult } from '../helpers/group-engine.js'
@@ -15,7 +16,7 @@ function harness(options: { executionControl?: GroupExecutionControl; json?: boo
   const engine = createFakeGroupEngine()
   const engineFactory = vi.fn(async () => ({ engine, sourceLocale: 'en' }))
   const importCatalog = vi.fn(async () => ({ imported: 1, written: true, diagnostics: [] }))
-  const runtime = createProgram({ reporter, dependencies: { engineFactory, importCatalog }, ...options })
+  const runtime = createProgram({ reporter, dependencies: { engineFactory, importCatalog, fileExists: () => true }, ...options })
   return { engine, engineFactory, importCatalog, stdout: () => stdout, json: () => JSON.parse(stdout), lines: () => stdout.trim().split('\n'), stderr: () => stderr,
     run: (args: string[]) => runReportedCommand(runtime.program, args, reporter, runtime.actionExit),
   }
@@ -42,6 +43,8 @@ describe('actual root grouped routing', () => {
     const running = test.run(['translate', '--watch', '--mode', 'missing', '--human-edits', 'preserve', '--locales', 'de']).then(code => { finished = true; return code })
     const control = await ready.promise
     expect(control).toMatchObject({ deadlineAt, shutdownTimeoutMs: 300, mode: 'missing', humanEdits: 'preserve', locales: ['de'] })
+    // The CLI owns process signals; the library watcher must not install its own handlers.
+    expect(control).not.toHaveProperty('handleSignals')
     expect(finished).toBe(false)
     expect(process.listenerCount('SIGINT')).toBe(before + 1)
     process.emit('SIGINT')
@@ -54,7 +57,7 @@ describe('actual root grouped routing', () => {
     expect(stop).toHaveBeenCalledOnce()
     expect(test.engine.translate).not.toHaveBeenCalled()
     expect(test.stdout()).toBe('')
-    expect(test.stderr()).toBe('Command cancelled.\n')
+    expect(test.stderr()).toBe('CANCELLED: Command cancelled.\n')
     expect(process.listenerCount('SIGINT')).toBe(before)
   })
   it.each(['startup', 'background'] as const)('reports one safe fatal watch %s error and removes control listeners', async failure => {
@@ -73,10 +76,10 @@ describe('actual root grouped routing', () => {
       await ready.promise
       closed.reject(new Error('Private background provider response'))
     }
-    expect(await running).toBe(3)
+    expect(await running).toBe(1)
     expect(stop).toHaveBeenCalledTimes(failure === 'background' ? 1 : 0)
     expect(test.stdout()).toBe('')
-    expect(test.stderr()).toBe('Command failed.\n')
+    expect(test.stderr()).toBe('INTERNAL_ERROR: Internal error (Error). Rerun with --verbose for details.\n')
     expect(process.listenerCount('SIGINT')).toBe(before)
   })
   it('keeps the original watch deadline and reports it after session cleanup', async () => {
@@ -96,9 +99,9 @@ describe('actual root grouped routing', () => {
     await ready.promise
     await vi.advanceTimersByTimeAsync(1_000)
     closed.resolve()
-    expect(await running).toBe(3)
+    expect(await running).toBe(1)
     expect(stop).toHaveBeenCalledOnce()
-    expect(test.stderr()).toBe('Command deadline exceeded.\n')
+    expect(test.stderr()).toBe('DEADLINE_EXCEEDED: Command deadline exceeded.\n')
     expect(process.listenerCount('SIGINT')).toBe(before)
     expect(vi.getTimerCount()).toBe(0)
   })
@@ -134,7 +137,7 @@ describe('actual root grouped routing', () => {
       expect(options?.signal?.aborted).toBe(true)
       throw Object.assign(new Error('SDK secret must not escape'), { name: 'ExecutionStoppedError', code: 'DEADLINE_EXCEEDED' })
     })
-    expect(await test.run(['review', '--json'])).toBe(3)
+    expect(await test.run(['review', '--json'])).toBe(1)
     expect(test.json()).toEqual({ error: { code: 'DEADLINE_EXCEEDED', message: 'Command deadline exceeded.' } })
     expect(test.lines()).toHaveLength(1)
     expect(process.listenerCount('SIGINT')).toBe(before)
@@ -143,7 +146,7 @@ describe('actual root grouped routing', () => {
     const test = harness()
     const before = process.listenerCount('SIGINT')
     test.engineFactory.mockRejectedValue(new Error('Config failure'))
-    expect(await test.run(['translate', '--json'])).toBe(3)
+    expect(await test.run(['translate', '--json'])).toBe(1)
     expect(process.listenerCount('SIGINT')).toBe(before)
     expect(test.lines()).toHaveLength(1)
   })
@@ -171,12 +174,11 @@ describe('actual root grouped routing', () => {
       expect(await test.run(args)).toBe(0)
       expect(test.engineFactory).toHaveBeenCalledWith(expect.objectContaining({ config }))
     }
-    expect(resolveConfigOption(undefined, '', 'config.json')).toBe('config.json')
   })
   it('routes default translate and keeps partial normal results with nonzero exits', async () => {
     const test = harness()
     vi.mocked(test.engine.translate).mockResolvedValue(translationResult({ pending: 1, failed: 1 }))
-    expect(await test.run(['--json', '--dry'])).toBe(3)
+    expect(await test.run(['--json', '--dry'])).toBe(1)
     expect(test.json()).toMatchObject({ pending: 1, failed: 1 })
     expect(test.lines()).toHaveLength(1)
   })
@@ -195,5 +197,106 @@ describe('actual root grouped routing', () => {
       ['lock', 'merge', 'a=b.json=', '--json', '--dry'],
     ]
     for (const args of cases) { const test = harness(); expect(await test.run(args)).toBe(0); expect(test.lines()).toHaveLength(1) }
+  })
+})
+
+describe('signals', () => {
+  function signalHarness() {
+    const hardExit = vi.fn()
+    let stdout = ''
+    const reporter = createJsonReporter({ json: true, stdout: new Writable({ write(chunk: Buffer, _encoding, done) { stdout += chunk.toString(); done() } }), stderr: new Writable({ write(_chunk, _encoding, done) { done() } }) })
+    const engine = createFakeGroupEngine()
+    const runtime = createProgram({ reporter, dependencies: { engineFactory: async () => ({ engine, sourceLocale: 'en' }), importCatalog: vi.fn(), fileExists: () => true }, signals: { hardExit } })
+    return { engine, hardExit, stdout: () => stdout, run: (args: string[]) => runReportedCommand(runtime.program, args, reporter, runtime.actionExit) }
+  }
+
+  it.each([['SIGTERM', 143], ['SIGHUP', 129], ['SIGINT', 130]] as const)('stops translate gracefully on %s and exits %i', async (signal, code) => {
+    const test = signalHarness()
+    const before = process.listenerCount(signal)
+    const started = Promise.withResolvers<AbortSignal>()
+    vi.mocked(test.engine.translate).mockImplementation(async options => {
+      const abort = options?.signal
+      if (abort === undefined) throw new Error('Control signal missing')
+      started.resolve(abort)
+      await new Promise<void>(resolve => abort.addEventListener('abort', () => resolve(), { once: true }))
+      return translationResult({ pending: 1, cancelled: true })
+    })
+    const running = test.run(['translate', '--json'])
+    await started.promise
+    expect(process.listenerCount(signal)).toBe(before + 1)
+    process.emit(signal)
+    expect(await running).toBe(code)
+    expect(JSON.parse(test.stdout())).toMatchObject({ cancelled: true })
+    expect(test.hardExit).not.toHaveBeenCalled()
+    expect(process.listenerCount(signal)).toBe(before)
+  })
+
+  it('lets a command without cancellation finish its write, then exits 128+n; a second signal exits at once', async () => {
+    const test = signalHarness()
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    vi.mocked(test.engine.adopt).mockImplementation(async () => { started.resolve(); await release.promise; return { locales: [], cleared: 0, written: true, invalid: 0, diagnostics: [] } })
+    const running = test.run(['adopt', '--json', '--locales', 'fr'])
+    await started.promise
+    process.emit('SIGTERM')
+    expect(test.hardExit).not.toHaveBeenCalled()
+    process.emit('SIGINT')
+    expect(test.hardExit).toHaveBeenCalledExactlyOnceWith(130)
+    release.resolve()
+    expect(await running).toBe(143)
+    expect(JSON.parse(test.stdout())).toMatchObject({ written: true })
+  })
+
+  it.each([['SIGTERM', 143], ['SIGINT', 130]] as const)('exits a command that does not read the signal at once on the first %s', async (signal, code) => {
+    const test = signalHarness()
+    const before = process.listenerCount(signal)
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    vi.mocked(test.engine.status).mockImplementation(async () => { started.resolve(); await release.promise; return { diagnostics: [], locales: [], totalKeys: 0 } })
+    const running = test.run(['status', '--json'])
+    await started.promise
+    process.emit(signal)
+    expect(test.hardExit).toHaveBeenCalledExactlyOnceWith(code)
+    release.resolve()
+    await running
+    expect(process.listenerCount(signal)).toBe(before)
+  })
+})
+
+describe('JSON help and version', () => {
+  it.each([[['--json', '--help'], 'help'], [['status', '--help', '--json'], 'help'], [['--version', '--json'], 'version']])('prints one JSON document for %j', async (args, field) => {
+    const test = harness()
+    expect(await test.run(args)).toBe(0)
+    expect(test.lines()).toHaveLength(1)
+    expect(test.json()).toEqual({ [field]: expect.any(String) })
+  })
+})
+
+describe('option validation before side effects', () => {
+  it.each([
+    [['translate', '--json', '--verbose', '--quiet'], 'Choose either --verbose or --quiet'],
+    [['translate', '--json', '--provider', 'google'], '--provider: Invalid option'],
+    [['translate', '--json', '--batch-timeout', '10'], '--batch-timeout and --batch-adopt need --batch'],
+    [['translate', '--json', '--no-batch', '--batch-adopt', 'abc'], '--no-batch cannot be combined'],
+    [['qa', '--json', '--limit', '5', '--all'], 'Choose either --limit or --all'],
+    [['adopt', '--json'], '--locales: is required'],
+    [['glossary', 'suggest', '--json', '--out', 'g.json'], '--locales: is required'],
+  ])('%j', async (args, message) => {
+    const test = harness()
+    expect(await test.run(args)).toBe(2)
+    expect(test.json()).toMatchObject({ error: { code: 'INVALID_OPTIONS', message: expect.stringContaining(message) } })
+    expect(test.engine.translate).not.toHaveBeenCalled()
+    expect(test.engine.adopt).not.toHaveBeenCalled()
+  })
+
+  it('accepts batch options when ai.batch enables batch mode', async () => {
+    let stdout = ''
+    const reporter = createJsonReporter({ json: true, stdout: new Writable({ write(chunk: Buffer, _encoding, done) { stdout += chunk.toString(); done() } }), stderr: new Writable({ write(_chunk, _encoding, done) { done() } }) })
+    const engine = createFakeGroupEngine()
+    const config = resolveConfig({ targetLocales: ['de'], sourceFiles: [], outputFormat: 'vue-i18n', adapter: 'ai', ai: { provider: 'anthropic', batch: true } })
+    const runtime = createProgram({ reporter, dependencies: { engineFactory: async () => ({ engine, sourceLocale: 'en', config }), importCatalog: vi.fn() } })
+    expect(await runReportedCommand(runtime.program, ['translate', '--json', '--batch-timeout', '10'], reporter, runtime.actionExit)).toBe(0)
+    expect(engine.translate).toHaveBeenCalledWith(expect.objectContaining({ batchTimeoutMinutes: 10 }))
+    expect(JSON.parse(stdout)).toMatchObject({ translated: 0 })
   })
 })

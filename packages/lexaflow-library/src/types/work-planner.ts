@@ -7,6 +7,10 @@ import { GroupHumanEditsSchema, GroupTranslationModeSchema, type GroupDiagnostic
 import type { RuntimeGroup } from './runtime-group.js'
 import type { SourcePath } from './source-tree.js'
 
+/** Why a group is pending, in precedence order: the first that applies */
+export const PendingReasonSchema = z.enum(['blocked', 'missing', 'invalid', 'stale', 'untracked', 'drift', 'count'])
+export type PendingReason = z.infer<typeof PendingReasonSchema>
+
 export const GroupPlanOptionsSchema = z.strictObject({
   mode: GroupTranslationModeSchema.default('incremental'),
   humanEdits: GroupHumanEditsSchema.optional(),
@@ -72,6 +76,8 @@ export interface GroupPlanMetrics {
   present: number
   missing: number
   outdated: number
+  /** Adopted or accepted values of a hand-written locale whose source changed; reported, never regenerated, not pending */
+  outdatedProtected: number
   drifted: number
   untracked: number
   invalid: number
@@ -85,7 +91,7 @@ export interface GroupPlanMetrics {
 export interface MessageWorkPlan {
   options: z.output<typeof GroupPlanOptionsSchema>
   actions: GroupWorkAction[]
-  pending: Array<{ id: string; locale: string }>
+  pending: Array<{ id: string; locale: string; reason: PendingReason }>
   metrics: GroupPlanMetrics
   locales: Record<string, GroupPlanMetrics>
   diagnostics: GroupDiagnostic[]

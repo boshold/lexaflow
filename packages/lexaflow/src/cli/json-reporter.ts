@@ -1,18 +1,10 @@
 import { Writable } from 'node:stream'
 import { stripVTControlCharacters } from 'node:util'
 import { Command, CommanderError } from 'commander'
-import { z } from 'zod'
-import type { GroupCommandError } from '@bosdev/lexaflow-library'
-
-const commandErrorSchema = z.object({
-  name: z.literal('GroupCommandError'),
-  code: z.string().regex(/^[A-Z][A-Z0-9_]{0,127}$/),
-  message: z.string().min(1).max(2000),
-  exitCode: z.number().int().min(1).max(255),
-  file: z.string().optional(),
-  key: z.string().optional(),
-  locale: z.string().optional(),
-})
+import { toReportedError } from './errors.js'
+import type { ReportedError } from './errors.js'
+import { createSecretRedactor } from './redact.js'
+import type { SecretRedactor } from './redact.js'
 
 export interface JsonReporterOptions {
   json: boolean
@@ -20,47 +12,52 @@ export interface JsonReporterOptions {
   stderr: Writable
   env?: NodeJS.ProcessEnv
   isTTY?: boolean
+  /** Adds the cause chain and stack of internal errors */
+  verbose?: boolean
 }
 
 export interface JsonReporter {
   readonly json: boolean
+  readonly verbose: boolean
   readonly progressEnabled: boolean
+  readonly redact: SecretRedactor
   result(value: unknown, terminalText?: string): Promise<void>
   error(error: unknown): Promise<number>
   log(message: string): Promise<void>
 }
 
-function commandError(error: unknown): GroupCommandError {
-  const parsed = commandErrorSchema.safeParse(error)
-  if (parsed.success) return parsed.data
-  if (error instanceof CommanderError) {
-    const message = error.code === 'commander.optionMissingArgument'
-      ? 'A required option value is missing.'
-      : error.code === 'commander.missingMandatoryOptionValue'
-        ? 'A required option is missing.'
-        : error.code === 'commander.unknownOption'
-          ? 'Unknown command option.'
-          : 'Invalid command arguments.'
-    return { name: 'GroupCommandError', code: 'INVALID_OPTIONS', message, exitCode: 2 }
+function renderErrorText(error: ReportedError): string {
+  const message = error.message.startsWith(`${error.code}:`) ? error.message : `${error.code}: ${error.message}`
+  const location = error.file === undefined || message.includes(error.file) ? '' : `\n  at ${error.file}${error.line === undefined ? '' : `:${error.line}:${error.column ?? 1}`}`
+  return [`${message}${location}`, ...error.details ?? []].join('\n')
+}
+
+function rawFlag(args: readonly string[], flag: string): boolean {
+  for (const arg of args) {
+    if (arg === '--') return false
+    if (arg === flag || arg.startsWith(`${flag}=`)) return true
   }
-  return { name: 'GroupCommandError', code: 'INTERNAL_ERROR', message: 'Command failed.', exitCode: 3 }
+  return false
+}
+
+export function rawArgumentsRequestVerbose(args: readonly string[]): boolean {
+  return rawFlag(args, '--verbose')
 }
 
 export function rawArgumentsRequestJson(args: readonly string[]): boolean {
-  for (const arg of args) {
-    if (arg === '--') return false
-    if (arg === '--json' || arg.startsWith('--json=')) return true
-  }
-  return false
+  return rawFlag(args, '--json')
 }
 
 export function createJsonReporter(options: JsonReporterOptions): JsonReporter {
   const broken = new WeakSet<Writable>()
   const writeErrors = new WeakSet<Error>()
   const env = options.env ?? process.env
+  const redact = createSecretRedactor(env)
+  const verbose = options.verbose === true
   let emitted = false
 
-  async function write(stream: Writable, text: string): Promise<void> {
+  async function write(stream: Writable, raw: string): Promise<void> {
+    const text = redact(raw)
     if (broken.has(stream)) return
     if (stream.destroyed) {
       if (stream.errored && !('code' in stream.errored && stream.errored.code === 'EPIPE')) {
@@ -113,6 +110,8 @@ export function createJsonReporter(options: JsonReporterOptions): JsonReporter {
 
   return {
     json: options.json,
+    verbose,
+    redact,
     progressEnabled: !options.json && options.isTTY === true && env.NO_COLOR === undefined && env.TERM !== 'dumb',
     async result(value, terminalText) {
       if (emitted) return
@@ -130,14 +129,14 @@ export function createJsonReporter(options: JsonReporterOptions): JsonReporter {
     },
     async error(error) {
       if (error instanceof Error && writeErrors.has(error)) throw error
-      const safe = commandError(error)
+      const safe = toReportedError(error, { verbose })
       if (!emitted) {
         emitted = true
-        const { code, message, file, key, locale } = safe
+        const { code, message, file, key, locale, line, column, details } = safe
         if (options.json) {
-          await write(options.stdout, `${JSON.stringify({ error: { code, message, file, key, locale } })}\n`)
+          await write(options.stdout, `${JSON.stringify({ error: { code, message, file, key, locale, line, column, details } })}\n`)
         } else {
-          await write(options.stderr, `${stripVTControlCharacters(message)}\n`)
+          await write(options.stderr, `${stripVTControlCharacters(renderErrorText(safe))}\n`)
         }
       }
       return safe.exitCode
@@ -148,10 +147,10 @@ export function createJsonReporter(options: JsonReporterOptions): JsonReporter {
   }
 }
 
-export function installJsonErrorHandling(program: Command, reporter: JsonReporter): void {
-  program.configureOutput({ writeErr: () => {}, ...(reporter.json ? { writeOut: () => {} } : {}) })
+export function installJsonErrorHandling(program: Command, reporter: JsonReporter, captured: string[] = []): void {
+  program.configureOutput({ writeErr: () => {}, ...(reporter.json ? { writeOut: (text: string) => { captured.push(text) } } : {}) })
   program.showHelpAfterError(false).showSuggestionAfterError(false).exitOverride()
-  for (const child of program.commands) installJsonErrorHandling(child, reporter)
+  for (const child of program.commands) installJsonErrorHandling(child, reporter, captured)
 }
 
 export async function runReportedCommand(
@@ -160,12 +159,18 @@ export async function runReportedCommand(
   reporter: JsonReporter,
   actionExit: () => number = () => 0,
 ): Promise<number> {
-  installJsonErrorHandling(program, reporter)
+  const captured: string[] = []
+  installJsonErrorHandling(program, reporter, captured)
   try {
     await program.parseAsync([...args], { from: 'user' })
     return actionExit()
   } catch (error) {
-    if (error instanceof CommanderError && error.exitCode === 0) return 0
+    if (error instanceof CommanderError && error.exitCode === 0) {
+      // --json keeps stdout one JSON document, also for --help and --version
+      const text = stripVTControlCharacters(captured.join('')).trimEnd()
+      if (reporter.json && text !== '') await reporter.result(error.code === 'commander.version' ? { version: text } : { help: text })
+      return 0
+    }
     return reporter.error(error)
   }
 }

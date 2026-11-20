@@ -11,7 +11,7 @@ export interface ProviderInfo {
   pricingProviderId: string
   maxConcurrency?: number
   defaultBatchSize?: number
-  /** Estimate only: tokens the API adds per request (output schema and format prompt) */
+  /** Estimate only: tokens the API adds per request besides the output schema (format prompt, framing) */
   requestOverheadTokens?: number
   /** Estimate only: provider tokens per o200k_base token of the prompt, measured with the provider's token counter */
   inputTokenFactor?: number
@@ -45,9 +45,11 @@ export const PROVIDER_INFO: Record<AiProvider, ProviderInfo> = {
     defaultTier: 'paid',
     defaultModel: 'claude-haiku-5-5',
     pricingProviderId: 'anthropic',
-    requestOverheadTokens: 300,
+    // 300 measured with the plain translation schema (116 tokens), which is now counted per request
+    requestOverheadTokens: 184,
     inputTokenFactor: 1.58,
-    outputTokenFactor: 1.6,
+    // Answers are JSON: measured 1.66 to 1.86 per o200k token of the whole answer on haiku-5-5 (2026-11)
+    outputTokenFactor: 1.75,
     explicitPromptCache: true,
   },
   openai: {
@@ -104,8 +106,10 @@ export function effectiveTier(config: Pick<AiConfig, 'provider' | 'tier'>): AiTi
 
 export function aiKeyMissingError(provider: AiProvider, configuredValue?: string): ConfigError {
   if (configuredValue !== undefined) {
+    // Only an env reference is safe to show; a literal value may be a key
+    const reference = /^\$[A-Za-z_][A-Za-z0-9_]*$/.test(configuredValue) ? ` ("${configuredValue}")` : ''
     return new ConfigError(
-      `AI_KEY_MISSING: ai.providers.${provider}.apiKey ("${configuredValue}") resolved to an empty value`,
+      `AI_KEY_MISSING: ai.providers.${provider}.apiKey${reference} resolved to an empty value`,
     )
   }
   const env = PROVIDER_INFO[provider].apiKeyEnv

@@ -3,6 +3,7 @@ export type { LexaflowConfig, DeepLConfig, AiConfig, AiFileConfig, CustomInstruc
 export type {
   AdapterCapabilities,
   AdapterEstimate,
+  EstimateRange,
   AdapterStatus,
   AdapterUsage,
   AdapterUsageAttempt,
@@ -20,5 +21,6 @@ export type {
   ReviewResult,
 } from './adapter.js'
 export type { OutputEmitter, OutputInterpolationConfig } from './emitter.js'
-export type { LexaflowEngine, TranslateOptions, TranslateResult, StatusOptions, StatusResult, LocaleStatus, AdoptOptions, AdoptResult, AdoptLocaleResult, MergeLocksOptions, MergeLocksResult, ReviewOptions, ReviewLocaleResult, ReviewRunResult } from './engine.js'
+export type { LexaflowEngine, TranslateOptions, TranslateResult, StatusOptions, StatusResult, LocaleStatus, AdoptOptions, AdoptResult, AdoptLocaleResult, MergeLocksOptions, MergeLocksResult, PendingGroup, ReviewOptions, ReviewLocaleResult, ReviewRunResult } from './engine.js'
+export type { PendingReason } from './work-planner.js'
 export type { ValidationResult, ValidationIssue } from './validation.js'

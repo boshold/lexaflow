@@ -14,14 +14,28 @@ import { DeepLConfigSchema } from './schema.js'
 import { mapConcurrent } from '../../utils/concurrency.js'
 import { withRetry } from '../../utils/retry.js'
 import { createLogger } from '../../utils/logger.js'
+import { ConfigError } from '../../core/errors.js'
+import { z } from 'zod'
 
 const logger = createLogger('deepl')
+
+const FormalitySchema = z.enum(['default', 'more', 'less', 'prefer_more', 'prefer_less'])
+
+function isRetryable(error: unknown): boolean {
+  if (error instanceof deepl.QuotaExceededError || error instanceof deepl.AuthorizationError) return false
+  if (error instanceof deepl.TooManyRequestsError || error instanceof deepl.ConnectionError) return true
+  return error instanceof deepl.DeepLError && (error.shouldRetry || (error.httpStatusCode ?? 0) >= 500)
+}
 
 export class DeepLAdapter implements TranslationAdapter {
   readonly name = 'deepl'
   private translator: deepl.Translator
   private config: DeepLConfig
   private translationConfig: TranslationConfig
+  /** A rejected key fails every later call without a request */
+  private fatalError?: Error
+  /** An exhausted quota stops every later call without a request */
+  private quotaMessage?: string
 
   constructor(config: DeepLConfig, translationConfig: TranslationConfig) {
     this.config = config
@@ -43,6 +57,10 @@ export class DeepLAdapter implements TranslationAdapter {
   }
 
   private async translateControlled(request: TranslateBatchRequest): Promise<TranslateBatchResult> {
+    if (this.fatalError) throw this.fatalError
+    if (this.quotaMessage !== undefined) return { translations: [], aborted: { reason: 'quota', message: this.quotaMessage } }
+    const languages = { source: toDeepLSource(request.sourceLocale), target: toDeepLTarget(request.targetLocale) }
+    this.getFormality(request.targetLocale)
     const groups = groupByContext(request.texts)
     const allBatches = groups.flatMap(g => createBatches(g.texts, g.context, this.config.batchSize))
 
@@ -53,16 +71,24 @@ export class DeepLAdapter implements TranslationAdapter {
     const settled = await mapConcurrent(
       allBatches,
       this.translationConfig.concurrency,
-      (batch) =>
-        this.translateTexts(
-          batch.texts,
-          request.sourceLocale,
-          request.targetLocale,
-          batch.context,
-          request,
-        ),
+      async (batch) => {
+        if (this.fatalError) throw this.fatalError
+        // Not sent after the quota stop: no translation and no error, so the caller keeps the items pending
+        if (this.quotaMessage !== undefined) return { translations: [], billedCharacters: 0 }
+        try {
+          return await this.translateTexts(batch.texts, request, languages, batch.context)
+        } catch (error) {
+          if (error instanceof deepl.QuotaExceededError) {
+            this.quotaMessage ??= `DeepL: ${error.message}`
+            return { translations: [], billedCharacters: 0 }
+          }
+          if (error instanceof deepl.AuthorizationError) this.fatalError ??= error
+          throw error
+        }
+      },
       { ...request, stopOnError: this.translationConfig.failureMode === 'abort' },
     )
+    if (this.fatalError) throw this.fatalError
 
     for (let i = 0; i < settled.length; i++) {
       const result = settled[i]!
@@ -86,6 +112,7 @@ export class DeepLAdapter implements TranslationAdapter {
       translations,
       billedCharacters,
       ...(errors.length > 0 && { errors }),
+      ...(this.quotaMessage !== undefined && { aborted: { reason: 'quota' as const, message: this.quotaMessage } }),
     }
   }
 
@@ -98,14 +125,12 @@ export class DeepLAdapter implements TranslationAdapter {
 
   private async translateTexts(
     texts: Array<{ id: string; key: string; value: string }>,
-    sourceLocale: string,
-    targetLocale: string,
+    control: TranslateBatchRequest,
+    languages: { source: deepl.SourceLanguageCode; target: deepl.TargetLanguageCode },
     context: string | undefined,
-    control: ExecutionControlOptions,
   ): Promise<{ translations: Array<{ id: string; translatedValue: string }>; billedCharacters: number }> {
     const start = Date.now()
-    const sourceLang = toDeepLSource(sourceLocale)
-    const targetLang = toDeepLTarget(targetLocale)
+    const { sourceLocale, targetLocale } = control
 
     const formality = this.getFormality(targetLocale)
     const glossaryId = this.config.glossaryIds[targetLocale]
@@ -114,9 +139,9 @@ export class DeepLAdapter implements TranslationAdapter {
     const options: deepl.TranslateTextOptions = {
       tagHandling: 'xml',
       ignoreTags: ['x'],
-      splitSentences: this.config.splitSentences as deepl.SentenceSplittingMode,
-      formality: formality as deepl.Formality,
-      modelType: this.config.modelType as deepl.ModelType,
+      splitSentences: this.config.splitSentences,
+      formality,
+      modelType: this.config.modelType,
       ...(fullContext && { context: fullContext }),
       ...(glossaryId && { glossary: glossaryId }),
       ...(this.config.customInstructions.length > 0 && {
@@ -135,15 +160,14 @@ export class DeepLAdapter implements TranslationAdapter {
       () => waitForExecution(
         this.translator.translateText(
           texts.map((text) => text.value),
-          sourceLang,
-          targetLang,
+          languages.source,
+          languages.target,
           options,
         ), control),
       {
         ...control,
         retries: this.translationConfig.retries,
-        shouldRetry: (error) =>
-          error instanceof deepl.TooManyRequestsError || error instanceof deepl.ConnectionError,
+        shouldRetry: error => isRetryable(error),
         waitFor: () => undefined,
       },
     )
@@ -166,8 +190,12 @@ export class DeepLAdapter implements TranslationAdapter {
     }
   }
 
-  private getFormality(targetLocale: string): string {
-    return this.config.formalityPerLocale[targetLocale] ?? this.config.formality
+  private getFormality(targetLocale: string): DeepLConfig['formality'] {
+    const configured = this.config.formalityPerLocale[targetLocale]
+    if (configured === undefined) return this.config.formality
+    const parsed = FormalitySchema.safeParse(configured)
+    if (!parsed.success) throw new ConfigError(`Invalid deepl.formalityPerLocale value "${configured}" for ${targetLocale}; expected one of ${FormalitySchema.options.join(', ')}`)
+    return parsed.data
   }
 
   async checkStatus(options: ExecutionControlOptions = {}): Promise<AdapterStatus> {

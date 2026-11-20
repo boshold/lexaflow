@@ -25,7 +25,7 @@ async function fixture(source: unknown, outputs: Record<string, unknown>, overri
   const calls: TranslateBatchRequest[] = []
   const adapter: TranslationAdapter = {
     name: 'fake', checkStatus: vi.fn(async () => ({ available: true })), validateConfig: vi.fn(),
-    translateBatch: vi.fn(async (request) => {
+    translateBatch: vi.fn<TranslationAdapter['translateBatch']>(async (request) => {
       calls.push(request)
       return { translations: request.texts.map(text => ({ id: text.id, translatedValue: `${request.targetLocale} ${text.value}` })) }
     }),
@@ -43,7 +43,7 @@ async function fixture(source: unknown, outputs: Record<string, unknown>, overri
 }
 
 const source = { demo: { item: 'Anhänge' } }
-const formErrors = (diagnostics: readonly { code: string }[]) => diagnostics.filter(diagnostic => diagnostic.code === 'MESSAGE_FORMS_INVALID')
+const formErrors = <T extends { code: string }>(diagnostics: readonly T[]) => diagnostics.filter(diagnostic => diagnostic.code === 'MESSAGE_FORMS_INVALID')
 
 describe('count messages from a plural written in a target', () => {
   it('accepts a full plural set on a one-form source without count variable in every command', async () => {

@@ -1,54 +1,43 @@
 import { describe, it, expect } from 'vitest'
 import { toDeepLSource, toDeepLTarget } from '../../../../src/adapters/deepl/locale.js'
+import { ConfigError } from '../../../../src/core/errors.js'
 
 describe('toDeepLSource', () => {
-  it('extracts base code and uppercases', () => {
-    expect(toDeepLSource('en')).toBe('EN')
-    expect(toDeepLSource('en-US')).toBe('EN')
-    expect(toDeepLSource('de')).toBe('DE')
-    expect(toDeepLSource('pt-br')).toBe('PT')
+  it('uses the language subtag', () => {
+    expect(toDeepLSource('en')).toBe('en')
+    expect(toDeepLSource('en-US')).toBe('en')
+    expect(toDeepLSource('de')).toBe('de')
+    expect(toDeepLSource('pt-br')).toBe('pt')
+    expect(toDeepLSource('zh_Hant_TW')).toBe('zh')
+  })
+
+  it('rejects unsupported source locales', () => {
+    expect(() => toDeepLSource('xx')).toThrow(ConfigError)
   })
 })
 
 describe('toDeepLTarget', () => {
-  it('maps pt-br to PT-BR', () => {
-    expect(toDeepLTarget('pt-br')).toBe('PT-BR')
-    expect(toDeepLTarget('pt-BR')).toBe('PT-BR')
+  it.each([
+    ['pt-br', 'pt-BR'], ['pt-BR', 'pt-BR'], ['pt', 'pt-PT'], ['pt-PT', 'pt-PT'], ['pt-AO', 'pt-PT'], ['pt-MZ', 'pt-PT'],
+    ['en', 'en-US'], ['en-US', 'en-US'], ['en-gb', 'en-GB'], ['en-GB', 'en-GB'], ['en-AU', 'en-GB'], ['en-CA', 'en-GB'], ['en-PH', 'en-US'],
+    ['zh', 'zh-HANS'], ['zh-CN', 'zh-HANS'], ['zh-Hans-HK', 'zh-HANS'], ['zh-hant', 'zh-HANT'], ['zh-TW', 'zh-HANT'], ['zh-HK', 'zh-HANT'], ['zh-MO', 'zh-HANT'], ['zh-Hant-TW', 'zh-HANT'],
+    ['es', 'es'], ['es-ES', 'es'], ['es-MX', 'es-419'], ['es-419', 'es-419'],
+    ['fr', 'fr'], ['fr-FR', 'fr'], ['fr-CA', 'fr-CA'],
+    ['de', 'de'], ['de-DE', 'de'], ['de-AT', 'de'], ['de-CH', 'de-CH'],
+    ['no', 'nb'], ['nb-NO', 'nb'],
+  ])('maps %s to %s', (locale, code) => {
+    expect(toDeepLTarget(locale)).toBe(code)
   })
 
-  it('maps pt to PT-PT', () => {
-    expect(toDeepLTarget('pt')).toBe('PT-PT')
+  it('strips the region of other locales', () => {
+    expect(toDeepLTarget('ja')).toBe('ja')
+    expect(toDeepLTarget('bg-BG')).toBe('bg')
+    expect(toDeepLTarget('cs-CZ')).toBe('cs')
+    expect(toDeepLTarget('da-DK')).toBe('da')
   })
 
-  it('maps en to EN-US', () => {
-    expect(toDeepLTarget('en')).toBe('EN-US')
-  })
-
-  it('maps en-gb to EN-GB', () => {
-    expect(toDeepLTarget('en-gb')).toBe('EN-GB')
-    expect(toDeepLTarget('en-GB')).toBe('EN-GB')
-  })
-
-  it('maps zh to ZH-HANS', () => {
-    expect(toDeepLTarget('zh')).toBe('ZH-HANS')
-  })
-
-  it('maps zh-hant to ZH-HANT', () => {
-    expect(toDeepLTarget('zh-hant')).toBe('ZH-HANT')
-  })
-
-  it('uppercases unmapped locales', () => {
-    expect(toDeepLTarget('de')).toBe('DE')
-    expect(toDeepLTarget('fr')).toBe('FR')
-    expect(toDeepLTarget('ja')).toBe('JA')
-  })
-
-  it('strips region for unmapped BCP47 locales', () => {
-    expect(toDeepLTarget('de-DE')).toBe('DE')
-    expect(toDeepLTarget('fr-FR')).toBe('FR')
-    expect(toDeepLTarget('bg-BG')).toBe('BG')
-    expect(toDeepLTarget('cs-CZ')).toBe('CS')
-    expect(toDeepLTarget('da-DK')).toBe('DA')
-    expect(toDeepLTarget('es-ES')).toBe('ES')
+  it('rejects unsupported target locales', () => {
+    expect(() => toDeepLTarget('xx-YY')).toThrow('DeepL does not support target locale "xx-YY"')
+    expect(() => toDeepLTarget('xx-YY')).toThrow(ConfigError)
   })
 })

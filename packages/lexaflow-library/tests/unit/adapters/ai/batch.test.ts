@@ -12,6 +12,7 @@ import { readBatchState } from '../../../../src/core/batch-state.js'
 import type { RateLimitClock } from '../../../../src/adapters/ai/rate-limit.js'
 import type { BatchPrepareRequest, TranslateBatchRequest } from '../../../../src/types/adapter.js'
 import { answer, FakeBatches } from './batch-fake.js'
+import { translationConfig } from '../../../support/config.js'
 
 const info = vi.hoisted(() => vi.fn())
 vi.mock('../../../../src/utils/logger.js', () => ({ createLogger: () => ({ debug: vi.fn(), info, warn: vi.fn(), error: vi.fn() }) }))
@@ -63,7 +64,7 @@ afterEach(async () => { await rm(dir, { recursive: true, force: true }) })
 function setup(overrides: Record<string, unknown> = {}, client = new FakeBatches(), concurrency = 2) {
   const clock = fakeClock()
   const sync = syncModel()
-  const adapter = new AiAdapter(config(overrides), { concurrency, retries: 1, failureMode: 'continue' }, { model: sync.model, batchClient: client, clock })
+  const adapter = new AiAdapter(config(overrides), translationConfig({ concurrency, retries: 1, failureMode: 'continue' }), { model: sync.model, batchClient: client, clock })
   const stateFile = join(dir, '.lexaflow-batch.json')
   const prepare = (requests: TranslateBatchRequest[], extra: Partial<BatchPrepareRequest> = {}) =>
     adapter.batch!.prepare({ requests, stateFile, timeoutMs: 24 * 60 * 60_000, signal: new AbortController().signal, ...extra })
@@ -142,7 +143,7 @@ describe('AiAdapter Message Batches', () => {
     const { stateFile, prepare, client } = setup()
     await prepare([request('fr'), request('de')])
     // A later run plans only fr: the de results are no longer used
-    const again = new AiAdapter(config(), { concurrency: 2, retries: 1, failureMode: 'continue' }, { model: syncModel().model, batchClient: client, clock: fakeClock() })
+    const again = new AiAdapter(config(), translationConfig({ concurrency: 2, retries: 1, failureMode: 'continue' }), { model: syncModel().model, batchClient: client, clock: fakeClock() })
     await again.batch!.prepare({ requests: [request('fr')], stateFile, timeoutMs: 24 * 60 * 60_000, signal: new AbortController().signal })
     expect(await again.batch!.finish(stateFile, new Set(['fr']))).toBe(true)
   })

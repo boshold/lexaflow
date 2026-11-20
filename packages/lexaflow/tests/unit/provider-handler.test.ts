@@ -1,21 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { Writable } from 'node:stream'
+import { ConfigError } from '@bosdev/lexaflow-library'
 import type { AiProviderStatus, ProviderDetection } from '@bosdev/lexaflow-library'
-
-const mocks = vi.hoisted(() => ({
-  log: vi.fn(),
-  error: vi.fn(),
-  warn: vi.fn(),
-  loadAiProviderStatus: vi.fn(),
-  pickAiProvider: vi.fn(),
-}))
-
-vi.mock('@bosdev/lexaflow-library', () => ({
-  createLogger: vi.fn(() => ({ log: mocks.log, error: mocks.error, warn: mocks.warn, info: vi.fn(), debug: vi.fn() })),
-  loadAiProviderStatus: mocks.loadAiProviderStatus,
-}))
-vi.mock('../../src/cli/provider-picker.js', () => ({ EXIT_CANCELLED: 130, pickAiProvider: mocks.pickAiProvider }))
-
-import { providerHandler, renderProviderTable } from '../../src/cli/commands/provider.js'
+import { createGroupedCommandHandlers, renderProviderTable } from '../../src/cli/grouped-commands.js'
+import { createJsonReporter } from '../../src/cli/json-reporter.js'
 
 const DETECTIONS: ProviderDetection[] = [
   { provider: 'google', kind: 'api', label: 'Gemini API', state: 'missing-key', hint: 'set GOOGLE_AI_TOKEN' },
@@ -28,136 +16,99 @@ const CONTEXT: AiProviderStatus = {
   detections: DETECTIONS,
 }
 
-const ttyState = { stdin: process.stdin.isTTY, stdout: process.stdout.isTTY }
-
-function setTty(value: boolean): void {
-  Object.defineProperty(process.stdin, 'isTTY', { value, configurable: true })
-  Object.defineProperty(process.stdout, 'isTTY', { value, configurable: true })
+function harness(options: { tty?: boolean; json?: boolean; status?: AiProviderStatus | Error; picked?: 'google' } = {}) {
+  let stdout = ''
+  let stderr = ''
+  const reporter = createJsonReporter({ json: options.json ?? false, isTTY: false, env: {},
+    stdout: new Writable({ write(chunk: Buffer, _encoding, done) { stdout += chunk.toString(); done() } }),
+    stderr: new Writable({ write(chunk: Buffer, _encoding, done) { stderr += chunk.toString(); done() } }),
+  })
+  const status = options.status ?? CONTEXT
+  const providerStatus = vi.fn(async () => { if (status instanceof Error) throw status; return status })
+  const pickProvider = vi.fn(async () => options.picked)
+  const handlers = createGroupedCommandHandlers({
+    engineFactory: vi.fn(), importCatalog: vi.fn(), reporter, cwd: '/project', env: {},
+    providerStatus, pickProvider, interactive: () => options.tty === true, fileExists: () => true,
+  })
+  return { run: (input: Record<string, unknown>) => handlers.provider(input), providerStatus, pickProvider, stdout: () => stdout, stderr: () => stderr }
 }
 
-function configError(message: string): Error {
-  const error = new Error(message)
-  error.name = 'ConfigError'
-  return error
-}
-
-beforeEach(() => {
-  vi.clearAllMocks()
-  mocks.loadAiProviderStatus.mockResolvedValue(CONTEXT)
-})
-
-afterEach(() => {
-  setTty(ttyState.stdin === true)
-  vi.restoreAllMocks()
-})
-
-describe('providerHandler', () => {
+describe('provider command', () => {
   it('shows the picker with the current choice and the config dir', async () => {
-    setTty(true)
-    mocks.pickAiProvider.mockResolvedValue('google')
-
-    expect(await providerHandler({ config: 'custom.json' })).toBe(0)
-    expect(mocks.loadAiProviderStatus).toHaveBeenCalledWith({ configFile: 'custom.json' })
-    expect(mocks.pickAiProvider).toHaveBeenCalledWith(DETECTIONS, { cwd: '/project', current: 'claude-code' })
+    const test = harness({ tty: true, picked: 'google' })
+    expect(await test.run({ config: 'custom.json' })).toBe(0)
+    expect(test.providerStatus).toHaveBeenCalledWith({ configFile: 'custom.json', cwd: '/project' })
+    expect(test.pickProvider).toHaveBeenCalledWith(DETECTIONS, { cwd: '/project', current: 'claude-code' })
   })
 
   it('omits current when nothing is selected', async () => {
-    setTty(true)
-    mocks.loadAiProviderStatus.mockResolvedValue({ ...CONTEXT, selection: null })
-    mocks.pickAiProvider.mockResolvedValue('google')
-
-    await providerHandler({})
-    expect(mocks.pickAiProvider).toHaveBeenCalledWith(DETECTIONS, { cwd: '/project' })
+    const test = harness({ tty: true, picked: 'google', status: { ...CONTEXT, selection: null } })
+    await test.run({})
+    expect(test.pickProvider).toHaveBeenCalledWith(DETECTIONS, { cwd: '/project' })
   })
 
   it('exits 130 when the picker is cancelled', async () => {
-    setTty(true)
-    mocks.pickAiProvider.mockResolvedValue(undefined)
-    expect(await providerHandler({})).toBe(130)
+    expect(await harness({ tty: true }).run({})).toBe(130)
   })
 
   it('warns when LEXAFLOW_AI_PROVIDER still overrides the choice', async () => {
-    setTty(true)
-    mocks.loadAiProviderStatus.mockResolvedValue({
-      ...CONTEXT,
-      selection: { provider: 'codex', source: 'env', modelSource: 'default' },
-    })
-    mocks.pickAiProvider.mockResolvedValue('google')
-
-    expect(await providerHandler({})).toBe(0)
-    expect(mocks.warn).toHaveBeenCalledWith(expect.stringContaining('LEXAFLOW_AI_PROVIDER=codex'))
+    const test = harness({ tty: true, picked: 'google', status: { ...CONTEXT, selection: { provider: 'codex', source: 'env', modelSource: 'default' } } })
+    expect(await test.run({})).toBe(0)
+    expect(test.stderr()).toContain('LEXAFLOW_AI_PROVIDER=codex')
   })
 
   it('exits 2 with AI_PICKER_NOT_TTY without --list in a non-TTY, before detecting', async () => {
-    setTty(false)
-
-    expect(await providerHandler({})).toBe(2)
-    expect(mocks.error).toHaveBeenCalledWith(expect.stringMatching(/^AI_PICKER_NOT_TTY/))
-    expect(mocks.loadAiProviderStatus).not.toHaveBeenCalled()
-    expect(mocks.pickAiProvider).not.toHaveBeenCalled()
+    const test = harness()
+    expect(await test.run({})).toBe(2)
+    expect(test.stderr()).toMatch(/^AI_PICKER_NOT_TTY: /)
+    expect(test.providerStatus).not.toHaveBeenCalled()
+    expect(test.pickProvider).not.toHaveBeenCalled()
   })
 
-  it('prints the table with --list in a non-TTY', async () => {
-    setTty(false)
-
-    expect(await providerHandler({ list: true })).toBe(0)
-    const lines = mocks.log.mock.calls.map(call => String(call[0]))
-    expect(lines).toEqual(renderProviderTable(DETECTIONS, CONTEXT.selection))
-    expect(mocks.pickAiProvider).not.toHaveBeenCalled()
+  it('prints the table to stdout with --list', async () => {
+    const test = harness()
+    expect(await test.run({ list: true })).toBe(0)
+    expect(test.stdout()).toBe(`${renderProviderTable(DETECTIONS, CONTEXT.selection).join('\n')}\n`)
+    expect(test.stderr()).toBe('')
+    expect(test.pickProvider).not.toHaveBeenCalled()
   })
 
-  it('prints detections and selection as JSON with --list --json', async () => {
-    setTty(false)
-    const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
-
-    expect(await providerHandler({ list: true, json: true })).toBe(0)
-    expect(JSON.parse(String(write.mock.calls[0]![0]))).toEqual({ detections: DETECTIONS, selection: CONTEXT.selection })
-  })
-
-  it('prints a null selection in JSON', async () => {
-    mocks.loadAiProviderStatus.mockResolvedValue({ ...CONTEXT, selection: null })
-    const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
-
-    await providerHandler({ list: true, json: true })
-    expect(JSON.parse(String(write.mock.calls[0]![0]))).toMatchObject({ selection: null })
+  it('prints detections and selection as JSON with --json', async () => {
+    const test = harness({ json: true })
+    expect(await test.run({ json: true })).toBe(0)
+    expect(JSON.parse(test.stdout())).toEqual({ detections: DETECTIONS, selection: CONTEXT.selection })
+    const none = harness({ json: true, status: { ...CONTEXT, selection: null } })
+    await none.run({ list: true, json: true })
+    expect(JSON.parse(none.stdout())).toMatchObject({ selection: null })
   })
 
   it('prints detections, then the selection error, and exits 2 with --list', async () => {
-    mocks.loadAiProviderStatus.mockResolvedValue({ ...CONTEXT, selection: null, selectionError: 'AI_PROVIDER_UNKNOWN: "nope"' })
-
-    expect(await providerHandler({ list: true })).toBe(2)
-    expect(mocks.log.mock.calls.map(call => String(call[0]))).toEqual(renderProviderTable(DETECTIONS, null))
-    expect(mocks.error).toHaveBeenCalledWith('AI_PROVIDER_UNKNOWN: "nope"')
-    expect(mocks.error.mock.invocationCallOrder[0]).toBeGreaterThan(mocks.log.mock.invocationCallOrder.at(-1)!)
+    const test = harness({ status: { ...CONTEXT, selection: null, selectionError: 'AI_PROVIDER_UNKNOWN: "nope"' } })
+    expect(await test.run({ list: true })).toBe(2)
+    expect(test.stdout()).toBe(`${renderProviderTable(DETECTIONS, null).join('\n')}\n`)
+    expect(test.stderr()).toBe('AI_PROVIDER_UNKNOWN: "nope"\n')
   })
 
   it('adds the selection error to JSON and exits 2', async () => {
-    mocks.loadAiProviderStatus.mockResolvedValue({ ...CONTEXT, selection: null, selectionError: 'AI_PROVIDER_UNKNOWN: "nope"' })
-    const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
-
-    expect(await providerHandler({ list: true, json: true })).toBe(2)
-    expect(JSON.parse(String(write.mock.calls[0]![0]))).toEqual({
-      detections: DETECTIONS,
-      selection: null,
-      error: 'AI_PROVIDER_UNKNOWN: "nope"',
-    })
+    const test = harness({ json: true, status: { ...CONTEXT, selection: null, selectionError: 'AI_PROVIDER_UNKNOWN: "nope"' } })
+    expect(await test.run({ list: true, json: true })).toBe(2)
+    expect(JSON.parse(test.stdout())).toEqual({ detections: DETECTIONS, selection: null, error: 'AI_PROVIDER_UNKNOWN: "nope"' })
   })
 
   it('warns about a selection error and still shows the picker', async () => {
-    setTty(true)
-    mocks.loadAiProviderStatus.mockResolvedValue({ ...CONTEXT, selection: null, selectionError: 'AI_PROVIDER_UNKNOWN: "nope"' })
-    mocks.pickAiProvider.mockResolvedValue('google')
-
-    expect(await providerHandler({})).toBe(0)
-    expect(mocks.warn).toHaveBeenCalledWith('AI_PROVIDER_UNKNOWN: "nope"')
-    expect(mocks.pickAiProvider).toHaveBeenCalledWith(DETECTIONS, { cwd: '/project' })
+    const test = harness({ tty: true, picked: 'google', status: { ...CONTEXT, selection: null, selectionError: 'AI_PROVIDER_UNKNOWN: "nope"' } })
+    expect(await test.run({})).toBe(0)
+    expect(test.stderr()).toBe('AI_PROVIDER_UNKNOWN: "nope"\n')
+    expect(test.pickProvider).toHaveBeenCalledWith(DETECTIONS, { cwd: '/project' })
   })
 
-  it('exits 2 on config errors', async () => {
-    mocks.loadAiProviderStatus.mockRejectedValue(configError('AI_PROVIDER_UNKNOWN: bad'))
-
-    expect(await providerHandler({ list: true })).toBe(2)
-    expect(mocks.error).toHaveBeenCalledWith('AI_PROVIDER_UNKNOWN: bad')
+  it('reports config errors with exit 2, also as one JSON document', async () => {
+    const text = harness({ status: new ConfigError('AI_PROVIDER_UNKNOWN: bad') })
+    expect(await text.run({ list: true })).toBe(2)
+    expect(text.stderr()).toBe('AI_PROVIDER_UNKNOWN: bad\n')
+    const json = harness({ json: true, status: new ConfigError('AI_PROVIDER_UNKNOWN: bad') })
+    expect(await json.run({ json: true })).toBe(2)
+    expect(JSON.parse(json.stdout())).toEqual({ error: { code: 'AI_PROVIDER_UNKNOWN', message: 'AI_PROVIDER_UNKNOWN: bad' } })
   })
 })
 

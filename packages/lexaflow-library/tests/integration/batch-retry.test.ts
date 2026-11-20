@@ -9,6 +9,7 @@ import { flagTranslation } from '../../src/core/qa.js'
 import type { LexaflowConfig, TranslationConfig } from '../../src/types/config.js'
 import { translatorModel } from '../unit/adapters/ai/mock-model.js'
 import type { PromptItem } from '../unit/adapters/ai/mock-model.js'
+import { testConfig, translationConfig } from '../support/config.js'
 
 const testDirs: string[] = []
 
@@ -57,9 +58,9 @@ async function run(
     rateLimit: { rpm: 100_000, tpm: 100_000_000 },
     ...options.ai,
   })
-  const translation: TranslationConfig = { concurrency: 1, retries: options.retries ?? 2, failureMode: 'continue' }
+  const translation: TranslationConfig = translationConfig({ concurrency: 1, retries: options.retries ?? 2, failureMode: 'continue' })
   const model = translatorModel(answer)
-  const config: LexaflowConfig = {
+  const config = testConfig({
     sourceLocale: 'de',
     targetLocales: ['es'],
     sourceFiles: ['common.json'],
@@ -81,7 +82,7 @@ async function run(
     },
     adapter: 'ai',
     ai,
-  }
+  })
   const adapter = new AiAdapter(ai, translation, { model })
   adapter.checkStatus = async () => ({ available: true })
   const result = await runPipeline({

@@ -17,3 +17,4 @@ packages/lexaflow/tests/unit/.git-merge-*
 tests/consumers/.work/
 tests/consumers/evidence/
 .lexaflow-batch.json
+coverage/

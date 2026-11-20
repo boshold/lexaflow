@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
+import { APICallError } from 'ai'
 import { AiAdapter } from '../../src/adapters/ai/adapter.js'
 import { AiConfigSchema } from '../../src/adapters/ai/schema.js'
 import { AgentError } from '../../src/adapters/ai/agent/errors.js'
@@ -69,6 +70,33 @@ describe('inline flagged review in the grouped pipeline', () => {
     expect(await f.values()).toEqual({ edit: 'Edit delivery', open: 'Open crane' })
     expect(reviewPayload(adapter.reviewModel)[0]?.items.map(item => item.flags)).toEqual([['leftover: source-language words: Lieferung']])
     expect(JSON.stringify(adapter.reviewModel.doGenerateCalls)).not.toContain('Kran öffnen')
+  })
+
+  it('retries an answer the write gate would refuse with the gate reason and writes the good retry', async () => {
+    const f = await fixture({ open: 'Kran öffnen' }, { outputFormat: 'vue-i18n', ai: { provider: 'google', review: false }, translation: { retries: 1 } })
+    const adapter = realAdapter([translated('Open { crane'), translated('Open crane')])
+    const result = await runGroupedPipeline({ ...f.context, createAdapter: adapter.createAdapter })
+    expect(result).toMatchObject({ translated: 1, failed: 0 })
+    expect(await f.values()).toEqual({ open: 'Open crane' })
+    expect(JSON.stringify(adapter.model.doGenerateCalls[1]?.prompt).match(/problem[^}]{0,300}/)?.[0]).toContain('Protected literal tokens')
+    expect(JSON.stringify(adapter.model.doGenerateCalls[1]?.prompt)).toContain('keep every <x> token of the source unchanged')
+  })
+
+  it('writes and locks paid translations when the review model is missing, then stops fatal', async () => {
+    const f = await fixture({ edit: 'Lieferung bearbeiten', open: 'Kran öffnen' }, { ai: { provider: 'google', review: 'flagged', reviewModel: 'gemini-typo' } })
+    const missing = new APICallError({ message: 'models/gemini-typo is not found', url: 'https://example.invalid', requestBodyValues: {}, statusCode: 404,
+      responseBody: JSON.stringify({ error: { code: 404, status: 'NOT_FOUND', message: 'models/gemini-typo is not found' } }), isRetryable: false })
+    const adapter = realAdapter([translated('Edit Lieferung', 'Open crane')], [missing])
+    const result = await runGroupedPipeline({ ...f.context, createAdapter: adapter.createAdapter })
+    expect(result.stopped).toMatchObject({ reason: 'fatal', message: expect.stringContaining('review model "gemini-typo"') })
+    expect(result.stopped?.message).toContain('every value of en was written')
+    expect(await f.values()).toEqual({ edit: 'Edit Lieferung', open: 'Open crane' })
+    expect(Object.keys((await f.lock()).groups)).toHaveLength(2)
+    expect(adapter.reviewModel.doGenerateCalls).toHaveLength(1)
+
+    const rerun = realAdapter([])
+    expect(await runGroupedPipeline({ ...f.context, createAdapter: rerun.createAdapter })).toMatchObject({ translated: 0 })
+    expect(rerun.requests).toHaveLength(0)
   })
 
   it('uses unselected catalog output evidence to identify native target words before key filters', async () => {

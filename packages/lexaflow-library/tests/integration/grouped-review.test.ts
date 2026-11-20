@@ -17,11 +17,16 @@ import { createGroupedInspectionServices } from '../../src/core/grouped-status.j
 import { parseQaBaseline, serializeQaBaseline } from '../../src/core/qa-baseline.js'
 import { parseGroupLock, serializeGroupLock } from '../../src/lock/v8-codec.js'
 import { transactionJournalPath } from '../../src/lock/transaction.js'
-import type { ReviewRequest, ReviewResult, TranslationAdapter } from '../../src/types/adapter.js'
+import type { ReviewRequest, ReviewResult, TranslateBatchRequest, TranslationAdapter } from '../../src/types/adapter.js'
 import type { GroupEngineServices } from '../../src/types/group-engine.js'
+import { translationConfig } from '../support/config.js'
 
 const directories: string[] = []
 afterEach(async () => { vi.restoreAllMocks(); for (const dir of directories.splice(0)) await rm(dir, { recursive: true, force: true }) })
+/** The review context without its review estimator, for a translate run */
+function pipelineContext({ estimateOffline: _review, ...context }: GroupedReviewContext): Omit<GroupedReviewContext, 'estimateOffline'> {
+  return context
+}
 async function fixture(source: unknown = { hello: 'Open settings' }, overrides: Record<string, unknown> = {}) {
   const cwd = await mkdtemp(resolve('.grouped-review-'))
   directories.push(cwd)
@@ -29,12 +34,12 @@ async function fixture(source: unknown = { hello: 'Open settings' }, overrides: 
   const config = { sourceLocale: 'en', targetLocales: ['de'], sourceFiles: ['source.json'], outputDir: 'out', outputFormat: 'vue-i18n', adapter: 'fake', ...overrides }
   const calls: ReviewRequest[] = []
   const adapter: TranslationAdapter = { name: 'fake', checkStatus: vi.fn(async () => ({ available: true })), validateConfig() {},
-    translateBatch: async request => ({ translations: request.texts.map(text => ({ id: text.id, translatedValue: text.value })) }),
-    review: vi.fn(async request => { calls.push(request); return { corrections: [], confirmedIds: request.texts.map(text => text.id), failed: 0, dropped: 0, notSent: 0 } }) }
+    translateBatch: async (request: TranslateBatchRequest) => ({ translations: request.texts.map(text => ({ id: text.id, translatedValue: text.value })) }),
+    review: vi.fn<NonNullable<TranslationAdapter['review']>>(async request => { calls.push(request); return { corrections: [], confirmedIds: request.texts.map(text => text.id), failed: 0, dropped: 0, notSent: 0 } }) }
   const createAdapter = vi.fn(() => adapter)
   const context: GroupedReviewContext = { config, sources: [{ file: 'source.json', namespace: '' }], cwd, createAdapter }
-  await runGroupedPipeline({ ...context, adapter })
-  const respond = (run: (request: ReviewRequest) => ReviewResult | Promise<ReviewResult>) => { adapter.review = vi.fn(async request => { calls.push(request); return run(request) }) }
+  await runGroupedPipeline({ ...pipelineContext(context), adapter })
+  const respond = (run: (request: ReviewRequest) => ReviewResult | Promise<ReviewResult>) => { adapter.review = vi.fn<NonNullable<TranslationAdapter['review']>>(async request => { calls.push(request); return run(request) }) }
   const lock = async () => parseGroupLock(await readFile(join(cwd, '.lexaflow-lock.json'), 'utf8'), join(cwd, '.lexaflow-lock.json'))
   const output = async (locale = 'de') => z.unknown().parse(JSON.parse(await readFile(join(cwd, `out/${locale}.json`), 'utf8')))
   const bytes = (file = 'out/de.json') => readFile(join(cwd, file), 'utf8')
@@ -390,7 +395,7 @@ describe('grouped standalone flagged review', () => {
     const model = scriptedModel([{ json: { confirmedIds: [], corrections: [{ id: '1', text: '',
       forms: [{ category: 'other', text: 'Suma: <x id="1">count</x>' }], reason: 'Use the glossary' }] } }])
     const context: GroupedReviewContext = { ...f.context, createAdapter: () => new AiAdapter(AiConfigSchema.parse({ ...ai, apiKey: 'fixture' }),
-      { concurrency: 1, retries: 0, failureMode: 'continue' }, { model, reviewModel: model, pipePlurals: true, pipePluralCategories: true, protectVueI18nSyntax: true }) }
+      translationConfig({ concurrency: 1, retries: 0, failureMode: 'continue' }), { model, reviewModel: model, pipePlurals: true, pipePluralCategories: true, protectVueI18nSyntax: true }) }
     const first = await reviewGroupedMessages(context, { checks: ['glossary'] })
     expect(first.locales[0]).toMatchObject({ toReview: 1, corrected: 1, dropped: 0, failed: 0 })
     expect(first.correctedIds.pl).toEqual(['["",["total"]]'])
@@ -404,7 +409,7 @@ describe('grouped standalone flagged review', () => {
     const f = await fixture({ mouse: 'Move the mouse', tree: 'Plant a tree' }, { adapter: 'ai', ai: { provider: 'google', batchSize: 1, termNotes: { mice: { note: 'the pointing device, never the animal', forms: ['mouse'] } } } })
     const reviewModel = scriptedModel([{ json: { confirmedIds: ['1'], corrections: [] } }, { json: { confirmedIds: ['1'], corrections: [] } }])
     const context: GroupedReviewContext = { ...f.context, createAdapter: config => new AiAdapter(AiConfigSchema.parse({ ...config.ai, apiKey: 'not-a-real-key' }),
-      { concurrency: 1, retries: 0, failureMode: 'continue' }, { model: reviewModel, reviewModel, pipePlurals: true, protectVueI18nSyntax: true }) }
+      translationConfig({ concurrency: 1, retries: 0, failureMode: 'continue' }), { model: reviewModel, reviewModel, pipePlurals: true, protectVueI18nSyntax: true }) }
     expect((await reviewGroupedMessages(context, unchangedOptions())).locales[0]?.unchanged).toBe(2)
     const prompts = reviewModel.doGenerateCalls.map(call => JSON.stringify(call.prompt))
     expect(prompts.filter(prompt => prompt.includes('the pointing device, never the animal'))).toHaveLength(1)
@@ -428,7 +433,7 @@ describe('grouped standalone flagged review', () => {
     await machineOutput(f, { first: 'Menü', second: 'Öffnen' })
     const model = scriptedModel([{ json: { confirmedIds: ['1', '2'], corrections: [] } }])
     const context: GroupedReviewContext = { ...f.context, createAdapter: () => new AiAdapter(AiConfigSchema.parse({ provider: 'google', apiKey: 'not-a-real-key' }),
-      { concurrency: 1, retries: 0, failureMode: 'continue' }, { model, reviewModel: model, pipePlurals: true, protectVueI18nSyntax: true }) }
+      translationConfig({ concurrency: 1, retries: 0, failureMode: 'continue' }), { model, reviewModel: model, pipePlurals: true, protectVueI18nSyntax: true }) }
     expect((await reviewGroupedMessages(context, { checks: ['length'] })).locales[0]?.unchanged).toBe(2)
     expect(model.doGenerateCalls).toHaveLength(1)
     const prompt = JSON.stringify(model.doGenerateCalls[0]?.prompt)
@@ -469,7 +474,7 @@ describe('grouped standalone flagged review', () => {
     const context = { ...f.context, config: { ...f.config, output: { path: '{outputDir}/{locale}/{namespace}.json' } },
       sources: [{ file: 'source.json', namespace: 'a' }, { file: 'second.json', namespace: 'b' }] }
     await rm(join(f.cwd, '.lexaflow-lock.json'))
-    await runGroupedPipeline({ ...context, adapter: f.adapter })
+    await runGroupedPipeline({ ...pipelineContext(context), adapter: f.adapter })
     f.respond(async request => {
       await writeFile(join(f.cwd, 'source.json'), '{"hello":"Changed source"}')
       return { ...confirmed(request), confirmedIds: [], corrections: request.texts.map(text => ({ id: text.id, translatedValue: 'Einstellungen öffnen' })) }
@@ -505,7 +510,7 @@ describe('grouped standalone flagged review', () => {
     await machineOutput(f, { count: '{count} invoices' }, 'ja')
     const model = scriptedModel([{ json: { confirmedIds: [], corrections: [{ id: '1', text: '<x id="1">count</x> 件の請求書', reason: 'Translate the count label' }] } }])
     const context: GroupedReviewContext = { ...f.context, createAdapter: () => new AiAdapter(AiConfigSchema.parse({ provider: 'google', apiKey: 'not-a-real-key' }),
-      { concurrency: 1, retries: 0, failureMode: 'continue' }, { model, reviewModel: model, pipePlurals: true, protectVueI18nSyntax: true }) }
+      translationConfig({ concurrency: 1, retries: 0, failureMode: 'continue' }), { model, reviewModel: model, pipePlurals: true, protectVueI18nSyntax: true }) }
     const result = await reviewGroupedMessages(context, { checks: ['leftover'] })
     expect(result.locales[0]).toMatchObject({ toReview: 1, corrected: 1, dropped: 0 })
     expect(await f.output('ja')).toEqual({ count: '{count} 件の請求書' })
@@ -520,7 +525,7 @@ describe('grouped standalone flagged review', () => {
     const before = await f.bytes()
     const model = scriptedModel([{ json: { confirmedIds: [], corrections: [{ id: '1', text: '', forms: value.split(' | ').map((text, index) => ({ category: index === 0 ? 'one' : 'other', text })), reason: 'Translate the label' }] } }])
     const context: GroupedReviewContext = { ...f.context, createAdapter: () => new AiAdapter(AiConfigSchema.parse({ provider: 'google', apiKey: 'not-a-real-key' }),
-      { concurrency: 1, retries: 0, failureMode: 'continue' }, { model, reviewModel: model, pipePlurals: true, protectVueI18nSyntax: true }) }
+      translationConfig({ concurrency: 1, retries: 0, failureMode: 'continue' }), { model, reviewModel: model, pipePlurals: true, protectVueI18nSyntax: true }) }
     const result = await reviewGroupedMessages(context, { checks: ['unchanged'] })
     if (value === 'Eine | Andere') {
       expect(result.locales[0]).toMatchObject({ corrected: 1, dropped: 0 })

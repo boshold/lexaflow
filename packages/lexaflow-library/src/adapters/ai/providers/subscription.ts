@@ -20,6 +20,7 @@ function classifyFatal(error: unknown): FatalProviderError | undefined {
     case 'sdk-missing':
     case 'cli-missing':
     case 'tool-use':
+    case 'unsupported':
       return kind
     default:
       return undefined

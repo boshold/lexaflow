@@ -1,5 +1,72 @@
 # Changelog
 
+## 0.9.0
+
+See [Migrating to 0.9](docs/migration-0.9.md) for what to change.
+
+### Breaking
+
+- Exit codes: 0 success; 1 the work failed (pending or failed values, provider error, deadline, conflict or recovery, QA findings, a failed write (`WRITE_FAILED`), a fatal stop, adopt, merge, import, internal errors); 2 usage or configuration error; 3 only for `--check` (or `--ci`) with unresolved work; 4 a quota, budget or batch stop; 129, 130 and 143 for SIGHUP, SIGINT and SIGTERM. Scripts that treated 3 as "work failed" must check for 1.
+- Config: `extends`, `$env`/`$development`/`$production` sections and `.lexaflowrc*` files now fail with `CONFIG_LOAD_FAILED` instead of being ignored, and `package.json` config is no longer read. Import shared settings and spread them in `lexaflow.config.ts`.
+- Config types are derived from the zod schemas: `LexaflowConfig` is the resolved shape with every default required (`handWrittenLocales`, `translation.mode`, `translation.humanEdits`, `validation.linkFallbackLocales`, `validation.htmlMessages`), `ai` is the resolved provider config and the `DEFAULT_*` constants are readonly. Use `LexaflowConfigInput` for what users write. New `AdapterConfig`.
+- `LoadConfigOptions.overrides` is a `LexaflowConfigInput` and is deep-merged; a new `defaults` option sits below the config files.
+- CLI exports: `program`, `resolveConfigOption`, the per-command handler modules and `EXIT_CANCELLED` are removed.
+- Hand-written locales (`handWrittenLocales`): adopted (`baseline`) and accepted (`human`) values are no longer translated again when the source changes. They are kept, counted as `outdatedProtected` and reported with a `HAND_WRITTEN_OUTDATED` warning; they do not make `translate` or `--check` fail. Only machine values are refreshed. (#98)
+- `--reset-lock` on a readable lock resets only the selected locales.
+- Estimate: output, review thinking and schema tokens are now counted, so `--dry` numbers rise (about 57% in a smoke run). `--max-cost` gates each request on the high end of the estimate range (1.3 times the estimate while uncalibrated).
+- Review errors: a wrong `reviewModel` or a rejected key during review fails the run instead of warning "review skipped". With `review: 'flagged'`, the translations are written and locked and the run stops with reason `fatal` (exit 1) naming the model.
+- Retries: errors without a network code (any `TypeError`, other `code` values) are no longer retried. Backoff has 0 to 25% jitter.
+- Subscription providers (`claude-code`, `codex`) default to a 15 minute request timeout and retry a timeout at most once; on Windows they fail at once instead of being retried.
+- DeepL target mapping: `zh-TW`/`zh-HK`/`zh-MO` to `zh-HANT`, `en-AU`/`en-CA`/`en-NZ`/`en-IE`/`en-IN` to `en-GB`, `pt-AO` and other `pt-*` to `pt-PT`, `es-MX` and other Latin American `es-*` to `es-419`, `fr-CA`, `de-CH`/`de-LI` to `de-CH`, `no` to `nb`. An unsupported locale or an invalid `formalityPerLocale` is a config error before any request.
+- Library watch: `watch()` installs no SIGINT/SIGTERM handlers unless `handleSignals: true`. The CLI handles signals itself.
+- Nuxt: the module loads `lexaflow.config.*` (and `.local`) from the Nuxt root or the `configFile` option, defaults `outputFormat` to `nuxt-i18n`, needs Nuxt 4 (`nuxt ^4.0.0` peer dependency) and checks provider and key at startup with `watchOnDev`.
+- Plural and plain messages are sent in separate batches, so plain answers carry no plural forms (about a third less output on mixed catalogs; `--dry` estimates drop accordingly). Recorded Message Batches and prompt-cache prefixes of mixed batches miss once and are re-sent; the lock is unaffected.
+- `qa` reports new warnings on stored values (`uxxxx`, `control`, `entity`), which can fail a `qa` step in CI.
+
+### Added
+
+- `lexaflow recover` (`--dry-run`, `--json`) finishes or rolls back an interrupted write. The library exports `inspectGroupedRecovery` and `recoverGroupedTransaction`.
+- `translate --check`, `--dry` and `status` list pending keys per locale with their reason (`blocked`, `missing`, `invalid`, `stale`, `untracked`, `drift`, `count`). The text shows ten per locale; JSON has `pendingGroups` (at most 50 per locale) and `pendingGroupsOmitted`. (#90)
+- Estimate range: `--dry` and the pre-run estimate print low, mid and high per locale and in total, and whether earlier runs calibrated them (`estimate.range`). Calibration data goes to `.lexaflow-calibration.json` next to the lock; `ai.calibration: false` turns it off. `init` and `lock setup-git` git-ignore the file.
+- The usage summary lists each model when translation and review use different models. (#78)
+- `status` and the translate summary show kept outdated hand-written values; the Nuxt build logs a warning for them.
+- `ai.requestTimeoutMs` (1 s to 1 h; default 120 s for translation, 300 s for review). A stalled request is aborted and retried. (#103)
+- Admission: every AI answer passes the shared checks and the write gate before it is accepted. A refused answer is retried with the real reason, so an answer the write gate would refuse is no longer paid for and then discarded. Findings the gate does not enforce get at most max(5, 3% of items) extra retries per locale; past that they are left to `qa`. A write-gate refusal now names its reason.
+- `ADMISSION_SOFT_BUDGET_EXHAUSTED` info diagnostic with the number of answers accepted with soft findings.
+- New qa checks: `uxxxx`, `control`, `entity` (warning) and `artefact`, `duplicate`, `truncation` (info).
+- `SOURCE_LINK_KEY_FUSED` warning when a source link swallows the text after it (`@:privacy.`).
+- `LOCK_REPLACED` when an unreadable lock is replaced by `--reset-lock`.
+- `ConfigLoadError` (`CONFIG_LOAD_FAILED`) with file, line and column. Errors show code, file and position in text and `--json`; `--verbose` adds the cause chain.
+- `glossary suggest` and `lock setup-git` accept `--json`; `--json --help` prints one JSON document. Data goes to stdout, logs to stderr.
+- Library exports: `PendingGroup`, `PendingReason`, `PendingReasonSchema`, `EstimateRange`, `admitCandidate`, `restoreMemberAnswer` and the check registry types.
+
+### Fixed
+
+- `qa` reported a `placeholders` error for a target that writes a linked message as `@:{'key'}` where the source has `@:key` (models do this in languages without spaces, and the write gate accepts it). Both spellings now count as the same link.
+- One unwritable value or locale no longer aborts `translate` and discards paid translations; it is reported as `WRITE_FAILED` and only the affected values are held back.
+- A leaf turned into a namespace, or back, is reported as `OUTPUT_PATH_BLOCKED` with the remedy; `--prune` removes the blocking entry. Blocked groups are not sent to the provider.
+- A missing or unauthorized review model no longer discards paid translations, with `review: 'flagged'` and with `review: true`. Finished batches are written, the rest stays pending and the run stops with reason `fatal`. Tool use by an agent during review still discards the locale.
+- SIGINT, SIGTERM and SIGHUP stop translate, review and recover gracefully and keep finished work; a second signal exits at once. Read-only commands exit at once; adopt, merge, import, qa and glossary suggest finish their write first.
+- All CLI output passes a secret redactor; long ids that are not secrets (such as in paths) are no longer redacted.
+- The engine throws `ConfigError` instead of a raw `ZodError`.
+- Baseline and glossary files are written atomically.
+- The lock merge driver names each conflicting entry (`LOCK_MERGE_CONFLICT: [locale] <group>`).
+- `adopt` reports `cleared` values.
+- Watch survives write contention and a lock in the middle of a git merge.
+- Stale write guards: a guard with a reused PID or from an earlier boot is reclaimed only when the machine id matches; guards of other hosts or containers are never reclaimed. Recovery cannot deadlock on guards outside the config, refuses journal resources outside the project and recovers after a locale, namespace or `output.path` change.
+- vue-i18n links next to letters (Japanese, Chinese) no longer fail the write gate; they are written as `@:{'key'}`, and the gate treats `@:a` and `@:{'a'}` as equal.
+- `--max-cost` no longer aborts the retry after a 5xx, 429 or network failure; retries respect `translation.concurrency`.
+- DeepL: an exhausted quota stops the run as a quota stop, a rejected key fails at once, 5xx answers are retried.
+- Message Batch polling survives short API outages; batches that stay invalid stop after 6 requests.
+- Gemini flash models get flash rate limits (free 10 rpm, paid 1000; flash-lite 15 and 4000).
+- The Anthropic status check uses `ANTHROPIC_BASE_URL`; codex remembers models that reject minimal effort.
+- The prompt cache is reused across locales.
+- Offline `--dry` uses the vue pipe rule (#71); the tokenizer fallback warns.
+
+### Performance
+
+- `status`, `qa`, `validate` and a translate with nothing to do are about 3 times faster on large catalogs (5,000 keys in 3 locales: `status` 6.8 s to 1.5 s).
+
 ## 0.8.8
 
 ### Fixed

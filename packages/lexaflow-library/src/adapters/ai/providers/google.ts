@@ -3,7 +3,7 @@ import { z } from 'zod'
 import type { ReasoningLevel } from '../../../types/config.js'
 import { PROVIDER_INFO } from '../provider-info.js'
 import { apiError, parseErrorBody, requireApiKey, retryAfterHeader } from './shared.js'
-import type { FatalProviderError, ProviderDefinition } from './shared.js'
+import type { FatalProviderError, ProviderDefinition, ProviderLimits } from './shared.js'
 
 const GoogleErrorDataSchema = z.object({
   error: z.object({
@@ -97,11 +97,27 @@ function googleMinimumReasoning(model: string): ReasoningLevel {
   return major > 3 || minor >= 7 ? 'low' : 'minimal'
 }
 
+type GoogleModelFamily = 'flash-lite' | 'flash' | 'other'
+
+/** By model family, so new versions get their family's limits; pro and unknown models get the strictest */
+const GOOGLE_LIMITS: Record<GoogleModelFamily, Record<'free' | 'paid', ProviderLimits>> = {
+  'flash-lite': { free: { rpm: 15, tpm: 250_000 }, paid: { rpm: 4_000, tpm: 4_000_000 } },
+  'flash': { free: { rpm: 10, tpm: 250_000 }, paid: { rpm: 1_000, tpm: 1_000_000 } },
+  'other': { free: { rpm: 5, tpm: 250_000 }, paid: { rpm: 150, tpm: 1_000_000 } },
+}
+
+function googleModelFamily(model: string): GoogleModelFamily {
+  const name = model.toLowerCase().replace(/^models\//, '')
+  if (!name.startsWith('gemini-')) return 'other'
+  if (/-flash-lite(?:-|$)/.test(name)) return 'flash-lite'
+  return /-flash(?:-|$)/.test(name) ? 'flash' : 'other'
+}
+
 function googleClassifyFatal(error: unknown): FatalProviderError | undefined {
   const callError = apiError(error)
   if (!callError) return undefined
   const message = googleData(error)?.error.message ?? parseErrorBody(error).message ?? callError.message
-  if (callError.statusCode === 403 || (callError.statusCode === 400 && /API key not valid/i.test(message))) {
+  if (callError.statusCode === 401 || callError.statusCode === 403 || (callError.statusCode === 400 && /API key not valid/i.test(message))) {
     return 'auth'
   }
   return callError.statusCode === 404 ? 'model' : undefined
@@ -115,12 +131,7 @@ export const google: ProviderDefinition = {
       headers: { 'x-goog-api-key': apiKey },
     }),
     // Approximate defaults, 2026-09. Provider 429 responses are authoritative.
-    limits: (tier, model) => {
-      if (tier === 'paid') {
-        return model === 'gemini-2.5-flash' ? { rpm: 1_000, tpm: 1_000_000 } : { rpm: 150, tpm: 1_000_000 }
-      }
-      return model === 'gemini-2.5-flash' ? { rpm: 10, tpm: 250_000 } : { rpm: 5, tpm: 250_000 }
-    },
+    limits: (tier, model) => GOOGLE_LIMITS[googleModelFamily(model)][tier],
     minReasoning: googleMinimumReasoning,
     providerOptions: () => ({}),
     isDailyQuotaError: googleIsDailyQuotaError,

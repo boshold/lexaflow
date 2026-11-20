@@ -1,5 +1,7 @@
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Writable } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { composeGroupEngine } from '../../src/api/group-engine.js'
 import { suggestGlossary } from '../../src/core/glossary.js'
@@ -8,18 +10,24 @@ import { GroupConfigSchema } from '../../src/types/group-engine.js'
 import type { GroupEngineServices } from '../../src/types/group-engine.js'
 import type { AdapterEstimate, AdapterUsage, TranslateBatchRequest, TranslateBatchResult, TranslationAdapter } from '../../src/types/adapter.js'
 
-const cli = vi.hoisted(() => ({ createEngine: vi.fn(), loadConfig: vi.fn(), log: vi.fn(), error: vi.fn(), warn: vi.fn() }))
+const cli = vi.hoisted(() => ({ createEngine: vi.fn(), loadConfig: vi.fn(), output: '' }))
 vi.mock('@bosdev/lexaflow-library', async importOriginal => ({
   ...await importOriginal<typeof import('@bosdev/lexaflow-library')>(),
   createLoadedEngine: cli.createEngine,
   loadLexaflowConfigWithSources: cli.loadConfig,
-  createLogger: () => ({ log: cli.log, error: cli.error, warn: cli.warn, info: vi.fn(), debug: vi.fn() }),
 }))
-import { glossarySuggestHandler } from '../../../lexaflow/src/cli/commands/glossary.js'
+import { createRuntimeHandlers } from '../../../lexaflow/src/cli/grouped-runtime.js'
+import { createJsonReporter } from '../../../lexaflow/src/cli/json-reporter.js'
+
+function glossarySuggestHandler(options: Record<string, unknown>, cwd: string) {
+  const sink = new Writable({ write(chunk: Buffer, _encoding, done) { cli.output += chunk.toString(); done() } })
+  const reporter = createJsonReporter({ json: false, stdout: sink, stderr: sink, env: {}, isTTY: false })
+  return createRuntimeHandlers({ cwd, reporter }).glossarySuggest(options)
+}
 
 const directories: string[] = []
 afterEach(async () => { for (const directory of directories.splice(0)) await rm(directory, { recursive: true, force: true }) })
-beforeEach(() => vi.clearAllMocks())
+beforeEach(() => { vi.clearAllMocks(); cli.output = '' })
 
 const source = { 'crane.label': 'Kran', 'crane.action': 'Kran bestellen', 'fork.label': 'Gabel', 'fork.action': 'Gabel bestellen',
   brand: { $value: 'Privatebrand', $raw: true }, otherBrand: { $value: 'Privatebrand', $raw: true } }
@@ -55,7 +63,7 @@ function fixture(translate?: (request: TranslateBatchRequest) => TranslateBatchR
 }
 
 async function outputFile() {
-  const cwd = await mkdtemp(resolve('.grouped-glossary-'))
+  const cwd = await mkdtemp(join(tmpdir(), 'lexaflow-grouped-glossary-'))
   directories.push(cwd)
   return { cwd, out: join(cwd, 'glossary.json') }
 }
@@ -109,43 +117,43 @@ describe('grouped glossary compatibility', () => {
 
   it('retains CLI reference options and writes only additions, preserving other locales and file terms', async () => {
     const f = fixture()
-    const { out } = await outputFile()
+    const { cwd, out } = await outputFile()
     await writeFile(out, JSON.stringify({ tr: { Gabel: 'Çatal' }, fr: { Save: 'Enregistrer' } }))
-    expect(await glossarySuggestHandler({ locales: 'tr', out, fromGlossary: 'es', referenceMode: 'none' })).toBe(0)
+    expect(await glossarySuggestHandler({ locales: 'tr', out, fromGlossary: 'es', referenceMode: 'none' }, cwd)).toBe(0)
     expect(f.adapter.translateBatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ texts: [
       expect.objectContaining({ value: 'Kran', note: 'Used in: Kran bestellen' }),
     ] }))
     expect(JSON.parse(await readFile(out, 'utf8'))).toEqual({ tr: { Gabel: 'Çatal', Kran: 'tr:Kran' }, fr: { Save: 'Enregistrer' } })
-    expect(cli.log).toHaveBeenCalledWith(expect.stringContaining('Review it, then import it as ai.glossary.'))
+    expect(cli.output).toContain('Review it, then import it as ai.glossary.')
   })
 
   it('retains CLI dry estimates without translating or creating an output file', async () => {
     const f = fixture()
     const { cwd, out } = await outputFile()
-    expect(await glossarySuggestHandler({ locales: 'tr', out, fromGlossary: 'es', dry: true })).toBe(0)
+    expect(await glossarySuggestHandler({ locales: 'tr', out, fromGlossary: 'es', dry: true }, cwd)).toBe(0)
     expect(f.adapter.translateBatch).not.toHaveBeenCalled()
     expect(f.adapter.estimate).toHaveBeenCalledOnce()
     expect(await readdir(cwd)).toEqual([])
-    expect(cli.log).toHaveBeenCalledWith(expect.stringContaining('2 term(s) to translate; nothing sent'))
+    expect(cli.output).toContain('2 term(s) to translate; nothing sent')
   })
 
   it('retains CLI budget stop and existing file bytes', async () => {
     const f = fixture()
-    const { out } = await outputFile()
+    const { cwd, out } = await outputFile()
     const original = '{\n  "tr": { "Gabel": "Çatal" }\n}\n'
     await writeFile(out, original)
-    expect(await glossarySuggestHandler({ locales: 'tr', out, fromGlossary: 'es', maxCost: '0.01' })).toBe(4)
+    expect(await glossarySuggestHandler({ locales: 'tr', out, fromGlossary: 'es', maxCost: '0.01' }, cwd)).toBe(4)
     expect(f.adapter.translateBatch).not.toHaveBeenCalled()
     expect(await readFile(out, 'utf8')).toBe(original)
-    expect(cli.log).toHaveBeenCalledWith(expect.stringContaining('Estimate $0.02 exceeds budget $0.01'))
+    expect(cli.output).toContain('Estimate $0.02 exceeds budget $0.01')
   })
 
   it('writes accepted partial suggestions before reporting per-term failure', async () => {
     fixture(request => ({ translations: [{ id: request.texts[0]!.id, translatedValue: 'Çatal' }],
       errors: [{ id: request.texts[1]!.id, error: 'Rejected suggestion' }], usage: measure }))
-    const { out } = await outputFile()
-    expect(await glossarySuggestHandler({ locales: 'tr', out, fromGlossary: 'es', referenceMode: 'hint' })).toBe(3)
+    const { cwd, out } = await outputFile()
+    expect(await glossarySuggestHandler({ locales: 'tr', out, fromGlossary: 'es', referenceMode: 'hint' }, cwd)).toBe(1)
     expect(JSON.parse(await readFile(out, 'utf8'))).toEqual({ Gabel: 'Çatal' })
-    expect(cli.error).toHaveBeenCalledWith('[tr] Kran: Rejected suggestion')
+    expect(cli.output).toContain('[tr] Kran: Rejected suggestion')
   })
 })

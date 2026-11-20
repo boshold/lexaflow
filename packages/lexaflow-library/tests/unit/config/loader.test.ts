@@ -14,6 +14,7 @@ import { detectFramework, loadAiProviderStatus, loadLexaflowConfig } from '../..
 import { createEngine } from '../../../src/api/engine.js'
 import { ConfigError } from '../../../src/core/errors.js'
 import type { LexaflowConfig } from '../../../src/types/config.js'
+import type { LexaflowConfigInput } from '../../../src/api/define-config.js'
 import { resolveConfig } from '../../../src/config/resolve.js'
 import { resolveAdapter } from '../../../src/adapters/registry.js'
 
@@ -123,6 +124,17 @@ describe('loadLexaflowConfig', () => {
     expect(config.sourceLocale).toBe('en') // default applied
   })
 
+  it('defaults validation.htmlMessages from the output format', async () => {
+    const load = async (outputFormat: string) => {
+      const cwd = join(tmpDir, outputFormat)
+      mkdirSync(cwd)
+      writeFileSync(join(cwd, 'lexaflow.config.json'), JSON.stringify({ targetLocales: ['de'], sourceFiles: ['src/**/*.json'], outputFormat, deepl: { apiKey: 'test-key' } }))
+      return (await loadLexaflowConfig({ cwd })).validation.htmlMessages
+    }
+    expect(await load('nuxt-i18n')).toBe('reject')
+    expect(await load('vue-i18n')).toBe('allow')
+  })
+
   it('applies defaults for missing fields', async () => {
     writeFileSync(join(tmpDir, 'lexaflow.config.json'), JSON.stringify({
       targetLocales: ['de'],
@@ -142,7 +154,7 @@ describe('loadLexaflowConfig', () => {
 
   it('defaults adapter to ai when only an ai section is configured', async () => {
     const ai = { provider: 'google', apiKey: 'test-key' }
-    const load = async (config: Record<string, unknown>, overrides?: Partial<LexaflowConfig>) => {
+    const load = async (config: Record<string, unknown>, overrides?: LexaflowConfigInput) => {
       const dir = join(tmpDir, String(Math.random()).slice(2))
       mkdirSync(dir)
       writeFileSync(join(dir, 'lexaflow.config.json'), JSON.stringify({ targetLocales: ['de'], sourceFiles: ['src/**/*.json'], ...config }))

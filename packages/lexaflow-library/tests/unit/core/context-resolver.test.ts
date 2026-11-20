@@ -19,7 +19,7 @@ describe('resolveContexts', () => {
     const entries = [entry({ key: 'dashboard.title', baseKey: 'dashboard.title', value: 'Dashboard' })]
 
     const result = resolveContexts(entries, parsed, { contextSeparator: DEFAULT_SEP })
-    expect(result[0].context).toBe('Admin dashboard')
+    expect(result[0]?.context).toBe('Admin dashboard')
   })
 
   it('two-level $context chain with separator', () => {
@@ -35,7 +35,7 @@ describe('resolveContexts', () => {
     const entries = [entry({ key: 'dashboard.users.list', baseKey: 'dashboard.users.list', value: 'User List' })]
 
     const result = resolveContexts(entries, parsed, { contextSeparator: DEFAULT_SEP })
-    expect(result[0].context).toBe('Admin dashboard > User management')
+    expect(result[0]?.context).toBe('Admin dashboard > User management')
   })
 
   it('three-level deep nesting', () => {
@@ -54,7 +54,7 @@ describe('resolveContexts', () => {
     const entries = [entry({ key: 'app.settings.profile.name', baseKey: 'app.settings.profile.name', value: 'Name' })]
 
     const result = resolveContexts(entries, parsed, { contextSeparator: DEFAULT_SEP })
-    expect(result[0].context).toBe('Application > Settings page > Profile section')
+    expect(result[0]?.context).toBe('Application > Settings page > Profile section')
   })
 
   it('$contextOverride resets chain', () => {
@@ -73,7 +73,7 @@ describe('resolveContexts', () => {
     const entries = [entry({ key: 'dashboard.users.form.name', baseKey: 'dashboard.users.form.name', value: 'Full Name' })]
 
     const result = resolveContexts(entries, parsed, { contextSeparator: DEFAULT_SEP })
-    expect(result[0].context).toBe('User edit form')
+    expect(result[0]?.context).toBe('User edit form')
   })
 
   it('$contextOverride followed by $context appends to override', () => {
@@ -92,7 +92,7 @@ describe('resolveContexts', () => {
     const entries = [entry({ key: 'dashboard.users.form.name', baseKey: 'dashboard.users.form.name', value: 'Full Name' })]
 
     const result = resolveContexts(entries, parsed, { contextSeparator: DEFAULT_SEP })
-    expect(result[0].context).toBe('Users > Edit form')
+    expect(result[0]?.context).toBe('Users > Edit form')
   })
 
   it('mixed $context and $contextOverride in same tree', () => {
@@ -112,8 +112,8 @@ describe('resolveContexts', () => {
     ]
 
     const result = resolveContexts(entries, parsed, { contextSeparator: DEFAULT_SEP })
-    expect(result[0].context).toBe('Admin dashboard')
-    expect(result[1].context).toBe('User edit form')
+    expect(result[0]?.context).toBe('Admin dashboard')
+    expect(result[1]?.context).toBe('User edit form')
   })
 
   it('flat mode: "key.$context" applies to "key.*"', () => {
@@ -128,8 +128,8 @@ describe('resolveContexts', () => {
     ]
 
     const result = resolveContexts(entries, parsed, { contextSeparator: DEFAULT_SEP })
-    expect(result[0].context).toBe('Main navigation')
-    expect(result[1].context).toBeUndefined()
+    expect(result[0]?.context).toBe('Main navigation')
+    expect(result[1]?.context).toBeUndefined()
   })
 
   it('$example NOT inherited (only on declaring key)', () => {
@@ -151,10 +151,10 @@ describe('resolveContexts', () => {
     ]
 
     const result = resolveContexts(entries, parsed, { contextSeparator: DEFAULT_SEP })
-    expect(result[0].example).toBe('John Doe')
-    expect(result[0].context).toBe('Admin dashboard')
-    expect(result[1].example).toBeUndefined()
-    expect(result[1].context).toBe('Admin dashboard')
+    expect(result[0]?.example).toBe('John Doe')
+    expect(result[0]?.context).toBe('Admin dashboard')
+    expect(result[1]?.example).toBeUndefined()
+    expect(result[1]?.context).toBe('Admin dashboard')
   })
 
   it('$example on parent inherited by plural/gender entries', () => {
@@ -173,8 +173,8 @@ describe('resolveContexts', () => {
     ]
 
     const result = resolveContexts(entries, parsed, { contextSeparator: DEFAULT_SEP })
-    expect(result[0].context).toBe('Shopping cart')
-    expect(result[0].example).toBe('3 items in cart')
+    expect(result[0]?.context).toBe('Shopping cart')
+    expect(result[0]?.example).toBe('3 items in cart')
   })
 
   it('custom separator string', () => {
@@ -190,7 +190,7 @@ describe('resolveContexts', () => {
     const entries = [entry({ key: 'app.settings.name', baseKey: 'app.settings.name', value: 'Name' })]
 
     const result = resolveContexts(entries, parsed, { contextSeparator: ' / ' })
-    expect(result[0].context).toBe('App / Settings')
+    expect(result[0]?.context).toBe('App / Settings')
   })
 
   it('no context → undefined', () => {
@@ -202,7 +202,7 @@ describe('resolveContexts', () => {
     const entries = [entry({ key: 'simple.title', baseKey: 'simple.title', value: 'Hello' })]
 
     const result = resolveContexts(entries, parsed, { contextSeparator: DEFAULT_SEP })
-    expect(result[0].context).toBeUndefined()
+    expect(result[0]?.context).toBeUndefined()
   })
 
   it('YAML multiline $context preserved', () => {
@@ -216,8 +216,8 @@ describe('resolveContexts', () => {
     const entries = [entry({ key: 'section.title', baseKey: 'section.title', value: 'Section Title' })]
 
     const result = resolveContexts(entries, parsed, { contextSeparator: DEFAULT_SEP })
-    expect(result[0].context).toBe(multilineContext)
-    expect(result[0].context).toContain('\n')
+    expect(result[0]?.context).toBe(multilineContext)
+    expect(result[0]?.context).toContain('\n')
   })
 
   it('YAML trailing newline stripped from $context', () => {
@@ -234,7 +234,7 @@ describe('resolveContexts', () => {
     const entries = [entry({ key: 'section.child.title', baseKey: 'section.child.title', value: 'Title' })]
 
     const result = resolveContexts(entries, parsed, { contextSeparator: DEFAULT_SEP })
-    expect(result[0].context).toBe('Multi-line context\nwith details > Child context')
-    expect(result[0].context).not.toMatch(/\n$/)
+    expect(result[0]?.context).toBe('Multi-line context\nwith details > Child context')
+    expect(result[0]?.context).not.toMatch(/\n$/)
   })
 })

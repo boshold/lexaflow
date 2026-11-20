@@ -2,11 +2,12 @@ import { readGroupedValue } from '../emitters/grouped.js'
 import { isReservedTransactionResource } from '../lock/transaction.js'
 import { GroupLockSchema } from '../lock/v8-schema.js'
 import type { TargetState } from '../lock/v8-schema.js'
-import { RuntimeGroupSchema, type RuntimeGroup } from '../types/runtime-group.js'
+import type { RuntimeGroup } from '../types/runtime-group.js'
 import type { SourcePath } from '../types/source-tree.js'
-import { GroupPlanOptionsSchema, type GroupPlanOptions, type GroupPlanMetrics, type GroupWorkAction, type MessageWorkPlan, type MessageWorkSnapshot, type ObservedArrayWork, type OrphanGroup } from '../types/work-planner.js'
+import { GroupPlanOptionsSchema, type GroupPlanOptions, type GroupPlanMetrics, type GroupWorkAction, type MessageWorkPlan, type MessageWorkSnapshot, type ObservedArrayWork, type OrphanGroup, type PendingReason } from '../types/work-planner.js'
 import { matchKeys } from '../utils/glob.js'
 import { groupInputHash } from './runtime-groups.js'
+import { isPathPrefix } from '../utils/source-path.js'
 
 export class WorkPlanError extends Error {
   constructor(readonly code: 'INVALID_OPTIONS' | 'OUTPUT_COLLISION' | 'OUTPUT_INVALID', message: string) {
@@ -15,10 +16,9 @@ export class WorkPlanError extends Error {
   }
 }
 const pair = (group: { id: string; locale: string }) => JSON.stringify([group.id, group.locale])
-const prefix = (parent: SourcePath, child: SourcePath) => parent.length <= child.length && parent.every((part, index) => part === child[index])
 const sameBytes = (left: Uint8Array | null, right: Uint8Array) => left !== null && Buffer.from(left).equals(right)
 function emptyMetrics(): GroupPlanMetrics {
-  return { selected: 0, present: 0, missing: 0, outdated: 0, drifted: 0, untracked: 0, invalid: 0, protected: 0, countPending: 0, pending: 0, toTranslate: 0, raw: 0, skipped: 0 }
+  return { selected: 0, present: 0, missing: 0, outdated: 0, outdatedProtected: 0, drifted: 0, untracked: 0, invalid: 0, protected: 0, countPending: 0, pending: 0, toTranslate: 0, raw: 0, skipped: 0 }
 }
 function canonical(snapshot: MessageWorkSnapshot, file: string): string {
   const identity = snapshot.canonicalResources.get(file)
@@ -90,12 +90,50 @@ function observedArrays(snapshot: MessageWorkSnapshot, groups: readonly RuntimeG
   return [...arrays.values()]
 }
 
+/** Leaf paths below `path` of a plain-object value; undefined for scalars and arrays */
+function leafPaths(value: unknown, path: SourcePath): SourcePath[] | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const leaves: SourcePath[] = []
+  for (const [key, child] of Object.entries(value)) {
+    if (typeof child === 'object' && child !== null) {
+      const nested = leafPaths(child, [...path, key])
+      if (nested === undefined) return undefined
+      leaves.push(...nested)
+    } else leaves.push([...path, key])
+  }
+  return leaves
+}
+
+/** First reason in {@link PendingReasonSchema} order that applies to an unresolved group */
+function pendingReason(state: Record<'stuck' | 'present' | 'valid' | 'stale' | 'untracked' | 'drift' | 'countPending', boolean>): PendingReason {
+  if (state.stuck) return 'blocked'
+  if (!state.present) return 'missing'
+  if (!state.valid) return 'invalid'
+  if (state.stale) return 'stale'
+  if (state.untracked) return 'untracked'
+  if (state.drift) return 'drift'
+  return 'count'
+}
+
+function outdatedProtectedDiagnostic(locale: string, count: number) {
+  return { code: 'HAND_WRITTEN_OUTDATED', severity: 'warning' as const, locale,
+    message: `${count} adopted or accepted value(s) of hand-written locale ${locale} are outdated against a changed source; edit them (translate then accepts the edit) or run adopt --locales ${locale} to keep the current wording` }
+}
+
+function blockedDiagnostic(group: RuntimeGroup, blockedAt: SourcePath, orphan: boolean) {
+  const key = group.runtimeKey.map(String).join('.')
+  const blocking = blockedAt.map(String).join('.')
+  return { code: 'OUTPUT_PATH_BLOCKED', severity: 'error' as const, file: group.outputPath, id: group.id, locale: group.locale, key,
+    message: orphan
+      ? `Old message "${blocking}" blocks new message "${key}" (${group.locale}); run translate --mode incremental --prune --locales ${group.locale} to remove it (this also removes the other orphans in the selection)`
+      : `Value at "${blocking}" blocks new message "${key}" (${group.locale}); it is not recorded in the lock, so --prune keeps it: move or delete it by hand` }
+}
+
 /** Pure planning over strict snapshots; canonical identities are supplied by preflight. */
-export function planMessageWork(snapshot: MessageWorkSnapshot, inputGroups: readonly RuntimeGroup[], inputOptions: GroupPlanOptions = {}): MessageWorkPlan {
+export function planMessageWork(snapshot: MessageWorkSnapshot, groups: readonly RuntimeGroup[], inputOptions: GroupPlanOptions = {}): MessageWorkPlan {
   const parsed = GroupPlanOptionsSchema.safeParse(inputOptions)
   if (!parsed.success) throw new WorkPlanError('INVALID_OPTIONS', parsed.error.issues.map(issue => issue.message).join('; '))
   const options = parsed.data
-  const groups = RuntimeGroupSchema.array().parse(inputGroups)
   const lock = GroupLockSchema.parse(snapshot.lock)
   preflight(snapshot, groups)
   const outputs = new Map(snapshot.outputs.map(output => [output.file, output]))
@@ -105,6 +143,33 @@ export function planMessageWork(snapshot: MessageWorkSnapshot, inputGroups: read
   const selected = (group: RuntimeGroup) => (options.locales === undefined || options.locales.includes(group.locale))
     && (selectedKeys === undefined || group.members.some(member => selectedKeys.has(member.entry.key)))
   const preview = options.check || options.dry
+  const pruning = options.prune && !preview && options.mode === 'incremental'
+  const scopedOrphans = (snapshot.orphans ?? []).filter(orphan => (options.locales === undefined || options.locales.includes(orphan.locale))
+    && (options.keys === undefined || matchKeys([orphan.path.map(String).join('.')], options.keys).length > 0))
+  // An orphan leaf (old `a`) that blocks a new nested message (`a.b`) can be pruned in the same commit.
+  const blockingOrphan = (file: string, locale: string, path: SourcePath, orphans: readonly OrphanGroup[]) => {
+    if (path.length === 0 || path.some(segment => typeof segment === 'number')) return undefined
+    const resource = canonical(snapshot, file)
+    const document = outputsByResource.get(resource)?.document
+    const value = document === undefined ? undefined : readGroupedValue(document, path).value
+    if (value === undefined || typeof value === 'object' && value !== null) return undefined
+    return orphans.find(orphan => orphan.locale === locale && canonical(snapshot, orphan.file) === resource
+      && orphan.path.length === path.length && isPathPrefix(orphan.path, path))
+  }
+  // A namespace of orphans (old `a.b`, `a.c`) that holds the place of a new leaf (`a`) can be pruned the same way.
+  const orphanNamespace = (group: RuntimeGroup, orphans: readonly OrphanGroup[]) => {
+    const resource = canonical(snapshot, group.outputPath)
+    const document = outputsByResource.get(resource)?.document
+    const value = document === undefined ? undefined : readGroupedValue(document, group.runtimeKey).value
+    const leaves = leafPaths(value, group.runtimeKey)
+    if (leaves === undefined || leaves.length === 0) return undefined
+    const inside = orphans.filter(orphan => orphan.locale === group.locale && canonical(snapshot, orphan.file) === resource
+      && orphan.path.length > group.runtimeKey.length && isPathPrefix(group.runtimeKey, orphan.path))
+    return leaves.every(leaf => inside.some(orphan => orphan.path.length === leaf.length && isPathPrefix(orphan.path, leaf))) ? inside : undefined
+  }
+  const unblocked = new Set<string>()
+  const blockedPairs = new Set<string>()
+  const actionable = new Set<object>()
   const acceptedCounts = new Set<string>()
   const plan: MessageWorkPlan = {
     options, actions: [], pending: [], metrics: emptyMetrics(), locales: {},
@@ -120,14 +185,29 @@ export function planMessageWork(snapshot: MessageWorkSnapshot, inputGroups: read
     if (!observed || !outputs.has(group.outputPath)) throw new WorkPlanError('OUTPUT_INVALID', `Missing strict snapshot for ${group.outputPath}: ${group.id}`)
     const state = options.resetLock ? undefined : lock.groups[group.id]?.targets[group.locale]
     const inputHash = groupInputHash(group)
-    const present = observed.present
+    const blockedAt = outputs.get(group.outputPath)?.observations.get(group.id)?.blockedAt
+    const blocker = blockedAt === undefined ? undefined : blockingOrphan(group.outputPath, group.locale, blockedAt, snapshot.orphans ?? [])
+    const namespace = blockedAt === undefined && observed.present && !observed.valid ? orphanNamespace(group, snapshot.orphans ?? []) : undefined
+    const unblocks = pruning && (blocker !== undefined && scopedOrphans.includes(blocker)
+      || namespace !== undefined && namespace.every(orphan => scopedOrphans.includes(orphan)))
+    if (unblocks) unblocked.add(pair(group))
+    const blockedPath = blockedAt ?? (namespace === undefined ? undefined : group.runtimeKey)
+    const stuck = blockedPath !== undefined && !unblocks
+    if (blockedPath !== undefined) blockedPairs.add(pair(group))
+    if (stuck) {
+      const diagnostic = blockedDiagnostic(group, blockedPath, blocker !== undefined || namespace !== undefined)
+      actionable.add(diagnostic)
+      plan.diagnostics.push(diagnostic)
+    }
+    const present = observed.present && !unblocks
     const valid = present && observed.valid
     const stale = state !== undefined && state.inputHash !== inputHash
     const drift = present && state !== undefined && observed.observedHash !== state.valueHash
     const untracked = present && state === undefined
     const handWritten = options.handWrittenLocales.includes(group.locale)
     const acceptance = handWritten && valid && (untracked || drift)
-    const refresh = handWritten && valid && stale && !untracked && !drift
+    // Adopted (baseline) and accepted (human) wording of a hand-written locale is never regenerated.
+    const refresh = handWritten && valid && stale && !untracked && !drift && state?.origin === 'machine'
     const protectedValue = present && (handWritten ? !refresh : options.humanEdits === 'preserve'
       && (untracked || drift || state?.origin === 'human' || state?.origin === 'baseline'))
     const observation = outputs.get(group.outputPath)?.observations.get(group.id)
@@ -143,11 +223,16 @@ export function planMessageWork(snapshot: MessageWorkSnapshot, inputGroups: read
     metrics.drifted += Number(!handWritten && drift)
     metrics.protected += Number(protectedValue)
     metrics.countPending += Number(countPending)
-    const unresolved = options.mode === 'missing' ? !present : handWritten ? !present || refresh || !valid
+    const outdatedProtected = handWritten && valid && stale && !acceptance && !refresh
+    metrics.outdatedProtected += Number(outdatedProtected)
+    const unresolved = options.mode === 'missing' ? !present : handWritten ? !present || !valid || stale && !acceptance && !outdatedProtected
       : !present || stale || !valid || untracked || drift || countPending
-    if (unresolved) { plan.pending.push({ id: group.id, locale: group.locale }); metrics.pending++ }
-    const eligible = options.mode === 'missing' ? !present : handWritten ? !present || refresh
-      : !present || !protectedValue && (options.force || stale || !valid || untracked || drift || countPending)
+    if (unresolved) {
+      plan.pending.push({ id: group.id, locale: group.locale, reason: pendingReason({ stuck, present, valid, stale, untracked, drift, countPending }) })
+      metrics.pending++
+    }
+    const eligible = !stuck && (options.mode === 'missing' ? !present : handWritten ? !present || refresh
+      : !present || !protectedValue && (options.force || stale || !valid || untracked || drift || countPending))
     let action: GroupWorkAction = { kind: 'retain', group }
     if (eligible) {
       const raw = group.members.every(member => member.entry.isRaw === true)
@@ -214,14 +299,13 @@ export function planMessageWork(snapshot: MessageWorkSnapshot, inputGroups: read
     return index !== undefined && plan.actions[index]?.kind !== 'blocked'
   }))
   if (options.prune && !preview) {
-    const scopedOrphans = (snapshot.orphans ?? []).filter(orphan => (options.locales === undefined || options.locales.includes(orphan.locale))
-      && (options.keys === undefined || matchKeys([orphan.path.map(String).join('.')], options.keys).length > 0))
     const tails = new Map<string, OrphanGroup[]>()
     for (const orphan of scopedOrphans) {
       const resource = canonical(snapshot, orphan.file)
       const output = outputsByResource.get(resource)
       if (!output) throw new WorkPlanError('OUTPUT_INVALID', `Missing orphan snapshot: ${orphan.file}`)
-      if (groups.some(group => canonical(snapshot, group.outputPath) === resource && (prefix(group.runtimeKey, orphan.path) || prefix(orphan.path, group.runtimeKey)))) continue
+      const overlapping = groups.filter(group => canonical(snapshot, group.outputPath) === resource && (isPathPrefix(group.runtimeKey, orphan.path) || isPathPrefix(orphan.path, group.runtimeKey)))
+      if (overlapping.length > 0 && !overlapping.every(group => unblocked.has(pair(group)))) continue
       const numeric = orphan.path.findIndex(segment => typeof segment === 'number')
       if (numeric < 0) plan.prunes.push({ file: orphan.file, prune: { kind: 'property', path: orphan.path }, groups: [orphan], required: [] })
       else {
@@ -241,9 +325,9 @@ export function planMessageWork(snapshot: MessageWorkSnapshot, inputGroups: read
       const document = outputsByResource.get(resource)?.document
       const value = document === undefined ? undefined : readGroupedValue(document, path).value
       const start = Math.min(...orphans.map(orphan => Number(orphan.path[numeric])))
-      const all = (snapshot.orphans ?? []).filter(orphan => canonical(snapshot, orphan.file) === resource && prefix(path, orphan.path) && Number(orphan.path[numeric]) >= start)
+      const all = (snapshot.orphans ?? []).filter(orphan => canonical(snapshot, orphan.file) === resource && isPathPrefix(path, orphan.path) && Number(orphan.path[numeric]) >= start)
       const selectedPairs = new Set(orphans.map(orphan => pair(orphan)))
-      const expected = groups.filter(group => canonical(snapshot, group.outputPath) === resource && prefix(path, group.runtimeKey))
+      const expected = groups.filter(group => canonical(snapshot, group.outputPath) === resource && isPathPrefix(path, group.runtimeKey))
       const indices = new Set(orphans.map(orphan => Number(orphan.path[numeric])))
       if (Array.isArray(value) && indices.size === value.length - start && all.every(orphan => selectedPairs.has(pair(orphan)))
         && expected.every(group => Number(group.runtimeKey[numeric]) < start)) {
@@ -269,8 +353,13 @@ export function planMessageWork(snapshot: MessageWorkSnapshot, inputGroups: read
     else if (action.kind === 'raw') metrics.raw++
     else metrics.skipped++
   }
-  const metricNames = ['selected', 'present', 'missing', 'outdated', 'drifted', 'untracked', 'invalid', 'protected', 'countPending', 'pending', 'toTranslate', 'raw', 'skipped'] as const
+  const metricNames = ['selected', 'present', 'missing', 'outdated', 'outdatedProtected', 'drifted', 'untracked', 'invalid', 'protected', 'countPending', 'pending', 'toTranslate', 'raw', 'skipped'] as const
   for (const metrics of Object.values(plan.locales)) for (const name of metricNames) plan.metrics[name] += metrics[name]
+  for (const [locale, metrics] of Object.entries(plan.locales)) {
+    if (metrics.outdatedProtected > 0) plan.diagnostics.push(outdatedProtectedDiagnostic(locale, metrics.outdatedProtected))
+  }
+  plan.diagnostics = plan.diagnostics.filter(diagnostic => !((diagnostic.code === 'OUTPUT_PATH_BLOCKED' || diagnostic.code === 'OUTPUT_VALUE_INVALID') && !actionable.has(diagnostic)
+    && diagnostic.id !== undefined && diagnostic.locale !== undefined && blockedPairs.has(pair({ id: diagnostic.id, locale: diagnostic.locale }))))
   plan.diagnostics = plan.diagnostics.filter(diagnostic => !(diagnostic.code === 'COUNT_MESSAGE_UNVERIFIED'
     && diagnostic.id !== undefined && diagnostic.locale !== undefined && acceptedCounts.has(pair({ id: diagnostic.id, locale: diagnostic.locale }))))
   return plan

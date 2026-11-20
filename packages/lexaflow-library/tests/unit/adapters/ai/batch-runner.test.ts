@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { BatchApiError } from '../../../../src/adapters/ai/batch-client.js'
+import { BatchApiError, type BatchRequestInput } from '../../../../src/adapters/ai/batch-client.js'
 import { BatchRunner, batchCustomId, batchItemHash, endpointHash } from '../../../../src/adapters/ai/batch-runner.js'
 import type { CapturedRequest } from '../../../../src/adapters/ai/batch-runner.js'
 import { BatchStateError, readBatchState, writeBatchState } from '../../../../src/core/batch-state.js'
@@ -51,15 +51,56 @@ const run = (instance: BatchRunner, requests: CapturedRequest[], extra: { timeou
   instance.run({ captured: requests, betas: [], timeoutMs: extra.timeoutMs ?? DAY, ...extra })
 
 describe('BatchRunner', () => {
+  it('rides out transient errors while polling and downloading results', async () => {
+    const client = new FakeBatches()
+    client.pollsBeforeEnd = 2
+    const failures = [
+      new BatchApiError(503, 'unavailable'),
+      new TypeError('fetch failed', { cause: Object.assign(new Error('reset'), { code: 'ECONNRESET' }) }),
+      new BatchApiError(429, 'busy'),
+    ]
+    const retrieve = client.retrieve.bind(client)
+    let retrieves = 0
+    client.retrieve = async (id) => {
+      retrieves++
+      if (retrieves === 2 || retrieves === 3) throw failures[retrieves - 2]!
+      return retrieve(id)
+    }
+    const results = client.results.bind(client)
+    let downloads = 0
+    client.results = async (info) => {
+      if (downloads++ === 0) throw failures[2]!
+      return results(info)
+    }
+    const clock = fakeClock()
+    const { instance } = runner(client, clock)
+    const result = await run(instance, captured(2))
+    expect(result.replays.size).toBe(2)
+    expect(downloads).toBe(2)
+  })
+
+  it('fails after persistent poll errors and at once on a non-transient one', async () => {
+    const client = new FakeBatches()
+    client.retrieve = async () => { throw new BatchApiError(500, 'down') }
+    await expect(run(runner(client).instance, captured(1))).rejects.toThrow('down')
+
+    const denied = new FakeBatches()
+    let calls = 0
+    denied.retrieve = async () => { calls++; throw new BatchApiError(401, 'denied') }
+    await rm(stateFile, { force: true })
+    await expect(run(runner(denied).instance, captured(1))).rejects.toThrow('denied')
+    expect(calls).toBe(1)
+  })
+
   it('records the batch before create, then its id, and maps the results by custom_id', async () => {
     const client = new FakeBatches()
     let recordedBeforeCreate: unknown
     client.afterCreate = () => { recordedBeforeCreate = structuredClone(client.calls) }
     const original = client.create.bind(client)
-    client.create = async (requests, betas) => {
+    client.create = async (requests: readonly BatchRequestInput[]) => {
       const state = await readBatchState(stateFile)
       expect(state?.batches).toEqual([expect.objectContaining({ id: null, status: 'submitting' })])
-      return original(requests, betas)
+      return original(requests)
     }
     const { instance, logs } = runner(client)
     const result = await run(instance, captured(3))

@@ -10,7 +10,7 @@ import { createJsonReporter, runReportedCommand } from '../../src/cli/json-repor
 import type { GroupedCommandDependencies } from '../../src/cli/grouped-commands.js'
 
 beforeAll(async () => {
-  const adapter = new AiAdapter(AiConfigSchema.parse({ provider: 'google', apiKey: 'not-a-real-key', review: false }), { concurrency: 1, retries: 0, failureMode: 'continue' })
+  const adapter = new AiAdapter(AiConfigSchema.parse({ provider: 'google', apiKey: 'not-a-real-key', review: false }), { mode: 'incremental', humanEdits: 'preserve', concurrency: 1, retries: 0, failureMode: 'continue' })
   await adapter.estimate({ sourceLocale: 'en', targetLocale: 'de', texts: [{ id: 'warmup', key: 'warmup', value: 'Hello' }] })
 }, 30_000)
 
@@ -22,8 +22,8 @@ async function fixture() {
   await writeFile(join(cwd, 'lexaflow.config.json'), JSON.stringify({ sourceLocale: 'en', targetLocales: ['de', 'fr'], sourceFiles: ['source.json'], outputFormat: 'vue-i18n', outputDir: 'out', adapter: 'ai', ai: { provider: 'openai' } }))
   const adapter: TranslationAdapter = {
     name: 'offline', checkStatus: vi.fn(async () => ({ available: true })), validateConfig: vi.fn(),
-    translateBatch: vi.fn(async request => ({ translations: request.texts.map(text => ({ id: text.id, translatedValue: text.value })) })),
-    review: vi.fn(async request => ({ corrections: [], confirmedIds: request.texts.map(text => text.id), failed: 0, dropped: 0, notSent: 0 })),
+    translateBatch: vi.fn<TranslationAdapter['translateBatch']>(async request => ({ translations: request.texts.map(text => ({ id: text.id, translatedValue: text.value })) })),
+    review: vi.fn<NonNullable<TranslationAdapter['review']>>(async request => ({ corrections: [], confirmedIds: request.texts.map(text => text.id), failed: 0, dropped: 0, notSent: 0 })),
   }
   const engineFactory: GroupedCommandDependencies['engineFactory'] = async request => {
     const loaded = await loadLexaflowConfigWithSources({ cwd: request.cwd, configFile: request.config, requireAiProvider: false })
@@ -64,6 +64,31 @@ describe('actual public CLI and engine cutover', () => {
     expect((await f.read('.lexaflow-lock.json')).version).toBe(8)
     expect((await f.read('out/de.json')).list).toEqual(['First item', 'Second item'])
   })
+  it('keeps a hand-written locale protected after a source change: translate exits 0 and reports HAND_WRITTEN_OUTDATED', async () => {
+    const f = await fixture()
+    await writeFile(join(f.cwd, 'lexaflow.config.json'), JSON.stringify({ sourceLocale: 'en', targetLocales: ['de'], handWrittenLocales: ['de'], sourceFiles: ['source.json'], outputFormat: 'vue-i18n', outputDir: 'out', adapter: 'ai', ai: { provider: 'openai' } }))
+    await mkdir(join(f.cwd, 'out'))
+    await writeFile(join(f.cwd, 'out/de.json'), JSON.stringify({ title: 'Einstellungen öffnen', list: ['Erster Eintrag', 'Zweiter Eintrag'] }))
+    expect((await f.run(['adopt', '--json', '--locales', 'de'])).code).toBe(0)
+    await writeFile(join(f.cwd, 'source.json'), JSON.stringify({ title: 'Open the settings', list: ['First item', 'Second item'] }))
+    const translated = await f.run(['translate', '--json'])
+    expect(translated.code).toBe(0)
+    expect(translated.json).toMatchObject({ pending: 0, outdatedProtected: 1 })
+    expect(translated.json.diagnostics).toContainEqual(expect.objectContaining({ code: 'HAND_WRITTEN_OUTDATED', locale: 'de' }))
+    expect(f.adapter.translateBatch).not.toHaveBeenCalled()
+    expect(await f.read('out/de.json')).toMatchObject({ title: 'Einstellungen öffnen' })
+  })
+
+  it('lists pending keys with their reason in translate --check and status JSON (#90)', async () => {
+    const f = await fixture()
+    const check = await f.run(['translate', '--check', '--json', '--locales', 'de'])
+    expect(check.code).toBe(3)
+    expect(check.json.pendingGroups).toContainEqual({ locale: 'de', namespace: 'source', key: 'title', reason: 'missing' })
+    const status = await f.run(['status', '--json', '--locales', 'de'])
+    expect(status.json.locales[0].pendingGroups).toContainEqual({ locale: 'de', namespace: 'source', key: 'title', reason: 'missing' })
+    expect(status.json.locales[0].pendingGroupsOmitted).toBe(0)
+  })
+
   it('keeps legacy CI failures as one normal result and permits a clean rerun', async () => {
     const f = await fixture()
     const first = await f.run(['translate', '--json', '--ci', '--locales', 'de'])
@@ -258,7 +283,7 @@ export default {
       expect(request.deadlineAt).toBe(deadlineAt)
       await vi.advanceTimersByTimeAsync(5_000)
       const result = await running
-      expect(result.code).toBe(3)
+      expect(result.code).toBe(1)
       expect(result.json).toMatchObject({ translated: 0, pending: 6, failed: 0, deadlineExceeded: true })
       expect(result.json).not.toHaveProperty('error')
       expect(f.adapter.translateBatch).toHaveBeenCalledOnce()
@@ -284,19 +309,19 @@ export default {
     }
     expect(f.adapter.translateBatch).not.toHaveBeenCalled()
   })
-  it('reports malformed or missing explicit config and raw parse failures once', async () => {
+  it('reports malformed, missing and unparsable explicit config with file, field and position', async () => {
     const f = await fixture()
     await writeFile(join(f.cwd, 'bad.json'), '{"targetLocales":false}')
-    for (const config of ['bad.json', 'missing.json']) {
-      const result = await f.run(['status', '--json', '--config', config], true)
-      expect(result.code).toBe(2)
-      expect(result.json).toMatchObject({ error: { code: 'CONFIG_INVALID' } })
-    }
-    await writeFile(join(f.cwd, 'broken.json'), '{')
-    const broken = await f.run(['status', '--json', '--config', 'broken.json'], true)
+    const bad = await f.run(['status', '--json', '--config', 'bad.json'], true)
+    expect(bad.code).toBe(2)
+    expect(bad.json).toMatchObject({ error: { code: 'CONFIG_INVALID', message: expect.stringContaining('targetLocales') } })
+    const missing = await f.run(['status', '--json', '--config', 'missing.json'], true)
+    expect(missing.code).toBe(2)
+    expect(missing.json).toEqual({ error: { code: 'CONFIG_NOT_FOUND', message: `Config file does not exist: ${join(f.cwd, 'missing.json')}`, file: join(f.cwd, 'missing.json') } })
+    await writeFile(join(f.cwd, 'broken.ts'), 'export default {\n  targetLocales: [\'de\' \'fr\'],\n}\n')
+    const broken = await f.run(['status', '--json', '--config', 'broken.ts'], true)
     expect(broken.code).toBe(2)
-    expect(broken.json).toEqual({ error: { code: 'CONFIG_INVALID', message: 'Configuration is invalid.', file: join(f.cwd, 'broken.json') } })
-    expect(broken.stderr).not.toMatch(/SyntaxError|Unexpected|ParseError|JSONError/)
+    expect(broken.json).toMatchObject({ error: { code: 'CONFIG_LOAD_FAILED', file: join(f.cwd, 'broken.ts'), line: 2, message: expect.stringContaining(`${join(f.cwd, 'broken.ts')}:2:`) } })
     expect(f.adapter.translateBatch).not.toHaveBeenCalled()
     expect(f.adapter.checkStatus).not.toHaveBeenCalled()
     expect((await f.run(['translate', '--json', '--watch'])).code).toBe(2)
