@@ -118,3 +118,48 @@ describe('plural forms keyed by category', () => {
     ])
   })
 })
+
+describe('one-form label next to a count message', () => {
+  const c = '<x id="1">count</x>'
+  const mixed = (label: string): ScriptedResponse => ({ json: { items: [
+    { id: '1', text: '', forms: [['one', `${c} výpůjčka`], ['few', `${c} výpůjčky`], ['other', `${c} výpůjček`]].map(([category, text]) => ({ category, text })) },
+    { id: '2', text: label, forms: [] },
+  ] } })
+
+  function translateMixed(target: ReturnType<typeof adapter>['adapter']) {
+    return target.translateBatch({
+      sourceLocale: 'en',
+      targetLocale: 'cs',
+      texts: [
+        { id: 'app::loans', key: 'loans', value: `${c} loans`, pipePluralForms: 3, pipePluralCategories: ['one', 'few', 'other'], countMessage: true, countVariables: ['count'] },
+        { id: 'app::shelf', key: 'shelf', value: `Loans (${c})`, pipePluralForms: 1, countVariables: ['count'] },
+      ],
+    })
+  }
+
+  it('sends the single form of the label and collapses equal forms without a retry', async () => {
+    const { adapter: target, model } = adapter([mixed(`Půjčky (${c}) | Půjčky (${c}) | Půjčky (${c})`)])
+
+    const result = await translateMixed(target)
+
+    expect(result.translations).toEqual([
+      { id: 'app::loans', translatedValue: `${c} výpůjčka | ${c} výpůjčky | ${c} výpůjček` },
+      { id: 'app::shelf', translatedValue: `Půjčky (${c})` },
+    ])
+    expect(result.collapsedForms).toBe(1)
+    expect(model.doGenerateCalls).toHaveLength(1)
+    const prompt = JSON.stringify(model.doGenerateCalls[0]!.prompt)
+    expect(prompt).toContain('pipeForms\\":1')
+    expect(prompt).toContain('formRule')
+  })
+
+  it('retries a label answered with different forms', async () => {
+    const { adapter: target, model } = adapter([mixed(`Půjčka (${c}) | Půjčky (${c})`), { json: { items: [{ id: '2', text: `Půjčky (${c})` }] } }])
+
+    const result = await translateMixed(target)
+
+    expect(result.translations).toContainEqual({ id: 'app::shelf', translatedValue: `Půjčky (${c})` })
+    expect(result.collapsedForms).toBeUndefined()
+    expect(model.doGenerateCalls).toHaveLength(2)
+  })
+})

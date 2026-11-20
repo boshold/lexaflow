@@ -116,6 +116,13 @@ export function formCategories(item: Pick<AiBatchItem, 'pipePluralForms' | 'pipe
   return item.pipePluralCategories
 }
 
+/** Answer forms per source form: a count message with fewer source forms is answered in every target form */
+export function answerFormFactor(item: Pick<AiBatchItem, 'value' | 'pipePluralForms'>): number {
+  const target = item.pipePluralForms ?? 1
+  const source = splitPipePluralForms(item.value).length
+  return target > source ? target / source : 1
+}
+
 function optionalCountForms(item: AiBatchItem): Array<{ index: number; variables: string[] }> {
   const profile = item.pluralProfile
   if (profile?.mode !== 'cldr') return []
@@ -135,9 +142,11 @@ function optionalCountForms(item: AiBatchItem): Array<{ index: number; variables
   })
 }
 
-function pipeFields(item: AiBatchItem): { pipeForms?: number; pipeCategories?: string; optionalCountForms?: Array<{ index: number; variables: string[] }> } {
+/** `statesOneForm`: a one-form item names its single form, for requests that also contain plural items */
+function pipeFields(item: AiBatchItem, statesOneForm = false): { pipeForms?: number; pipeCategories?: string; optionalCountForms?: Array<{ index: number; variables: string[] }> } {
   const optional = optionalCountForms(item)
   const omission = optional.length ? { optionalCountForms: optional } : {}
+  if (item.pipePluralForms === 1 && statesOneForm) return { pipeForms: 1, ...omission }
   if (item.pipePluralForms === undefined || item.pipePluralForms < 2) return omission
   const categories = formCategories(item)
   return {
@@ -145,6 +154,14 @@ function pipeFields(item: AiBatchItem): { pipeForms?: number; pipeCategories?: s
     ...(categories !== undefined && { pipeCategories: categories.join(' | ') }),
     ...omission,
   }
+}
+
+export const ONE_FORM_RULE = 'An item with pipeForms 1 is a single message: return it once, without " | ", even when other items in this request have several forms.'
+
+/** Whether one-form items name their form: only in a request that mixes them with plural items */
+function mixesForms(items: readonly AiBatchItem[]): boolean {
+  return items.some(item => item.pipePluralForms === 1)
+    && items.some(item => item.pluralForm !== undefined || (item.pipePluralForms ?? 0) > 1)
 }
 
 export const TERM_NOTES_RULE = 'Notes explain the meaning of a source term in this product; follow them when choosing the word, never copy them into the translation.'
@@ -157,6 +174,7 @@ function noteFields(config: AiConfig, sourceLocale: string, targetLocale: string
 
 export function buildUserPayload(batch: AiBatch, ctx: UserPayloadContext): string {
   const hasPlural = batch.items.some(item => item.pluralForm !== undefined)
+  const mixed = mixesForms(batch.items)
   const payload = {
     sourceLanguage: language(ctx.sourceLocale),
     targetLanguage: language(ctx.targetLocale),
@@ -164,6 +182,7 @@ export function buildUserPayload(batch: AiBatch, ctx: UserPayloadContext): strin
     glossary: filterGlossary(ctx.config.glossary, ctx.targetLocale, batch.items.map(item => item.value)),
     ...noteFields(ctx.config, ctx.sourceLocale, ctx.targetLocale, batch.items.map(item => item.value)),
     ...(hasPlural && { pluralForms: ctx.targetPluralForms ?? [] }),
+    ...(mixed && { formRule: ONE_FORM_RULE }),
     items: batch.items.map(item => ({
       id: item.id,
       ...(ctx.config.includeKeyContext && { key: item.key }),
@@ -175,7 +194,7 @@ export function buildUserPayload(batch: AiBatch, ctx: UserPayloadContext): strin
       ...(item.pluralForm !== undefined && { plural: item.pluralForm }),
       ...(item.contextVariant !== undefined && { variant: item.contextVariant }),
       ...(item.generated && { generateFrom: 'other' as const }),
-      ...pipeFields(item),
+      ...pipeFields(item, mixed),
     })),
   }
 

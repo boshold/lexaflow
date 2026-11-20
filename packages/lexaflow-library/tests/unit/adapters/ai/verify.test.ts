@@ -161,6 +161,17 @@ describe('AI translation verifier with pipe plurals', () => {
     expect(result).toEqual({ ok: true, text: '<x id="1">count</x> odpověď|<x id="2">count</x> odpovědi' })
   })
 
+  it('collapses equal forms of a one-form label and accepts them', () => {
+    const source = 'Loans (<x id="1">count</x>)'
+    expect(verifyItem({ source, translation: 'Půjčky (<x id="1">count</x>) | Půjčky (<x id="1">count</x>) | Půjčky (<x id="1">count</x>)', pipePluralForms: 1, interpolation }))
+      .toEqual({ ok: true, text: 'Půjčky (<x id="1">count</x>)', collapsedForms: true })
+  })
+
+  it('keeps rejecting different forms of a one-form label', () => {
+    const result = verifyItem({ source: 'Loans (<x id="1">count</x>)', translation: 'Půjčka (<x id="1">count</x>) | Půjčky (<x id="1">count</x>)', pipePluralForms: 1, interpolation })
+    expect(result.ok).toBe(false)
+  })
+
   it('rejects a pipe in the translation of a value that is not a plural', () => {
     expect(verifyItem({ source: 'A', translation: 'A | B', pipePluralForms: 1, interpolation })).toEqual({
       ok: false,

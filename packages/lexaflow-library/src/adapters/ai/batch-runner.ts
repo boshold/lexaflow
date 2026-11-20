@@ -51,6 +51,7 @@ export interface BatchRunCounts {
 
 /** A recorded request: settled once its locale was written, or when no current request matches it */
 export interface BatchSettlement {
+  customId: string
   locale: string
   planned: boolean
 }
@@ -230,7 +231,7 @@ export class BatchRunner {
       items.add(item)
       pending.set(request.locale, items)
     }
-    const settlement = [...recorded.values()].map(request => ({ locale: request.locale, planned: request.items.some(item => pending.get(request.locale)?.has(item) === true) }))
+    const settlement = [...recorded.values()].map(request => ({ customId: request.customId, locale: request.locale, planned: request.items.some(item => pending.get(request.locale)?.has(item) === true) }))
     const result: BatchRunResult = { replays, submitted, resumed, counts, costUsd, billed, earlierCostUsd, settlement }
     if (input.maxCostUsd !== undefined) {
       // Requests the batch does not answer (not recorded, failed, dropped) go synchronously at the full price

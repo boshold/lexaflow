@@ -64,6 +64,7 @@ const ResponseSchema = z.object({
   reviewFlagged: z.object({ flagged: z.number().int().nonnegative(), total: z.number().int().nonnegative() }).optional(),
   reviewAccepted: z.array(z.object({ id: z.string(), checks: z.array(z.string()) })).optional(),
   batchSizeChanges: z.array(z.object({ afterBatch: z.number().int().nonnegative(), from: z.number().positive(), to: z.number().positive() })).optional(),
+  collapsedForms: z.number().int().positive().optional(),
 })
 const ReviewCheckSchema = z.enum(REVIEW_CHECKS)
 const snapshotOf = (file: string, bytes: Uint8Array | null): TransactionSnapshot => ({ file, hash: bytes === null ? null : hash(bytes) })
@@ -446,6 +447,7 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: G
         else if (checked.acceptedEchoes !== undefined) unidentifiedEchoCounts.set(locale, checked.acceptedEchoes)
         if (checked.reviewFlagged !== undefined) result.reviewFlagged = { ...result.reviewFlagged, [locale]: checked.reviewFlagged }
         if (checked.batchSizeChanges !== undefined) result.batchSizeChanges = { ...result.batchSizeChanges, [locale]: checked.batchSizeChanges }
+        if (checked.collapsedForms !== undefined) result.collapsedForms = { ...result.collapsedForms, [locale]: (result.collapsedForms?.[locale] ?? 0) + checked.collapsedForms }
         const seen = new Set<string>()
         const duplicates = new Set<string>()
         let unknown = false

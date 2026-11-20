@@ -116,6 +116,14 @@ export function renderBatchSizeChanges(result: TranslateResult): string | undefi
   return lines.length > 0 ? lines.join('\n') : undefined
 }
 
+/** One line per locale with one-form values whose equal pipe forms were collapsed; undefined when there are none. */
+export function renderCollapsedForms(result: TranslateResult): string | undefined {
+  const lines = Object.entries(result.collapsedForms ?? {})
+    .filter(([, count]) => count > 0)
+    .map(([locale, count]) => `Collapsed forms ${locale}: ${count} one-form value(s) answered with equal plural forms, kept as one form without a retry`)
+  return lines.length > 0 ? lines.join('\n') : undefined
+}
+
 /** With `--batch`: the batch share of the estimate and the synchronous follow-ups */
 export function renderBatchEstimate(estimate: AdapterEstimate): string | undefined {
   if (estimate.batch === undefined) return undefined

@@ -72,6 +72,8 @@ export interface TranslateResult {
   reviewFlagged?: Record<string, { flagged: number; total: number }>
   /** Batch sizes the adapter lowered per locale (`ai.adaptiveBatch`) */
   batchSizeChanges?: Record<string, BatchSizeChange[]>
+  /** One-form values per locale answered with equal pipe forms, accepted as one form without a retry */
+  collapsedForms?: Record<string, number>
   /** Pending values of count messages that still have one form where the locale has more plural forms */
   countPending?: number
   /** Locales of the run handled as hand-written (`handWrittenLocales`) */

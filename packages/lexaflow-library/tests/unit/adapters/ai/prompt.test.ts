@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { AiConfigSchema } from '../../../../src/adapters/ai/schema.js'
 import {
+  ONE_FORM_RULE,
   buildInstructions,
   buildReviewInstructions,
   buildReviewPayload,
@@ -200,8 +201,38 @@ describe('AI prompt builder', () => {
 
     expect(payload.items).toEqual([
       { id: '1', text: 'Gabel | Gabeln', pipeForms: 2 },
-      { id: '2', text: 'Speichern' },
+      { id: '2', text: 'Speichern', pipeForms: 1 },
     ])
+    expect(payload.formRule).toBe(ONE_FORM_RULE)
+  })
+
+  it('names the single form of a count label next to a count message in CLDR mode', () => {
+    const categories = ['one', 'few', 'many', 'other'] as const
+    const batch: AiBatch = {
+      items: [
+        { id: '1', key: 'loans', value: '<x id="1">count</x> loans', pipePluralForms: 4, pipePluralCategories: [...categories], countMessage: true, countVariables: ['count'] },
+        { id: '2', key: 'shelf', value: 'Loans (<x id="1">count</x>)', pipePluralForms: 1, countVariables: ['count'] },
+      ],
+      idMap: new Map([['1', ['loans']], ['2', ['shelf']]]),
+    }
+    const payload = z.object({ formRule: z.string().optional(), items: z.array(z.record(z.string(), z.unknown())) })
+      .parse(JSON.parse(buildUserPayload(batch, { sourceLocale: 'en', targetLocale: 'cs', config: config({ includeKeyContext: false }) })))
+    expect(payload.formRule).toBe(ONE_FORM_RULE)
+    expect(payload.items[0]).toMatchObject({ pipeForms: 4, pipeCategories: 'one | few | many | other' })
+    expect(payload.items[1]).toEqual({ id: '2', text: 'Loans (<x id="1">count</x>)', pipeForms: 1 })
+  })
+
+  it('keeps a request without plural items byte-identical', () => {
+    const batch: AiBatch = {
+      items: [
+        { id: '1', key: 'shelf', value: 'Loans (<x id="1">count</x>)', pipePluralForms: 1, countVariables: ['count'] },
+        { id: '2', key: 'save', value: 'Save', pipePluralForms: 1 },
+      ],
+      idMap: new Map([['1', ['shelf']], ['2', ['save']]]),
+    }
+    expect(buildUserPayload(batch, { sourceLocale: 'en', targetLocale: 'cs', config: config({ includeKeyContext: false }) })).toBe(
+      '{"sourceLanguage":{"code":"en","name":"English"},"targetLanguage":{"code":"cs","name":"Czech"},"formality":"formal","glossary":{},'
+        + '"items":[{"id":"1","text":"Loans (<x id=\\"1\\">count</x>)"},{"id":"2","text":"Save"}]}')
   })
 
   it.each(['en', 'ru'])('authorizes count omission only for proven singleton slots in %s', locale => {

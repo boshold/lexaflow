@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { MockLanguageModelV4 } from 'ai/test'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { AiAdapter } from '../../../../src/adapters/ai/adapter.js'
 import { estimateAiRequest } from '../../../../src/adapters/ai/estimate.js'
@@ -12,6 +12,9 @@ import { readBatchState } from '../../../../src/core/batch-state.js'
 import type { RateLimitClock } from '../../../../src/adapters/ai/rate-limit.js'
 import type { BatchPrepareRequest, TranslateBatchRequest } from '../../../../src/types/adapter.js'
 import { answer, FakeBatches } from './batch-fake.js'
+
+const info = vi.hoisted(() => vi.fn())
+vi.mock('../../../../src/utils/logger.js', () => ({ createLogger: () => ({ debug: vi.fn(), info, warn: vi.fn(), error: vi.fn() }) }))
 
 const config = (overrides: Record<string, unknown> = {}) => AiConfigSchema.parse({
   provider: 'anthropic', apiKey: 'not-a-real-key', tier: 'paid', model: 'claude-sonnet-5-5', review: false, batchSize: 2, ...overrides,
@@ -155,6 +158,35 @@ describe('AiAdapter Message Batches', () => {
     expect(sync.calls).toHaveLength(0)
     expect(result.aborted).toMatchObject({ reason: 'budget' })
     expect(result.translations.map(item => item.id)).toEqual(['app::book2', 'app::book3'])
+  })
+
+  it('keeps the record after a budget stop and says the applied results only wait for their follow-ups', async () => {
+    const client = new FakeBatches()
+    client.outcome = (item, index) => ({ type: 'succeeded', message: index === 0
+      ? { ...answer(item.params), content: [{ type: 'text', text: 'not json' }] } : answer(item.params) })
+    const { adapter, stateFile, prepare } = setup({}, client, 1)
+    await prepare([request('fr'), request('de')])
+    await adapter.translateBatch({ ...request('fr'), budget: { maxCostUsd: 1e-9, spentUsd: 0 } })
+    info.mockClear()
+    expect(await adapter.batch!.finish(stateFile, new Set())).toBe(false)
+    expect(info.mock.calls.map(call => call[0])).toEqual([
+      'Batch record kept: results of 3 request(s) were paid but not written yet; rerun with --batch to apply them (nothing is submitted again)',
+      'Batch record kept: results of 1 request(s) were applied, but follow-ups in fr are still open; rerun with --batch to finish them (nothing is submitted again)',
+    ])
+  })
+
+  it('does not count an incomplete batch result as applied', async () => {
+    const client = new FakeBatches()
+    client.outcome = (item, index) => ({ type: 'succeeded', message: index === 0 ? { ...answer(item.params), stop_reason: 'max_tokens' } : answer(item.params) })
+    const { adapter, stateFile, prepare } = setup({}, client, 1)
+    await prepare([request('fr')])
+    await adapter.translateBatch({ ...request('fr'), budget: { maxCostUsd: 1e-9, spentUsd: 0 } })
+    info.mockClear()
+    expect(await adapter.batch!.finish(stateFile, new Set())).toBe(false)
+    expect(info.mock.calls.map(call => call[0])).toEqual([
+      'Batch record kept: results of 1 request(s) were paid but not written yet; rerun with --batch to apply them (nothing is submitted again)',
+      'Batch record kept: results of 1 request(s) were applied, but follow-ups in fr are still open; rerun with --batch to finish them (nothing is submitted again)',
+    ])
   })
 
   it('rebuilds the recorded requests whose items are still pending after a partial commit', async () => {

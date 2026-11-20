@@ -48,7 +48,7 @@ export function sumEstimate(a: AdapterEstimate, b: AdapterEstimate): AdapterEsti
   }
 }
 
-/** Sum of per-locale estimates; undefined when there is none. No seed, so every field is summed exactly once */
+/** Sum of per-locale estimates, starting from a copy of the first; undefined when there is none */
 export function totalEstimate(estimates: readonly AdapterEstimate[]): AdapterEstimate | undefined {
   const [first, ...rest] = estimates
   if (first === undefined) return undefined

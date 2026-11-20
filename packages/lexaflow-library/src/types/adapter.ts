@@ -171,6 +171,8 @@ export interface TranslateBatchResult {
   acceptedEchoes?: number
   /** Request ids of the accepted echoes */
   acceptedEchoIds?: string[]
+  /** One-form values answered with equal pipe forms, accepted as one form without a retry */
+  collapsedForms?: number
   /** `review: 'flagged'`: items the qa checks flagged for review, of all items */
   reviewFlagged?: { flagged: number; total: number }
   /**

@@ -3,7 +3,7 @@ import type { AiConfig } from '../../types/config.js'
 import { buildBatches } from './batcher.js'
 import { effectiveTier, PROVIDER_INFO } from './provider-info.js'
 import type { AiBatch } from './batcher.js'
-import { buildInstructions, buildReviewInstructions, buildReviewPayload, buildUserPayload, formCategories } from './prompt.js'
+import { answerFormFactor, buildInstructions, buildReviewInstructions, buildReviewPayload, buildUserPayload, formCategories } from './prompt.js'
 import { cacheMinimumTokens, promptCacheKey } from './prompt-cache.js'
 import type { InstructionOptions } from './prompt.js'
 import { countTokens } from './tokens.js'
@@ -243,7 +243,7 @@ async function estimateTranslations(
       config,
     })
     const payloadTokens = await measures.input(payload)
-    const outputTokens = Math.ceil(await sumItemTokens(batch, measures.output) * TRANSLATION_OUTPUT_FACTOR)
+    const outputTokens = Math.ceil(await sumItemTokens(batch, measures.output, answerFormFactor) * TRANSLATION_OUTPUT_FACTOR)
       + await sumResponseItemOverhead(batch, measures.output)
     items += batch.items.length
     itemInput += payloadTokens
@@ -310,17 +310,20 @@ async function estimateReviews(
   return requests
 }
 
-/** JSON the model writes around each translated value: `{"id":"…","text":""},` */
+/** Response items without their text; in a plural request every item has a `forms` list, one entry per category */
 async function sumResponseItemOverhead(batch: AiBatch, measure: TokenCounter): Promise<number> {
-  const tokens = await Promise.all(batch.items.map(item => measure(`${JSON.stringify({ id: item.id, text: '' })},`)))
+  const plural = isPluralBatch(batch)
+  const tokens = await Promise.all(batch.items.map(item => measure(`${JSON.stringify({ id: item.id, text: '',
+    ...(plural && { forms: (formCategories(item) ?? []).map(category => ({ category, text: '' })) }) })},`)))
   return tokens.reduce((total, value) => total + value, 0)
 }
 
 async function sumItemTokens(
   batch: AiBatch,
   measure: TokenCounter,
+  factor: (item: AiBatch['items'][number]) => number = () => 1,
 ): Promise<number> {
-  const tokens = await Promise.all(batch.items.map(item => measure(item.value)))
+  const tokens = await Promise.all(batch.items.map(async item => await measure(item.value) * factor(item)))
   return tokens.reduce((total, value) => total + value, 0)
 }
 

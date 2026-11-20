@@ -28,7 +28,8 @@ export interface VerifyFailure {
 }
 
 export type VerifyResult =
-  | { ok: true; text: string }
+  /** `collapsedForms`: a one-form item came back as equal pipe forms, accepted as one form */
+  | { ok: true; text: string; collapsedForms?: true }
   | { ok: false; failures: VerifyFailure[] }
 
 interface VerifyItemInput {
@@ -301,7 +302,9 @@ export function verifyItem(input: VerifyItemInput): VerifyResult {
   return verifyText(input, oneFormValid)
 }
 
-function verifyText(input: VerifyItemInput, oneFormValid: boolean): VerifyResult {
+function verifyText(original: VerifyItemInput, oneFormValid: boolean): VerifyResult {
+  const collapsed = original.pipePluralForms === 1 ? collapseEqualPipeForms(original.translation) : original.translation
+  const input = collapsed === original.translation ? original : { ...original, translation: collapsed }
   const sourceTokens = parseTokens(input.source)
   const translationTokens = parseTokens(input.translation)
   const sourceIds = sourceTokens.map(token => token.id)
@@ -400,5 +403,6 @@ function verifyText(input: VerifyItemInput, oneFormValid: boolean): VerifyResult
   if (input.textChecks) failures.push(...generatedTextFailures(input.source, text, input.textChecks))
 
   if (failures.length > 0) return { ok: false, failures }
-  return { ok: true, text: input.countMessage ? collapseEqualPipeForms(text) : text }
+  const accepted = input.countMessage ? collapseEqualPipeForms(text) : text
+  return input === original ? { ok: true, text: accepted } : { ok: true, text: accepted, collapsedForms: true }
 }

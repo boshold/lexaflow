@@ -164,6 +164,20 @@ describe('estimateAiRequest', () => {
     expect(result.outputTokens).toBe(26 + 2 * 10 + 10)
   })
 
+  it.each<[string, Array<'one' | 'few' | 'other'>]>([['cs', ['one', 'few', 'other']], ['ja', ['other']]])('estimates a one-form count message in every form of %s', async (targetLocale, categories) => {
+    const texts = [{ id: 'app::loans', key: 'loans', value: '<x id="1">count</x> loans', countMessage: true, countVariables: ['count'],
+      pipePluralForms: categories.length, ...(categories.length > 1 && { pipePluralCategories: categories }) }]
+    const result = await estimateAiRequest({ sourceLocale: 'en', targetLocale, texts }, {
+      config: config(),
+      model: 'translation-model',
+      priceLookup: price,
+      countTokens: () => 10,
+    })
+
+    // value ceil(10 * forms * 1.3), plus 10 per response item (a plural one with its forms list), and 10 for {"items":[]}
+    expect(result.outputTokens).toBe(Math.ceil(10 * categories.length * 1.3) + 10 + 10)
+  })
+
   it('applies the anthropic token factors and request overhead', async () => {
     const options = { model: 'claude-haiku-5-5', priceLookup: price, countTokens: () => 10 }
     const google = await estimateAiRequest(request(), { ...options, config: config() })

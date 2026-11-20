@@ -1283,6 +1283,25 @@ describe('AiAdapter with a subscription provider', () => {
     expect(runner.requests[0]).toMatchObject({ model: 'claude-haiku-5-5', reasoning: 'low' })
   })
 
+  it('admits a request with the token factors of the dry estimate', async () => {
+    const priced: Array<{ inputTokens: number; outputTokens: number }> = []
+    const recording: PriceLookup = (tokens) => {
+      if (tokens.inputTokens + tokens.outputTokens > 0) priced.push({ inputTokens: tokens.inputTokens, outputTokens: tokens.outputTokens })
+      return tokens.inputTokens + tokens.outputTokens === 0 ? 0 : 1
+    }
+    const ai = config('anthropic', { model: 'claude-sonnet-5-5', review: false })
+    const loans = request(['Return the book to the shelf'])
+    const estimate = await estimateAiRequest(loans, { config: ai, model: 'claude-sonnet-5-5', priceLookup: recording })
+    priced.length = 0
+    const adapter = new AiAdapter(ai, translation, { model: scriptedModel([output('Unused')]), priceLookup: recording })
+
+    const result = await adapter.translateBatch({ ...loans, budget: { maxCostUsd: 0.5, spentUsd: 0 } })
+
+    expect(result.aborted).toMatchObject({ reason: 'budget' })
+    expect(estimate.requests).toBe(1)
+    expect(Math.abs(priced[0]!.inputTokens - estimate.inputTokens)).toBeLessThanOrEqual(1)
+  })
+
   it('reports a subscription budget stop as billed $0 on the subscription', async () => {
     const { adapter, runner } = subscription('claude-code', [result(itemsText('Hallo'))], { priceLookup: () => 0.6 })
 

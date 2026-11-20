@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { AI_PROVIDER_NAMES, ExecutionCleanupError, FLAGGED_REVIEW_SHARE, REVIEW_CHECKS, RunStoppedError, createExecutionControl, leftoverWordCounts, newQaFindings } from '@bosdev/lexaflow-library'
 import type { AiProvider, GroupCommandError, GroupEngine, GroupExecutionControl, GroupImportCatalog, GroupQaResult, GroupReviewResult, GroupTranslateOptions, GroupTranslateResult, QaFinding, TranslateResult } from '@bosdev/lexaflow-library'
 import type { LexaflowConfig } from '@bosdev/lexaflow-library'
-import { renderAcceptedEchoes, renderBatchEstimate, renderBatchRun, renderBatchSizeChanges, renderReviewFlagged, renderBudgetLine, renderEstimate, renderStop, renderUsage, reportContext } from './report.js'
+import { renderAcceptedEchoes, renderBatchEstimate, renderBatchRun, renderBatchSizeChanges, renderCollapsedForms, renderReviewFlagged, renderBudgetLine, renderEstimate, renderStop, renderUsage, reportContext } from './report.js'
 import { renderQaSummary, renderLeftoverWords } from './qa-report.js'
 import type { JsonReporter } from './json-reporter.js'
 
@@ -343,7 +343,7 @@ function translationSummary(result: TranslateResult, config?: LexaflowConfig, ma
   if (report) {
     const context = reportContext(config, report.total.model, report.total.billing)
     if (result.usage) lines.push(renderUsage(result.usage, context))
-    for (const line of [renderReviewFlagged(result), renderAcceptedEchoes(result), renderBatchSizeChanges(result)]) if (line !== undefined) lines.push(line)
+    for (const line of [renderReviewFlagged(result), renderAcceptedEchoes(result), renderCollapsedForms(result), renderBatchSizeChanges(result)]) if (line !== undefined) lines.push(line)
     if (result.estimate) {
       lines.push(renderEstimate(result.estimate, context))
       const split = renderBatchEstimate(result.estimate.total)

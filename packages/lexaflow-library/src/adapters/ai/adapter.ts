@@ -39,7 +39,7 @@ import { cachedPrefixTokens, cacheReadsRateLimited, cachesPrefix, promptCacheKey
 import type { PromptCachePrefix } from './prompt-cache.js'
 import type { AgentError } from './agent/errors.js'
 import { BudgetExhaustedError, QuotaExhaustedError } from './errors.js'
-import { buildInstructions, buildReviewInstructions, buildReviewPayload, buildUserPayload, formCategories, hasLocaleInstructions } from './prompt.js'
+import { answerFormFactor, buildInstructions, buildReviewInstructions, buildReviewPayload, buildUserPayload, formCategories, hasLocaleInstructions } from './prompt.js'
 import type { InstructionOptions } from './prompt.js'
 import { acceptsTemperature, effectiveTier, PROVIDER_INFO } from './provider-info.js'
 import type { ProviderInfo } from './provider-info.js'
@@ -108,6 +108,8 @@ interface CallState {
   retries: DeferredRetry[]
   /** Planned requests per cached prefix key: a prefix of one request gets no cache marker */
   prefixUses: Map<string, number>
+  /** One-form items answered with equal pipe forms and accepted as one form */
+  collapsedForms: number
   /** Set by a budget or quota stop of a batch-mode call: paid batch results are still applied, nothing else is sent */
   replayOnly?: QuotaExhaustedError | BudgetExhaustedError
 }
@@ -301,6 +303,8 @@ export class AiAdapter implements TranslationAdapter {
   /** Results of the prepared Message Batch by request key; each answers one request */
   private batchReplays = new Map<string, BatchReplay>()
   private batchSettlement: BatchSettlement[] = []
+  /** custom_ids of batch results this run answered requests with */
+  private appliedReplays = new Set<string>()
   /** Item hashes of each recorded request by locale, in record order: first-pass batches are rebuilt from them */
   private batchCompositions = new Map<string, string[][]>()
 
@@ -377,6 +381,7 @@ export class AiAdapter implements TranslationAdapter {
       reviewPricingModelId: this.config.reviewModel ?? this.modelName,
       retries: [],
       prefixUses: new Map(),
+      collapsedForms: 0,
     })
     if (this.quotaPause !== undefined && this.clock.now() < this.quotaPause.until) return this.quotaPause.message
     this.quotaPause = undefined
@@ -517,6 +522,7 @@ export class AiAdapter implements TranslationAdapter {
       translations,
       ...(errors.length > 0 && { errors }),
       ...(acceptedEchoIds.length > 0 && { acceptedEchoes: acceptedEchoIds.length, acceptedEchoIds }),
+      ...(this.state(request).collapsedForms > 0 && { collapsedForms: this.state(request).collapsedForms }),
       ...(reviewFlagged && { reviewFlagged }),
       ...(reviewAccepted && reviewAccepted.length > 0 && { reviewAccepted }),
       usage: this.state(request).usage.snapshot(),
@@ -677,9 +683,11 @@ export class AiAdapter implements TranslationAdapter {
     if (context === undefined && request.batch) {
       const replay = this.takeReplay(this.batchRequestKey(instructions, prompt, plural))
       const replayed = replay === undefined ? undefined : await this.replayBatchResult(replay, instructions, prompt, plural, request)
-      if (replayed !== undefined) {
+      if (replay !== undefined && replayed !== undefined) {
         requireCompleteOutput(replayed)
-        return TranslationOutputSchema.parse(replayed.output)
+        const output = TranslationOutputSchema.parse(replayed.output)
+        this.appliedReplays.add(replay.customId)
+        return output
       }
     }
     const replayOnly = this.state(request).replayOnly
@@ -698,7 +706,7 @@ export class AiAdapter implements TranslationAdapter {
           'translation',
           this.modelName,
           instructionTokens + promptTokens,
-          Math.ceil(itemTokens.reduce((total, tokens) => total + tokens, 0) * 1.3),
+          Math.ceil(itemTokens.reduce((total, tokens, index) => total + tokens * answerFormFactor(batch.items[index]!), 0) * 1.3 * (this.info.outputTokenFactor ?? 1)),
           request.budget,
           request,
           observe => this.translationCall(this.model, cached.instructions, instructions, prompt, plural, request, observe),
@@ -878,6 +886,7 @@ export class AiAdapter implements TranslationAdapter {
     })
     this.batchReplays = run.stopped === undefined ? run.replays : new Map()
     this.batchSettlement = run.settlement
+    this.appliedReplays = new Set()
     const meter = () => new UsageMeter(this.usageProvider(), this.modelName, this.billing, this.priceLookup)
     const total = meter()
     const perLocale = new Map<string, UsageMeter>()
@@ -902,11 +911,18 @@ export class AiAdapter implements TranslationAdapter {
   private async finishBatch(stateFile: string, settledLocales: ReadonlySet<string>): Promise<boolean> {
     const open = this.batchSettlement.filter(request => request.planned && !settledLocales.has(request.locale))
     if (open.length > 0) {
-      logger.info(`Batch record kept: results of ${open.length} request(s) were paid but not written yet; rerun with --batch to apply them (nothing is submitted again)`)
+      const applied = open.filter(request => this.appliedReplays.has(request.customId))
+      const unapplied = open.length - applied.length
+      if (unapplied > 0) logger.info(`Batch record kept: results of ${unapplied} request(s) were paid but not written yet; rerun with --batch to apply them (nothing is submitted again)`)
+      if (applied.length > 0) {
+        const locales = [...new Set(applied.map(request => request.locale))].join(', ')
+        logger.info(`Batch record kept: results of ${applied.length} request(s) were applied, but follow-ups in ${locales} are still open; rerun with --batch to finish them (nothing is submitted again)`)
+      }
       return false
     }
     await removeBatchState(stateFile)
     this.batchSettlement = []
+    this.appliedReplays.clear()
     return true
   }
 
@@ -1144,7 +1160,7 @@ export class AiAdapter implements TranslationAdapter {
 
   private verify(item: AiBatchItem, answer: ModelText, request: TranslateBatchRequest, checkEcho = true): VerifyResult {
     const categories = formCategories(item)
-    return verifyItem({
+    const verified = verifyItem({
       source: item.value,
       translation: answer.text,
       ...(categories !== undefined && { formCategories: categories, forms: answer.forms ?? [] }),
@@ -1160,6 +1176,8 @@ export class AiAdapter implements TranslationAdapter {
       ...(checkEcho && { echo: this.echoOptions(item, request) }),
       textChecks: this.textChecks(request.targetLocale),
     })
+    if (verified.ok && verified.collapsedForms) this.state(request).collapsedForms++
+    return verified
   }
 
   private textChecks(targetLocale: string): TextChecks {
@@ -1470,7 +1488,7 @@ export class AiAdapter implements TranslationAdapter {
     const plural = items.some(item => formCategories(item.item) !== undefined)
     const cached = this.cachedInstructions(request, reviewModelName, reviewInstructions, instructionTokens, plural ? 'review-plural' : 'review')
     const estimatedOutputTokens = Math.ceil(
-      itemTokens.reduce((total, tokens) => total + tokens, 0) * REVIEW_OUTPUT_FACTOR,
+      itemTokens.reduce((total, tokens) => total + tokens, 0) * REVIEW_OUTPUT_FACTOR * (this.info.outputTokenFactor ?? 1),
     ) + await reviewResponseOverhead(items.map(item => item.item.id))
       + (this.config.reviewReasoning === 'none' ? 0 : REVIEW_THINKING_ALLOWANCE)
     logger.debug(`Review request ${request.sourceLocale} → ${request.targetLocale}: ${items.length} item(s)`)
@@ -1664,7 +1682,8 @@ export class AiAdapter implements TranslationAdapter {
   ): Promise<T> {
     throwIfExecutionStopped(control)
     const state = this.state(control)
-    estimatedInputTokens += this.info.requestOverheadTokens ?? 0
+    // Same token factors as the dry estimate; the cached prefix is counted with them too
+    estimatedInputTokens = Math.ceil(estimatedInputTokens * (this.info.inputTokenFactor ?? 1)) + (this.info.requestOverheadTokens ?? 0)
     const pricingModelId = kind === 'review' ? state.reviewPricingModelId : state.translationPricingModelId
     const prefix = Math.min(cached?.tokens ?? 0, estimatedInputTokens)
     const estimatedPrice = state.usage.priceOf({

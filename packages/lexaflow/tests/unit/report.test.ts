@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { totalEstimate, type AdapterEstimate, type AdapterUsage, type TranslateResult } from '@bosdev/lexaflow-library'
-import { formatEntryId, renderAcceptedEchoes, renderBatchEstimate, renderBatchRun, renderBatchSizeChanges, renderReviewFlagged, renderBudgetLine, renderEstimate, renderStop, renderUsage } from '../../src/cli/report.js'
+import { formatEntryId, renderAcceptedEchoes, renderBatchEstimate, renderBatchRun, renderBatchSizeChanges, renderCollapsedForms, renderReviewFlagged, renderBudgetLine, renderEstimate, renderStop, renderUsage } from '../../src/cli/report.js'
 import { translationResult } from '../helpers/group-engine.js'
 
 const usage = (overrides: Partial<AdapterUsage> = {}): AdapterUsage => ({
@@ -65,6 +65,12 @@ describe('CLI reports', () => {
       'Accepted echoes fr: 1 (same as the source after a single-item request; check with lexaflow qa)',
     ].join('\n'))
     expect(renderAcceptedEchoes({ ...result, acceptedEchoes: undefined })).toBeUndefined()
+  })
+
+  it('renders the collapsed forms of one-form values per locale', () => {
+    const result = translationResult({ translated: 3, pending: 0, skipped: 0, failed: 0, errors: [], duration: 1, collapsedForms: { cs: 2, pl: 0 } })
+    expect(renderCollapsedForms(result)).toBe('Collapsed forms cs: 2 one-form value(s) answered with equal plural forms, kept as one form without a retry')
+    expect(renderCollapsedForms({ ...result, collapsedForms: undefined })).toBeUndefined()
   })
 
   it('renders lowered batch sizes per locale', () => {
