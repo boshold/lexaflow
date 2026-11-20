@@ -165,5 +165,16 @@ describe('group review policy', () => {
   it('validates policy settings instead of hashing malformed values', () => {
     for (const ratio of [0, -1, 2]) expect(() => reviewPolicyHash({ qa: { pluralForms: { minLengthRatio: ratio } } })).toThrow()
     expect(() => reviewPolicyHash({ glossary: { term: 1 } })).toThrow()
+    expect(() => reviewPolicyHash({ glossary: ['term', 'Begriff'] })).toThrow()
+    expect(() => reviewPolicyHash({ glossary: new Map([['term', 'Begriff']]) })).toThrow()
+    expect(reviewPolicyHash({ glossary: Object.create(null) })).toBe(reviewPolicyHash({}))
+  })
+
+  it('refuses accepted checks once the recorded value no longer matches, even with matching memory', () => {
+    const reviewed = withAcceptedGroupChecks(target, context, ['glossary'])
+    const changed = { ...context, valueHash: 'c'.repeat(64) }
+    const staleValue = TargetStateSchema.parse({ ...reviewed, reviewed: { ...reviewed.reviewed, valueHash: changed.valueHash } })
+    expect([...acceptedGroupChecks(staleValue, changed)]).toEqual([])
+    expect(() => withAcceptedGroupChecks(target, changed, ['glossary'])).toThrow('recorded value')
   })
 })

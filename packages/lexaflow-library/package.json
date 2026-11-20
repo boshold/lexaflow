@@ -41,6 +41,7 @@
     "build": "tsdown",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
+    "test:mutation": "stryker run",
     "test:live": "node tests/live/legacy-disabled.mjs",
     "lint": "oxlint -c ../../.oxlintrc.json src tests"
   },

@@ -9,7 +9,7 @@ import { buildSourceCatalog } from '../../../../src/core/source-catalog.js'
 import type { LexaflowConfig } from '../../../../src/types/config.js'
 import type { RuntimeGroup } from '../../../../src/types/runtime-group.js'
 
-function group(value: string, targetLocale = 'de', change?: (config: LexaflowConfig) => void): RuntimeGroup {
+function group(value: Record<string, string> | string, targetLocale = 'de', change?: (config: LexaflowConfig) => void): RuntimeGroup {
   const config: LexaflowConfig = { ...buildDefaultConfig(), sourceLocale: 'en', targetLocales: [targetLocale], outputFormat: 'vue-i18n', outputDir: '/project/output' }
   change?.(config)
   const parsed = buildSourceCatalog({ message: value }, { file: '/project/source.en.json', namespace: '' })
@@ -73,6 +73,48 @@ describe('admitCandidate', () => {
     expect(admit(group('Hello'), 'Hallo "Welt')).toMatchObject({ ok: false, code: 'quotes', disposition: 'retry' })
     const result = admit(group('Hello'), 'Hallo', { qa: {}, linkSnapshot: { locale: 'de', ownedKeys: [['x', -1]] } })
     expect(result).toMatchObject({ ok: false, code: 'MESSAGE_INPUT_INVALID', disposition: 'block' })
+  })
+
+  it('restores i18next answers without Vue literal escaping', () => {
+    const input = group('Mail a@b.test {{name}}', 'de', config => { config.outputFormat = 'i18next' })
+    expect(admit(input, 'Mail a@b.test <x id="1">name</x>')).toEqual({ ok: true, value: 'Mail a@b.test {{name}}' })
+  })
+
+  it('checks answered members of a plural group but runs the gate only once every member is answered', () => {
+    const input = group({ $one: 'One file', $other: '{{count}} files' })
+    const [one, other] = input.members
+    if (!one || !other) throw new Error('Missing members')
+    expect(admitCandidate({ group: input, answers: new Map([[one.id, 'Eine Datei']]) })).toStrictEqual({ ok: true })
+    expect(admitCandidate({ group: input, answers: new Map([[other.id, 'Dateien "x']]) }))
+      .toMatchObject({ ok: false, code: 'quotes', failures: [{ code: 'quotes', disposition: 'retry', memberId: other.id }] })
+    expect(admitCandidate({ group: input, answers: new Map([[one.id, 'Eine Datei'], [other.id, '<x id="1">count</x> Dateien']]) }))
+      .toEqual({ ok: true, value: 'Eine Datei | {count} Dateien' })
+  })
+
+  it('joins distinct failure reasons and keeps each failure retryable', () => {
+    const result = admit(group('Hello {{name}}'), 'Hallo "Welt')
+    if (result.ok) throw new Error('admitted')
+    expect(result.failures.map(failure => [failure.code, failure.disposition])).toEqual([['quotes', 'retry'], ['MESSAGE_PLACEHOLDERS_INVALID', 'retry']])
+    expect(result.reason).toBe(result.failures.map(failure => failure.reason).join('; '))
+  })
+
+  it('reports a text check once when the gate refuses the same text guard', () => {
+    const result = admit(group('Open the door'), 'Ã–ffne die TÃ¼r')
+    if (result.ok) throw new Error('admitted')
+    expect(result.failures.map(failure => failure.code)).toEqual(['encoding'])
+  })
+
+  it('blocks when any failure blocks, even after a retryable one', () => {
+    const input = group({ $one: 'One file', $other: ' ' })
+    const [one, other] = input.members
+    if (!one || !other) throw new Error('Missing members')
+    const result = admitCandidate({ group: input, answers: new Map([[one.id, 'Eine "Datei'], [other.id, 'Dateien']]) })
+    expect(result).toMatchObject({ ok: false, code: 'quotes', disposition: 'block' })
+  })
+
+  it('uses the gate message as the reason when no retry hint exists', () => {
+    const result = admit(group('Hello'), 'Hallo', { qa: {}, linkSnapshot: { locale: 'de', ownedKeys: [['x', -1]] } })
+    expect(result).toMatchObject({ ok: false, reason: 'Invalid runtime group, message policy or candidate' })
   })
 })
 

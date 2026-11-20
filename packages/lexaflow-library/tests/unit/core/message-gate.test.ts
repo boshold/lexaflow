@@ -294,3 +294,78 @@ describe('plural candidate contracts', () => {
     expect(validateCandidateGroup(input, renderSourceGroupedMessage(input), { producer: 'source' }).accepted).toBe(true)
   })
 })
+
+describe('gate input, form count and link contracts', () => {
+  it('refuses groups whose locale or required forms disagree with the render profile', () => {
+    const single = group('Hello {{name}}')
+    const plural = group({ $one: 'One file', $other: '{{count}} files' })
+    const duplicate: RuntimeGroup['requiredForms'] = ['one', 'one']
+    const tooMany: RuntimeGroup['requiredForms'] = ['one', 'few', 'other']
+    const disagreeing: RuntimeGroup[] = [
+      { ...single, render: { ...single.render, targetLocale: 'fr' } },
+      { ...plural, requiredForms: duplicate },
+      { ...plural, requiredForms: tooMany },
+    ]
+    for (const input of disagreeing) {
+      const result = validateCandidateGroup(input, 'Hallo {name}', {})
+      expect(result.accepted).toBe(false)
+      expect(codes(result)).toEqual(['MESSAGE_INPUT_INVALID'])
+    }
+    expect(validateCandidateGroup({ ...plural, requiredForms: [] }, 'Eine Datei | {count} Dateien', {}).accepted).toBe(true)
+  })
+
+  it('stops at a form count mismatch and names the accepted counts', () => {
+    const result = validateCandidateGroup(group({ $one: 'One file', $other: '{{count}} files' }), 'a | b | c', {})
+    expect(result.diagnostics.map(item => [item.code, item.message])).toEqual([['MESSAGE_FORMS_INVALID', 'en: expected 1 or 2 message form(s), received 3']])
+  })
+
+  it('explains extra forms for a one-form source by producer and plural mode', () => {
+    const message = (input: RuntimeGroup, candidate: string, policy: MessagePolicy) => validateCandidateGroup(input, candidate, policy).diagnostics.map(item => item.message)
+    expect(message(group('Hello'), 'Hallo | Hallos', {}))
+      .toEqual(['en: expected 1 message form(s), received 2; the source has one form: write the source as a plural or remove the forms'])
+    expect(message(group('Hello', cldr('en')), 'Hallo | Hallos', {})).toEqual(['en: expected 1 message form(s), received 2; the source has one form: '
+      + 'write the source as a plural, add a count placeholder, or write exactly the plural forms of the target locale'])
+    for (const producer of ['existing', 'adopt'] satisfies MessagePolicy['producer'][]) {
+      expect(message(group('{{count}} files'), 'Datei | {count} Dateien', { producer })[0]).toContain("translate --human-edits replace --keys 'message'")
+    }
+    expect(message(group('{{count}} files'), 'Datei | {count} Dateien', { producer: 'translation' })[0]).toContain('the source has one form: write the source as a plural or remove the forms')
+    expect(message(group('Hello'), 'Hallo | Hallos', { producer: 'existing' })[0]).toContain('the source has one form')
+  })
+
+  it('compares links and protected literals one to one', () => {
+    expect(codes(validateCandidateGroup(group('@:a and @:b'), '@:a und @:a', {}))).toContain('MESSAGE_LINKS_INVALID')
+    expect(codes(validateCandidateGroup(group('@:a'), '@:a @:a', {}))).toContain('MESSAGE_LINKS_INVALID')
+    expect(codes(validateCandidateGroup(group("Use {'|'}"), "Nutze {'@'}", {}))).toEqual(['MESSAGE_LITERALS_INVALID'])
+  })
+
+  it('warns about a source link key fused with the following text only', () => {
+    expect(codes(validateCandidateGroup(group('See @:a.b.'), 'Siehe @:a.b.', {}))).toContain('SOURCE_LINK_KEY_FUSED')
+    expect(codes(validateCandidateGroup(group('See @:a.b'), 'Siehe @:a.b', {}))).not.toContain('SOURCE_LINK_KEY_FUSED')
+  })
+
+  it('resolves links against the snapshot locale, its owned keys and reachable cycles', () => {
+    const input = group('Open @:product')
+    const key = JSON.stringify([input.locale, input.runtimeKey])
+    const diamond = [{ from: key, to: 'b', token: '@:b' }, { from: key, to: 'c', token: '@:c' }, { from: 'b', to: 'd', token: '@:d' }, { from: 'c', to: 'd', token: '@:d' }]
+    const snapshot = { locale: 'en', ownedKeys: [['product']], edges: diamond }
+    expect(validateCandidateGroup(input, 'Öffne @:product', { linkSnapshot: snapshot }).diagnostics).toEqual([])
+    expect(validateCandidateGroup(input, 'Öffne @:product', { linkSnapshot: snapshot }).diagnostics).toEqual([])
+    expect(codes(validateCandidateGroup(input, 'Öffne @:product', { linkSnapshot: { ...snapshot, locale: 'fr' } }))).toEqual(['LINK_EXTERNAL_UNRESOLVED'])
+    const cycle = [{ from: key, to: 'b', token: '@:b' }, { from: 'b', to: 'c', token: '@:c' }, { from: 'c', to: 'b', token: '@:b' }]
+    expect(codes(validateCandidateGroup(input, 'Öffne @:product', { linkSnapshot: { ...snapshot, edges: cycle } }))).toEqual(['LINK_CYCLE'])
+  })
+
+  it('warns about trimmed plural edge whitespace unless it is written as a literal', () => {
+    const trailing = group({ $one: 'One file ', $other: '{{count}} files' })
+    expect(validateCandidateGroup(trailing, 'Eine Datei | {count} Dateien', {}).diagnostics.map(item => [item.code, item.form])).toEqual([['MESSAGE_EDGE_WHITESPACE', 0]])
+    expect(validateCandidateGroup(trailing, "Eine Datei{' '} | {count} Dateien", {}).diagnostics).toEqual([])
+    const leading = group({ $one: 'One file', $other: ' {{count}} files' })
+    expect(codes(validateCandidateGroup(leading, 'Eine Datei | {count} Dateien', {}))).toEqual(['MESSAGE_EDGE_WHITESPACE'])
+    expect(validateCandidateGroup(leading, "Eine Datei | {' '}{count} Dateien", {}).diagnostics).toEqual([])
+  })
+
+  it('does not treat a repeated CLDR count as shared when the candidate drops one', () => {
+    const result = validateCandidateGroup(group('{{count}} of {{count}} files', cldr('en')), 'one | {count} files', {})
+    expect(result.diagnostics.map(item => [item.code, item.form])).toEqual([['MESSAGE_PLACEHOLDERS_INVALID', 1]])
+  })
+})

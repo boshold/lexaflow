@@ -85,6 +85,36 @@ describe('CalibrationStore', () => {
     await store.record([sample({ items: 200, measuredOutputTokens: 2000 })])
     const correction = (await store.load()).correction(key)
     expect(correction?.output).toBeCloseTo(1.5, 6)
-    expect(correction?.spread).toBeGreaterThan(0.2)
+    // Cost ratios 1 and 11/6 at output weight 5: mean 17/12, deviation 5/12
+    expect(correction?.spread).toBeCloseTo(5 / 17, 6)
+  })
+
+  it('records no spread for runs without measured tokens', async () => {
+    const store = new CalibrationStore(join(dir, CALIBRATION_FILE), now)
+    await store.record([sample({ items: 300, measuredInputTokens: 0, measuredOutputTokens: 0 })])
+    expect((await store.load()).correction(key)?.spread).toBe(0)
+  })
+
+  it('ignores samples without items or planned tokens and writes nothing for them', async () => {
+    const file = join(dir, CALIBRATION_FILE)
+    const store = new CalibrationStore(file, now)
+    await store.record([sample({ items: 0 }), sample({ items: 300, plannedInputTokens: 0 }), sample({ items: 300, plannedOutputTokens: 0 })])
+    await expect(readFile(file, 'utf8')).rejects.toThrow()
+    expect((await store.load()).correction(key)).toBeUndefined()
+  })
+
+  it('fades runs older than the item memory', async () => {
+    const store = new CalibrationStore(join(dir, CALIBRATION_FILE), now)
+    await store.record([sample({ items: 6000, measuredOutputTokens: 1000 })])
+    await store.record([sample({ items: 5000, measuredOutputTokens: 2000 })])
+    expect((await store.load()).correction(key)?.output).toBeCloseTo(1.5, 6)
+  })
+
+  it('uses the translation entry for retries and the review entry for flagged reviews', async () => {
+    const store = new CalibrationStore(join(dir, CALIBRATION_FILE), now)
+    await store.record([sample({ items: 300 }), sample({ kind: 'review', items: 300, measuredOutputTokens: 2000 })])
+    const view = await store.load()
+    expect(view.correction({ ...key, kind: 'retry' })).toMatchObject({ output: 1.5 })
+    expect(view.correction({ ...key, kind: 'flagged-review' })).toMatchObject({ output: 2 })
   })
 })

@@ -55,6 +55,7 @@ export const ALPHABET_CASES: AlphabetCase[] = [
   { name: 'name outside the alphabet and not in the source', locale: 'de', source: 'Ask the composer', target: 'Frag Dvořák', reported: 'letters outside the de alphabet: "Dvořák" (ř)' },
   { name: 'word in the allow list of the locale', locale: 'de', source: 'Ask the composer', target: 'Frag Dvořák', allow: { de: ['Dvořák'] }, reported: null },
   { name: 'letter in the allow list for every locale', locale: 'en', source: 'Visit the city', target: 'Visit Łódź and Kraków', allow: { '*': ['ł', 'Ł', 'ź'] }, reported: null },
+  { name: 'allow list entry in another letter case', locale: 'de', source: 'Ask the composer', target: 'Frag DVOŘÁK', allow: { de: ['Dvořák'] }, reported: null },
   { name: 'allow list of another locale', locale: 'de', source: 'Ask the composer', target: 'Frag Dvořák', allow: { fr: ['Dvořák'] }, reported: 'letters outside the de alphabet: "Dvořák" (ř)' },
   { name: 'foreign script is left to the script check', locale: 'de', target: 'Ein hoher Baum です und cаfé', reported: null },
   { name: 'Latin word in a Greek text', locale: 'el', target: 'Ένα τραγούδι των Queen', reported: null },

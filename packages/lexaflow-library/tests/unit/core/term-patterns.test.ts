@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { containsInflected, identityTermPatterns, inflectedTermPattern, wholeTermPattern } from '../../../src/core/term-patterns.js'
+import { containsInflected, identityTermPatterns, inflectedTermPattern, termFormPattern, termFormSpans, wholeTermPattern } from '../../../src/core/term-patterns.js'
 import { containsWholeTerm, filterGlossary } from '../../../src/adapters/ai/glossary.js'
 import { detectEcho } from '../../../src/core/echo.js'
 
@@ -98,5 +98,25 @@ describe('term patterns', () => {
     { text: 'Un vaporizator nou', term: 'vapor', found: false },
   ])('a Romanian term takes the enclitic article: $term in "$text"', ({ text, term, found }) => {
     expect(containsInflected(text, term, 'ro')).toBe(found)
+  })
+})
+
+describe('term form patterns', () => {
+  const matches = (text: string, form: string) => termFormSpans(text, form, 'de').map(span => text.slice(span.start, span.end))
+
+  it.each([
+    ['Das Rathaus und das Haus', '*haus', ['Rathaus']],
+    ['Rathaus, Rat und Rate', 'Rat*', ['Rathaus', 'Rat', 'Rate']],
+    ['Rat und Rate und Raten', 'Rat', ['Rat']],
+    ['Konto und Kontos', 'Konto', ['Konto', 'Kontos']],
+    ['Kontos öffnen', 'Konto öffnen', ['Kontos öffnen']],
+  ])('%s with form %s', (text, form, expected) => {
+    expect(matches(text, form)).toEqual(expected)
+  })
+
+  it('reports spans and has no pattern for an empty form', () => {
+    expect(termFormSpans('Das Rathaus', '*haus', 'de')).toEqual([{ start: 4, end: 11 }])
+    expect(termFormPattern('  ', 'de')).toBeNull()
+    expect(termFormSpans('Text', '', 'de')).toEqual([])
   })
 })

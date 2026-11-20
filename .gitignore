@@ -18,3 +18,5 @@ tests/consumers/.work/
 tests/consumers/evidence/
 .lexaflow-batch.json
 coverage/
+.stryker-tmp/
+packages/lexaflow-library/reports/mutation/

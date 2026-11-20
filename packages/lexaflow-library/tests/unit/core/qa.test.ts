@@ -4,6 +4,7 @@ import { qaFindingFingerprint } from '../../../src/core/qa-baseline.js'
 import type { QaFinding } from '../../../src/types/qa.js'
 import type { QaValueContext } from '../../../src/core/qa.js'
 import { LeftoverIndex } from '../../../src/core/leftover.js'
+import { ConsistencyIndex } from '../../../src/core/consistency.js'
 import { VueI18nEmitter } from '../../../src/emitters/vue-i18n.js'
 import { I18nextEmitter } from '../../../src/emitters/i18next.js'
 import type { TranslationEntry } from '../../../src/types/entry.js'
@@ -223,6 +224,7 @@ describe('checkValue', () => {
 
   it('max-length and empty', () => {
     expect(checks('Save', 'Speichern', ctx(), { maxLength: 6 })).toEqual(['max-length: 9 characters, limit is 6'])
+    expect(checks('Save', 'Speichern', ctx(), { maxLength: 9 })).toEqual([])
     expect(checks('Save', '  ')).toEqual(['empty: value is empty'])
   })
 
@@ -546,6 +548,30 @@ describe('flagTranslation leftover', () => {
       index: index(),
       otherTargets: ['Modifier Lieferung', 'Editar Lieferung'],
     })).toEqual([])
+  })
+})
+
+describe('flagTranslation consistency signals', () => {
+  const values = [
+    ...[1, 2, 3].map(index => ({ id: `k${index}`, source: 'Save changes', target: { raw: 'Änderungen speichern', plain: 'Änderungen speichern' } })),
+    { id: 'k4', source: 'Save changes' },
+  ]
+  const base = { targetLocale: 'de', glossary: {}, qa: {} }
+
+  it('flags a minority translation as inconsistent at any severity but off', () => {
+    const consistency = ConsistencyIndex.build(values)
+    expect(flagTranslation('Save changes', 'Speichere Änderungen', base, undefined, { id: 'k4', consistency }))
+      .toEqual([{ check: 'inconsistent', message: 'same source is translated as "Änderungen speichern" in 3 other values' }])
+    expect(flagTranslation('Save changes', 'Speichere Änderungen', { ...base, qa: { severity: { inconsistent: 'off' } } }, undefined, { id: 'k4', consistency }))
+      .toEqual([])
+  })
+
+  it('names the translation of the same source elsewhere for an unchanged value', () => {
+    const consistency = ConsistencyIndex.build(values)
+    expect(flagTranslation('Save changes', 'Save changes', base, undefined, { id: 'k4', consistency })).toEqual([
+      { check: 'unchanged', message: 'same as the source; the same source is translated as "Änderungen speichern" in 3 other values' },
+      { check: 'inconsistent', message: 'same source is translated as "Änderungen speichern" in 3 other values' },
+    ])
   })
 })
 

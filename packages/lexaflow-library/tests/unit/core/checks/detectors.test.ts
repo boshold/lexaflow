@@ -23,6 +23,10 @@ describe('new detectors on damaged answers', () => {
     ['duplicate', 'Save your changes', 'Speichern Sie Ihre. Speichern Sie Ihre', 'duplicate:likely'],
     ['truncation', 'Save your changes before you leave this page now.', 'Speichern Sie Ihre', 'truncation:likely'],
     ['truncation', 'Saved. Leave the page.', 'Gespeichert. Seite verlassen', 'truncation:likely'],
+    ['control', 'Save changes', 'Änderungen\tspeichern', 'control:certain'],
+    ['control', 'Save changes', 'Änderungen\rspeichern', 'control:certain'],
+    ['entity', 'Terms and conditions', 'AGB &amp; Bedingungen', 'entity:likely'],
+    ['truncation', `${'a'.repeat(39)}.`, `${'b'.repeat(19)}`, 'truncation:likely'],
   ])('%s: %s → %s', (_check, source, target, expected) => {
     expect(run('qa', source, target)).toContain(expected)
   })
@@ -37,6 +41,23 @@ describe('new detectors on damaged answers', () => {
     ['Use `npm`', 'Nutze `npm`'],
     ['Mail: \\u00e9', 'Mail: \\u00e9'],
     ['Please confirm the deletion of all selected files.', 'すべてのファイルの削除を確認してください'],
+    ['Deputy', 'Deu0041tník'],
+    ['Deputy', 'Deu00A0tník'],
+    ['Deu0161tník', 'Deu0161tník'],
+    ['Save\tchanges', 'Änderungen\tspeichern'],
+    ['Less &lt; more', 'Weniger &lt; mehr'],
+    ['Save', '""'],
+    ['Save', 'Speichern"'],
+    ['Save', '"Speichern'],
+    ['Save', '"Speichern" und "mehr"'],
+    ['Yes good', 'Ja gut Ja gut'],
+    ['one two three one two three', 'eins zwei drei eins zwei drei'],
+    ['Save your changes before you leave the page.', ''],
+    ['Save your changes before you leave the page', 'Speichern Sie'],
+    ['Save your changes before you leave the page.', 'Speichern Sie!'],
+    ['Saved. Leave.', 'Gespeichert. Gut. Seite verlassen'],
+    [`${'a'.repeat(38)}.`, `${'b'.repeat(10)}`],
+    [`${'a'.repeat(39)}.`, `${'b'.repeat(20)}`],
   ])('no finding: %s → %s', (source, target) => {
     expect(run('qa', source, target).filter(hit => /^(uxxxx|control|entity|artefact|duplicate|truncation):/.test(hit))).toEqual([])
   })

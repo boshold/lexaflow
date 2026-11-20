@@ -1,0 +1,29 @@
+import { existsSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { configDefaults, defineConfig } from 'vitest/config'
+
+// Stryker copies this package into a nested sandbox, so locate the repo-level guard by walking up
+function findOfflineGuard(directory: string): string {
+  const candidate = join(directory, 'tests/setup/offline.mjs')
+  if (existsSync(candidate)) return candidate
+  const parent = dirname(directory)
+  if (parent === directory) throw new Error('tests/setup/offline.mjs not found')
+  return findOfflineGuard(parent)
+}
+
+export default defineConfig({
+  test: {
+    include: [
+      'tests/unit/**/*.test.ts',
+      // The lock core is tested on the file system here; the unit suite barely reaches it
+      ...['lock-coordinator', 'group-transaction', 'transaction-recovery', 'recovery-scope', 'coherent-read', 'guard-liveness']
+        .map(name => `tests/integration/${name}.test.ts`),
+    ],
+    exclude: [...configDefaults.exclude, 'tests/live/**', 'tests/unit/core/encoding-sweep.test.ts'],
+    // Stryker IPC uses loopback sockets, so the offline guard loads per worker instead of via NODE_OPTIONS
+    setupFiles: [findOfflineGuard(dirname(fileURLToPath(import.meta.url)))],
+    passWithNoTests: true,
+    testTimeout: 30_000,
+  },
+})

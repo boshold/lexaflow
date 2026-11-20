@@ -31,4 +31,48 @@ describe('check registry', () => {
     expect(runChecks('admission', { ...base, qa })).toEqual([])
     expect(runChecks('admission', { ...base, targetLocale: 'fr', qa }).map(hit => hit.check)).toEqual(['quotes'])
   })
+
+  it('checks the length ratio from ten trimmed source characters, with inclusive bounds', () => {
+    const length = (source: string, target: string) => runChecks('qa', input(source, target)).filter(hit => hit.check === 'length').length
+    expect(length('abcdefghi', 'a'.repeat(100))).toBe(0)
+    expect(length('abcdefghij', 'a'.repeat(31))).toBe(1)
+    expect(length('abcdefghij', 'a'.repeat(30))).toBe(0)
+    expect(length('abcdefghij', 'abc')).toBe(0)
+    expect(length('abcdefghij', 'ab')).toBe(1)
+    expect(length('  abcdefghi  ', 'a'.repeat(100))).toBe(0)
+    expect(length('abcdefghij', `  ${'a'.repeat(30)}  `)).toBe(0)
+  })
+
+  it('compares capitalization only between cased letters', () => {
+    const capitalization = (source: string, target: string) => runChecks('qa', {
+      ...input(source, target), source: { raw: source, plain: source, leadingLetter: source[0] }, target: { raw: target, plain: target, leadingLetter: target[0] },
+    }).filter(hit => hit.check === 'capitalization').map(hit => hit.message)
+    expect(capitalization('Hello', 'hallo')).toEqual(['starts with lower case, the source with upper case'])
+    expect(capitalization('日本', 'hallo')).toEqual([])
+    expect(capitalization('Hello', '日本')).toEqual([])
+  })
+
+  it('rates an unchanged value as info only when enough other locales keep it too', () => {
+    const unchanged = (others: { unchanged: number; total: number }, internationalShare?: number) => runChecks('qa', {
+      ...input('Login', 'Login'), qa: internationalShare === undefined ? {} : { unchanged: { internationalShare } }, evidence: { otherLocales: () => others },
+    }).filter(hit => hit.check === 'unchanged').map(hit => hit.severity)
+    expect(unchanged({ unchanged: 3, total: 3 })).toEqual(['info'])
+    expect(unchanged({ unchanged: 2, total: 2 })).toEqual([undefined])
+    expect(unchanged({ unchanged: 2, total: 4 })).toEqual(['info'])
+    expect(unchanged({ unchanged: 1, total: 4 })).toEqual([undefined])
+    expect(unchanged({ unchanged: 4, total: 4 }, 1)).toEqual([undefined])
+  })
+
+  it('skips an unchanged value whose qa severity is off', () => {
+    const off = { ...input('Login', 'Login'), qa: { severity: { unchanged: 'off' as const } } }
+    expect(runChecks('qa', off).map(hit => hit.check)).not.toContain('unchanged')
+    expect(runChecks('qa', input('Login', 'Login')).map(hit => hit.check)).toContain('unchanged')
+  })
+
+  it('reports letters outside the alphabet unless an encoding hit already explains them', () => {
+    expect(runChecks('qa', input('Street', 'Strąße')).map(hit => hit.check)).toEqual(['alphabet'])
+    expect(runChecks('qa', input('Open the door', 'Ã–ffne die Tąr')).map(hit => hit.check)).toEqual(['encoding'])
+    const encodingOff = { ...input('Open the door', 'Ã–ffne die Tąr'), qa: { severity: { encoding: 'off' as const } } }
+    expect(runChecks('qa', encodingOff).map(hit => hit.check)).toContain('alphabet')
+  })
 })

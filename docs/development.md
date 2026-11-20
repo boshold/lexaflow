@@ -33,6 +33,12 @@ export LEXAFLOW_CHROME=/path/to/chrome
 
 Setting only one of them is an error. The scripts also need `bash`, `ps` and `ss`. The repository root must not contain a `.env` file: the Nuxt service tests stop when one exists. `test:consumer:ci` writes its evidence to `tests/consumers/evidence/`.
 
+## Mutation testing
+
+`pnpm test:mutation` runs [Stryker](https://stryker-mutator.io) over the library core: the checks, the message gate, `qa`, the lock coordinator, transactions and recovery, the cost model and the config defaults (the list is in `packages/lexaflow-library/stryker.config.mjs`). It changes the code in small ways and reports the changes no test notices. A full run takes about 30 minutes and writes `packages/lexaflow-library/reports/mutation/index.html`.
+
+The run is not part of pull request CI. The `Mutation` workflow runs it every Monday and on demand, uploads the report, and fails when the score drops below 70% (74.6% in November 2026). If a run crashes, delete `.stryker-tmp` in the repo root before running the tests again.
+
 ## Release validation
 
 Installed-package tests cover ESM/CJS exports and declarations, CLI JSON/exit behavior, Nuxt builds and SSR, browser hydration, lazy resources, watch shutdown and both missing-only CI recipes. Exact minimum checks use Node 22.22.0 and 24.11.0 alongside Node 26. The pinned Nuxt consumer uses Nuxt 4.5.1, Nuxt i18n 10.2.3, Vue 3.5.40 and Vue i18n/compiler 11.1.11; a separate Vue 3.5.45/i18n 11.4.20 profile is also tested.

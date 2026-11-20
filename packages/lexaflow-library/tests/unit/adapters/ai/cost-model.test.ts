@@ -1,6 +1,6 @@
 import { asSchema } from 'ai'
 import { describe, expect, it } from 'vitest'
-import { lengthRatio, measuresFor, plannedTokens, REASONING_TOKENS_PER_ITEM, translationOutputTokens } from '../../../../src/adapters/ai/cost-model.js'
+import { lengthRatio, measuresFor, plannedTokens, REASONING_TOKENS_PER_ITEM, REVIEW_CORRECTION_RATE, reviewOutputTokens, sumItemTokens, translationOutputTokens } from '../../../../src/adapters/ai/cost-model.js'
 import { RequestPlanner } from '../../../../src/adapters/ai/plan.js'
 import { PROVIDER_INFO } from '../../../../src/adapters/ai/provider-info.js'
 import { pluralTranslationSchema, TranslationResponseSchema } from '../../../../src/adapters/ai/response.js'
@@ -81,5 +81,43 @@ describe('output model', () => {
     const [[translationOff, reviewOff], [translationLow, reviewLow]] = await Promise.all([plan('none', 'none'), plan('low', 'low')])
     expect(translationLow.outputTokens - translationOff.outputTokens).toBe(40 * REASONING_TOKENS_PER_ITEM.low)
     expect(reviewLow.outputTokens - reviewOff.outputTokens).toBe(40 * REASONING_TOKENS_PER_ITEM.low)
+  })
+
+  it('sums every item of a translation request, answering a plain item twice in a plural-shaped request', async () => {
+    const answer = (value: string) => Math.ceil(JSON.stringify(value).slice(1, -1).length * lengthRatio('de'))
+    const items = [item('1', 'Save'), item('2', 'Open the file')]
+    const skeleton = (id: string) => count(`${JSON.stringify({ id, text: '', forms: [{ category: 'other', text: '' }] })},`)
+    expect(await translationOutputTokens(items, true, 'de', count))
+      .toBe(skeleton('1') + 2 * answer('Save') + skeleton('2') + 2 * answer('Open the file') + count('{"items":[]}'))
+  })
+
+  it('models review output as confirmed ids plus corrections for a share of the items', async () => {
+    const answer = (value: string) => Math.ceil(JSON.stringify(value).slice(1, -1).length * lengthRatio('de'))
+    const items = [item('1', 'Save'), item('2', 'Open the file')]
+    const correction = (id: string, value: string, copies: number) => count(`${JSON.stringify({ id, text: '', reason: '' })},`) + answer(value) * copies + 20
+    const overhead = count(JSON.stringify({ corrections: [], confirmedIds: ['1', '2'] }))
+    for (const [plural, copies] of [[false, 1], [true, 2]] as const) {
+      const corrections = correction('1', 'Save', copies) + correction('2', 'Open the file', copies)
+      expect(await reviewOutputTokens(items, plural, { reviewReasoning: 'low' }, 'de', count))
+        .toBe(overhead + Math.ceil(corrections * REVIEW_CORRECTION_RATE) + 2 * REASONING_TOKENS_PER_ITEM.low)
+    }
+  })
+
+  it('plans a flagged review with the review output model', async () => {
+    const measures = measuresFor(config, count)
+    const reviewBatch: AiBatch = { items: [item('1', 'Save'), item('2', 'Open the file')], idMap: new Map() }
+    const translations = new Map([['1', 'Speichern'], ['2', 'Datei öffnen']])
+    const [review, flagged] = await Promise.all([
+      plannedTokens(planner.review(reviewBatch, scope, translations, false), config, measures),
+      plannedTokens(planner.review(reviewBatch, scope, translations, true), config, measures),
+    ])
+    const expected = await reviewOutputTokens(reviewBatch.items, false, config, 'pl', measures.output)
+    expect(review.outputTokens).toBe(expected)
+    expect(flagged.outputTokens).toBe(expected)
+  })
+
+  it('sums item tokens with a per-item factor', async () => {
+    expect(await sumItemTokens([item('1', 'abc'), item('2', 'de')], count, () => 2)).toBe(10)
+    expect(await sumItemTokens([item('1', 'abc'), item('2', 'de')], count)).toBe(5)
   })
 })

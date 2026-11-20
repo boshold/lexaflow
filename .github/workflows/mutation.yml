@@ -1,0 +1,53 @@
+name: Mutation
+
+# Weekly Stryker run over the library core; not part of PR CI.
+
+on:
+  schedule:
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: mutation
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  mutation:
+    runs-on: vega-ubuntu-2404
+    timeout-minutes: 120
+    env:
+      PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN: "false"
+      PNPM_CONFIG_MANAGE_PACKAGE_MANAGER_VERSIONS: "false"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "26"
+          cache: pnpm
+          registry-url: https://registry.npmjs.org
+          scope: "@bosdev"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+        env:
+          NODE_AUTH_TOKEN: ${{ github.token }}
+
+      - name: Mutation tests
+        run: pnpm test:mutation
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: mutation-report
+          path: |
+            packages/lexaflow-library/reports/mutation/index.html
+            packages/lexaflow-library/reports/mutation/mutation.json
+          if-no-files-found: warn

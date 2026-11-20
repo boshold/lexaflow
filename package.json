@@ -24,6 +24,8 @@
     "test:compat:ci": "NODE_OPTIONS=\"--import=$PWD/tests/setup/offline.mjs\" vitest run --config tests/compat/vitest.ci.config.ts"
   },
   "devDependencies": {
+    "@stryker-mutator/core": "^10.1.1",
+    "@stryker-mutator/vitest-runner": "^10.1.1",
     "@types/node": "^26.6.6",
     "@vitest/coverage-v8": "5.1.1",
     "oxlint": "1.94.0",
