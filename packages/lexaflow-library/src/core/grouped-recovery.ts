@@ -10,8 +10,9 @@ export interface GroupedRecoveryContext {
 
 async function projectScope(context: GroupedRecoveryContext) {
   const config = GroupConfigSchema.parse(context.config)
-  const lockFile = await canonicalWriteResource(resolve(resolve(context.cwd ?? process.cwd()), config.lockFile))
-  return { anchor: lockFile, projectLockPath: lockFile, resources: [lockFile] }
+  const cwd = resolve(context.cwd ?? process.cwd())
+  const lockFile = await canonicalWriteResource(resolve(cwd, config.lockFile))
+  return { anchor: lockFile, projectLockPath: lockFile, resources: [lockFile], projectRoots: [cwd, resolve(cwd, config.outputDir)] }
 }
 
 /** Read-only: the interrupted project transaction, if any, and the outcome recovery would choose. */

@@ -157,6 +157,10 @@ describe('I18nextEmitter', () => {
     expect(parsed.find(e => e.key === 'nav.home')!.value).toBe('Startseite')
   })
 
+  it.each(['null', '[]', '"text"'])('parse() rejects a root that is not an object: %s', (content) => {
+    expect(() => new I18nextEmitter().parse(content, 'de')).toThrow('Translation file root must be a JSON object')
+  })
+
   it('parse() detects plural suffixes and reconstructs pluralForm', () => {
     const input = JSON.stringify({
       items_zero: 'No items',

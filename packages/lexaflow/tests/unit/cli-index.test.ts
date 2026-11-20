@@ -194,6 +194,7 @@ describe('actual root grouped routing', () => {
     const cases = [
       ['validate', '--json'], ['status', '--json', '--locales', 'fr'], ['adopt', '--json', '--locales', 'fr', '--reset-lock', '--dry'],
       ['qa', '--json', '--since', 'HEAD', '--include-reviewed', '--all'], ['review', '--json', '--checks', 'script,plural-forms', '--recheck', '--min-severity', 'warning', '--dry'],
+      ['review', '--json', '--provider', 'ai', '--ai-provider', 'anthropic', '--ai-model', 'claude-haiku-5-5', '--dry'],
       ['lock', 'merge', 'a=b.json=', '--json', '--dry'],
     ]
     for (const args of cases) { const test = harness(); expect(await test.run(args)).toBe(0); expect(test.lines()).toHaveLength(1) }

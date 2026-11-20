@@ -1,6 +1,6 @@
 import { writeFileSync, mkdirSync, existsSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { DEFAULT_LOCK_FILE, DEFAULT_OUTPUT_DIR, DEFAULT_SOURCE_LOCALE, createLogger, detectFramework } from '@bosdev/lexaflow-library'
+import { DEFAULT_LOCK_FILE, DEFAULT_OUTPUT_DIR, DEFAULT_SOURCE_LOCALE, LOCAL_CONFIG_EXTENSIONS, createLogger, detectFramework } from '@bosdev/lexaflow-library'
 import { ensureLocalConfigIgnored } from '../provider-picker.js'
 import { ensureRunDataIgnored, ensureTransactionIgnored } from '../transaction-ignore.js'
 import { setupLockMergeDriver } from '../lock-merge-driver.js'
@@ -16,8 +16,9 @@ export async function initHandler(opts: { ci?: boolean }, cwd = process.cwd()): 
 
   const configPath = resolve(cwd, 'lexaflow.config.ts')
 
-  if (existsSync(configPath)) {
-    logger.error('Config file already exists: lexaflow.config.ts')
+  const existing = LOCAL_CONFIG_EXTENSIONS.map(extension => `lexaflow.config${extension}`).find(name => existsSync(resolve(cwd, name)))
+  if (existing !== undefined) {
+    logger.error(`Config file already exists: ${existing}`)
     return EXIT_CODES.USAGE
   }
 

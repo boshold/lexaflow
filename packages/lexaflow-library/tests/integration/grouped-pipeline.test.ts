@@ -88,7 +88,7 @@ describe('internal grouped translation pipeline', () => {
       const files = ['out/en.json', 'out/de.json', '.lexaflow-lock.json']
       const before = await Promise.all(files.map(file => readFile(join(f.cwd, file))))
       await writeFile(join(f.cwd, 'source.json'), JSON.stringify({ message: { $raw: true, $value: value } }))
-      await expect(runGroupedPipeline(f.context)).rejects.toMatchObject({ code: 'SOURCE_INVALID', exitCode: 3 })
+      await expect(runGroupedPipeline(f.context)).rejects.toMatchObject({ code: 'SOURCE_INVALID', exitCode: 1 })
       expect(f.createAdapter).not.toHaveBeenCalled()
       expect(await Promise.all(files.map(file => readFile(join(f.cwd, file))))).toEqual(before)
     },
@@ -297,7 +297,7 @@ describe('internal grouped translation pipeline', () => {
     const f = await fixture({ html: { $value: '<b>Hello {{name}}</b>', $raw: true } }, { outputFormat: 'nuxt-i18n' })
     const operation = runGroupedPipeline(f.context)
     await expect(operation).rejects.toBeInstanceOf(GroupEngineError)
-    await expect(operation).rejects.toMatchObject({ code: 'SOURCE_INVALID', exitCode: 3, key: 'html', locale: 'en', file: join(f.cwd, 'source.json') })
+    await expect(operation).rejects.toMatchObject({ code: 'SOURCE_INVALID', exitCode: 1, key: 'html', locale: 'en', file: join(f.cwd, 'source.json') })
     await expect(operation).rejects.toThrow('HTML_MESSAGE_REJECTED')
     expect(f.createAdapter).not.toHaveBeenCalled()
     for (const file of ['out/en.json', 'out/de.json', '.lexaflow-lock.json']) await expect(readFile(join(f.cwd, file))).rejects.toMatchObject({ code: 'ENOENT' })

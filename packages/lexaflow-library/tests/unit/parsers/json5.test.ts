@@ -28,6 +28,10 @@ describe('parseJson5', () => {
     expect(parseJson5(input)).toEqual({ key: 'value' })
   })
 
+  it.each(['null', "['a']", "'text'", '42'])('rejects a root that is not an object: %s', (input) => {
+    expect(() => parseJson5(input)).toThrow('Failed to parse JSON5: root must be an object')
+  })
+
   it('throws on malformed input', () => {
     expect(() => parseJson5('{ key: }')).toThrow('Failed to parse JSON5')
   })

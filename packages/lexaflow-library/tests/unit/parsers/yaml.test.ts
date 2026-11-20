@@ -38,6 +38,15 @@ key: value
     expect(() => parseYaml(input)).toThrow('Failed to parse YAML')
   })
 
+  it.each(['- a\n- b', 'text', '42'])('rejects a root that is not an object: %s', (input) => {
+    expect(() => parseYaml(input)).toThrow('Failed to parse YAML: root must be an object')
+  })
+
+  it('reads a null document as empty', () => {
+    expect(parseYaml('~')).toEqual({})
+    expect(parseYaml('# only a comment')).toEqual({})
+  })
+
   it('returns empty object for empty string', () => {
     expect(parseYaml('')).toEqual({})
   })

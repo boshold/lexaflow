@@ -5,6 +5,7 @@ export type {
   PluralForm,
   ContextVariant,
   LexaflowConfig,
+  AdapterConfig,
   DeepLConfig,
   AiConfig,
   CustomInstructions,
@@ -63,7 +64,7 @@ export type {
 export type {
   GroupTranslationMode, GroupHumanEdits, GroupConfig, GroupConfigInput, GroupDiagnostic,
   GroupGatePolicy, GroupCommandError, GroupExecutionControl, GroupEngineOptions,
-  GroupTranslateOptions, GroupTranslateResult, GroupStatusResult, GroupQaResult,
+  GroupTranslateOptions, GroupWatchOptions, GroupTranslateResult, GroupStatusResult, GroupQaResult,
   GroupQaReport, GroupReviewOptions, GroupReviewResult, GroupAdoptResult,
   GroupImportOptions, GroupImportResult, GroupImportCatalog, GroupMergeLocksResult, GroupEngineServices, GroupEngine, WatchSession,
 } from './types/group-engine.js'
@@ -102,6 +103,7 @@ export { createEngine, createLoadedEngine } from './api/engine.js'
 export { ConfigError, LockFileError, RunStoppedError, UsageError } from './core/errors.js'
 export { BatchStateError, batchStatePath } from './core/batch-state.js'
 export { createExecutionControl, ExecutionCleanupError, ExecutionStoppedError } from './core/execution-control.js'
+export type { ExecutionControl } from './core/execution-control.js'
 export type { ExecutionControlOptions } from './core/execution-control.js'
 export { resolveConfig } from './config/resolve.js'
 export { normalizeAiFileConfig } from './config/ai-normalize.js'
@@ -125,7 +127,7 @@ export { ConsistencyIndex } from './core/consistency.js'
 export { newQaFindings, parseQaBaseline, qaFindingFingerprint, serializeQaBaseline } from './core/qa-baseline.js'
 export { FLAGGED_REVIEW_SHARE } from './adapters/ai/estimate.js'
 export { QA_CHECKS } from './types/qa.js'
-export type { LeftoverWordCount, LocaleList, QaCheck, QaConfig, QaFinding, QaOptions, QaResult, QaSeverity } from './types/qa.js'
+export type { LeftoverWordCount, LocaleList, QaCheck, QaConfig, QaFinding, QaOptions, QaResult, QaSeverity, QaSeverityLevel } from './types/qa.js'
 export { localeListFor } from './core/locale-list.js'
 export { copiedReferenceLocales, extractGlossaryTerms, suggestGlossary, DEFAULT_MAX_TERMS, GLOSSARY_REFERENCE_MODES } from './core/glossary.js'
 export type { Glossary, GlossaryReferenceMode, SuggestGlossaryOptions, SuggestGlossaryResult, SuggestGlossaryContext } from './core/glossary.js'
@@ -175,6 +177,7 @@ export type { TranslationLock } from './lock/index.js'
 // Config loader
 export { loadLexaflowConfig, loadLexaflowConfigWithSources, loadAiProviderStatus, detectFramework, LOCAL_CONFIG_EXTENSIONS } from './config/loader.js'
 export type { LoadConfigOptions, LoadedLexaflowConfig, AiProviderStatus } from './config/loader.js'
+export { ConfigLoadError } from './config/loader.js'
 
 // Watch
 export { createWatcher, createDebounce } from './watch/index.js'

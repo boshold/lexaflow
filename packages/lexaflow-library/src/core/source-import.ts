@@ -34,9 +34,9 @@ export async function importRuntimeCatalog(input: GroupImportOptions, context: S
       throw new GroupEngineError({ code: error.code, exitCode: 2, message: error.message })
     }
     if (error instanceof TransactionError || error instanceof RecoveryConflictError || error instanceof WriteResourceError) {
-      throw new GroupEngineError({ code: error.code, exitCode: 3, message: 'Import persistence refused; original snapshots or recovery evidence require attention' })
+      throw new GroupEngineError({ code: error.code, exitCode: 1, message: 'Import persistence refused; original snapshots or recovery evidence require attention' })
     }
-    throw new GroupEngineError({ code: 'IMPORT_FAILED', exitCode: 3, message: 'Unable to read or persist import files' })
+    throw new GroupEngineError({ code: 'IMPORT_FAILED', exitCode: 1, message: 'Unable to read or persist import files' })
   }
 }
 

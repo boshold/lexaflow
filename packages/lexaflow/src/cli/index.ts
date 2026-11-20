@@ -4,7 +4,7 @@ import { dirname, resolve } from 'node:path'
 import { Command } from 'commander'
 import { consola, type ConsolaReporter } from 'consola'
 import { formatWithOptions } from 'node:util'
-import { setLogLevel } from '@bosdev/lexaflow-library'
+import { REVIEW_CHECKS, setLogLevel } from '@bosdev/lexaflow-library'
 import type { GroupExecutionControl } from '@bosdev/lexaflow-library'
 import { initHandler } from './commands/init.js'
 import { lockMergeDriverHandler } from './commands/lock.js'
@@ -84,7 +84,7 @@ program
   .option('--non-interactive', 'Never prompt (also when stdin and stdout are terminals)')
   .option('--ci', 'Legacy: no prompts, and exit with an error when anything was translated')
   .option('--dry', 'Dry run (no writes, no API calls)')
-  .option('--max-cost <usd>', 'Maximum run cost in USD')
+  .option('--max-cost <usd>', 'Stop before a request that would take the estimated run cost above this amount (USD)')
   .option('--provider <name>', 'Adapter override')
   .option('--ai-provider <name>', 'AI provider for this run')
   .option('--ai-model <id>', 'AI model for this run')
@@ -130,7 +130,7 @@ program
 
 program
   .command('adopt')
-  .description('Accept the current output values as the lock baseline (writes only the lock)')
+  .description('Record the current output values in the lock as accepted (baseline, or machine with --origin machine); writes only the lock')
   .option('--locales <locales>', 'Comma-separated locales to adopt (required)')
   .option('--config <path>', 'Config file path override')
   .option('--dry', 'Print counts, write nothing')
@@ -163,13 +163,16 @@ program
   .description('Send values with qa findings to the review model and write back verified corrections only')
   .option('--locales <locales>', 'Comma-separated target locales (default: all)')
   .option('--keys <pattern>', 'Key glob filter')
-  .option('--checks <checks>', 'Comma-separated checks to review (default: glossary,unchanged,length,capitalization,encoding,script,alphabet,leftover,inconsistent,plural-forms)')
+  .option('--checks <checks>', `Comma-separated checks to review (default: ${REVIEW_CHECKS.join(',')})`)
   .option('--baseline <file>', 'Skip findings in this qa baseline file')
   .option('--dry', 'Count the values and estimate the cost; send nothing, write nothing')
-  .option('--max-cost <usd>', 'Maximum run cost in USD')
+  .option('--max-cost <usd>', 'Stop before a request that would take the estimated run cost above this amount (USD)')
   .option('--recheck', 'Ignore the review memory and send values an earlier review accepted')
   .option('--min-severity <severity>', 'Lowest finding severity to send: info (default) or warning')
   .option('--json', 'Machine-readable JSON output')
+  .option('--provider <name>', 'Adapter override')
+  .option('--ai-provider <name>', 'AI provider for this run')
+  .option('--ai-model <id>', 'AI model for this run')
   .option('--non-interactive', 'Never prompt (review never prompts; accepted for scripts that pass it to every command)')
   .option('--verbose', 'Verbose output')
   .option('--quiet', 'Minimal output')
@@ -190,9 +193,9 @@ glossary
   .option('--out <file>', 'Glossary file to create or extend (.json, .json5, .yaml) (required)')
   .option('--from-glossary <locale>', 'Use the terms of this locale\'s ai.glossary instead of extracting them from the source')
   .option('--reference-mode <mode>', 'How the --from-glossary translation is sent: hint (meaning only), pivot (plus the en glossary entry), none (default: pivot with an en glossary, else hint)')
-  .option('--max-terms <n>', 'Most terms extracted from the source', '50')
+  .option('--max-terms <n>', 'Most terms extracted from the source (default: 50)')
   .option('--wrap', 'Write { "<locale>": { ... } } also for a single locale (default: a flat term map for one locale)')
-  .option('--max-cost <usd>', 'Maximum cost in USD')
+  .option('--max-cost <usd>', 'Stop before a request that would take the estimated cost above this amount (USD)')
   .option('--dry', 'Estimate only; send nothing, write nothing')
   .option('--config <path>', 'Config file path override')
   .option('--json', 'Machine-readable JSON output')
@@ -269,7 +272,7 @@ program
   .requiredOption('--format <format>', 'Source format (vue-i18n, i18next, nuxt-i18n)')
   .requiredOption('--input <path>', 'Input file path')
   .requiredOption('--output <path>', 'Output file path')
-  .option('--config <path>', 'Config file path override')
+  .option('--config <path>', 'Accepted for scripts that pass it to every command; import reads no project config')
   .option('--locale <locale>', 'Override locale detection')
   .option('--json', 'Machine-readable JSON output')
   .action(async (opts: CommandOptions) => {

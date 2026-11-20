@@ -38,4 +38,19 @@ describe('--reset-lock is scoped to the selected locales', () => {
       message: expect.stringContaining('de now have no recorded state') })]))
     expect(Object.keys((await f.lock()).groups[hello]?.targets ?? {})).toEqual(['fr'])
   })
+
+  it('keeps the translations of a cancelled run that replaces an unreadable lock', async () => {
+    const f = await project({ hello: 'Hello' }, { de: {} })
+    await writeFile(f.lockFile, '{"version":7,"entries":{}}')
+    const controller = new AbortController()
+    f.respond((request) => {
+      controller.abort()
+      return { translations: request.texts.map(text => ({ id: text.id, translatedValue: `DE ${text.value}` })) }
+    })
+    const result = await runGroupedPipeline(f.context, { resetLock: true, signal: controller.signal })
+    expect(result).toMatchObject({ translated: 1, failed: 0 })
+    expect(result.diagnostics.map(diagnostic => diagnostic.code)).not.toContain('WRITE_FAILED')
+    expect(await f.read('de')).toEqual({ hello: 'DE Hello' })
+    expect((await f.lock()).groups[hello]?.targets.de?.origin).toBe('machine')
+  })
 })

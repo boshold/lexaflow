@@ -9,8 +9,8 @@ export const TRANSACTION_IGNORE_PATTERNS = [
   '*.lexaflow-write.????????-????-????-????-????????????.stage',
 ]
 
-/** Local run data: the estimate calibration written next to the lock file */
-export const RUN_DATA_IGNORE_PATTERNS = ['.lexaflow-calibration.json']
+/** Local run data written next to the lock file: the estimate calibration and the Message Batch state */
+export const RUN_DATA_IGNORE_PATTERNS = ['.lexaflow-calibration.json', '.lexaflow-batch.json']
 
 export function ensureRunDataIgnored(cwd: string): boolean {
   return ensureGitIgnorePatterns(cwd, RUN_DATA_IGNORE_PATTERNS)

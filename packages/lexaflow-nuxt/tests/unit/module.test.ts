@@ -338,6 +338,8 @@ describe('lexaflow-nuxt module', () => {
     [{ errors: [{ key: 'x', locale: 'en', error: 'private' }] }, 'PROVIDER_ERROR', 1],
     [{ stopped: { reason: 'quota', pending: 1, message: 'private' } }, 'QUOTA_STOPPED', 4],
     [{ stopped: { reason: 'budget', pending: 1, message: 'private' } }, 'BUDGET_STOPPED', 4],
+    [{ stopped: { reason: 'batch', pending: 1, message: 'private' } }, 'BATCH_STOPPED', 4],
+    [{ stopped: { reason: 'fatal', pending: 1, message: 'private' } }, 'FATAL_STOPPED', 1],
     [{ cancelled: true }, 'CANCELLED', 130],
     [{ deadlineExceeded: true }, 'DEADLINE_EXCEEDED', 1],
     [{ diagnostics: [{ code: 'MESSAGE_SYNTAX_INVALID', severity: 'error', message: 'private' }] }, 'QA_FINDINGS', 1],

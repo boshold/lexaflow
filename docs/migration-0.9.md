@@ -7,9 +7,9 @@ One section per breaking change. Each says what changed and what to do.
 | Code | Meaning |
 | ---- | ------- |
 | 0 | Success |
-| 1 | The work failed: pending or failed values, provider errors, deadline, conflicts, recovery, QA findings, `WRITE_FAILED`, a `fatal` stop, internal errors |
+| 1 | The work failed: pending or failed values, provider errors, deadline, write conflicts, recovery, QA findings, `WRITE_FAILED`, a `fatal` stop of translate or review, adopt with invalid values, import or `lock merge` with an error diagnostic, internal errors. `lock merge` with entry conflicts alone exits 0; the Git merge driver exits 1 on conflicts |
 | 2 | Usage or configuration error |
-| 3 | `--check` (or `--ci`) found unresolved work |
+| 3 | `--check` found unresolved work, or `--ci` translated something |
 | 4 | Stopped by quota, budget or `--batch-timeout`; finished work is kept |
 | 129, 130, 143 | Stopped by SIGHUP, SIGINT, SIGTERM |
 
@@ -66,7 +66,7 @@ DeepL targets are mapped to the variants DeepL supports: `zh-TW`, `zh-HK` and `z
 
 ## Subscription provider timeout
 
-`claude-code` and `codex` requests time out after 15 minutes and retry a timeout once. On Windows they fail at once instead of being retried. Set `ai.requestTimeoutMs` to change the timeout.
+`claude-code` and `codex` requests time out after 15 minutes and retry a timeout once. They are not supported on Windows and fail at start. Set `ai.requestTimeoutMs` to change the timeout.
 
 ## Calibration file
 

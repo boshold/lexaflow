@@ -10,8 +10,26 @@
 
 - Term notes: the model sometimes added a qualifier from a note to the translation (`Kelter reinigen` became "Clean the cider press" with the note "Fruit press for apple cider"). The note rule now also says never to add a word from a note that the source does not contain. Only requests with a matching note change; a recorded Message Batch or prompt-cache prefix of such a request misses once. No translation becomes pending. The README recommends a note shape. (#79)
 - `alphabet` did not see a letter of a sibling language inside the shared base alphabet. It now reports Russian letters that the target language does not write (`ы`, `э`, `ъ`, `ё` in `uk`; `ы`, `э`, `ё` in `bg`; `и`, `щ`, `ъ` in `be`; the Russian-only letters in `sr` and `mk`) and `ß` in `de-CH` and `de-LI`. A word of the source and `qa.alphabet.allow` entries stay exempt. `qa` can report new `alphabet` warnings for stored values. (#73)
-- A source file or output file whose root is not an object (`null`, an array, a plain value) now fails with "root must be an object" when it is parsed, instead of being passed on and failing later. An empty YAML file still reads as empty.
-- `glossary` reported correct values in three regular cases. Cyrillic `е` and `ё` now match each other (`мёд`, `мед`). A Romanian term may take its enclitic article (`vapor`, `vaporului`). A Slavic infinitive (`cs`, `sk`, `pl`, `ru`, `uk` and the other Slavic locales) matches its participles, with the usual change of the last stem consonant (`доставить`, `доставлена`; `vrátit`, `vrácen`). Term notes match source terms the same way. (#76)
+- A cancelled or timed-out `translate --reset-lock` on an unreadable lock (for example an older lock version) lost the translations it had already paid for: they were reported as `WRITE_FAILED` and nothing was written. The unreadable lock is now replaced in that case too, and the finished values are kept.
+- `lexaflow recover` (and `recoverGroupedTransaction`) refused a project whose outputs are not below the lock file's directory (`lockFile: 'state/lock.json'`, or an `outputDir` outside the project) with "Journal names files outside the project directory". Files below the working directory and the configured `outputDir` are accepted now; anything else is still refused.
+- Estimate calibration: one run with far more output than planned could push the low end of the range below zero, after which every `--dry` and `--max-cost` run for that model failed with "Offline translation estimate failed" until `.lexaflow-calibration.json` was deleted. The measured spread is capped, so the range stays between half and twice the estimate.
+- Nuxt `translateOnBuild`: a batch stop is reported as `BATCH_STOPPED` and a fatal stop as `FATAL_STOPPED` with exit 1; both were reported as `QUOTA_STOPPED` with exit 4.
+- The library errors for failed lock merges, imports and invalid sources carry `exitCode: 1`; they carried 3, which is reserved for `translate --check`. The CLI already exited 1.
+- `review` accepts `--provider`, `--ai-provider` and `--ai-model` like `translate`; the options were validated but not registered.
+- `lexaflow init` refuses to write a second config when one with another extension exists (`lexaflow.config.mts`, `.js`, `.json`, ...), and git-ignores `.lexaflow-batch.json`; `lock setup-git` does too.
+- `glossary suggest` exits 1 after a fatal stop, like `translate` and `review`; it exited 4.
+- `translate` text output no longer prints an empty `Hand-written:` line for projects without hand-written locales.
+- Help text: `review --checks` lists every default check (it left out `quotes` and `invisible`), `--max-cost` says it is an estimate threshold, `import --config` says it is ignored.
+- `AdapterConfig`, `ConfigLoadError`, `GroupWatchOptions`, `QaSeverityLevel` and `ExecutionControl` are exported from the library; exported functions used them, so they could not be named.
+- `qa` text output: the totals count message validation diagnostics as well as findings, which made them look wrong ("88 warnings" above 16 listed findings). A line now says how many diagnostics the totals include. JSON output is unchanged.
+- A source file or output file whose root is not an object (`null`, an array, a plain value) now fails with "root must be an object" when it is parsed, instead of being passed on and failing later. A YAML file that is empty or holds only `null` still reads as empty.
+- `glossary` reported correct values in three regular cases. Cyrillic `е` and `ё` now match each other (`мёд`, `мед`). A Romanian term may take its enclitic article (`vapor`, `vaporului`). A Czech, Slovak, Polish, Russian or Ukrainian infinitive matches its participles, with the usual change of the last stem consonant (`доставить`, `доставлена`; `vrátit`, `vrácen`). Term notes match source terms the same way. (#76)
+
+### Changed
+
+- The README is a short user guide with a quick start and a copy-paste prompt for setting lexaflow up with a coding agent. The reference moved to [`docs/`](docs/README.md). The agent prompt ships with the CLI as `AGENTS.md`.
+- Key and file globs are matched with `picomatch` directly; `micromatch` is no longer a dependency. Matching is unchanged.
+- Patch updates of the AI SDK packages and `@pydantic/genai-prices`.
 
 ## 0.9.0
 
@@ -19,7 +37,7 @@ See [Migrating to 0.9](docs/migration-0.9.md) for what to change.
 
 ### Breaking
 
-- Exit codes: 0 success; 1 the work failed (pending or failed values, provider error, deadline, conflict or recovery, QA findings, a failed write (`WRITE_FAILED`), a fatal stop, adopt, merge, import, internal errors); 2 usage or configuration error; 3 only for `--check` (or `--ci`) with unresolved work; 4 a quota, budget or batch stop; 129, 130 and 143 for SIGHUP, SIGINT and SIGTERM. Scripts that treated 3 as "work failed" must check for 1.
+- Exit codes: 0 success; 1 the work failed (pending or failed values, provider error, deadline, write conflict or recovery, QA findings, a failed write (`WRITE_FAILED`), a fatal stop of translate or review, adopt with invalid values, import or `lock merge` with an error diagnostic, internal errors; `lock merge` with entry conflicts alone exits 0, the Git merge driver exits 1 on conflicts); 2 usage or configuration error; 3 only for `--check` with unresolved work, or `--ci` when anything was translated; 4 a quota, budget or batch stop; 129, 130 and 143 for SIGHUP, SIGINT and SIGTERM. Scripts that treated 3 as "work failed" must check for 1.
 - Config: `extends`, `$env`/`$development`/`$production` sections and `.lexaflowrc*` files now fail with `CONFIG_LOAD_FAILED` instead of being ignored, and `package.json` config is no longer read. Import shared settings and spread them in `lexaflow.config.ts`.
 - Config types are derived from the zod schemas: `LexaflowConfig` is the resolved shape with every default required (`handWrittenLocales`, `translation.mode`, `translation.humanEdits`, `validation.linkFallbackLocales`, `validation.htmlMessages`), `ai` is the resolved provider config and the `DEFAULT_*` constants are readonly. Use `LexaflowConfigInput` for what users write. New `AdapterConfig`.
 - `LoadConfigOptions.overrides` is a `LexaflowConfigInput` and is deep-merged; a new `defaults` option sits below the config files.
@@ -29,7 +47,7 @@ See [Migrating to 0.9](docs/migration-0.9.md) for what to change.
 - Estimate: output, review thinking and schema tokens are now counted, so `--dry` numbers rise (about 57% in a smoke run). `--max-cost` gates each request on the high end of the estimate range (1.3 times the estimate while uncalibrated).
 - Review errors: a wrong `reviewModel` or a rejected key during review fails the run instead of warning "review skipped". With `review: 'flagged'`, the translations are written and locked and the run stops with reason `fatal` (exit 1) naming the model.
 - Retries: errors without a network code (any `TypeError`, other `code` values) are no longer retried. Backoff has 0 to 25% jitter.
-- Subscription providers (`claude-code`, `codex`) default to a 15 minute request timeout and retry a timeout at most once; on Windows they fail at once instead of being retried.
+- Subscription providers (`claude-code`, `codex`) default to a 15 minute request timeout and retry a timeout at most once; they are not supported on Windows and fail at start.
 - DeepL target mapping: `zh-TW`/`zh-HK`/`zh-MO` to `zh-HANT`, `en-AU`/`en-CA`/`en-NZ`/`en-IE`/`en-IN` to `en-GB`, `pt-AO` and other `pt-*` to `pt-PT`, `es-MX` and other Latin American `es-*` to `es-419`, `fr-CA`, `de-CH`/`de-LI` to `de-CH`, `no` to `nb`. An unsupported locale or an invalid `formalityPerLocale` is a config error before any request.
 - Library watch: `watch()` installs no SIGINT/SIGTERM handlers unless `handleSignals: true`. The CLI handles signals itself.
 - Nuxt: the module loads `lexaflow.config.*` (and `.local`) from the Nuxt root or the `configFile` option, defaults `outputFormat` to `nuxt-i18n`, needs Nuxt 4 (`nuxt ^4.0.0` peer dependency) and checks provider and key at startup with `watchOnDev`.
@@ -42,7 +60,7 @@ See [Migrating to 0.9](docs/migration-0.9.md) for what to change.
 - `translate --check`, `--dry` and `status` list pending keys per locale with their reason (`blocked`, `missing`, `invalid`, `stale`, `untracked`, `drift`, `count`). The text shows ten per locale; JSON has `pendingGroups` (at most 50 per locale) and `pendingGroupsOmitted`. (#90)
 - Estimate range: `--dry` and the pre-run estimate print low, mid and high per locale and in total, and whether earlier runs calibrated them (`estimate.range`). Calibration data goes to `.lexaflow-calibration.json` next to the lock; `ai.calibration: false` turns it off. `init` and `lock setup-git` git-ignore the file.
 - The usage summary lists each model when translation and review use different models. (#78)
-- `status` and the translate summary show kept outdated hand-written values; the Nuxt build logs a warning for them.
+- `status` and the translate summary show kept outdated hand-written values; the Nuxt build logs a warning for them when `translateOnBuild` is `true`.
 - `ai.requestTimeoutMs` (1 s to 1 h; default 120 s for translation, 300 s for review). A stalled request is aborted and retried. (#103)
 - Admission: every AI answer passes the shared checks and the write gate before it is accepted. A refused answer is retried with the real reason, so an answer the write gate would refuse is no longer paid for and then discarded. Findings the gate does not enforce get at most max(5, 3% of items) extra retries per locale; past that they are left to `qa`. A write-gate refusal now names its reason.
 - `ADMISSION_SOFT_BUDGET_EXHAUSTED` info diagnostic with the number of answers accepted with soft findings.
@@ -70,7 +88,7 @@ See [Migrating to 0.9](docs/migration-0.9.md) for what to change.
 - vue-i18n links next to letters (Japanese, Chinese) no longer fail the write gate; they are written as `@:{'key'}`, and the gate treats `@:a` and `@:{'a'}` as equal.
 - `--max-cost` no longer aborts the retry after a 5xx, 429 or network failure; retries respect `translation.concurrency`.
 - DeepL: an exhausted quota stops the run as a quota stop, a rejected key fails at once, 5xx answers are retried.
-- Message Batch polling survives short API outages; batches that stay invalid stop after 6 requests.
+- Message Batch polling survives short API outages: Message Batch API calls other than the submission are retried up to 5 times after a 429, 5xx or network error; other errors stop at once.
 - Gemini flash models get flash rate limits (free 10 rpm, paid 1000; flash-lite 15 and 4000).
 - The Anthropic status check uses `ANTHROPIC_BASE_URL`; codex remembers models that reject minimal effort.
 - The prompt cache is reused across locales.
@@ -118,9 +136,9 @@ See [Migrating to 0.9](docs/migration-0.9.md) for what to change.
 
 ### Added
 
-- `$countMessage` source hint (`true` or `false`): decides whether a one-form value is a count message, for example `false` for an index such as `Shelf {n}`. `$countMessage: false` on a value with plural forms is a source error. See [Count messages](README.md#count-messages).
+- `$countMessage` source hint (`true` or `false`): decides whether a one-form value is a count message, for example `false` for an index such as `Shelf {n}`. `$countMessage: false` on a value with plural forms is a source error. See [Count messages](docs/source-hints-and-plurals.md#count-messages).
 - `ai.reviewFlaggedShare` (0 to 1, default `0.02`): the share of flagged items the `--dry` estimate assumes for `review: 'flagged'`.
-- Message Batches for Anthropic: `ai.batch: true` or `translate --batch` sends the first request of every batch of all locales as one Message Batch at half price, without a cache marker. Results take minutes to hours (at most 24). Errored and expired requests and all follow-ups (echo, verify and plural retries, review) go the usual synchronous way. The batch is recorded in `.lexaflow-batch.json` next to the lock before it is submitted, so a crash, Ctrl-C or `--batch-timeout` never submits it twice: the next `--batch` run resumes it. `--batch-cancel`, `--batch-discard`, `--batch-discard-pending` and `--batch-adopt <id>` handle a recorded batch (a batch whose id was lost is cancelled only with `--batch-adopt`); expired results (after 29 days) stop the run instead of submitting again; a run without `--batch` stops while one is recorded. `--max-cost` checks the batch estimate before submitting and the real batch cost plus the expected follow-ups after the results. `--dry --batch` shows the batch share and the follow-ups. See [Message Batches](README.md#message-batches-anthropic).
+- Message Batches for Anthropic: `ai.batch: true` or `translate --batch` sends the first request of every batch of all locales as one Message Batch at half price, without a cache marker. Results take minutes to hours (at most 24). Errored and expired requests and all follow-ups (echo, verify and plural retries, review) go the usual synchronous way. The batch is recorded in `.lexaflow-batch.json` next to the lock before it is submitted, so a crash, Ctrl-C or `--batch-timeout` never submits it twice: the next `--batch` run resumes it. `--batch-cancel`, `--batch-discard`, `--batch-discard-pending` and `--batch-adopt <id>` handle a recorded batch (a batch whose id was lost is cancelled only with `--batch-adopt`); expired results (after 29 days) stop the run instead of submitting again; a run without `--batch` stops while one is recorded. `--max-cost` checks the batch estimate before submitting and the real batch cost plus the expected follow-ups after the results. `--dry --batch` shows the batch share and the follow-ups. See [Message Batches](docs/ai-providers.md#message-batches-anthropic).
 
 ### Changed
 
@@ -128,7 +146,7 @@ See [Migrating to 0.9](docs/migration-0.9.md) for what to change.
 - Items that fail verification are retried after the locale's batches, collected into requests of up to 10 items, each with its earlier answer and the problem found. An item that fails again continues with requests of its own until `translation.retries` is used up, so the number of attempts per item is unchanged. Echoes keep their path (smaller batches, then a single-item request with the echo hint), and `translation.failureMode: 'abort'` still retries at once.
 - With `output.pipePlurals: 'cldr'` the rule on omitting count placeholders is always part of the translate and review instructions, not only for batches with such an item, so every request of a locale shares one cached prefix.
 - Anthropic prompt caching: a prefix that only one planned request of a locale run uses (often the single flagged-review request) is sent without a cache marker, since its write would cost more than plain input and nothing would read it.
-- The Anthropic estimate is calibrated against Claude's tokenizer, measured with Anthropic's token counting endpoint: prompt tokens 1.58 times and answer tokens 1.6 times the `o200k_base` count (was 1.08 for both), plus 300 tokens per request for the output schema (was 1,300). The cached prefix is the scaled instructions plus those 300 tokens. See [How the Anthropic estimate is calibrated](README.md#how-the-anthropic-estimate-is-calibrated).
+- The Anthropic estimate is calibrated against Claude's tokenizer, measured with Anthropic's token counting endpoint: prompt tokens 1.58 times and answer tokens 1.6 times the `o200k_base` count (was 1.08 for both), plus 300 tokens per request for the output schema (was 1,300). The cached prefix is the scaled instructions plus those 300 tokens. See [How the Anthropic estimate is calibrated](docs/ai-providers.md#how-the-anthropic-estimate-is-calibrated).
 - The estimate adds collected retries for 1 percent of the items and assumes 2 percent flagged items for `review: 'flagged'` (was 10 percent). Both change `--dry` and `--max-cost` for every provider; the token factors and the request overhead above apply to Anthropic only.
 - `translation.retries: 0` fails an item at once, as before; only with at least one retry are failed items collected into a retry request.
 
@@ -146,7 +164,7 @@ See [Migrating to 0.9](docs/migration-0.9.md) for what to change.
 
 ### Added
 
-- Prompt caching for Anthropic: `ai.promptCache` (default `true`) marks the repeated prefix of translate and review requests (instructions and output schema) for caching. The first request of a prefix in a locale run is sent alone and the others follow once it has answered (at most 2 minutes later), so they read the cache instead of all writing it. The rate limiter leaves cache reads out, as Anthropic does for its input token limit. Prefixes below the model's minimum cacheable length are not marked. Other providers are unchanged. See [Cost and prompt caching](README.md#cost-and-prompt-caching).
+- Prompt caching for Anthropic: `ai.promptCache` (default `true`) marks the repeated prefix of translate and review requests (instructions and output schema) for caching. The first request of a prefix in a locale run is sent alone and the others follow once it has answered (at most 2 minutes later), so they read the cache instead of all writing it. The rate limiter leaves cache reads out, as Anthropic does for its input token limit. Prefixes below the model's minimum cacheable length are not marked. Other providers are unchanged. See [Cost and prompt caching](docs/ai-providers.md#cost-and-prompt-caching).
 - `--dry`, `--max-cost` admission and `AdapterEstimate` account for caching: one cache write per locale and prefix, then cache reads, priced at the provider's cache prices. The estimate has a `cacheReadTokens` field, and the dry table shows a `Cache read` column.
 
 ### Changed
@@ -166,7 +184,7 @@ See [Migrating to 0.9](docs/migration-0.9.md) for what to change.
 
 ### Fixed
 
-- Glossary: a longer key wins. A glossary key no longer applies where a longer key's match covers it: with `key` and `car key` as keys, "Lost car key" no longer demands the translation of `key`. A shorter key that also occurs on its own in the text still applies, and two matches that overlap without one containing the other both apply. This holds for the `glossary` check of `qa` (`checkValue`), for the entries sent with translate and review requests, and for the flags of `review: 'flagged'`. See [Overlapping glossary keys](README.md#overlapping-glossary-keys).
+- Glossary: a longer key wins. A glossary key no longer applies where a longer key's match covers it: with `key` and `car key` as keys, "Lost car key" no longer demands the translation of `key`. A shorter key that also occurs on its own in the text still applies, and two matches that overlap without one containing the other both apply. This holds for the `glossary` check of `qa` (`checkValue`), for the entries sent with translate and review requests, and for the flags of `review: 'flagged'`. See [Overlapping glossary keys](docs/glossary-and-notes.md#overlapping-glossary-keys).
 - Term notes: a longer glossary key that matches covers term-note matches inside it, so the note of `light` is no longer sent for "Traffic light" when `traffic light` is a glossary key.
 
 ### Upgrading from 0.8.2
@@ -181,7 +199,7 @@ See [Migrating to 0.9](docs/migration-0.9.md) for what to change.
 ### Added
 
 - `encoding` also re-encodes with Mac Roman and Mac Central European, so UTF-8 read as a Mac code page is found (`Caf√©` for `Café`, `ńĪ` for `ı`). Like other certain findings, a fresh translation with such characters is rejected and retried.
-- New `alphabet` qa check (warning): a letter outside the target language's alphabet inside a word, such as a look-alike from another Unicode block (`StraƟe`) or a garble no single code page explains (`maÃŪtre`). ASCII and Latin-1 letters are accepted for names and loanwords, and words of the source are not reported. Add other names to `qa.alphabet.allow`. Locales whose alphabet is not known are not checked. It is never rejected when written, but it flags the value for `review: 'flagged'`, and `review` can accept it. See the [check table](README.md#checking-the-output).
+- New `alphabet` qa check (warning): a letter outside the target language's alphabet inside a word, such as a look-alike from another Unicode block (`StraƟe`) or a garble no single code page explains (`maÃŪtre`). ASCII and Latin-1 letters are accepted for names and loanwords, and words of the source are not reported. Add other names to `qa.alphabet.allow`. Locales whose alphabet is not known are not checked. It is never rejected when written, but it flags the value for `review: 'flagged'`, and `review` can accept it. See the [check table](docs/qa-checks.md#checking-the-output).
 
 ### Upgrading from 0.8.1
 
@@ -193,7 +211,7 @@ See [Migrating to 0.9](docs/migration-0.9.md) for what to change.
 
 ### Added
 
-- `adopt --origin machine` accepts present values of the listed locales as machine-made. A later source change makes them stale, and a normal `translate --mode incremental` run retranslates them without `--force`; `--mode missing`, hand edits and hand-written locales keep their protection. Without `--reset-lock` it converts recorded baselines once and keeps their recorded input, so values whose source changed since adoption are retranslated. It is refused for `handWrittenLocales`. See [Adopting machine-made locales](README.md#adopting-machine-made-locales) and the [migration guide](docs/migration.md).
+- `adopt --origin machine` accepts present values of the listed locales as machine-made. A later source change makes them stale, and a normal `translate --mode incremental` run retranslates them without `--force`; `--mode missing`, hand edits and hand-written locales keep their protection. Without `--reset-lock` it converts recorded baselines once and keeps their recorded input, so values whose source changed since adoption are retranslated. It is refused for `handWrittenLocales`. See [Adopting machine-made locales](docs/adopting.md#adopting-machine-made-locales) and the [migration guide](docs/migration.md).
 - A full plural set written in a target turns a one-form source without a count variable into a count message for every target locale (CLDR pipe plurals). It needs valid message syntax and exactly the plural forms of that locale, and it flips back when no target holds such a set any more. `qa` now uses the same form expectation as the write gate, and a form count error names the locale and the accepted counts.
 - The count-free singular (`"one file | {count} files"`) is accepted in 13 more languages whose CLDR `one` category selects only the integer 1: bg, ca, el, es, fi, hu, it, nb, nl, pl, ro, sv and tr.
 - `validate` issues for target values carry `locale`, `file` and, for one plural form, `form`.
@@ -208,7 +226,7 @@ See [Migrating to 0.9](docs/migration-0.9.md) for what to change.
 
 - The lock format is unchanged (v8); no rebuild is needed.
 - The next mutating run rewrites the source-locale output file once: one-form count messages go back to one form.
-- Existing values with plain edge spaces are not repaired automatically. They keep rendering trimmed, are not stale, and get the warning. Refresh such keys deliberately, as described in [Edge whitespace in plural forms](README.md#edge-whitespace-in-plural-forms).
+- Existing values with plain edge spaces are not repaired automatically. They keep rendering trimmed, are not stale, and get the warning. Refresh such keys deliberately, as described in [Edge whitespace in plural forms](docs/source-hints-and-plurals.md#edge-whitespace-in-plural-forms).
 - `adopt --json` results gain `origins` per locale. `AdoptLocaleResult.origins` is required, so custom implementations of `GroupEngineServices.adopt` and test doubles must set it.
 - `validate` text lines for target diagnostics gain `[locale]` after the rule and, for one plural form, `(form n)` after the key.
 - `pluralRulesFor` routes counts near an integer (such as 1.0001) for the added languages to their CLDR category instead of the category Intl rounds to.

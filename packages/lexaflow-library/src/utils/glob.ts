@@ -1,6 +1,6 @@
 import { readdirSync } from 'node:fs'
 import { resolve, relative, sep } from 'node:path'
-import mm from 'micromatch'
+import picomatch from 'picomatch'
 
 /**
  * Resolve source file globs to absolute paths, sorted alphabetically.
@@ -8,7 +8,7 @@ import mm from 'micromatch'
 export function resolveSourceFiles(patterns: string[], cwd: string): string[] {
   const allFiles = walkDir(cwd)
   const relativePaths = allFiles.map((f) => relative(cwd, f))
-  const matched = mm(relativePaths, patterns)
+  const matched = filterMatches(relativePaths, patterns)
   return matched.sort().map((f) => resolve(cwd, f))
 }
 
@@ -16,12 +16,12 @@ export function resolveSourceFiles(patterns: string[], cwd: string): string[] {
  * Static base paths of source globs, for watchers without glob support.
  */
 export function resolveWatchRoots(patterns: string[], cwd: string): string[] {
-  const roots = patterns.map((p) => resolve(cwd, mm.scan(p).base || '.'))
+  const roots = patterns.map((p) => resolve(cwd, picomatch.scan(p).base || '.'))
   return [...new Set(roots)]
 }
 
 export function isSourceFile(relativePath: string, patterns: string[]): boolean {
-  return mm.isMatch(relativePath, patterns)
+  return picomatch(patterns)(relativePath)
 }
 
 export function isExcludedPath(path: string, cwd: string): boolean {
@@ -45,10 +45,35 @@ function walkDir(dir: string): string[] {
 }
 
 /**
- * Filter keys by glob pattern using micromatch.
+ * Filter keys by glob pattern.
  */
 export function matchKeys(keys: string[], pattern: string): string[] {
-  return mm(keys, pattern)
+  return filterMatches(keys, [pattern])
+}
+
+/** Same semantics as `micromatch(list, patterns)`: ordered negation, deduped results */
+function filterMatches(list: string[], patterns: string[]): string[] {
+  const omit = new Set<string>()
+  const keep = new Set<string>()
+  const tested = new Set<string>()
+  let negatives = 0
+  for (const pattern of patterns) {
+    const isMatch = picomatch(pattern, { onResult: result => tested.add(result.output) }, true)
+    const negated = isMatch.state.negated || isMatch.state.negatedExtglob === true
+    if (negated) negatives++
+    for (const item of list) {
+      const result = isMatch(item, true)
+      if (result.isMatch === negated) continue
+      if (negated) {
+        omit.add(result.output)
+      } else {
+        omit.delete(result.output)
+        keep.add(result.output)
+      }
+    }
+  }
+  const result = negatives === patterns.length ? [...tested] : [...keep]
+  return result.filter(item => !omit.has(item))
 }
 
 /** A `--keys` pattern that matches exactly this key: glob characters escaped */

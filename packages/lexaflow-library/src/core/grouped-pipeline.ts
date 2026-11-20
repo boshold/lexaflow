@@ -666,7 +666,8 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: G
           values: new Map(completed.filter(group => group.outputPath === file).map(group => [group.id, values.get(pair(group)) ?? ''])),
           prunes: prunes.filter(prune => prune.file === file).map(prune => prune.prune) })
       }
-      const reset = resetLock && !stopped
+      // A stopped run keeps a readable lock; an unreadable one cannot take patches, so it is still replaced
+      const reset = resetLock && (!stopped || replaceUnreadableLock)
       if (patches.length === 0 && outputs.length === 0 && !reset) continue
       // Acceptance without an output mutation still compares the observed output.
       const acceptanceSnapshots = actions.filter(action => action.kind === 'accept' || action.kind === 'record-drift').flatMap(action => {

@@ -21,6 +21,10 @@ describe('parseJson', () => {
     expect(() => parseJson('{invalid')).toThrow('Failed to parse JSON')
   })
 
+  it.each(['null', '[1, 2]', '"text"', '42'])('rejects a root that is not an object: %s', (input) => {
+    expect(() => parseJson(input)).toThrow('Failed to parse JSON: root must be an object')
+  })
+
   it('returns empty object for empty string', () => {
     expect(parseJson('')).toEqual({})
   })

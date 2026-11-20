@@ -49,9 +49,9 @@ function safeError(error: unknown, file: string): GroupEngineError {
   if (error instanceof GroupLockError) return new GroupEngineError({ code: error.code, file, exitCode: 2,
     message: 'Merge requires supported grouped v8 locks. Back up and explicitly rebuild/adopt invalid or legacy locks; also check revision limits.' })
   if (error instanceof TransactionError || error instanceof RecoveryConflictError || error instanceof WriteResourceError) {
-    return new GroupEngineError({ code: error.code, file, exitCode: 3, message: 'Lock merge refused; original snapshots or local recovery evidence require attention' })
+    return new GroupEngineError({ code: error.code, file, exitCode: 1, message: 'Lock merge refused; original snapshots or local recovery evidence require attention' })
   }
-  return new GroupEngineError({ code: 'READ_FAILED', file, exitCode: 3, message: 'Unable to read or persist lock merge files' })
+  return new GroupEngineError({ code: 'READ_FAILED', file, exitCode: 1, message: 'Unable to read or persist lock merge files' })
 }
 function recoveryDiagnostic(file: string): GroupDiagnostic {
   return { code: 'RECOVERY_REQUIRED', file, severity: 'error', message: 'Lock merge persistence requires local recovery' }
@@ -109,7 +109,7 @@ async function persistMerge(plan: Persistence): Promise<{ written: boolean; diag
       return { written, diagnostics: [recoveryDiagnostic(plan.destination)] }
     }
     if (error instanceof TransactionError || error instanceof RecoveryConflictError || error instanceof WriteResourceError || error instanceof GroupEngineError || error instanceof GroupLockError) throw error
-    throw new GroupEngineError({ code: 'WRITE_FAILED', file: plan.destination, exitCode: 3, message: 'Unable to persist merged lock state' })
+    throw new GroupEngineError({ code: 'WRITE_FAILED', file: plan.destination, exitCode: 1, message: 'Unable to persist merged lock state' })
   }
 }
 
@@ -132,7 +132,7 @@ export async function mergeGroupedLocks(context: GroupedMergeContext, input: Mer
     let plannedSources: readonly TransactionSnapshot[] = []
     const run = async (lease?: WriteLease): Promise<GroupMergeLocksResult> => {
       await aliases(paths, canonical)
-      if (lease) await recoverPendingTransaction({ anchor: target, projectLockPath: target, resources: [target], lease })
+      if (lease) await recoverPendingTransaction({ anchor: target, projectLockPath: target, resources: [target], projectRoots: [cwd], lease })
       const [before, sources] = await Promise.all([lockSnapshot(target), Promise.all(canonical.slice(1).map(file => readSourceSnapshot(file)))])
       plannedSources = sources
       const current = before === null ? emptyGroupLock() : parseGroupLock(before.content, target)
@@ -163,11 +163,11 @@ export async function mergeGroupedLocks(context: GroupedMergeContext, input: Mer
       await aliases(paths, canonical)
       if (before?.hash !== after?.hash || journal?.hash !== pending?.hash
         || currentSources.some((source, index) => source?.hash !== plannedSources[index]?.hash)) continue
-      if (pending !== null) throw new GroupEngineError({ code: 'RECOVERY_REQUIRED', exitCode: 3, file: target, message: 'Pending lock transaction requires a mutating command for local recovery' })
+      if (pending !== null) throw new GroupEngineError({ code: 'RECOVERY_REQUIRED', exitCode: 1, file: target, message: 'Pending lock transaction requires a mutating command for local recovery' })
       if (failure) throw failure.error
       if (result) return result
     }
-    throw new GroupEngineError({ code: 'CONCURRENT_MODIFICATION', exitCode: 3, file: target, message: 'Lock state changed during read-only merge planning' })
+    throw new GroupEngineError({ code: 'CONCURRENT_MODIFICATION', exitCode: 1, file: target, message: 'Lock state changed during read-only merge planning' })
   } catch (error) {
     if (completed?.written) return { ...completed, diagnostics: [recoveryDiagnostic(destination)] }
     throw safeError(error, destination)
@@ -187,7 +187,7 @@ export async function mergeGroupedGitArtifacts(input: GroupedGitMergeOptions, co
     destination = canonical[0]!
     return await withWriteResources([destination], async lease => {
       await aliases(paths, canonical)
-      await recoverPendingTransaction({ anchor: destination, projectLockPath: destination, resources: [destination], lease })
+      await recoverPendingTransaction({ anchor: destination, projectLockPath: destination, resources: [destination], projectRoots: [cwd], lease })
       const [ours, base, theirs] = await Promise.all(canonical.map(file => readSourceSnapshot(file)))
       if (!ours || !base || !theirs) throw new Error('Missing Git artifact')
       const current = parseGroupLock(ours.content, ours.file)

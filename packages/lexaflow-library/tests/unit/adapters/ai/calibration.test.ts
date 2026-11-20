@@ -76,6 +76,7 @@ describe('CalibrationStore', () => {
     expect(rangeFactors(undefined)).toEqual(UNCALIBRATED_RANGE)
     expect(rangeFactors({ input: 1, output: 1, spread: 0, items: 500 })).toEqual({ low: 0.95, high: 1.1 })
     expect(rangeFactors({ input: 1, output: 1, spread: 0.2, items: 500 })).toEqual({ low: 0.8, high: 1.4 })
+    expect(rangeFactors({ input: 1, output: 1, spread: 1.66, items: 500 })).toEqual({ low: 0.5, high: 2 })
   })
 
   it('records the spread of per-run ratios', async () => {

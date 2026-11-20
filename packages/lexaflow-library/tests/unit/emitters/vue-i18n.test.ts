@@ -202,6 +202,12 @@ describe('VueI18nEmitter', () => {
   })
 })
 
+describe('VueI18nEmitter.parse', () => {
+  it.each(['null', '[]', '"text"'])('rejects a root that is not an object: %s', (content) => {
+    expect(() => new VueI18nEmitter().parse(content, 'de')).toThrow('Translation file root must be a JSON object')
+  })
+})
+
 describe('VueI18nEmitter.getInterpolationConfig', () => {
   it('returns single brace config', () => {
     const emitter = new VueI18nEmitter()

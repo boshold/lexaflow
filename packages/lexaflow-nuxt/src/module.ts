@@ -18,6 +18,14 @@ function configError(error: ConfigError, code = 'CONFIG_INVALID'): GroupEngineEr
   return new GroupEngineError({ code, exitCode: 2, message: message.length > MAX_MESSAGE ? `${message.slice(0, MAX_MESSAGE)}…` : message })
 }
 
+/** Error code and exit code per stop reason: 4 for stops a later build continues, 1 for a fatal stop */
+const STOP_FAILURES = {
+  quota: ['QUOTA_STOPPED', 4],
+  budget: ['BUDGET_STOPPED', 4],
+  batch: ['BATCH_STOPPED', 4],
+  fatal: ['FATAL_STOPPED', 1],
+} as const
+
 const module: NuxtModule<NuxtLexaflowOptions> = defineNuxtModule<NuxtLexaflowOptions>({
   meta: {
     name: '@bosdev/lexaflow-nuxt',
@@ -104,7 +112,10 @@ const module: NuxtModule<NuxtLexaflowOptions> = defineNuxtModule<NuxtLexaflowOpt
         }
         if (result.cancelled) fail('CANCELLED', 130)
         if (result.deadlineExceeded) fail('DEADLINE_EXCEEDED', 1)
-        if (result.stopped) fail(result.stopped.reason === 'budget' ? 'BUDGET_STOPPED' : 'QUOTA_STOPPED', 4)
+        if (result.stopped) {
+          const [code, exitCode] = STOP_FAILURES[result.stopped.reason]
+          fail(code, exitCode)
+        }
         const errors = result.diagnostics.filter(diagnostic => diagnostic.severity === 'error')
         if (errors.some(diagnostic => ['AI_SDK_MISSING', 'AI_CLI_MISSING', 'AI_NOT_LOGGED_IN'].includes(diagnostic.code))) fail('PROVIDER_NOT_READY', 2)
         const changed = errors.find(diagnostic => ['SOURCE_CHANGED', 'OUTPUT_CHANGED', 'CONCURRENT_MODIFICATION'].includes(diagnostic.code))

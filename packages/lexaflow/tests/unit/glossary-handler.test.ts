@@ -130,6 +130,11 @@ describe('glossary suggest', () => {
     expect(existsSync(out)).toBe(true)
   })
 
+  it('exits 1 after a fatal stop', async () => {
+    const test = harness(result({ stopped: { reason: 'fatal', message: 'Authentication failed', pending: 2 }, added: {} }))
+    expect(await test.suggest({ locales: 'es', out: 'glossary.json' })).toBe(1)
+  })
+
   it('renders unknown measurements without hiding subscription zero after a quota stop', async () => {
     const row: AdapterUsage = { requests: 1, inputTokens: null, outputTokens: 0, cacheReadTokens: null, costUsd: 0, paidEquivalentUsd: null, model: 'claude-future', billing: 'subscription' }
     const test = harness(result({ usage: { perLocale: { es: row }, total: row }, stopped: { reason: 'quota', message: 'Plan limit reached', pending: 1 } }))

@@ -1,6 +1,6 @@
 # CI translation
 
-Use separate translation jobs to fill absent messages. These recipes target the unreleased v8 engine on this branch; published 0.7.0 does not include these selection policies. Both recipes preserve every present target value, including English in the dedicated run. The templates in [examples/ci](../examples/ci/) are inactive; this repository's tests use deterministic fake providers and make no paid translation calls.
+Use separate translation jobs to fill absent messages. Both recipes preserve every present target value, including English in the dedicated run. The templates in [examples/ci](../examples/ci/) are inactive; this repository's tests use deterministic fake providers and make no paid translation calls.
 
 ## Configure the consumer
 

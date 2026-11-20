@@ -24,7 +24,7 @@ export async function planSourceArtifacts(groups: readonly RuntimeGroup[], catal
     if (!result.accepted) {
       const diagnostic = result.diagnostics.find(item => item.severity === 'error')
       throw new GroupEngineError({
-        code: 'SOURCE_INVALID', exitCode: 3,
+        code: 'SOURCE_INVALID', exitCode: 1,
         message: `Invalid source artifact: ${diagnostic?.code ?? 'SOURCE_MESSAGE_INVALID'}. Source messages must match the configured output syntax and HTML policy.`,
         file: group.sourceMembers[0]?.entry.file, key: group.runtimeKey.join('.'), locale: config.sourceLocale,
       })

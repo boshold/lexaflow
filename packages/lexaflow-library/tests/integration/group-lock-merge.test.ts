@@ -171,7 +171,7 @@ describe('group lock merge persistence', () => {
     await mergeGroupedLocks({ ...context(), transactionBarrier: point => { if (point === 'prepared') throw new Error('interrupt') } }, options())
     await fs.writeFile(ours, 'user edit')
     const evidence = await fs.readFile(transactionJournalPath(ours), 'utf8')
-    await expect(mergeGroupedLocks(context(), options())).rejects.toMatchObject({ code: 'RECOVERY_CONFLICT', exitCode: 3 })
+    await expect(mergeGroupedLocks(context(), options())).rejects.toMatchObject({ code: 'RECOVERY_CONFLICT', exitCode: 1 })
     expect(await fs.readFile(ours, 'utf8')).toBe('user edit')
     expect(await fs.readFile(transactionJournalPath(ours), 'utf8')).toBe(evidence)
   })

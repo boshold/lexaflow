@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'zod'
@@ -38,6 +38,18 @@ describe('recovery outside the current config scope', () => {
     expect(await recoverGroupedTransaction({ config, cwd: f.cwd })).toMatchObject({ recovered: true, outcome: 'after' })
     expect(await inspectGroupedRecovery({ config, cwd: f.cwd })).toBeNull()
     expect(await recoverGroupedTransaction({ config, cwd: f.cwd })).toMatchObject({ recovered: false, outcome: 'none' })
+    expect(await f.read('fr')).toEqual({ hello: 'FR Hello' })
+  })
+
+  it('recovers explicitly when the lock file is not in the directory of the outputs', async () => {
+    const f = await project({ hello: 'Hello' }, { de: {}, fr: {} }, { lockFile: 'state/lock.json' })
+    await mkdir(join(f.cwd, 'state'))
+    f.context.transactionBarrier = async (point, journal) => {
+      if (point === 'after-replace' && journal.locale === 'fr') throw new Error('simulated crash')
+    }
+    expect((await runGroupedPipeline(f.context)).diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'RECOVERY_REQUIRED' })]))
+    expect(await inspectGroupedRecovery({ config: f.config, cwd: f.cwd })).toMatchObject({ outcome: 'after', journal: { locale: 'fr' } })
+    expect(await recoverGroupedTransaction({ config: f.config, cwd: f.cwd })).toMatchObject({ recovered: true, outcome: 'after' })
     expect(await f.read('fr')).toEqual({ hello: 'FR Hello' })
   })
 

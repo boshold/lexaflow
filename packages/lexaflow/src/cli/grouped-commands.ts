@@ -10,7 +10,7 @@ import type { JsonReporter } from './json-reporter.js'
 import { commandError } from './errors.js'
 import { EXIT_CODES } from './exit-codes.js'
 
-const { OK, FAILED, USAGE, CHECK_UNRESOLVED, STOPPED, SIGINT } = EXIT_CODES
+const { OK, FAILED, USAGE, CHECK_UNRESOLVED, SIGINT } = EXIT_CODES
 
 const required = (message: string) => ({ error: (issue: { input?: unknown }) => issue.input === undefined ? 'is required' : message })
 const text = z.string(required('expected a value')).refine(value => value.trim().length > 0, 'must not be empty')
@@ -359,6 +359,8 @@ export function createGroupedCommandHandlers(dependencies: GroupedCommandDepende
         for (const finding of listed) lines.push(`[${finding.locale}] ${finding.namespace ? `${finding.namespace}::` : ''}${finding.key}: ${finding.message}`, `  source: ${finding.source}`, `  target: ${finding.target}`)
         if (listed.length < findings.length) lines.push(`... ${findings.length - listed.length} more (--all lists them)`)
       }
+      const validation = result.diagnostics.length
+      if (validation > 0) lines.push(`The totals include ${validation} message validation ${validation === 1 ? 'diagnostic' : 'diagnostics'} (see the log)`)
       lines.push(`${result.errors} errors, ${result.warnings} warnings, ${result.infos} info`)
       return { result: report, code: failed ? FAILED : OK, terminal: lines.join('\n') }
     }),
@@ -429,7 +431,7 @@ export function createGroupedCommandHandlers(dependencies: GroupedCommandDepende
         lines.push(`Wrote ${options.out}: ${added.map(([locale, entries]) => `${locale} +${Object.keys(entries).length}`).join(', ')}. Review it, then import it as ai.glossary.`)
       } else lines.push(`Nothing to add; ${options.out} unchanged`)
       if (result.stopped) lines.push(`${result.stopped.message}. ${result.stopped.pending} term(s) pending.`)
-      const code = options.dry ? OK : result.stopped ? STOPPED : result.errors.length > 0 ? FAILED : OK
+      const code = options.dry ? OK : result.stopped ? stopExitCode(result.stopped) : result.errors.length > 0 ? FAILED : OK
       return { result: { ...result, file: out, written }, code, terminal: lines.join('\n') }
     }),
     provider: (input: unknown) => run(async () => {
@@ -490,7 +492,7 @@ function translationSummary(result: TranslateResult, config?: LexaflowConfig, ma
   const lines = [`${result.translated} translated, ${result.pending} pending, ${result.failed} failed`, ...renderTranslatePending(result)]
   if (result.cancelled) lines.push('Run cancelled.')
   if (result.deadlineExceeded) lines.push('Run deadline exceeded.')
-  if (result.handWritten !== undefined) lines.push(`Hand-written: ${result.handWritten.join(', ')} (only missing and source-changed values are translated)`)
+  if (result.handWritten?.length) lines.push(`Hand-written: ${result.handWritten.join(', ')} (only missing and source-changed values are translated)`)
   if (result.outdatedProtected) lines.push(`${result.outdatedProtected} outdated hand-written value(s) kept; update them by hand or adopt them`)
   if (result.countPending) lines.push(`${result.countPending} count message(s) need plural forms`)
   for (const error of result.errors) lines.push(`[${error.locale}] ${error.key}: ${error.error}`)

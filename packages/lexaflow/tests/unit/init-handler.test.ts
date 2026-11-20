@@ -127,11 +127,11 @@ describe('initHandler', () => {
     }
   })
 
-  it('git-ignores the local estimate calibration data next to any lock file', async () => {
+  it('git-ignores the local calibration and batch state next to any lock file', async () => {
     execFileSync('git', ['init', '-q'], { cwd: testDir })
     expect(await initHandler({})).toBe(0)
     mkdirSync(resolve(testDir, 'i18n'))
-    for (const file of ['.lexaflow-calibration.json', 'i18n/.lexaflow-calibration.json']) {
+    for (const file of ['.lexaflow-calibration.json', 'i18n/.lexaflow-calibration.json', '.lexaflow-batch.json', 'i18n/.lexaflow-batch.json']) {
       writeFileSync(resolve(testDir, file), '{}')
       expect(spawnSync('git', ['check-ignore', '-q', file], { cwd: testDir }).status).toBe(0)
     }
@@ -157,5 +157,11 @@ describe('initHandler', () => {
 
     const code = await initHandler({})
     expect(code).toBe(2)
+  })
+
+  it.each(['lexaflow.config.mts', 'lexaflow.config.js', 'lexaflow.config.json'])('errors if %s already exists', async (name) => {
+    writeFileSync(resolve(testDir, name), 'existing')
+    expect(await initHandler({})).toBe(2)
+    expect(existsSync(resolve(testDir, 'lexaflow.config.ts'))).toBe(false)
   })
 })

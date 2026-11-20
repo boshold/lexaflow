@@ -19,6 +19,8 @@ const OUTPUT_COST_WEIGHT = 5
 export const UNCALIBRATED_RANGE = { low: 0.8, high: 1.3 } as const
 /** Narrowest calibrated range: runs never agree well enough to promise more */
 const MIN_SPREAD = { low: 0.05, high: 0.1 } as const
+/** Cap on the measured spread: one outlier run must not empty the low end or multiply the high end */
+const MAX_SPREAD = 0.5
 
 export function calibrationPath(lockFile: string): string {
   return join(dirname(lockFile), CALIBRATION_FILE)
@@ -85,7 +87,8 @@ function correctionOf(entry: Entry | undefined): Correction | undefined {
 /** Range factors around the (corrected) mid estimate */
 export function rangeFactors(correction: Correction | undefined): { low: number; high: number } {
   if (correction === undefined) return UNCALIBRATED_RANGE
-  return { low: 1 - Math.max(correction.spread, MIN_SPREAD.low), high: 1 + Math.max(correction.spread * 2, MIN_SPREAD.high) }
+  const spread = Math.min(correction.spread, MAX_SPREAD)
+  return { low: 1 - Math.max(spread, MIN_SPREAD.low), high: 1 + Math.max(spread * 2, MIN_SPREAD.high) }
 }
 
 export interface CalibrationView {

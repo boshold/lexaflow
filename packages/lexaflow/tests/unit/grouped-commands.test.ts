@@ -391,6 +391,16 @@ describe('QA and review report contracts', () => {
     expect(await failed.handlers.qa({})).toBe(1)
   })
 
+  it('says how many validation diagnostics the totals include', async () => {
+    const diagnostic = { code: 'HTML_MESSAGE_ALLOWED', message: 'HTML is allowed', severity: 'warning' as const }
+    const test = harness({ qa: vi.fn(async () => qaResult({ diagnostics: [diagnostic, diagnostic], warnings: 2 })) }, { json: false })
+    expect(await test.handlers.qa({})).toBe(0)
+    expect(test.stdout()).toContain('The totals include 2 message validation diagnostics (see the log)\n0 errors, 2 warnings, 0 info')
+    const clean = harness({ qa: vi.fn(async () => qaResult()) }, { json: false })
+    await clean.handlers.qa({})
+    expect(clean.stdout()).not.toContain('The totals include')
+  })
+
   it('filters baselines, ignores reviewed findings for failure and fails new warnings', async () => {
     const known = finding({ target: 'Known漢' })
     const fresh = finding({ key: 'fresh', id: 'fresh', target: 'Fresh漢' })
@@ -553,6 +563,11 @@ describe('grouped terminal compatibility reports', () => {
     })) }, { json: false })
     expect(await test.handlers.translate({})).toBe(0)
     for (const text of ['Usage', 'Hand-written: fr', '3 outdated hand-written value(s) kept; update them by hand or adopt them', '2 count message(s)', '1 of 2', 'opaque-id', '40', '20']) expect(test.stdout()).toContain(text)
+  })
+  it('prints no hand-written line when no locale is hand-written', async () => {
+    const test = harness({ translate: vi.fn(async () => translationResult({ handWritten: [] })) }, { json: false })
+    expect(await test.handlers.translate({})).toBe(0)
+    expect(test.stdout()).not.toContain('Hand-written')
   })
   it('retains dry review counts, memory/hand-written skips and offline estimates', async () => {
     const test = harness({ review: vi.fn(async () => reviewResult({

@@ -115,7 +115,7 @@ function causeChain(error: unknown): string[] {
 export function toReportedError(error: unknown, options: { verbose?: boolean } = {}): ReportedError {
   const reported = ReportedErrorSchema.safeParse(error)
   if (reported.success) {
-    // Core services signal persistence failures with 3; the CLI keeps 3 for --check.
+    // 3 is reserved for --check; an error that carries it (an older library) is a plain failure.
     const exitCode = reported.data.exitCode === EXIT_CODES.CHECK_UNRESOLVED ? FAILED : reported.data.exitCode
     return { ...reported.data, message: truncate(reported.data.message), exitCode }
   }

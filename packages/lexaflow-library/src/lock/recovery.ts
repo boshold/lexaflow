@@ -12,6 +12,8 @@ export interface RecoveryScope {
   readonly anchor: string
   readonly projectLockPath: string | null
   readonly resources: readonly string[]
+  /** Directories a project journal may name files in, besides the lock file's own; resources of the scope are always allowed */
+  readonly projectRoots?: readonly string[]
 }
 export interface RecoveryRequest extends RecoveryScope {
   readonly lease?: WriteLease
@@ -29,6 +31,7 @@ interface CanonicalScope {
   anchor: string
   projectLockPath: string | null
   resources: string[]
+  projectRoots: string[]
   journalPath: string
 }
 interface FileSnapshot {
@@ -71,11 +74,13 @@ async function canonicalScope(scope: RecoveryScope): Promise<CanonicalScope> {
   z.string().min(1).parse(scope.anchor)
   z.string().min(1).nullable().parse(scope.projectLockPath)
   z.array(z.string().min(1)).min(1).parse(scope.resources)
-  const [anchor, projectLockPath, resources] = await Promise.all([
+  const [anchor, projectLockPath, resources, roots] = await Promise.all([
     canonicalWriteResource(scope.anchor),
     scope.projectLockPath === null ? null : canonicalWriteResource(scope.projectLockPath),
     Promise.all(scope.resources.map(canonicalWriteResource)),
+    Promise.all((scope.projectRoots ?? []).map(canonicalWriteResource)),
   ])
+  const projectRoots = projectLockPath === null ? [] : [...new Set([path.dirname(projectLockPath), ...roots])]
   const journalPath = transactionJournalPath(anchor)
   const reserved = resources.filter(isReservedTransactionResource)
   if (reserved.length > 0) conflict(reserved, 'Data and lock destinations cannot use reserved transaction artifact paths')
@@ -85,7 +90,7 @@ async function canonicalScope(scope: RecoveryScope): Promise<CanonicalScope> {
       : projectLockPath !== anchor || !resources.includes(projectLockPath))) {
     conflict([anchor, ...resources], 'Invalid recovery resource scope')
   }
-  return { anchor, projectLockPath, resources, journalPath }
+  return { anchor, projectLockPath, resources, projectRoots, journalPath }
 }
 
 /** Reject symlinks and non-files, including dangling links, before reading evidence. */
@@ -127,9 +132,9 @@ async function journalSnapshot(scope: CanonicalScope): Promise<{ journal: Transa
     || scope.projectLockPath === null && (journal.locale !== null || journal.resources.length !== 1 || journal.resources[0]?.path !== scope.anchor)) {
     conflict([scope.journalPath, ...journal.resources.map(resource => resource.path)], 'Journal does not belong to this recovery scope')
   }
-  const projectRoot = scope.projectLockPath === null ? null : path.dirname(scope.projectLockPath)
-  const escaping = projectRoot === null ? [] : journal.resources.filter(resource => !scope.resources.includes(resource.path) && !insideTree(projectRoot, resource.path))
-  if (escaping.length > 0) conflict(escaping.map(resource => resource.path), `Journal names files outside the project directory ${projectRoot}; refusing recovery`)
+  const escaping = scope.projectLockPath === null ? [] : journal.resources.filter(resource => !scope.resources.includes(resource.path)
+    && !scope.projectRoots.some(root => insideTree(root, resource.path)))
+  if (escaping.length > 0) conflict(escaping.map(resource => resource.path), `Journal names files outside the project directory (${scope.projectRoots.join(', ')}); refusing recovery`)
   for (const resource of journal.resources) {
     if (await canonicalWriteResource(resource.path) !== resource.path) conflict([resource.path], 'Transaction resource alias changed')
   }
