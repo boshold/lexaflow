@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 
 export const consumerStub = Object.freeze({
   name: '@openai/codex-sdk',
-  version: '0.167.2',
+  version: '0.171.0',
   path: fileURLToPath(import.meta.url),
 })
 

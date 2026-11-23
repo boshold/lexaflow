@@ -31,7 +31,7 @@ const sdkName = provider === 'claude-code' ? '@anthropic-ai/claude-agent-sdk' : 
 const sdkPath = insideFixture(installedRequire.resolve(sdkName))
 const sdk = await import(pathToFileURL(sdkPath).href)
 assert.equal(sdk.consumerStub.name, sdkName)
-assert.equal(sdk.consumerStub.version, provider === 'claude-code' ? '0.3.322' : '0.167.2')
+assert.equal(sdk.consumerStub.version, provider === 'claude-code' ? '0.3.330' : '0.171.0')
 assert.equal(insideFixture(sdk.consumerStub.path), sdkPath)
 const stubPaths = { [sdkName]: sdkPath }
 if (provider === 'codex') {

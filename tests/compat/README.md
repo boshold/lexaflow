@@ -6,7 +6,7 @@ pnpm exec TestRunner run test:compat --no-start
 
 Prepare dependencies separately. Build Lexaflow and run `pnpm test:consumer:setup` for its current tarballs, then follow [fixture setup](workspaces/fixture/README.md). Execution never installs dependencies. The underlying command is `pnpm exec vitest run --config tests/compat/vitest.config.ts`; declarations can be checked with `pnpm exec tsc --project tests/compat/tsconfig.json`.
 
-The runner reuses `fixtures/manifest.json` and its synthetic inputs. Every manifest case has an executed subset or an explicit unsupported disposition. This does not mean every assertion in each scenario has been compared. Runtime checks use the installed standalone Vue i18n 11.4.20 profile and typed `tm`/`rt` paths. Nuxt's separate 11.1.11 browser profile is covered by the consumer suite.
+The runner reuses `fixtures/manifest.json` and its synthetic inputs. Every manifest case has an executed subset or an explicit unsupported disposition. This does not mean every assertion in each scenario has been compared. Runtime checks use the installed standalone Vue i18n 11.4.23 profile and typed `tm`/`rt` paths. Nuxt's separate 11.1.11 browser profile is covered by the consumer suite.
 
 Both tools use a source-echo fake. Lexaflow invokes its packed SDK and installed CLI through a custom config adapter. fixture invokes its published SDK with `createProvider` injection and its installed CLI through a real `openai-compatible` loopback endpoint. These boundaries are recorded separately; the comparison establishes no vendor transport or linguistic quality result. Missing usage stays null, and no assessment or score is invented.
 

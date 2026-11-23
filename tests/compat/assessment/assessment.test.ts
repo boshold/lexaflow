@@ -63,7 +63,7 @@ describe('frozen sample and blinded judge protocol', () => {
       await writeFile(input, JSON.stringify({ locale: 'de', messages: group.source, cases: group.runtimeCases }))
       const result = await runProcess(process.execPath, ['tests/compat/runtime-program.mjs', input], { cwd: repositoryRoot, env: { PATH: process.env.PATH, HOME: work, NODE_OPTIONS: `--import=${join(repositoryRoot, 'tests/setup/offline.mjs')}`, LEXAFLOW_RUNTIME_MANIFEST: join(repositoryRoot, 'packages/lexaflow-library/package.json') } })
       expect(result.code, `${group.fixtureId}: ${result.stderr}`).toBe(0)
-      expect(JSON.parse(result.stdout)).toEqual({ version: '11.4.20', values: group.runtimeCases.map(test => test.expected) })
+      expect(JSON.parse(result.stdout)).toEqual({ version: '11.4.23', values: group.runtimeCases.map(test => test.expected) })
       vectors += group.runtimeCases.length
     }
     expect(vectors).toBe(34)

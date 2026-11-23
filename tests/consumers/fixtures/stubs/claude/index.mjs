@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url'
 
 export const consumerStub = Object.freeze({
   name: '@anthropic-ai/claude-agent-sdk',
-  version: '0.3.322',
+  version: '0.3.330',
   path: fileURLToPath(import.meta.url),
 })
 

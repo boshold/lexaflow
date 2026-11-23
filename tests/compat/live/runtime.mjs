@@ -6,7 +6,7 @@ const { createI18n } = require('vue-i18n')
 const version = require('vue-i18n/package.json').version
 const productRequire = createRequire(input.libraryManifest)
 const { pluralRulesFor } = productRequire('@bosdev/lexaflow-library/plural-rules')
-if (!['11.1.11', '11.4.20'].includes(version)) throw new Error('Unexpected runtime')
+if (!['11.1.11', '11.4.23'].includes(version)) throw new Error('Unexpected runtime')
 const warnings = []
 const original = console.warn
 console.warn = (...args) => warnings.push(String(args[0]))

@@ -63,7 +63,7 @@ describe('pinned installed Nuxt consumer', () => {
     expect(graph.vue.version).toBe('3.5.40')
     expect(graph.runtimeVue.version).toBe('3.5.40')
     for (const item of [graph.runtime, graph.core, graph.runtimeCompiler, graph.buildCompiler]) expect(item.version).toBe('11.1.11')
-    expect(graph.productCompiler.version).toBe('11.4.20')
+    expect(graph.productCompiler.version).toBe('11.4.23')
     for (const item of [graph.nuxt, graph.i18n, graph.vue, graph.runtime, graph.runtimeCompiler, graph.buildCompiler, graph.productCompiler]) expect(inside(nuxtWorkspace, item.entry)).toBe(true)
     for (const locale of ['de', 'en', 'pl']) {
       for (const namespace of ['common', 'workshop', 'account']) {
@@ -130,7 +130,7 @@ describe('pinned installed Nuxt consumer', () => {
     const newer = await runProcess(process.execPath, ['--import', join(repositoryRoot, 'tests/setup/offline.mjs'), join(nuxtWorkspace, 'parser-oracle.mjs'), join(repositoryRoot, 'packages/lexaflow-library/package.json')], { cwd: repositoryRoot, env: { PATH: process.env.PATH, NO_COLOR: '1' } })
     expect(newer.code, newer.stderr).toBe(0)
     const modern = Parser.parse(JSON.parse(newer.stdout))
-    expect(modern.versions).toEqual({ vue: '3.5.45', runtime: '11.4.20', compiler: '11.4.20' })
+    expect(modern.versions).toEqual({ vue: '3.5.45', runtime: '11.4.23', compiler: '11.4.23' })
     for (const result of [old, modern]) {
       expect(result.results.linked?.rendered).toBe('Paper')
       expect(result.results.modified?.rendered).toBe('PAPER')

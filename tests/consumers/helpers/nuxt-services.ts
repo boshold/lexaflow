@@ -81,8 +81,8 @@ export const ssrUrl = 'http://127.0.0.1:49172'
 const activePids = new Map<string, number>()
 const toolsFile = join(workRoot, 'TestRunner-tools.json')
 const toolsBin = join(workRoot, 'TestRunner-bin')
-const Tools = z.object({ executable: z.string(), executableHash: z.string(), packageFile: z.string(), packageHash: z.string(), version: z.literal('12.18.0') }).strict()
-const PnpmPackage = z.object({ name: z.literal('pnpm'), version: z.literal('12.18.0') })
+const Tools = z.object({ executable: z.string(), executableHash: z.string(), packageFile: z.string(), packageHash: z.string(), version: z.literal('12.23.0') }).strict()
+const PnpmPackage = z.object({ name: z.literal('pnpm'), version: z.literal('12.23.0') })
 const digest = (value: Buffer): string => createHash('sha256').update(value).digest('hex')
 const executionManagerEnvironment = {
   PNPM_CONFIG_OFFLINE: 'true',
@@ -130,8 +130,8 @@ export async function prepareNuxtServiceTools(): Promise<void> {
     env: { ...setupEnvironment(), ...executionManagerEnvironment, HOME: join(workRoot, 'TestRunner-home'), PATH: [toolsBin, process.env.PATH].filter(value => value !== undefined).join(delimiter), NODE_OPTIONS: `--import=${join(repositoryRoot, 'tests/setup/offline.mjs')}` },
   })
   assert.equal(version.code, 0, version.stderr)
-  assert.equal(version.stdout.trim(), '12.18.0')
-  await writeFile(toolsFile, JSON.stringify({ executable, executableHash: digest(await readFile(executable)), packageFile, packageHash: digest(await readFile(packageFile)), version: '12.18.0' }, null, 2))
+  assert.equal(version.stdout.trim(), '12.23.0')
+  await writeFile(toolsFile, JSON.stringify({ executable, executableHash: digest(await readFile(executable)), packageFile, packageHash: digest(await readFile(packageFile)), version: '12.23.0' }, null, 2))
 }
 
 async function preparedTools() {

@@ -1,6 +1,6 @@
 {
   "name": "@anthropic-ai/claude-agent-sdk",
-  "version": "0.3.322",
+  "version": "0.3.330",
   "private": true,
   "type": "module",
   "exports": {

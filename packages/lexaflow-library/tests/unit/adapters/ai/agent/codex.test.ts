@@ -72,7 +72,7 @@ vi.mock('@openai/codex-sdk', async () => {
 })
 
 const FINAL = JSON.stringify({ items: [{ id: '1', text: 'Hallo' }] })
-const schema = { type: 'object', properties: { items: { type: 'array' } } }
+const schema: AgentRunRequest['jsonSchema'] = { type: 'object', properties: { items: { type: 'array' } } }
 
 function completed(item: Record<string, unknown>): Record<string, unknown> {
   return { type: 'item.completed', item }
@@ -142,7 +142,7 @@ describe('CODEX_DISABLED_FEATURES', () => {
   it('is frozen and matches the spec list', () => {
     expect(Object.isFrozen(CODEX_DISABLED_FEATURES)).toBe(true)
     expect(CODEX_DISABLED_FEATURES).toEqual(
-      'shell_tool unified_exec unified_exec_tty multi_agent multi_agent_v2 apps tool_suggest image_generation fast_mode ultrafast_mode realtime_conversation goals cli_daybreak guardian_approval guardian_reuse_parent_compaction computer_use browser_use browser_use_external browser_use_full_cdp_access browser_annotation_api in_app_browser code_mode_host code_mode_interrupt code_mode_only_strict_3p_tools hooks shell_snapshot view_image sleep_tool skill_mcp_dependency_install skill_search mentions_v2 remote_plugin plugin_sharing daemon_auto_start in_app_local_automation in_app_chat in_app_dictation in_app_updates in_app_voice worktrees workspace_dependencies auth_elicitation tool_call_mcp_elicitation unbounded_connection_retries'.split(
+      'shell_tool unified_exec unified_exec_tty multi_agent multi_agent_v2 apps tool_suggest image_generation fast_mode ultrafast_mode realtime_conversation goals cli_daybreak guardian_approval guardian_reuse_parent_compaction computer_use browser_use browser_use_external browser_use_full_cdp_access browser_annotation_api in_app_browser code_mode_host code_mode_interrupt code_mode_only_strict_3p_tools code_mode_host_grpc code_mode_host_output_truncation hooks shell_snapshot view_image sleep_tool skill_mcp_dependency_install skill_search mentions_v2 remote_plugin plugin_sharing daemon_auto_start in_app_local_automation in_app_chat in_app_dictation in_app_updates in_app_voice worktrees workspace_dependencies auth_elicitation tool_call_mcp_elicitation unbounded_connection_retries tui_workspace'.split(
         ' ',
       ),
     )

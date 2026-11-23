@@ -10,7 +10,7 @@ const libraryRoot = join(repositoryRoot, 'packages/lexaflow-library')
 const vitest = join(dirname(fileURLToPath(import.meta.resolve('vitest/package.json'))), 'vitest.mjs')
 const reason = 'LEGACY_LIVE_DISABLED'
 const sentinel = 'lexaflow-no-real-credentials-sentinel'
-const ToolsSchema = z.object({ executable: z.string(), executableHash: z.string(), packageFile: z.string(), packageHash: z.string(), version: z.literal('12.18.0') }).strict()
+const ToolsSchema = z.object({ executable: z.string(), executableHash: z.string(), packageFile: z.string(), packageHash: z.string(), version: z.literal('12.23.0') }).strict()
 const EventsSchema = z.array(z.enum(['socket', 'fetch', 'provider-import']))
 let directory: string
 let manager: string
@@ -48,7 +48,7 @@ beforeAll(async () => {
   const tools = ToolsSchema.parse(JSON.parse(await readFile(join(repositoryRoot, 'tests/consumers/.work/TestRunner-tools.json'), 'utf8')))
   expect(createHash('sha256').update(await readFile(tools.executable)).digest('hex')).toBe(tools.executableHash)
   expect(createHash('sha256').update(await readFile(tools.packageFile)).digest('hex')).toBe(tools.packageHash)
-  expect(z.object({ name: z.literal('pnpm'), version: z.literal('12.18.0') }).parse(JSON.parse(await readFile(tools.packageFile, 'utf8'))).version).toBe('12.18.0')
+  expect(z.object({ name: z.literal('pnpm'), version: z.literal('12.23.0') }).parse(JSON.parse(await readFile(tools.packageFile, 'utf8'))).version).toBe('12.23.0')
   manager = tools.executable
   environment = {
     PATH: [bin, process.env.PATH].filter(value => value !== undefined).join(delimiter),

@@ -63,7 +63,7 @@ export async function renderCandidate(evidence: AdapterEvidence, test: Correctne
   await writeFile(join(directory, 'runtime.stdout.log'), result.stdout)
   await writeFile(join(directory, 'runtime.stderr.log'), result.stderr)
   if (result.code !== 0) return false
-  const runtime = z.object({ version: z.literal('11.4.20'), values: z.array(z.string()) }).parse(JSON.parse(result.stdout))
+  const runtime = z.object({ version: z.literal('11.4.23'), values: z.array(z.string()) }).parse(JSON.parse(result.stdout))
   return isDeepStrictEqual(runtime.values, test.fixture.expectedRuntimeCases.map(item => item.expected))
 }
 

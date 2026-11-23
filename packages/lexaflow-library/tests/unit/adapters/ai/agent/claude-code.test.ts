@@ -65,7 +65,7 @@ vi.mock('@anthropic-ai/claude-agent-sdk', async () => {
   }
 })
 
-const schema = {
+const schema: AgentRunRequest['jsonSchema'] = {
   $schema: 'https://json-schema.org/draft/2020-12/schema',
   type: 'object',
   properties: { items: { type: 'array' } },
@@ -403,7 +403,7 @@ describe('claude-code runner run()', () => {
     expect(sdk.prompts).toHaveLength(1)
   })
 
-  it.each(['ANTHROPIC_API_KEY', 'apiKeyHelper', '/login managed key', undefined])('rejects API key source %s before sending a prompt', async apiKeySource => {
+  it.each(['ANTHROPIC_API_KEY', 'apiKeyHelper', '/login managed key'])('rejects API key source %s before sending a prompt', async apiKeySource => {
     sdk.account = { apiProvider: 'firstParty', subscriptionType: 'max', apiKeySource }
     sdk.messages = [successResult()]
     await expect(createClaudeCodeRunner().run(request())).rejects.toMatchObject({ kind: 'auth' })
@@ -624,6 +624,11 @@ describe('claude-code runner preflight()', () => {
     expect(typeof params?.prompt).toBe('object')
     expect(params?.options).toMatchObject({ tools: [], settingSources: [], persistSession: false, mcpServers: {} })
     expect(Object.keys(params?.options.env ?? {})).not.toContain('ANTHROPIC_API_KEY')
+  })
+
+  it('passes when the account reports no API key source at all', async () => {
+    sdk.account = { apiProvider: 'firstParty', subscriptionType: 'max' }
+    await expect(createClaudeCodeRunner().preflight()).resolves.toBeUndefined()
   })
 
   it('stops a held account lookup at the original deadline and can retry', async () => {

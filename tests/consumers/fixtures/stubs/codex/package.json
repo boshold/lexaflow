@@ -1,6 +1,6 @@
 {
   "name": "@openai/codex-sdk",
-  "version": "0.167.2",
+  "version": "0.171.0",
   "private": true,
   "type": "module",
   "exports": {
@@ -11,6 +11,6 @@
     "index.mjs"
   ],
   "dependencies": {
-    "@openai/codex": "0.167.2"
+    "@openai/codex": "0.171.0"
   }
 }

@@ -91,7 +91,7 @@ describe('packed browser and real Nuxt dev watch', () => {
     const Cycle = z.object({ versions: z.object({ vue: z.string(), runtime: z.string(), compiler: z.string() }), syntaxErrors: z.array(z.number()), rendered: z.string().nullable(), errorName: z.string().nullable(), warnings: z.array(z.string()) })
     const profiles = [
       { packageFile: join(nuxtWorkspace, 'package.json'), cwd: nuxtWorkspace, env, versions: { vue: '3.5.40', runtime: '11.1.11', compiler: '11.1.11' } },
-      { packageFile: join(repositoryRoot, 'packages/lexaflow-library/package.json'), cwd: repositoryRoot, env: { PATH: process.env.PATH, NO_COLOR: '1', NODE_OPTIONS: `--import=${join(repositoryRoot, 'tests/setup/offline.mjs')}` }, versions: { vue: '3.5.45', runtime: '11.4.20', compiler: '11.4.20' } },
+      { packageFile: join(repositoryRoot, 'packages/lexaflow-library/package.json'), cwd: repositoryRoot, env: { PATH: process.env.PATH, NO_COLOR: '1', NODE_OPTIONS: `--import=${join(repositoryRoot, 'tests/setup/offline.mjs')}` }, versions: { vue: '3.5.45', runtime: '11.4.23', compiler: '11.4.23' } },
     ]
     const outcomes = []
     for (const profile of profiles) {

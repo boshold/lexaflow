@@ -5,7 +5,7 @@ const input = JSON.parse(await readFile(process.argv[2], 'utf8'))
 const require = createRequire(process.env.LEXAFLOW_RUNTIME_MANIFEST)
 const { createI18n } = require('vue-i18n')
 const version = require('vue-i18n/package.json').version
-if (version !== '11.4.20') throw new Error(`Unexpected runtime profile ${version}`)
+if (version !== '11.4.23') throw new Error(`Unexpected runtime profile ${version}`)
 const i18n = createI18n({ legacy: false, locale: input.locale, fallbackLocale: false, messages: { [input.locale]: input.messages }, missingWarn: false, fallbackWarn: false })
 const values = input.cases.map(test => {
   if (test.api === 't') {

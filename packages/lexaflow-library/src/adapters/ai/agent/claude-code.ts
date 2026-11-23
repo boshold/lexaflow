@@ -290,7 +290,9 @@ function subscriptionAuthError(): AgentError {
 }
 
 function checkSubscription(account: AccountInfo): void {
-  if (account.apiProvider !== 'firstParty' || !account.subscriptionType?.trim() || account.apiKeySource !== 'none') {
+  // Claude Code 2.1.330 leaves `apiKeySource` out when no key is used; older versions report 'none'
+  const usesApiKey = account.apiKeySource !== undefined && account.apiKeySource !== 'none'
+  if (account.apiProvider !== 'firstParty' || !account.subscriptionType?.trim() || usesApiKey) {
     throw subscriptionAuthError()
   }
 }

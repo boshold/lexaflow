@@ -1,6 +1,6 @@
 # Pinned Nuxt consumer
 
-Synthetic fixture for Nuxt 4.5.1, Nuxt i18n 10.2.3, Vue 3.5.40 and Vue i18n/message compiler 11.1.11. The product compiler stays at 11.4.20; the separate workspace oracle uses Vue 3.5.45 and i18n/compiler 11.4.20. Tests resolve the compiler from both the actual build plugin and rendering runtime.
+Synthetic fixture for Nuxt 4.5.1, Nuxt i18n 10.2.3, Vue 3.5.40 and Vue i18n/message compiler 11.1.11. The product compiler stays at 11.4.23; the separate workspace oracle uses Vue 3.5.45 and i18n/compiler 11.4.23. Tests resolve the compiler from both the actual build plugin and rendering runtime.
 
 The installed Lexaflow Nuxt module is enabled with provider opt-ins off by default. The installed CLI prepares healthy locale resources from the three JSON5 sources with a deterministic fake adapter. Separate lifecycle and browser cases verify offline defaults, explicit build/watch opt-ins and bounded shutdown. Expected strings are independent fixture data, not calls to the helper under test.
 
@@ -27,7 +27,7 @@ The pnpm flags matter with a synthetic HOME: pnpm 12's default pre-run verificat
 
 ## Grammar differences
 
-The unchanged strings `@:product\nweiter` and `@:product\tweiter` render empty with 11.1.11, while 11.4.20 renders `Paper` followed by the original whitespace and text. Both compile without an error. These shorthand forms are not a supported common-case guarantee for the older consumer. Ordinary quoted links are covered separately.
+The unchanged strings `@:product\nweiter` and `@:product\tweiter` render empty with 11.1.11, while 11.4.23 renders `Paper` followed by the original whitespace and text. Both compile without an error. These shorthand forms are not a supported common-case guarantee for the older consumer. Ordinary quoted links are covered separately.
 
 For malformed `{name`, both compilers report error 7. The older runtime returns the literal string; the newer runtime throws. The product's mandatory message gate still rejects malformed existing targets, including raw values. The tests keep these outcomes separate instead of replacing whitespace or upgrading the consumer.
 

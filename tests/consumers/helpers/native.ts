@@ -7,7 +7,7 @@ import { z } from 'zod'
 import { inside } from './network.ts'
 import { consumersRoot, repositoryRoot, workRoot } from './process.ts'
 
-const SDK_VERSION = '0.167.2'
+const SDK_VERSION = '0.171.0'
 const SDK_ENTRY_HASH = '340f42940ffd5c7b31e6e11a159517339c048d30577d88cafeac976cd620f6a4'
 const ManifestSchema = z.object({ name: z.string(), version: z.string() })
 export const NativeConsumerSchema = z.object({

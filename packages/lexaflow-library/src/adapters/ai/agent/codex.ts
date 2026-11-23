@@ -31,7 +31,7 @@ const TOOL_ITEM_TYPES: ReadonlySet<ThreadItem['type']> = new Set([
 ])
 const PASSIVE_ITEM_TYPES: ReadonlySet<string> = new Set(['agent_message', 'reasoning', 'error', 'todo_list'])
 
-// Tied to Codex 0.167: re-check with the lockdown contract test on every SDK bump.
+// Tied to Codex 0.171: compare with `codex features list` on every SDK bump.
 export const CODEX_DISABLED_FEATURES: readonly string[] = Object.freeze([
   'shell_tool',
   'unified_exec',
@@ -57,6 +57,8 @@ export const CODEX_DISABLED_FEATURES: readonly string[] = Object.freeze([
   'code_mode_host',
   'code_mode_interrupt',
   'code_mode_only_strict_3p_tools',
+  'code_mode_host_grpc',
+  'code_mode_host_output_truncation',
   'hooks',
   'shell_snapshot',
   'view_image',
@@ -77,6 +79,7 @@ export const CODEX_DISABLED_FEATURES: readonly string[] = Object.freeze([
   'auth_elicitation',
   'tool_call_mcp_elicitation',
   'unbounded_connection_retries',
+  'tui_workspace',
 ])
 
 function importSdk(): Promise<CodexSdk> {

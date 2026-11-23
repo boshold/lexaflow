@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.10.0
+
+### Changed
+
+- The optional subscription SDK peers moved to the current releases: `@anthropic-ai/claude-agent-sdk` `~0.3.330` and `@openai/codex-sdk` `~0.171.0`. Projects that use `claude-code` or `codex` update the SDK with lexaflow.
+- `@intlify/message-compiler` 11.4.23, `ai` 7.0.179, `@ai-sdk/google` 4.0.124. The repository uses pnpm 12.23.0.
+
+### Fixed
+
+- TypeScript projects with `skipLibCheck: false` could not compile against `@bosdev/lexaflow-library` 0.9.0 and 0.9.1 ("Could not find a declaration file for module 'json-schema'"). The package depends on `@types/json-schema` again.
+- `claude-code` reported "not logged in" with Claude Code 2.1.330, which leaves out the API key source when no key is in use. A missing source now counts as no API key; a named one is still refused.
+- `codex`: three features that Codex 0.171 turns on by default (`code_mode_host_grpc`, `code_mode_host_output_truncation`, `tui_workspace`) are switched off for lexaflow runs like the other tool features.
+
 ## 0.9.1
 
 ### Added
