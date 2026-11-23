@@ -16,7 +16,7 @@ import { leftoverWordCounts } from '../../src/core/qa.js'
 import { PLURAL_FORMS_CASES } from '../unit/core/plural-forms-cases.js'
 import { ENCODING_CASES } from '../unit/core/encoding-cases.js'
 import { SCRIPT_CASES } from '../unit/core/script-cases.js'
-import { GroupConfigSchema, type GroupEngine } from '../../src/types/group-engine.js'
+import { GroupConfigSchema, type LexaflowEngine } from '../../src/types/group-engine.js'
 import { createGroupedCommandHandlers } from '../../../lexaflow/src/cli/grouped-commands.js'
 import { createJsonReporter } from '../../../lexaflow/src/cli/json-reporter.js'
 
@@ -292,7 +292,7 @@ describe('grouped inspection', () => {
       expect.objectContaining({ key: 'demo.section.item', locale: 'fr', file: join('out', 'fr.json') }),
     ])
     const unavailable = async (): Promise<never> => { throw new Error('Unexpected service') }
-    const engine: GroupEngine = { ...f.services, qa: f.qa, translate: unavailable, review: unavailable, adopt: unavailable,
+    const engine: LexaflowEngine = { ...f.services, qa: f.qa, translate: unavailable, review: unavailable, adopt: unavailable,
       suggestGlossary: unavailable, mergeLocks: unavailable, watch: unavailable, async stopWatch() {} }
     const run = async (json: boolean) => {
       let stdout = ''
@@ -313,7 +313,7 @@ describe('grouped inspection', () => {
   it('names the form of a one-form placeholder error in validate text and --json output', async () => {
     const f = await fixture({ demo: { section: { item: 'Hello {{name}}' } } }, { demo: { section: { item: 'Hallo' } } })
     const unavailable = async (): Promise<never> => { throw new Error('Unexpected service') }
-    const engine: GroupEngine = { ...f.services, qa: f.qa, translate: unavailable, review: unavailable, adopt: unavailable,
+    const engine: LexaflowEngine = { ...f.services, qa: f.qa, translate: unavailable, review: unavailable, adopt: unavailable,
       suggestGlossary: unavailable, mergeLocks: unavailable, watch: unavailable, async stopWatch() {} }
     const run = async (json: boolean) => {
       let stdout = ''
@@ -334,7 +334,7 @@ describe('grouped inspection', () => {
   it.each([{ baseline: 'baseline.json' }, { writeBaseline: 'baseline.json' }])('real CLI keeps structural failures nonzero: %j', async options => {
     const f = await fixture({ hello: 'Hello {{name}}' }, { hello: 'Hello' })
     const unavailable = async (): Promise<never> => { throw new Error('Unexpected service') }
-    const engine: GroupEngine = { ...f.services, qa: f.qa, translate: unavailable, review: unavailable, adopt: unavailable,
+    const engine: LexaflowEngine = { ...f.services, qa: f.qa, translate: unavailable, review: unavailable, adopt: unavailable,
       suggestGlossary: unavailable, mergeLocks: unavailable, watch: unavailable, async stopWatch() {} }
     let output = ''
     let written = false

@@ -10,7 +10,8 @@ vi.mock('deepl-node', () => ({
   }),
 }))
 
-import { createEngine, getProviderDefinition, loadLexaflowConfig, resolveConfig } from '../../src/index.js'
+import { createEngine, loadLexaflowConfig, resolveConfig } from '../../src/index.js'
+import { getProviderDefinition } from '../../src/adapters/index.js'
 
 const directories: string[] = []
 afterEach(async () => { sdk.created.mockClear(); vi.restoreAllMocks(); vi.unstubAllEnvs(); for (const cwd of directories.splice(0)) await rm(cwd, { recursive: true, force: true }) })

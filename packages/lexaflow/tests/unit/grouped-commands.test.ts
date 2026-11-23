@@ -3,12 +3,12 @@ import { resolve } from 'node:path'
 import { Command } from 'commander'
 import { describe, expect, it, vi } from 'vitest'
 import { ConfigError, ExecutionCleanupError, LockFileError, RunStoppedError, newQaFindings, qaFindingFingerprint } from '@bosdev/lexaflow-library'
-import type { AdapterUsage, GroupCommandError, GroupEngine, GroupExecutionControl, QaFinding } from '@bosdev/lexaflow-library'
+import type { AdapterUsage, GroupCommandError, LexaflowEngine, GroupExecutionControl, QaFinding } from '@bosdev/lexaflow-library'
 import { createGroupedCommandHandlers } from '../../src/cli/grouped-commands.js'
 import { createJsonReporter, rawArgumentsRequestJson, runReportedCommand } from '../../src/cli/json-reporter.js'
 import { adoptResult, createFakeGroupEngine, qaResult, reviewResult, statusResult, translationResult } from '../helpers/group-engine.js'
 
-function harness(overrides: Partial<GroupEngine> = {}, options: { env?: NodeJS.ProcessEnv; globalConfig?: string; json?: boolean; executionControl?: GroupExecutionControl } = {}) {
+function harness(overrides: Partial<LexaflowEngine> = {}, options: { env?: NodeJS.ProcessEnv; globalConfig?: string; json?: boolean; executionControl?: GroupExecutionControl } = {}) {
   let stdout = ''
   let stderr = ''
   const engine = createFakeGroupEngine(overrides)

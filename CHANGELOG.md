@@ -2,9 +2,18 @@
 
 ## 0.10.0
 
+### Breaking
+
+- `@bosdev/lexaflow-library` exports 226 names instead of 289. Names that existed twice keep one spelling (`LexaflowEngine`, `TranslateOptions`, `TranslateResult`, `QaResult`, `ReviewRunResult`, `TranslationLock`, `parseLock`, ...; the `Group*` spellings are gone), and undocumented engine internals (`runPipeline`, `admitCandidate`, `tokenize`, `createWatcher`, ...) are no longer exported. The CLI, the config and the Nuxt module are unchanged. [`docs/migration-0.10.md`](docs/migration-0.10.md) lists every removed name and its replacement.
+
+### Added
+
+- Types that exported functions and the adapter interface already used can be imported by name, among them `MergeOptions`, `MessageDiagnostic`, `TransactionJournal`, `ResolvedPluralProfile`, `PipePluralMode` and the emitter option types.
+
 ### Changed
 
 - The optional subscription SDK peers moved to the current releases: `@anthropic-ai/claude-agent-sdk` `~0.3.330` and `@openai/codex-sdk` `~0.171.0`. Projects that use `claude-code` or `codex` update the SDK with lexaflow.
+- `@bosdev/lexaflow-nuxt` depends on `@nuxt/schema`, which its type declarations import.
 - `@intlify/message-compiler` 11.4.23, `ai` 7.0.179, `@ai-sdk/google` 4.0.124. The repository uses pnpm 12.23.0.
 
 ### Fixed

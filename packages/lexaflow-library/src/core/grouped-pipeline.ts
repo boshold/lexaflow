@@ -11,7 +11,7 @@ import { commitGroupTransaction, isReservedTransactionResource, transactionJourn
 import { emptyGroupLock } from '../lock/v8-codec.js'
 import type { TargetState } from '../lock/v8-schema.js'
 import type { AdapterEstimate, TranslationAdapter, TranslateBatchRequest } from '../types/adapter.js'
-import { GroupConfigSchema, type GroupConfig, type GroupEngineServices, type GroupTranslateOptions, type GroupTranslateResult } from '../types/group-engine.js'
+import { GroupConfigSchema, type GroupConfig, type GroupEngineServices, type TranslateOptions, type TranslateResult } from '../types/group-engine.js'
 import type { RuntimeGroup } from '../types/runtime-group.js'
 import type { QaCheck } from '../types/qa.js'
 import type { OutputSnapshot } from './output-snapshot.js'
@@ -200,7 +200,7 @@ function addInlineReviewEvidence(request: TranslateBatchRequest, config: GroupCo
 }
 
 /** Default wait for a batch: the documented maximum processing time */
-function batchTimeoutMs(options: GroupTranslateOptions): number {
+function batchTimeoutMs(options: TranslateOptions): number {
   return (options.batchTimeoutMinutes ?? 24 * 60) * 60_000
 }
 
@@ -209,9 +209,9 @@ export function createGroupedTranslationService(context: GroupedPipelineContext)
 }
 
 /** Internal v8 orchestration. Public engine selection stays independent. */
-export async function runGroupedPipeline(context: GroupedPipelineContext, options: GroupTranslateOptions = {}): Promise<GroupTranslateResult> {
+export async function runGroupedPipeline(context: GroupedPipelineContext, options: TranslateOptions = {}): Promise<TranslateResult> {
   const control = createExecutionControl(options)
-  const cleanup: GroupedCleanupState<GroupTranslateResult> = {}
+  const cleanup: GroupedCleanupState<TranslateResult> = {}
   let failure: { error: unknown } | undefined
   try {
     const result = await runControlledPipeline(context, options, control, cleanup)
@@ -224,16 +224,16 @@ export async function runGroupedPipeline(context: GroupedPipelineContext, option
   }
 }
 
-async function runControlledPipeline(context: GroupedPipelineContext, options: GroupTranslateOptions, control: ExecutionControl, cleanup: GroupedCleanupState<GroupTranslateResult>): Promise<GroupTranslateResult> {
+async function runControlledPipeline(context: GroupedPipelineContext, options: TranslateOptions, control: ExecutionControl, cleanup: GroupedCleanupState<TranslateResult>): Promise<TranslateResult> {
   control.throwIfStopped()
   const started = Date.now()
   const cwd = resolve(context.cwd ?? process.cwd())
   const parsed = GroupConfigSchema.parse(context.config)
   const config = { ...parsed, outputDir: resolve(cwd, parsed.outputDir), lockFile: resolve(cwd, parsed.lockFile) }
   const { sources, lockFile, configFiles, resources } = await groupedWriteResources(context, config, cwd)
-  let partial: GroupTranslateResult | undefined
+  let partial: TranslateResult | undefined
 
-  const execute = async (lease?: WriteLease): Promise<GroupTranslateResult> => {
+  const execute = async (lease?: WriteLease): Promise<TranslateResult> => {
     if (lease !== undefined) await recoverPendingTransaction({ anchor: lockFile, projectLockPath: lockFile, resources, lease })
     const inspection = await readInspectionSnapshot({ config, sources, cwd, mode: options.resetLock ? 'lock-independent-validation' : 'require-current-lock', policy: { htmlMessages: config.validation.htmlMessages } })
     const originalLock = 'value' in inspection.lock ? inspection.lock.value : undefined
@@ -269,7 +269,7 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: G
       force: options.force, includeAdopted: options.includeAdopted, prune: options.prune, resetLock: options.resetLock,
       check: options.check, dry: options.dry, locales: options.locales, keys: options.keys, handWrittenLocales: config.handWrittenLocales,
     })
-    const result: GroupTranslateResult = {
+    const result: TranslateResult = {
       translated: 0, pending: plan.metrics.pending, outdatedProtected: plan.metrics.outdatedProtected, skipped: plan.metrics.skipped, failed: 0, errors: [], duration: 0,
       toTranslate: plan.metrics.toTranslate, protected: plan.metrics.protected, untracked: plan.metrics.untracked,
       invalid: plan.metrics.invalid, sourceFilesWritten: 0, diagnostics: plan.diagnostics,
@@ -771,7 +771,7 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: G
     if (result.stopped) result.stopped.pending = result.pending
     return { ...result, duration: Date.now() - started }
   }
-  let result: GroupTranslateResult
+  let result: TranslateResult
   try {
     result = await (options.check || options.dry ? execute() : withWriteResources(resources, execute, { signal: control.signal }))
     control.throwIfStopped()

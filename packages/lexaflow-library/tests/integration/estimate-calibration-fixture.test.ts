@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { estimateAiRequest } from '../../src/adapters/ai/estimate.js'
 import { aiInstructionOptions } from '../../src/adapters/ai/plan.js'
 import { AiConfigSchema } from '../../src/adapters/ai/schema.js'
-import { runPipeline } from '../../src/index.js'
+import { runPipeline } from '../../src/core/engine.js'
 import type { AdapterEstimate, TranslateBatchRequest } from '../../src/types/adapter.js'
 
 const directories: string[] = []

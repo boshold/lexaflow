@@ -4,7 +4,7 @@ import { setNestedKey, sortObjectKeys, flattenObject } from './utils.js'
 import { OUTPUT_PATH_PRESETS, renderPathPattern } from '../utils/path-pattern.js'
 import { isPlainRecord } from '../utils/object.js'
 
-interface I18nextEmitterOptions {
+export interface I18nextEmitterOptions {
   indent?: number
   namespaceMode?: 'merge' | 'separate'
   /** Output path pattern; overrides the `namespaceMode` preset */

@@ -117,11 +117,3 @@ describe('admitCandidate', () => {
     expect(result).toMatchObject({ ok: false, reason: 'Invalid runtime group, message policy or candidate' })
   })
 })
-
-describe('public exports', () => {
-  it('exports the admission entry point from the package index', async () => {
-    const index = await import('../../../../src/index.js')
-    expect(index.admitCandidate).toBe(admitCandidate)
-    expect(typeof index.restoreMemberAnswer).toBe('function')
-  })
-})

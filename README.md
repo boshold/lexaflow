@@ -221,7 +221,7 @@ Run `pnpm exec lexaflow <command> --help` for all options.
 - [Translating in CI](docs/ci-translation.md)
 - [Development](docs/development.md): tests and release validation
 - [Changelog](CHANGELOG.md)
-- Migration guides: [0.7 to 0.8 (lock v8)](docs/migration.md), [0.8 to 0.9](docs/migration-0.9.md)
+- Migration guides: [0.7 to 0.8 (lock v8)](docs/migration.md), [0.8 to 0.9](docs/migration-0.9.md), [0.9 to 0.10](docs/migration-0.10.md)
 
 ## Privacy
 

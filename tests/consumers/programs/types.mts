@@ -1,4 +1,4 @@
-import { createEngine, defineConfig, type AdapterUsage, type GroupEngine, type TranslateOptions, type TranslateResult, type TranslationAdapter, type WatchSession } from '@bosdev/lexaflow-library'
+import { createEngine, defineConfig, type AdapterUsage, type LexaflowEngine, type TranslateOptions, type TranslateResult, type TranslationAdapter, type WatchSession } from '@bosdev/lexaflow-library'
 import { pluralRulesFor, type PluralRule } from '@bosdev/lexaflow-library/plural-rules'
 
 export const unknownUsage: AdapterUsage = {
@@ -11,7 +11,7 @@ export const translatedOptions: TranslateOptions = {
 }
 export async function useEngine(adapter: TranslationAdapter): Promise<TranslateResult> {
   const config = defineConfig({ sourceLocale: 'en', sourceFiles: ['source.en.json'], targetLocales: ['de'], adapter })
-  const engine: GroupEngine = createEngine(config, { cwd: '/synthetic-consumer' })
+  const engine: LexaflowEngine = createEngine(config, { cwd: '/synthetic-consumer' })
   await engine.validate()
   return engine.translate(translatedOptions)
 }

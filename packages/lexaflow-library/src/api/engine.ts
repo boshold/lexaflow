@@ -21,14 +21,14 @@ import { createGroupedInspectionServices } from '../core/grouped-status.js'
 import { parseSourceCatalog } from '../core/source-catalog.js'
 import { createGroupedMergeService } from '../lock/group-merge-service.js'
 import type { ReviewRequest, TranslateBatchRequest, TranslationAdapter } from '../types/adapter.js'
-import { GroupConfigSchema, type GroupEngine, type GroupEngineOptions } from '../types/group-engine.js'
+import { GroupConfigSchema, type LexaflowEngine, type GroupEngineOptions } from '../types/group-engine.js'
 import { resolveSourceFiles } from '../utils/glob.js'
 import { matchNamespace } from '../utils/path-pattern.js'
 import { createWatcher } from '../watch/watcher.js'
 import type { LexaflowConfigInput } from './define-config.js'
 import { composeGroupEngine } from './group-engine.js'
 
-export function createEngine(configOverrides?: LexaflowConfigInput, options: GroupEngineOptions = {}): GroupEngine {
+export function createEngine(configOverrides?: LexaflowConfigInput, options: GroupEngineOptions = {}): LexaflowEngine {
   const loaded = loadedConfigFor(configOverrides)
   const cwd = resolve(options.cwd ?? loaded?.cwd ?? process.cwd())
   const adapter = defaultAdapter(configOverrides ?? {})
@@ -43,7 +43,7 @@ export function createEngine(configOverrides?: LexaflowConfigInput, options: Gro
   })
 }
 
-export function createLoadedEngine(loaded: LoadedLexaflowConfig): GroupEngine {
+export function createLoadedEngine(loaded: LoadedLexaflowConfig): LexaflowEngine {
   const cwd = resolve(loaded.cwd)
   const parsed = GroupConfigSchema.safeParse(loaded.config)
   if (!parsed.success) throw configIssuesError(parsed.error.issues)
@@ -76,7 +76,7 @@ export function createLoadedEngine(loaded: LoadedLexaflowConfig): GroupEngine {
   const estimateReviewOffline = estimateOptions === undefined ? custom?.estimateReview?.bind(custom) : async (request: ReviewRequest) => estimateAiReview(request, { ...estimateOptions, model: ai?.reviewModel ?? estimateOptions.model, ...await calibrated() })
   const context = () => ({ config, cwd, configFiles, sources: sources(), createAdapter: adapterFactory() })
   let watcher: ReturnType<typeof createWatcher> | undefined
-  const translate: GroupEngine['translate'] = async options => createGroupedTranslationService({ ...context(), estimateOffline })(options)
+  const translate: LexaflowEngine['translate'] = async options => createGroupedTranslationService({ ...context(), estimateOffline })(options)
   return composeGroupEngine({
     translate,
     validate: async () => createGroupedInspectionServices(context()).validate(),

@@ -279,7 +279,7 @@ packages:
     engines: {node: '>=22'}
 
   '@bosdev/lexaflow-library@file:../artifacts/library.tgz':
-    resolution: {integrity: sha512-FoqS88vP1tJa3tn5q81i2X2fXFYgtnzrPqifpNg9IJi8752+n+9QD3QovVJ3uwayuqCRhKLC24RoA8vjDEoLBA==, tarball: file:../artifacts/library.tgz}
+    resolution: {integrity: sha512-H7grFxYeDbHVJuazvCYuhgAq7KNbZn6OkP4PiqOY+GWgdctWoBWllmAf5ckTIqK+co3B6NHI9dqAZ+Sp3v93rw==, tarball: file:../artifacts/library.tgz}
     version: 0.9.1
     engines: {node: ^22.22.0 || ^24.11.0 || >=26.0.0}
     peerDependencies:
@@ -292,14 +292,14 @@ packages:
         optional: true
 
   '@bosdev/lexaflow-nuxt@file:../artifacts/nuxt.tgz':
-    resolution: {integrity: sha512-D08jAeMV/WbJocKUPA9YV8lLPvrT2M9vYnvMnwBUfomsHNbUGSAMCa22Uczu1sCom+8BpMuF8ySknv5CWHln4g==, tarball: file:../artifacts/nuxt.tgz}
+    resolution: {integrity: sha512-lWEuEAO/ML73LnyXnqpOPtC75wrNbsL5WZ4/Dt2qrFy8NzYpvcMuKFpCApaTSrRHxw5VVJyzq0QBLBdl+QaD0w==, tarball: file:../artifacts/nuxt.tgz}
     version: 0.9.1
     engines: {node: ^22.22.0 || ^24.11.0 || >=26.0.0}
     peerDependencies:
       nuxt: ^4.0.0
 
   '@bosdev/lexaflow@file:../artifacts/cli.tgz':
-    resolution: {integrity: sha512-xsqrKVaz/yw4U++welgyTUIYC8jC/ht7dkI+qWjKTt69oRgMmn0GShkdcBT8KNorNb7uH7GeVOB0SH8dQybAQg==, tarball: file:../artifacts/cli.tgz}
+    resolution: {integrity: sha512-w+9KQTwdSI4huduuWi8DE5tEvYa2aGkkNP6oNr0l2KlDwOJ4aXZuK27dBffs1/dSgd2paM/Bi9s7AL/3ZHzmgg==, tarball: file:../artifacts/cli.tgz}
     version: 0.9.1
     engines: {node: ^22.22.0 || ^24.11.0 || >=26.0.0}
     hasBin: true
@@ -341,6 +341,10 @@ packages:
         optional: true
       rolldown:
         optional: true
+
+  '@nuxt/schema@4.6.4':
+    resolution: {integrity: sha512-IZZpHY3bJ4RGDjNnlNGfN6VDIt4tAkSUc/Hg6KMZrqe6wjvWZn7hAQ9SiFnro7Rqqb37R23bBamytVXZrOtHAQ==}
+    engines: {node: ^14.18.0 || >=16.10.0}
 
   '@pydantic/genai-prices@0.2.5':
     resolution: {integrity: sha512-J6+m6CeB3KhO0PKVYXPmFmtsF8qJ0nxgTuQkQGO67fPeqAUsfw3hjkVC7L8pVdFfQfVSZFWbwj7geyl6kpA81A==}
@@ -479,6 +483,9 @@ packages:
   '@vercel/oidc@3.2.0':
     resolution: {integrity: sha512-UycprH3T6n3jH0k44NHMa7pnFHGu/N05MjojYr+Mc6I7obkoLIJujSWwin1pCvdy/eOxrI/l3uDLQsmcrOb4ug==}
     engines: {node: '>= 20'}
+
+  '@vue/shared@3.5.46':
+    resolution: {integrity: sha512-P1WePbdzHrcIciWtmY2Im9EFhdakd3rZxYqvalOa3SfoxtF35Q8Uhmj1tKn6bWP4utcOpN8ao6BoJUItq0Uf+g==}
 
   '@workflow/serde@4.1.0':
     resolution: {integrity: sha512-pav4F2BoirECWR7Nf1TKt+2eETcBj7jj4cBefQ8VXQCA6NPkaKeLfj/zMgi+3zYV5ZIBT4GuUiphsj0/b9hPQQ==}
@@ -872,10 +879,10 @@ snapshots:
   '@bosdev/lexaflow-nuxt@file:../artifacts/nuxt.tgz(confbox@0.3.2)(debug@4.4.3)(dotenv@17.4.2)(giget@3.3.1)(jiti@2.7.0)':
     dependencies:
       '@bosdev/lexaflow-library': file:../artifacts/library.tgz(debug@4.4.3)
-      '@nuxt/kit': 4.6.4(confbox@0.3.2)(dotenv@17.4.2)(giget@3.3.1)(jiti@2.7.0)
+      '@nuxt/kit': 4.6.4(@nuxt/schema@4.6.4)(confbox@0.3.2)(dotenv@17.4.2)(giget@3.3.1)(jiti@2.7.0)
+      '@nuxt/schema': 4.6.4
     transitivePeerDependencies:
       - '@anthropic-ai/claude-agent-sdk'
-      - '@nuxt/schema'
       - '@openai/codex-sdk'
       - confbox
       - debug
@@ -912,7 +919,7 @@ snapshots:
 
   '@intlify/shared@11.4.23': {}
 
-  '@nuxt/kit@4.6.4(confbox@0.3.2)(dotenv@17.4.2)(giget@3.3.1)(jiti@2.7.0)':
+  '@nuxt/kit@4.6.4(@nuxt/schema@4.6.4)(confbox@0.3.2)(dotenv@17.4.2)(giget@3.3.1)(jiti@2.7.0)':
     dependencies:
       consola: 3.4.2
       defu: 6.1.7
@@ -933,6 +940,7 @@ snapshots:
       unctx: 3.0.1
       verkit: 0.5.0
     optionalDependencies:
+      '@nuxt/schema': 4.6.4
       confbox: 0.3.2
       dotenv: 17.4.2
       giget: 3.3.1
@@ -940,6 +948,15 @@ snapshots:
     transitivePeerDependencies:
       - magic-string
       - unplugin
+
+  '@nuxt/schema@4.6.4':
+    dependencies:
+      '@vue/shared': 3.5.46
+      defu: 6.1.7
+      nostics: 1.4.0
+      pathe: 2.0.3
+      pkg-types: 2.4.0
+      std-env: 4.3.0
 
   '@pydantic/genai-prices@0.2.5': {}
 
@@ -1012,6 +1029,8 @@ snapshots:
     optional: true
 
   '@vercel/oidc@3.2.0': {}
+
+  '@vue/shared@3.5.46': {}
 
   '@workflow/serde@4.1.0': {}
 

@@ -3,7 +3,8 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { z } from 'zod'
-import { createEngine, createWatcher, LexaflowConfigSchema, parseLock, type GroupTranslateResult, type WatchSession } from '../../src/index.js'
+import { createEngine, LexaflowConfigSchema, parseLock, type TranslateResult, type WatchSession } from '../../src/index.js'
+import { createWatcher } from '../../src/watch/index.js'
 import { AiAdapter } from '../../src/adapters/ai/adapter.js'
 import { AiConfigSchema } from '../../src/adapters/ai/schema.js'
 import { countTokens } from '../../src/adapters/ai/tokens.js'
@@ -50,8 +51,8 @@ describe.skipIf(!posix)('subscription cleanup through repeated watch cycles', ()
     const cwd = await mkdtemp(join(fixtureParent, 'case-'))
     const owned: OwnedPid[] = []
     const requests: AgentRunRequest[] = []
-    const results: GroupTranslateResult[] = []
-    let completed = deferred<GroupTranslateResult>()
+    const results: TranslateResult[] = []
+    let completed = deferred<TranslateResult>()
     const held = deferred<void>()
     let session: WatchSession | undefined
     let calls = 0
@@ -135,7 +136,7 @@ if (config.hold) {
         })
         expect(owned).toHaveLength(calls * 2)
         for (const child of owned) expect(pidExists(child.pid)).toBe(false)
-        completed = deferred<GroupTranslateResult>()
+        completed = deferred<TranslateResult>()
       }
       await writeFile(source, '{"hello":"Third"}')
       await held.promise

@@ -2,7 +2,8 @@ import { mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promise
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
-import { createEngine, createWatcher, ExecutionStoppedError, LexaflowConfigSchema, parseLock, type GroupTranslateResult, type TranslationAdapter, type WatchSession } from '../../src/index.js'
+import { createEngine, ExecutionStoppedError, LexaflowConfigSchema, parseLock, type TranslateResult, type TranslationAdapter, type WatchSession } from '../../src/index.js'
+import { createWatcher } from '../../src/watch/index.js'
 
 const directories: string[] = []
 const sessions: WatchSession[] = []
@@ -53,7 +54,7 @@ describe('watch sessions with real filesystem events', () => {
 
   it('runs real add/change/unlink cycles with committed outputs and no startup translation', async () => {
     const f = await fixture()
-    let completed = deferred<GroupTranslateResult>()
+    let completed = deferred<TranslateResult>()
     const watcher = createWatcher({ config: f.config, cwd: f.cwd, translate: async options => {
       const result = await f.engine.translate(options)
       completed.resolve(result)
@@ -65,11 +66,11 @@ describe('watch sessions with real filesystem events', () => {
     await writeFile(join(f.cwd, 'sources/extra.json'), '{"extra":"Extra"}')
     expect(await completed.promise).toMatchObject({ translated: 2, failed: 0 })
     expect(await read(join(f.cwd, 'out/de.json'))).toEqual({ hello: 'de Hello', extra: 'de Extra' })
-    completed = deferred<GroupTranslateResult>()
+    completed = deferred<TranslateResult>()
     await writeFile(join(f.cwd, 'sources/main.json'), '{"hello":"Changed"}')
     expect(await completed.promise).toMatchObject({ translated: 1, failed: 0 })
     expect(await read(join(f.cwd, 'out/de.json'))).toEqual({ hello: 'de Changed', extra: 'de Extra' })
-    completed = deferred<GroupTranslateResult>()
+    completed = deferred<TranslateResult>()
     await unlink(join(f.cwd, 'sources/extra.json'))
     expect(await completed.promise).toMatchObject({ translated: 0, failed: 0 })
     expect(await read(join(f.cwd, 'out/de.json'))).toEqual({ hello: 'de Changed' })
@@ -80,7 +81,7 @@ describe('watch sessions with real filesystem events', () => {
   it('survives malformed source edits and translates after the source is repaired', async () => {
     const f = await fixture()
     const malformed = deferred<void>()
-    const completed = deferred<GroupTranslateResult>()
+    const completed = deferred<TranslateResult>()
     const watcher = createWatcher({ config: f.config, cwd: f.cwd, translate: async options => {
       try { const result = await f.engine.translate(options); completed.resolve(result); return result }
       catch (error) { malformed.resolve(); throw error }
@@ -100,7 +101,7 @@ describe('watch sessions with real filesystem events', () => {
     const f = await fixture(['de', 'fr'])
     const held = deferred<void>()
     const released = deferred<void>()
-    const completed = deferred<GroupTranslateResult>()
+    const completed = deferred<TranslateResult>()
     vi.mocked(f.adapter.translateBatch).mockImplementation(async request => {
       if (request.targetLocale === 'fr') {
         held.resolve()

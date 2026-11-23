@@ -2,8 +2,8 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { parseGroupLock, serializeGroupLock } from '@bosdev/lexaflow-library'
-import type { GroupLock } from '@bosdev/lexaflow-library'
+import { parseLock, serializeLock } from '@bosdev/lexaflow-library'
+import type { TranslationLock } from '@bosdev/lexaflow-library'
 import { setupLockMergeDriver } from '../../src/cli/lock-merge-driver.js'
 
 const LOCK = 'lexaflow.lock.json'
@@ -14,7 +14,7 @@ afterEach(() => {
   for (const repo of repos.splice(0)) rmSync(repo, { recursive: true, force: true })
 })
 
-function lockWith(keys: string[], edits: Record<string, string> = {}, revision = 0): GroupLock {
+function lockWith(keys: string[], edits: Record<string, string> = {}, revision = 0): TranslationLock {
   return { version: 8, revision, groups: Object.fromEntries(keys.map(key => [JSON.stringify(['app', [key]]), { targets: { de: {
     valueHash: (edits[key] === 'ours' ? 'b' : edits[key] === 'theirs' ? 'c' : edits[key] === 'same' ? 'd' : 'a').repeat(64).slice(0, 64).replace(/[^a-f0-9]/g, 'b'), inputHash: 'c'.repeat(64), origin: 'machine',
   } } }])) }
@@ -25,13 +25,13 @@ function git(repo: string, ...args: string[]): string {
 }
 
 /** Commits `base`, then `ours` and `theirs` on two branches, and merges theirs into ours. */
-function merge(base: GroupLock | undefined, ours: GroupLock, theirs: GroupLock, driver = true): { clean: boolean; lock: () => GroupLock; raw: () => string } {
+function merge(base: TranslationLock | undefined, ours: TranslationLock, theirs: TranslationLock, driver = true): { clean: boolean; lock: () => TranslationLock; raw: () => string } {
   // Inside the test tree, not the system temp dir
   const repo = mkdtempSync(join(import.meta.dirname, '.git-merge-'))
   repos.push(repo)
   git(repo, 'init', '-q', '-b', 'main')
   if (driver) setupLockMergeDriver(repo, LOCK, `node "${BIN}"`)
-  const write = (lock: GroupLock) => writeFileSync(join(repo, LOCK), serializeGroupLock(lock))
+  const write = (lock: TranslationLock) => writeFileSync(join(repo, LOCK), serializeLock(lock))
   if (base) write(base)
   else writeFileSync(join(repo, 'README.md'), 'test\n')
   git(repo, 'add', '.')
@@ -52,14 +52,14 @@ function merge(base: GroupLock | undefined, ours: GroupLock, theirs: GroupLock, 
     clean = false
   }
   const raw = () => readFileSync(join(repo, LOCK), 'utf8')
-  return { clean, raw, lock: () => parseGroupLock(raw(), LOCK) }
+  return { clean, raw, lock: () => parseLock(raw(), LOCK) }
 }
 
 const base = Array.from({ length: 10 }, (_, index) => `key${10 + index}`)
 
 describe('lock merge driver in git', () => {
   it('merges hand-written stale input baselines per locale', () => {
-    const entry = (de: string, en: string): GroupLock => ({ version: 8, revision: 0, groups: {
+    const entry = (de: string, en: string): TranslationLock => ({ version: 8, revision: 0, groups: {
       '["app",["save"]]': { targets: {
         de: { valueHash: de.repeat(64), inputHash: 'a'.repeat(64), origin: 'machine' },
         en: { valueHash: en.repeat(64), inputHash: 'b'.repeat(64), origin: 'machine' },
@@ -87,7 +87,7 @@ describe('lock merge driver in git', () => {
   ])('merges keys added at the same place (%s)', (_place, ourKey, theirKey) => {
     const result = merge(lockWith(base), lockWith([...base, ourKey]), lockWith([...base, theirKey]))
     expect(result.clean).toBe(true)
-    expect(result.raw()).toBe(serializeGroupLock(lockWith([...base, ourKey, theirKey], {}, 1)))
+    expect(result.raw()).toBe(serializeLock(lockWith([...base, ourKey, theirKey], {}, 1)))
   })
 
   it('merges edits of adjacent entries without reverting either', () => {

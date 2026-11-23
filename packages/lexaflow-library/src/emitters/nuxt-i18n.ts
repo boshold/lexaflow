@@ -3,7 +3,7 @@ import type { OutputEmitter, OutputInterpolationConfig } from '../types/emitter.
 import { VueI18nEmitter } from './vue-i18n.js'
 import { escapeVueI18nLiteral } from './utils.js'
 
-interface NuxtI18nEmitterOptions {
+export interface NuxtI18nEmitterOptions {
   indent?: number
   namespaceMode?: 'merge' | 'separate'
   path?: string

@@ -5,7 +5,7 @@ import { compareCodeUnits } from '../utils/compare.js'
 import { OUTPUT_PATH_PRESETS, renderPathPattern } from '../utils/path-pattern.js'
 import { isPlainRecord } from '../utils/object.js'
 
-interface VueI18nEmitterOptions {
+export interface VueI18nEmitterOptions {
   indent?: number
   namespaceMode?: 'merge' | 'separate'
   /** Output path pattern; overrides the `namespaceMode` preset */

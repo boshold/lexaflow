@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { join, resolve } from 'node:path'
 import { Writable } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createEngine, parseGroupLock, serializeGroupLock } from '@bosdev/lexaflow-library'
+import { createEngine, parseLock, serializeLock } from '@bosdev/lexaflow-library'
 import type { TranslationAdapter } from '@bosdev/lexaflow-library'
 import { createRuntimeHandlers } from '../../src/cli/grouped-runtime.js'
 import { createJsonReporter } from '../../src/cli/json-reporter.js'
@@ -55,9 +55,9 @@ describe('public grouped QA since', () => {
     const f = project()
     await f.engine.adopt({ locales: ['en'] })
     const file = join(f.cwd, 'lock.json')
-    const lock = parseGroupLock(readFileSync(file, 'utf8'), file)
+    const lock = parseLock(readFileSync(file, 'utf8'), file)
     for (const group of Object.values(lock.groups)) if (group.targets.en) group.targets.en.origin = 'machine'
-    writeFileSync(file, serializeGroupLock(lock))
+    writeFileSync(file, serializeLock(lock))
     await f.engine.review({ locales: ['en'], checks: ['glossary'] })
     write(f.cwd, 'out/en.json', { open: 'Open hoist', lift: 'Lift fork', count: '{{count}} cranes' })
     const result = await f.qa({ since: 'HEAD' })

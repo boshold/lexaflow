@@ -5,7 +5,7 @@ import type { PendingReason } from './work-planner.js'
 import type { AdapterEstimate, AdapterUsage, BatchPrepareResult, BatchSizeChange } from './adapter.js'
 import type { ExecutionControlOptions } from '../core/execution-control.js'
 
-export type LexaflowEngine = import('./group-engine.js').GroupEngine
+export type { LexaflowEngine } from './group-engine.js'
 
 export interface StatusOptions {
   /** Only these target locales; default all */

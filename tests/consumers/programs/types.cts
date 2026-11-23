@@ -11,7 +11,7 @@ export const translatedOptions: library.TranslateOptions = {
 }
 export async function useEngine(adapter: library.TranslationAdapter): Promise<library.TranslateResult> {
   const config = library.defineConfig({ sourceLocale: 'en', sourceFiles: ['source.en.json'], targetLocales: ['de'], adapter })
-  const engine: library.GroupEngine = library.createEngine(config, { cwd: '/synthetic-consumer' })
+  const engine: library.LexaflowEngine = library.createEngine(config, { cwd: '/synthetic-consumer' })
   await engine.validate()
   return engine.translate(translatedOptions)
 }

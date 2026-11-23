@@ -8,6 +8,8 @@ import type { ValidationResult } from './validation.js'
 import type { ExecutionControlOptions } from '../core/execution-control.js'
 
 export { GroupTranslationModeSchema, GroupHumanEditsSchema } from '../config/schema.js'
+export type { AdoptResult, ReviewOptions, ReviewRunResult, StatusResult, TranslateOptions, TranslateResult } from './engine.js'
+export type { QaResult } from './qa.js'
 export type GroupTranslationMode = z.infer<typeof GroupTranslationModeSchema>
 export type GroupHumanEdits = z.infer<typeof GroupHumanEditsSchema>
 export const GroupConfigSchema = LexaflowConfigSchema
@@ -32,14 +34,7 @@ export type GroupCommandError = z.infer<typeof GroupCommandErrorSchema>
 
 export interface GroupExecutionControl extends ExecutionControlOptions {}
 export interface GroupEngineOptions { cwd?: string }
-export type GroupTranslateOptions = TranslateOptions
-export type GroupTranslateResult = TranslateResult
-export type GroupStatusResult = StatusResult
-export type GroupQaResult = QaResult
-export interface GroupQaReport extends GroupQaResult { leftoverWords: LeftoverWordCount[] }
-export type GroupReviewOptions = ReviewOptions
-export type GroupReviewResult = ReviewRunResult
-export type GroupAdoptResult = AdoptResult
+export interface GroupQaReport extends QaResult { leftoverWords: LeftoverWordCount[] }
 export const GroupMergeLocksResultSchema = z.strictObject({
   added: z.number().int().nonnegative(),
   unchanged: z.number().int().nonnegative(),
@@ -61,7 +56,7 @@ export type GroupImportOptions = z.infer<typeof GroupImportOptionsSchema>
 export interface GroupImportResult { imported: number; written: boolean; diagnostics: GroupDiagnostic[] }
 export type GroupImportCatalog = (options: GroupImportOptions) => Promise<GroupImportResult>
 
-export interface GroupWatchOptions extends GroupTranslateOptions {
+export interface GroupWatchOptions extends TranslateOptions {
   /** Stop the session on SIGINT/SIGTERM (default false); for CLI processes, not for embedding hosts */
   handleSignals?: boolean
 }
@@ -72,15 +67,15 @@ export interface WatchSession {
 }
 
 export interface GroupEngineServices {
-  translate(options?: GroupTranslateOptions): Promise<GroupTranslateResult>
+  translate(options?: TranslateOptions): Promise<TranslateResult>
   validate(): Promise<ValidationResult>
-  status(options?: StatusOptions): Promise<GroupStatusResult>
-  qa(options?: QaOptions): Promise<GroupQaResult>
-  review(options?: GroupReviewOptions): Promise<GroupReviewResult>
-  adopt(options: AdoptOptions): Promise<GroupAdoptResult>
+  status(options?: StatusOptions): Promise<StatusResult>
+  qa(options?: QaOptions): Promise<QaResult>
+  review(options?: ReviewOptions): Promise<ReviewRunResult>
+  adopt(options: AdoptOptions): Promise<AdoptResult>
   suggestGlossary(options: SuggestGlossaryOptions): Promise<SuggestGlossaryResult>
   mergeLocks(options: MergeLocksOptions): Promise<GroupMergeLocksResult>
   watch(options?: GroupWatchOptions): Promise<WatchSession>
   stopWatch(): Promise<void>
 }
-export interface GroupEngine extends GroupEngineServices {}
+export interface LexaflowEngine extends GroupEngineServices {}

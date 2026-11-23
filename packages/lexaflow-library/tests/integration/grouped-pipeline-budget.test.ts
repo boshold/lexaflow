@@ -5,7 +5,7 @@ import { runGroupedPipeline, type GroupedPipelineContext } from '../../src/core/
 import { withUsage } from '../../src/core/usage.js'
 import { RunStoppedError } from '../../src/core/errors.js'
 import type { AdapterEstimate, TranslationAdapter, TranslateBatchRequest } from '../../src/types/adapter.js'
-import { runPipeline } from '../../src/index.js'
+import { runPipeline } from '../../src/core/engine.js'
 
 const logs = vi.hoisted(() => ({ warn: vi.fn() }))
 vi.mock('../../src/utils/logger.js', () => ({ createLogger: () => ({ warn: logs.warn, debug: vi.fn(), info: vi.fn(), error: vi.fn() }) }))

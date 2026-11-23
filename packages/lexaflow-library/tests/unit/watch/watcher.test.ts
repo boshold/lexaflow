@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { LexaflowConfig } from '../../../src/types/config.js'
 import { testConfig } from '../../support/config.js'
-import type { GroupTranslateResult } from '../../../src/types/group-engine.js'
+import type { TranslateResult } from '../../../src/types/group-engine.js'
 import { RunStoppedError } from '../../../src/core/errors.js'
 import { ExecutionCleanupError } from '../../../src/core/execution-control.js'
 import { WriteResourceError } from '../../../src/lock/coordinator.js'
@@ -31,8 +31,8 @@ vi.mock('../../../src/utils/logger.js', () => ({
   createLogger: () => mockLogger,
 }))
 
-const emptyResult = (): GroupTranslateResult => ({ translated: 1, pending: 0, skipped: 0, failed: 0, errors: [], duration: 0, toTranslate: 0, protected: 0, untracked: 0, invalid: 0, sourceFilesWritten: 0, diagnostics: [] })
-const mockRunPipeline = vi.fn(async (_options?: import('../../../src/types/group-engine.js').GroupTranslateOptions): Promise<GroupTranslateResult> => emptyResult())
+const emptyResult = (): TranslateResult => ({ translated: 1, pending: 0, skipped: 0, failed: 0, errors: [], duration: 0, toTranslate: 0, protected: 0, untracked: 0, invalid: 0, sourceFilesWritten: 0, diagnostics: [] })
+const mockRunPipeline = vi.fn(async (_options?: import('../../../src/types/group-engine.js').TranslateOptions): Promise<TranslateResult> => emptyResult())
 
 const { createWatcher } = await import('../../../src/watch/watcher.js')
 const { watch: chokidarWatch } = await import('chokidar')
@@ -388,7 +388,7 @@ describe('watch session ownership', () => {
   })
 
   it('serializes held work and coalesces subsequent edits', async () => {
-    const held = deferred<GroupTranslateResult>()
+    const held = deferred<TranslateResult>()
     mockRunPipeline.mockReturnValueOnce(held.promise)
     const watcher = makeWatcher()
     const pending = watcher.start()
@@ -407,7 +407,7 @@ describe('watch session ownership', () => {
   })
 
   it('aborts and drains active work before closing; pending cycles are cancelled', async () => {
-    const drained = deferred<GroupTranslateResult>()
+    const drained = deferred<TranslateResult>()
     let signal: AbortSignal | undefined
     mockRunPipeline.mockImplementationOnce(async options => {
       signal = options?.signal
@@ -490,7 +490,7 @@ describe('watch session ownership', () => {
   })
 
   it('bounds cleanup when an extension ignores cancellation', async () => {
-    const held = deferred<GroupTranslateResult>()
+    const held = deferred<TranslateResult>()
     mockRunPipeline.mockReturnValueOnce(held.promise)
     const watcher = createWatcher({ config: mockConfig(), translate: mockRunPipeline, cwd: '/tmp/test', translateOptions: { shutdownTimeoutMs: 50 } })
     const pending = watcher.start()
@@ -507,7 +507,7 @@ describe('watch session ownership', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
   it('still drains active translation when watcher close fails', async () => {
-    const held = deferred<GroupTranslateResult>()
+    const held = deferred<TranslateResult>()
     mockRunPipeline.mockReturnValueOnce(held.promise)
     const watcher = makeWatcher()
     const pending = watcher.start()
@@ -569,7 +569,7 @@ describe('watch session ownership', () => {
 
   it('rejects active cleanup failures after stop starts and reports the failure once', async () => {
     const before = process.listenerCount('SIGINT')
-    const held = deferred<GroupTranslateResult>()
+    const held = deferred<TranslateResult>()
     mockRunPipeline.mockReturnValueOnce(held.promise)
     const watcher = makeWatcher()
     const pending = watcher.start()
@@ -593,7 +593,7 @@ describe('watch session ownership', () => {
   })
 
   it('reports retained counters and usage without suppressing cleanup failure', async () => {
-    const held = deferred<GroupTranslateResult>()
+    const held = deferred<TranslateResult>()
     mockRunPipeline.mockReturnValueOnce(held.promise)
     const watcher = makeWatcher()
     const pending = watcher.start()
@@ -616,7 +616,7 @@ describe('watch session ownership', () => {
   })
 
   it('reports retained CI partial counters and usage when cancellation starts shutdown', async () => {
-    const held = deferred<GroupTranslateResult>()
+    const held = deferred<TranslateResult>()
     mockRunPipeline.mockReturnValueOnce(held.promise)
     const watcher = createWatcher({ config: mockConfig(), translate: mockRunPipeline, cwd: '/tmp/test', translateOptions: { ci: true } })
     const pending = watcher.start()

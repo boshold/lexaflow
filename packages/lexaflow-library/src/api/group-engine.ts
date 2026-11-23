@@ -1,5 +1,5 @@
 import { localeListFor, severitiesFor } from '../core/locale-list.js'
-import { GroupCommandErrorSchema, type GroupCommandError, type GroupConfig, type GroupEngine, type GroupEngineServices } from '../types/group-engine.js'
+import { GroupCommandErrorSchema, type GroupCommandError, type GroupConfig, type LexaflowEngine, type GroupEngineServices } from '../types/group-engine.js'
 
 export class GroupEngineError extends Error implements GroupCommandError {
   override readonly name = 'GroupCommandError'
@@ -20,7 +20,7 @@ export class GroupEngineError extends Error implements GroupCommandError {
   }
 }
 
-export function composeGroupEngine(services: GroupEngineServices): GroupEngine {
+export function composeGroupEngine(services: GroupEngineServices): LexaflowEngine {
   return {
     translate: options => services.translate(options),
     validate: () => services.validate(),

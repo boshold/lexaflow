@@ -45,3 +45,4 @@ This is the index of the lexaflow reference pages. Start with the [README](../RE
 | [Changelog](../CHANGELOG.md) | Changes per release |
 | [Migrate to grouped lock v8](migration.md) | Upgrade from 0.7 to 0.8 |
 | [Migrating to 0.9](migration-0.9.md) | Upgrade from 0.8 to 0.9 |
+| [Migrating to 0.10](migration-0.10.md) | Upgrade from 0.9 to 0.10 |

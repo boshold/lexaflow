@@ -8,7 +8,7 @@ import { recoverPendingTransaction } from '../lock/recovery.js'
 import { commitGroupTransaction, isReservedTransactionResource, transactionJournalPath, TransactionError, type GroupTransactionPlan, type TransactionSnapshot } from '../lock/transaction.js'
 import type { TargetState } from '../lock/v8-schema.js'
 import type { AdoptLocaleResult, AdoptOptions } from '../types/engine.js'
-import { GroupConfigSchema, type GroupAdoptResult, type GroupEngineServices } from '../types/group-engine.js'
+import { GroupConfigSchema, type AdoptResult, type GroupEngineServices } from '../types/group-engine.js'
 import { OUTPUT_PATH_PRESETS, renderPathPattern } from '../utils/path-pattern.js'
 import { unreadableLockReplaced } from './lock-reset.js'
 import { readInspectionSnapshot } from './inspection-snapshot.js'
@@ -41,7 +41,7 @@ export function createGroupedAdoptionService(context: GroupedAdoptContext): Grou
   return options => adoptGroupedOutputs(context, options)
 }
 
-export async function adoptGroupedOutputs(context: GroupedAdoptContext, input: AdoptOptions): Promise<GroupAdoptResult> {
+export async function adoptGroupedOutputs(context: GroupedAdoptContext, input: AdoptOptions): Promise<AdoptResult> {
   const parsedOptions = OptionsSchema.safeParse(input)
   if (!parsedOptions.success) throw new GroupEngineError({ code: 'INVALID_OPTIONS', exitCode: 2, message: 'Adoption requires a nonempty explicit target locale list' })
   const options = parsedOptions.data
@@ -70,12 +70,12 @@ export async function adoptGroupedOutputs(context: GroupedAdoptContext, input: A
     || [...resources, ...inputs].some(isReservedTransactionResource)) {
     throw new GroupEngineError({ code: 'OUTPUT_COLLISION', exitCode: 2, message: 'Output, source, config and lock resource roles collide' })
   }
-  const execute = async (lease?: WriteLease): Promise<GroupAdoptResult> => {
+  const execute = async (lease?: WriteLease): Promise<AdoptResult> => {
     if (lease) await recoverPendingTransaction({ anchor: lockFile, projectLockPath: lockFile, resources, lease })
     const inspection = await readInspectionSnapshot({ config, sources, cwd,
       mode: options.resetLock ? 'lock-independent-validation' : 'require-current-lock', policy: { htmlMessages: config.validation.htmlMessages } })
     const original = 'value' in inspection.lock ? inspection.lock.value : undefined
-    const result: GroupAdoptResult = { locales: [], cleared: 0, written: false, invalid: 0, diagnostics: inspection.diagnostics.filter(diagnostic => diagnostic.locale === undefined || locales.includes(diagnostic.locale)) }
+    const result: AdoptResult = { locales: [], cleared: 0, written: false, invalid: 0, diagnostics: inspection.diagnostics.filter(diagnostic => diagnostic.locale === undefined || locales.includes(diagnostic.locale)) }
     const sourceSnapshots = [...inspection.sources.map(source => ({ file: source.snapshot.file, hash: source.snapshot.hash })),
       ...await Promise.all(configFiles.map(snapshot))]
     let lockSnapshot: TransactionSnapshot = { file: lockFile, hash: inspection.lock.bytes === null ? null : fingerprint(inspection.lock.bytes) }

@@ -1,6 +1,6 @@
 import { watch as chokidarWatch, type FSWatcher } from 'chokidar'
 import type { LexaflowConfig } from '../types/config.js'
-import type { GroupEngine, GroupTranslateOptions, GroupTranslateResult, WatchSession } from '../types/group-engine.js'
+import type { LexaflowEngine, TranslateOptions, TranslateResult, WatchSession } from '../types/group-engine.js'
 import { createExecutionControl, ExecutionCleanupError, ExecutionStoppedError, executionShutdownDeadline, isExecutionStopped } from '../core/execution-control.js'
 import { RunStoppedError, UsageError } from '../core/errors.js'
 import { SourceCatalogError } from '../core/source-catalog.js'
@@ -17,9 +17,9 @@ const logger = createLogger('watch')
 
 export interface WatcherOptions {
   config: LexaflowConfig
-  translate: GroupEngine['translate']
+  translate: LexaflowEngine['translate']
   cwd: string
-  translateOptions?: GroupTranslateOptions
+  translateOptions?: TranslateOptions
   /** Stop on SIGINT/SIGTERM. Off by default: a library does not own process signals. */
   handleSignals?: boolean
 }
@@ -64,7 +64,7 @@ export function createWatcher(options: WatcherOptions): { start(): Promise<Watch
     void stop().catch(() => {})
   }
 
-  function report(result: GroupTranslateResult): void {
+  function report(result: TranslateResult): void {
     const usage = result.usage?.total
     const usageSummary = usage ? `, usage ${usage.requests} requests, ${usage.inputTokens} input / ${usage.outputTokens} output tokens` : ''
     if (result.stopped) logger.warn(`Stopped (${result.stopped.reason}), ${result.pending} pending: ${result.stopped.message}${usageSummary}`)

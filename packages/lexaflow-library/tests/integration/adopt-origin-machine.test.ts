@@ -7,7 +7,7 @@ import { runGroupedPipeline } from '../../src/core/grouped-pipeline.js'
 import { mergeGroupedLocks } from '../../src/lock/group-merge-service.js'
 import { parseGroupLock, serializeGroupLock } from '../../src/lock/v8-codec.js'
 import type { TranslationAdapter } from '../../src/types/adapter.js'
-import type { GroupEngine } from '../../src/types/group-engine.js'
+import type { LexaflowEngine } from '../../src/types/group-engine.js'
 import { createGroupedCommandHandlers } from '../../../lexaflow/src/cli/grouped-commands.js'
 import { createJsonReporter } from '../../../lexaflow/src/cli/json-reporter.js'
 
@@ -122,7 +122,7 @@ describe('adopt --origin machine', () => {
     expect(await f.origin(item, 'fr')).toBeUndefined()
     expect(await f.origin(other, 'fr')).toBe('machine')
     const unavailable = async (): Promise<never> => { throw new Error('Unexpected service') }
-    const engine: GroupEngine = { adopt: options => adoptGroupedOutputs(f.context, options), translate: unavailable, validate: unavailable, status: unavailable,
+    const engine: LexaflowEngine = { adopt: options => adoptGroupedOutputs(f.context, options), translate: unavailable, validate: unavailable, status: unavailable,
       qa: unavailable, review: unavailable, suggestGlossary: unavailable, mergeLocks: unavailable, watch: unavailable, async stopWatch() {} }
     const sink = new Writable({ write(_chunk, _encoding, done) { done() } })
     const handlers = createGroupedCommandHandlers({ engineFactory: async () => ({ engine, sourceLocale: 'de' }), importCatalog: unavailable,

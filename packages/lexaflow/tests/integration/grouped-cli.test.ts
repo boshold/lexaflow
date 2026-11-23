@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile, mkdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { Writable } from 'node:stream'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { AiAdapter, AiConfigSchema, createLoadedEngine, loadLexaflowConfigWithSources, parseGroupLock } from '@bosdev/lexaflow-library'
+import { AiAdapter, AiConfigSchema, createLoadedEngine, loadLexaflowConfigWithSources, parseLock } from '@bosdev/lexaflow-library'
 import type { GroupExecutionControl, TranslateBatchRequest, TranslationAdapter } from '@bosdev/lexaflow-library'
 import { createProgram } from '../../src/cli/index.js'
 import { createJsonReporter, runReportedCommand } from '../../src/cli/json-reporter.js'
@@ -172,7 +172,7 @@ export default {
       await expect(readFile(join(f.cwd, 'out/fr.json'))).rejects.toMatchObject({ code: 'ENOENT' })
       await expect(readFile(join(f.cwd, 'out/es.json'))).rejects.toMatchObject({ code: 'ENOENT' })
       const lockFile = join(f.cwd, '.lexaflow-lock.json')
-      const lock = parseGroupLock(await readFile(lockFile, 'utf8'), lockFile)
+      const lock = parseLock(await readFile(lockFile, 'utf8'), lockFile)
       expect(lock.version).toBe(8)
       expect(Object.keys(lock.groups)).toHaveLength(3)
       expect(Object.values(lock.groups).every(group => Object.keys(group.targets).join(',') === 'de')).toBe(true)

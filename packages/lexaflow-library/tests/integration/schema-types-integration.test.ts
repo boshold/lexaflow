@@ -142,10 +142,8 @@ describe('public exports from index.ts', () => {
   it('re-exports all schemas', async () => {
     const index = await import('../../src/index.js')
     expect(index.LexaflowConfigSchema).toBeDefined()
-    expect(index.DeepLConfigSchema).toBeDefined()
     expect(index.AiConfigSchema).toBeDefined()
     expect(index.TranslationLockSchema).toBeDefined()
-    expect(index.ReservedDollarKeys).toBeDefined()
   })
 
   it('re-exports defineConfig', async () => {

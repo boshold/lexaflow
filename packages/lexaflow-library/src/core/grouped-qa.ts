@@ -2,7 +2,7 @@ import { parseGroupedDocument, readGroupedValue } from '../emitters/grouped.js'
 import { resolveGroupReviewPolicy } from '../api/group-engine.js'
 import { acceptedGroupChecks, reviewPolicyHash } from '../lock/review-policy.js'
 import type { TranslationEntry } from '../types/entry.js'
-import type { GroupConfig, GroupEngineServices, GroupQaResult } from '../types/group-engine.js'
+import type { GroupConfig, GroupEngineServices, QaResult } from '../types/group-engine.js'
 import type { ObservedRuntimeGroup } from '../types/runtime-group.js'
 import { matchKeys } from '../utils/glob.js'
 import { escapeVueI18nLiteral } from '../emitters/utils.js'
@@ -31,13 +31,13 @@ export function createGroupedQaService(context: GroupedInspectionContext): Group
   }
 }
 
-export function qaGroupedSnapshot(config: GroupConfig, cwd: string, snapshot: InspectionSnapshot, options: QaOptions = {}): GroupQaResult {
+export function qaGroupedSnapshot(config: GroupConfig, cwd: string, snapshot: InspectionSnapshot, options: QaOptions = {}): QaResult {
   const unknown = options.locales?.filter(locale => !config.targetLocales.includes(locale)) ?? []
   if (unknown.length > 0) throw new UsageError(`qa: not a target locale: ${unknown.join(', ')}`)
   if (!('value' in snapshot.lock)) throw snapshot.lock.error
   const lock = snapshot.lock.value
   const plan = inspectionPlan(snapshot, config.handWrittenLocales)
-  const result: GroupQaResult = { findings: [], checked: {}, missing: {}, errors: 0, warnings: 0, infos: 0, reviewed: 0,
+  const result: QaResult = { findings: [], checked: {}, missing: {}, errors: 0, warnings: 0, infos: 0, reviewed: 0,
     diagnostics: [...snapshot.diagnostics.filter(diagnostic => diagnostic.locale === config.sourceLocale), ...plan.diagnostics] }
   const groups = snapshot.outputs.flatMap(output => output.groups)
   const byLocale = new Map<string, ObservedRuntimeGroup[]>()

@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { extname, resolve } from 'node:path'
 import { z } from 'zod'
 import { AI_PROVIDER_NAMES, DEFAULT_MAX_TERMS, ExecutionCleanupError, FLAGGED_REVIEW_SHARE, GLOSSARY_REFERENCE_MODES, REVIEW_CHECKS, RunStoppedError, createExecutionControl, getAdapterErrorUsage, leftoverWordCounts, newQaFindings, parseSourceFile, serializeSourceFile } from '@bosdev/lexaflow-library'
-import type { AiProvider, AiProviderStatus, Glossary, GroupEngine, GroupExecutionControl, GroupImportCatalog, GroupQaResult, GroupReviewResult, GroupTranslateOptions, GroupTranslateResult, ProviderDetection, QaFinding, TranslateResult } from '@bosdev/lexaflow-library'
+import type { AiProvider, AiProviderStatus, Glossary, LexaflowEngine, GroupExecutionControl, GroupImportCatalog, QaResult, ReviewRunResult, TranslateOptions, TranslateResult, ProviderDetection, QaFinding } from '@bosdev/lexaflow-library'
 import type { LexaflowConfig, RecoveryResult } from '@bosdev/lexaflow-library'
 import { renderAcceptedEchoes, renderBatchEstimate, renderBatchRun, renderBatchSizeChanges, renderCollapsedForms, renderDroppedForms, renderRepairedEncoding, renderReviewFlagged, renderBudgetLine, renderEstimate, renderPendingGroups, renderStop, renderTranslatePending, renderUsage, reportContext, stopExitCode } from './report.js'
 import { DEFAULT_QA_LIMIT, renderQaSummary, renderLeftoverWords } from './qa-report.js'
@@ -111,7 +111,7 @@ export interface GroupEngineFactoryRequest {
   requireAiProvider: boolean
   nonInteractive: boolean
 }
-export interface GroupCommandContext { engine: GroupEngine; sourceLocale: string; config?: LexaflowConfig }
+export interface GroupCommandContext { engine: LexaflowEngine; sourceLocale: string; config?: LexaflowConfig }
 export interface GitSetupResult { pattern: string; attributesAdded: boolean }
 export interface GroupedCommandDependencies {
   engineFactory(request: GroupEngineFactoryRequest): Promise<GroupCommandContext>
@@ -152,7 +152,7 @@ function formatOptionIssues(issues: readonly z.core.$ZodIssue[]): string {
   }).join('\n')
 }
 
-function translateExit(result: TranslateResult & { cancelled?: true; deadlineExceeded?: true }, options: GroupTranslateOptions): number {
+function translateExit(result: TranslateResult & { cancelled?: true; deadlineExceeded?: true }, options: TranslateOptions): number {
   if (result.cancelled) return SIGINT
   if (result.deadlineExceeded) return FAILED
   if (result.stopped) return stopExitCode(result.stopped)
@@ -164,7 +164,7 @@ function translateExit(result: TranslateResult & { cancelled?: true; deadlineExc
   if (options.ci && result.errors.length > 0) return FAILED
   return OK
 }
-function reviewExit(result: GroupReviewResult): number {
+function reviewExit(result: ReviewRunResult): number {
   if (result.cancelled) return SIGINT
   if (result.deadlineExceeded) return FAILED
   if (result.stopped) return stopExitCode(result.stopped)
@@ -287,7 +287,7 @@ export function createGroupedCommandHandlers(dependencies: GroupedCommandDepende
       if ((options.batchTimeout !== undefined || options.batchAdopt !== undefined) && !batchAction && options.batch !== true && config?.ai?.batch !== true) {
         throw commandError('INVALID_OPTIONS', '--batch-timeout and --batch-adopt need --batch (or ai.batch: true)')
       }
-      const request: GroupTranslateOptions = {
+      const request: TranslateOptions = {
         ...dependencies.executionControl,
         mode: options.mode, humanEdits: options.includeAdopted ? 'replace' : options.humanEdits,
         dry: options.dry, check: options.check, ci: options.ci, force: options.force, prune: options.prune,
@@ -308,7 +308,7 @@ export function createGroupedCommandHandlers(dependencies: GroupedCommandDepende
           return { code: OK }
         } finally { control.dispose() }
       }
-      let result: TranslateResult | GroupTranslateResult
+      let result: TranslateResult | TranslateResult
       try { result = await engine.translate(options.ci ? { ...request, ci: false } : request) }
       catch (error) { if (!(error instanceof RunStoppedError)) throw error; result = error.result }
       return { result, code: translateExit(result, request), terminal: translationSummary(result, config, options.maxCost ?? config?.translation.maxCost) }
@@ -342,7 +342,7 @@ export function createGroupedCommandHandlers(dependencies: GroupedCommandDepende
       const options = parse(QaSchema, input)
       const baseline = options.baseline === undefined ? undefined : await readBaseline(options.baseline)
       const { engine, sourceLocale } = await context(options, false)
-      const result: GroupQaResult = await engine.qa({ locales: options.locales, keys: options.keys, since: options.since })
+      const result: QaResult = await engine.qa({ locales: options.locales, keys: options.keys, since: options.since })
       if (options.writeBaseline !== undefined) await writeBaseline(options.writeBaseline, result.findings)
       const findings = baseline ? newQaFindings(result.findings, baseline) : result.newFindings ?? result.findings
       const open = findings.filter(finding => !finding.reviewed)
@@ -518,7 +518,7 @@ function translationSummary(result: TranslateResult, config?: LexaflowConfig, ma
   return lines.join('\n')
 }
 
-function reviewSummary(result: GroupReviewResult, config: LexaflowConfig | undefined, maxCost: number | undefined, dry: boolean): string {
+function reviewSummary(result: ReviewRunResult, config: LexaflowConfig | undefined, maxCost: number | undefined, dry: boolean): string {
   const lines = result.locales.map(locale => {
     const { skipped } = locale
     if (skipped.handWritten !== undefined) return `${locale.locale}: hand-written locale, not reviewed (${skipped.handWritten} with findings)`

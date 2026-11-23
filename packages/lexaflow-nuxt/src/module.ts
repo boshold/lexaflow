@@ -1,7 +1,7 @@
 import { defineNuxtModule, useLogger } from '@nuxt/kit'
 import type { NuxtModule } from '@nuxt/schema'
 import { createLoadedEngine, loadLexaflowConfigWithSources, ConfigError, GroupEngineError } from '@bosdev/lexaflow-library'
-import type { GroupEngine, LexaflowConfigInput, LoadedLexaflowConfig, WatchSession } from '@bosdev/lexaflow-library'
+import type { LexaflowEngine, LexaflowConfigInput, LoadedLexaflowConfig, WatchSession } from '@bosdev/lexaflow-library'
 
 export interface NuxtLexaflowOptions extends LexaflowConfigInput {
   watchOnDev?: boolean
@@ -40,7 +40,7 @@ const module: NuxtModule<NuxtLexaflowOptions> = defineNuxtModule<NuxtLexaflowOpt
     const { watchOnDev, translateOnBuild, configFile, ...inline } = options
     // The same loader as the CLI: lexaflow.config.* and .local in the Nuxt root, inline options on top.
     let loaded: LoadedLexaflowConfig
-    let engine: GroupEngine
+    let engine: LexaflowEngine
     try {
       loaded = await loadLexaflowConfigWithSources({
         cwd: nuxt.options.rootDir, configFile, overrides: inline,

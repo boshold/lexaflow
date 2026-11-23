@@ -1,16 +1,16 @@
 import { expectTypeOf } from 'vitest'
 import { composeGroupEngine } from '../../src/api/group-engine.js'
-import type { AdapterUsage, AdapterEstimate, GroupConfig, GroupEngine, GroupEngineServices, GroupGatePolicy, GroupImportCatalog, GroupTranslateOptions, WatchSession, ReviewLocaleResult, TranslateBatchRequest, ValidationIssue } from '../../src/index.js'
+import type { AdapterUsage, AdapterEstimate, GroupConfig, LexaflowEngine, GroupEngineServices, GroupGatePolicy, GroupImportCatalog, TranslateOptions, WatchSession, ReviewLocaleResult, TranslateBatchRequest, ValidationIssue } from '../../src/index.js'
 
 declare const services: GroupEngineServices
 declare const config: GroupConfig
-expectTypeOf(composeGroupEngine(services)).toEqualTypeOf<GroupEngine>()
+expectTypeOf(composeGroupEngine(services)).toEqualTypeOf<LexaflowEngine>()
 expectTypeOf(config.translation.mode).toEqualTypeOf<'incremental' | 'missing'>()
 expectTypeOf(config.translation.humanEdits).toEqualTypeOf<'preserve' | 'replace'>()
 expectTypeOf(config.ai?.termNotes.job?.note).toEqualTypeOf<string | undefined>()
 expectTypeOf<TranslateBatchRequest['skipReview']>().toEqualTypeOf<boolean | undefined>()
 expectTypeOf<ReviewLocaleResult['skipped']['handWritten']>().toEqualTypeOf<number | undefined>()
-const options = { mode: 'missing', humanEdits: 'replace', signal: new AbortController().signal, deadlineAt: 123 } satisfies GroupTranslateOptions
+const options = { mode: 'missing', humanEdits: 'replace', signal: new AbortController().signal, deadlineAt: 123 } satisfies TranslateOptions
 void options
 const policy = { producer: 'raw', qa: { script: { allow: ['漢'] }, pluralForms: { minLengthRatio: 0.4 }, severity: { script: 'off', 'plural-forms': 'warning' } } } satisfies GroupGatePolicy
 void policy

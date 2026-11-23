@@ -2,11 +2,10 @@ import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
-import {
-  createEngine, createGroupId, createLoadedEngine, emptyLock, importRuntimeCatalog, runPipeline, runReview,
-  loadLexaflowConfigWithSources, LOCK_VERSION, LexaflowConfigSchema, parseGroupId, parseLock, serializeLock, getProviderDefinition, mergeGroupedGitArtifacts,
-  type LexaflowConfig, type TranslationAdapter,
-} from '../../src/index.js'
+import { createEngine, createGroupId, createLoadedEngine, emptyLock, importRuntimeCatalog, loadLexaflowConfigWithSources, LOCK_VERSION, LexaflowConfigSchema, parseGroupId, parseLock, serializeLock, mergeGroupedGitArtifacts, type LexaflowConfig, type TranslationAdapter } from '../../src/index.js'
+import { runPipeline } from '../../src/core/engine.js'
+import { runReview } from '../../src/core/review.js'
+import { getProviderDefinition } from '../../src/adapters/index.js'
 
 const directories: string[] = []
 afterEach(async () => { vi.unstubAllEnvs(); vi.restoreAllMocks(); for (const dir of directories.splice(0)) await rm(dir, { recursive: true, force: true }) })

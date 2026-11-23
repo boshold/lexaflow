@@ -13,7 +13,7 @@ import { commitGroupTransaction, transactionJournalPath, TransactionError, type 
 import type { TargetState } from '../lock/v8-schema.js'
 import type { AdapterEstimate, ReviewRequest, TranslationAdapter } from '../types/adapter.js'
 import type { ReviewLocaleResult } from '../types/engine.js'
-import { GroupConfigSchema, type GroupConfig, type GroupDiagnostic, type GroupEngineServices, type GroupReviewOptions, type GroupReviewResult } from '../types/group-engine.js'
+import { GroupConfigSchema, type GroupConfig, type GroupDiagnostic, type GroupEngineServices, type ReviewOptions, type ReviewRunResult } from '../types/group-engine.js'
 import type { QaCheck } from '../types/qa.js'
 import { RuntimeGroupSchema, type ObservedRuntimeGroup } from '../types/runtime-group.js'
 import { providerSetupDiagnostic, UsageError } from './errors.js'
@@ -44,7 +44,7 @@ export interface GroupedReviewContext {
   estimateOffline?: (request: ReviewRequest, config: GroupConfig) => Promise<AdapterEstimate>
   transactionBarrier?: GroupTransactionPlan['barrier']
 }
-export interface GroupedReviewResult extends GroupReviewResult { diagnostics: GroupDiagnostic[] }
+export interface GroupedReviewResult extends ReviewRunResult { diagnostics: GroupDiagnostic[] }
 interface ReviewItem {
   id: string
   existing: string
@@ -84,7 +84,7 @@ export function createGroupedReviewService(context: GroupedReviewContext): Group
 }
 
 /** Standalone flagged review over a single leased source/output/state snapshot. */
-export async function reviewGroupedMessages(context: GroupedReviewContext, options: GroupReviewOptions = {}): Promise<GroupedReviewResult> {
+export async function reviewGroupedMessages(context: GroupedReviewContext, options: ReviewOptions = {}): Promise<GroupedReviewResult> {
   const control = createExecutionControl(options)
   const cleanup: GroupedCleanupState<GroupedReviewResult> = {}
   let failure: { error: unknown } | undefined
@@ -99,7 +99,7 @@ export async function reviewGroupedMessages(context: GroupedReviewContext, optio
   }
 }
 
-async function reviewControlledMessages(context: GroupedReviewContext, options: GroupReviewOptions, control: ExecutionControl, cleanup: GroupedCleanupState<GroupedReviewResult>): Promise<GroupedReviewResult> {
+async function reviewControlledMessages(context: GroupedReviewContext, options: ReviewOptions, control: ExecutionControl, cleanup: GroupedCleanupState<GroupedReviewResult>): Promise<GroupedReviewResult> {
   control.throwIfStopped()
   const started = Date.now()
   if (!OptionsSchema.safeParse(options).success) throw new UsageError('review: invalid review options')
