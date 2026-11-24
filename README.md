@@ -18,7 +18,12 @@ Write your messages in JSON, JSON5, or YAML. LexaFlow generates the locale files
 
 ## Install
 
-Use Node.js 22 (22.22.0 or newer), 24 (24.11.0 or newer), or 26 and above. The packages live on the npm registry. Set `NODE_AUTH_TOKEN` to a token with package read access, then add these lines to your project's `.npmrc`.
+Use Node.js 22 (22.22.0 or newer), 24 (24.11.0 or newer), or 26 and above. The packages live on the npm registry. Add the registry to your project's `.npmrc`.
+
+```ini
+```
+
+Set `NODE_AUTH_TOKEN` to a GitHub personal access token (classic) with `read:packages` access. Add this line to your user-level `~/.npmrc`.
 
 ```ini
 ```
