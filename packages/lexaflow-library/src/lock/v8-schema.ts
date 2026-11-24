@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { MeaningConflictSchema } from '../types/message-gate.js'
 import { QA_CHECKS } from '../types/qa.js'
 import { parseGroupId } from '../utils/identity.js'
 import { compareCodeUnits } from '../utils/compare.js'
@@ -20,6 +21,7 @@ export const TargetStateSchema = z.strictObject({
   origin: z.enum(['machine', 'human', 'baseline']),
   count: z.literal(true).optional(),
   reviewed: GroupReviewMemorySchema.optional(),
+  meaningConflict: MeaningConflictSchema.optional(),
 })
 
 function record<Value>(key: z.ZodType<string>, value: z.ZodType<Value>) {

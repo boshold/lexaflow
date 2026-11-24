@@ -32,6 +32,13 @@ describe('lock setup-git', () => {
     expect(test.stdout()).toBe('Added "i18n/lock.json merge=lexaflow" in .gitattributes; registered the lexaflow merge driver in the local git config\n')
   })
 
+  it('keeps an existing registration and does not request an AI provider', async () => {
+    const test = harness({ pattern: 'i18n/lock.json', attributesAdded: false })
+    expect(await test.run({})).toBe(0)
+    expect(test.engineFactory).toHaveBeenCalledWith(expect.objectContaining({ requireAiProvider: false }))
+    expect(test.stdout()).toBe('Kept "i18n/lock.json merge=lexaflow" in .gitattributes; registered the lexaflow merge driver in the local git config\n')
+  })
+
   it('exits 2 outside a git repository', async () => {
     const test = harness(undefined, { json: true })
     expect(await test.run({ json: true })).toBe(2)

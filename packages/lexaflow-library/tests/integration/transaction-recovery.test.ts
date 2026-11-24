@@ -431,6 +431,15 @@ describe('local process-crash transaction recovery', () => {
     })
   })
 
+  it('reports unknown ownership when only one resource has an ambiguous guard', async () => {
+    const f = await projectFixture()
+    await interrupt(f.plan, 'prepared')
+    await fs.mkdir(writeResourceGuardPath(f.first))
+    const inspection = await inspectPendingTransaction(f.request)
+    expect(inspection?.ownerStatus).toBe('unknown')
+    expect(inspection?.guards.map(({ state }) => state).sort()).toEqual(['released', 'released', 'unknown'])
+  })
+
   it('classifies a live journal owner by matching guard tokens', async () => {
     const fixture = await projectFixture()
     const child = await crashWriter(fixture.plan, 'prepared', 0)

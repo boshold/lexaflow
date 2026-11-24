@@ -10,6 +10,8 @@ import { responseShape, type InstructionOptions } from './prompt.js'
 import { countTokens } from './tokens.js'
 import { lengthRatio, measuresFor, plannedPrefix, plannedTokens, sumItemTokens } from './cost-model.js'
 import type { Measures, TokenCounter } from './cost-model.js'
+import { readingPlan } from './meaning-reading.js'
+import type { RequestSpec } from './plan.js'
 import { RequestPlanner } from './plan.js'
 export { reviewResponseOverhead } from './cost-model.js'
 import { BATCH_PRICE_FACTOR, UsageMeter } from './usage.js'
@@ -185,12 +187,7 @@ export async function estimateAiReview(
     const firstId = (id: string): string => batch.idMap.get(id)?.[0] ?? id
     const spec = planner.review(batch, request, new Map(batch.items.map(item => [item.id, translationById.get(firstId(item.id)) ?? ''])), true,
       new Map(batch.items.map(item => [item.id, flagsById.get(firstId(item.id)) ?? []])))
-    const tokens = await plannedTokens(spec, options.config, measures)
-    planned.push({
-      requests: 1,
-      prefix: prefixOf(options.model, spec.shape.name, spec.instructions, tokens.prefixTokens),
-      ...calibrator.apply(tokens, spec.kind, options.model),
-    })
+    planned.push(...await priceReviewPlan(spec, request.sourceLocale, options.config, measures, calibrator))
   }
   const requests = applyPromptCache(planned, options.config, options.model)
   const billing: UsageBilling = info.kind === 'subscription' ? 'subscription' : effectiveTier(options.config)
@@ -294,15 +291,20 @@ async function estimateReviews(
   for (const batch of batches) {
     // The translations are not known yet: the source stands in for them, grown by the expected answer length
     const spec = planner.review(batch, request, new Map(batch.items.map(item => [item.id, item.value])), flagged)
-    const tokens = await plannedTokens(spec, planner.config, measures)
     const translationGrowth = Math.ceil(await sumItemTokens(batch.items, measures.input) * (lengthRatio(request.targetLocale) - 1))
-    requests.push({
-      requests: 1,
-      prefix: prefixOf(planner.models.review, spec.shape.name, spec.instructions, tokens.prefixTokens),
-      ...calibrator.apply({ inputTokens: tokens.inputTokens + translationGrowth, outputTokens: tokens.outputTokens }, spec.kind, planner.models.review),
-    })
+    requests.push(...await priceReviewPlan(spec, request.sourceLocale, planner.config, measures, calibrator, translationGrowth))
   }
   return requests
+}
+
+async function priceReviewPlan(spec: RequestSpec, sourceLocale: string, config: AiConfig, measures: Measures, calibrator: Calibrator, translationGrowth = 0): Promise<PlannedRequest[]> {
+  const readings = config.reviewMeaning && readingPlan(spec.items.map(item => ({ item, translation: spec.translations?.get(item.id) ?? item.value })),
+    sourceLocale, spec.targetLocale, spec.model, spec.kind === 'flagged-review')
+  return Promise.all((readings ? [spec, readings.spec] : [spec]).map(async part => {
+    const tokens = await plannedTokens(part, config, measures)
+    return { requests: 1, prefix: prefixOf(part.model, part.shape.name, part.instructions, tokens.prefixTokens),
+      ...calibrator.apply({ inputTokens: tokens.inputTokens + translationGrowth, outputTokens: tokens.outputTokens }, part.kind, part.model) }
+  }))
 }
 
 function sumTotals(requests: TokenTotals[]): Omit<TokenTotals, 'batch'> {

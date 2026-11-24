@@ -3,7 +3,7 @@ import { access, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Codex } from '@openai/codex-sdk'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { createCodexRunner } from '../../src/adapters/ai/agent/codex.js'
 import { createClaudeCodeRunner } from '../../src/adapters/ai/agent/claude-code.js'
@@ -261,11 +261,12 @@ describe.skipIf(!posix)('subscription process isolation on supported POSIX hosts
     const owned = await fixture(mode)
     const children: OwnedPid[] = []
     try {
-      const started = Date.now()
       const error: unknown = await createCodexRunner({ executable: owned.executable, env: owned.env, onProcess: (pid, kind) => children.push({ pid, kind }) })
         .run(request()).catch((caught: unknown) => caught)
+      const finished = Date.now()
+      const { streamStartedAt } = z.object({ streamStartedAt: z.number().int().positive() }).parse(JSON.parse(await readFile(join(owned.root, 'ready.json'), 'utf8')))
       expect(error).toMatchObject({ kind: mode === 'tool' ? 'tool-use' : 'transient' })
-      expect(Date.now() - started).toBeLessThan(shutdownTimeoutMs + 750)
+      expect(finished - streamStartedAt).toBeLessThan(shutdownTimeoutMs + 750)
       await expectExited(children)
       expect(children.filter(child => child.kind === 'native')).toHaveLength(1)
       expect(await readFile(join(owned.root, 'canary.txt'), 'utf8')).toBe('unchanged\n')
@@ -286,6 +287,33 @@ describe.skipIf(!posix)('subscription process isolation on supported POSIX hosts
       await expectExited(children)
       expect(children.filter(child => child.kind === 'native')).toHaveLength(1)
     } finally { await cleanupPids(children); await owned.cleanup(); await stopped }
+  })
+
+  it('reports cleanup timeout when cancellation cannot terminate the native process', async () => {
+    const owned = await fixture('hold')
+    const children: OwnedPid[] = []
+    const caller = new AbortController()
+    const kill = process.kill.bind(process)
+    const killSpy = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+      if (signal === 'SIGKILL' && children.some(child => child.kind === 'native' && pid === -child.pid)) {
+        throw Object.assign(new Error('fixture denied termination'), { code: 'EPERM' })
+      }
+      return kill(pid, signal)
+    })
+    const pending = createCodexRunner({ executable: owned.executable, env: owned.env, onProcess: (pid, kind) => children.push({ pid, kind }) })
+      .run(request({ abortSignal: caller.signal })).catch((error: unknown) => error)
+    try {
+      await expect.poll(() => hasFile(join(owned.root, 'ready.json')), { timeout: 5000 }).toBe(true)
+      caller.abort()
+      expect(await pending).toMatchObject({ code: 'CLEANUP_TIMEOUT' })
+      expect(children.some(child => child.kind === 'native' && pidExists(child.pid))).toBe(true)
+    } finally {
+      killSpy.mockRestore()
+      caller.abort()
+      await cleanupPids(children)
+      await pending
+      await owned.cleanup()
+    }
   })
 
   it('cancels before startup without creating a later native or bridge process', async () => {

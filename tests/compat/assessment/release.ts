@@ -9,7 +9,7 @@ import { liveModels } from '../live/transport.ts'
 export const ReleaseIdentitySchema = z.object({
   commit: z.string().regex(/^[a-f0-9]{40}$/),
   packageName: z.literal('@bosdev/lexaflow-library'),
-  packageVersion: z.string().regex(/^0\.10\.(0|[1-9]\d*)$/),
+  packageVersion: z.string().regex(/^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}$/),
   packageSha256: HashSchema,
   provider: z.literal('anthropic'),
   model: z.literal(liveModels.generator),
@@ -30,6 +30,15 @@ export function verifyGeneration(corpus: LinguisticCorpus, input: unknown, expec
   assert.equal(remaining.size, 0, 'Incomplete release corpus')
   const scope = candidateHash(JSON.stringify(provenance))
   return { candidates, scope, ...blindCandidates(corpus, candidates, scope) }
+}
+
+export function humanReviewForm(items: readonly { opaqueId: string }[]) {
+  return {
+    reviewer: '', independent: null,
+    assessments: items.map(({ opaqueId }) => ({
+      opaqueId, scores: { meaning: null, terminology: null, naturalness: null }, criticalErrors: [], rationale: '',
+    })),
+  }
 }
 
 export function prepareHumanReviews(files: unknown[], bindings: ReadonlyMap<string, Candidate>): AssessmentRecord[] {

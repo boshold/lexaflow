@@ -1,0 +1,61 @@
+name: CLI and library platform smoke
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  installed:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v7.0.2
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '26'
+          registry-url: https://registry.npmjs.org
+          scope: '@bosdev'
+      - name: Build and pack the candidate
+        env:
+          NODE_AUTH_TOKEN: ${{ github.token }}
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+          mkdir -p tests/consumers/.work/platform/artifacts
+          (cd packages/lexaflow-library && pnpm pack --pack-destination ../../tests/consumers/.work/platform/artifacts)
+          (cd packages/lexaflow && pnpm pack --pack-destination ../../tests/consumers/.work/platform/artifacts)
+      - name: Install in a standalone consumer
+        working-directory: tests/consumers/.work/platform
+        env:
+          NODE_AUTH_TOKEN: ${{ github.token }}
+        run: |
+          library=(artifacts/bosdev-lexaflow-library-*.tgz)
+          cli=(artifacts/bosdev-lexaflow-[0-9]*.tgz)
+          echo '{"private":true,"type":"module"}' > package.json
+          printf "packages: []\noverrides:\n  '@bosdev/lexaflow-library': 'file:%s'\n" "${library[0]}" > pnpm-workspace.yaml
+          pnpm add "./${library[0]}" "./${cli[0]}"
+      - name: Check the installed CLI and upgraded engine
+        working-directory: tests/consumers/.work/platform
+        run: |
+          git init --quiet
+          pnpm exec lexaflow init
+          pnpm exec lexaflow validate --json
+          status=0
+          pnpm exec lexaflow translate --check --json > preview.json || status=$?
+          test "$status" = 3
+          node -e "require('node:assert/strict').equal(require('./preview.json').pending, 4)"
+          cp ../../programs/upgrade.mjs .
+          cp -R ../../fixtures/upgrade-0.10.1 imported
+          cd imported
+          node ../upgrade.mjs

@@ -1,4 +1,5 @@
-import { severityFor } from './locale-list.js'
+import { createProviderReceipt, clearProviderReceipt, hasProviderReceipt, unknownProviderCost, uncertainProviderCost } from './provider-receipt.js'
+import { severityFor, validateTargetLocales } from './locale-list.js'
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
@@ -18,7 +19,7 @@ import type { OutputSnapshot } from './output-snapshot.js'
 import type { MessageWorkPlan, OrphanGroup } from '../types/work-planner.js'
 import { createEntryId, parseGroupId } from '../utils/identity.js'
 import { acceptedGroupChecks, reviewPolicyHash, withAcceptedGroupChecks } from '../lock/review-policy.js'
-import { resolveGroupReviewPolicy } from '../api/group-engine.js'
+import { canResolveMeaningConflict, resolveGroupReviewPolicy } from '../api/group-engine.js'
 import { OUTPUT_PATH_PRESETS, renderPathPattern } from '../utils/path-pattern.js'
 import { createLogger } from '../utils/logger.js'
 import { providerSetupDiagnostic, RunStoppedError } from './errors.js'
@@ -28,10 +29,10 @@ import { captureGroupedCleanup, finishGroupedCleanup, type GroupedCleanupState }
 import { readInspectionSnapshot } from './inspection-snapshot.js'
 import { pluralProfileForGroup, validateCandidateGroup } from './message-gate.js'
 import { admitCandidate, restoreMemberAnswer } from './checks/admission.js'
-import { MessageDiagnosticSchema, type MessagePolicy } from '../types/message-gate.js'
+import { UnresolvedMeaningSchema, MessageDiagnosticSchema, type MeaningConflict, type MessagePolicy } from '../types/message-gate.js'
 import { listPendingGroups } from './pending-groups.js'
 import { errorMessage, isolateWriteFailures, type WriteFailure } from './write-isolation.js'
-import { buildRuntimeGroups, buildSourceRuntimeGroups, groupInputHash } from './runtime-groups.js'
+import { groupInputHash } from './runtime-groups.js'
 import { planSourceArtifacts } from './source-artifacts.js'
 import { splitPipePluralForms, tokenize } from './tokenizer.js'
 import { consistencyIndexForLocale, leftoverIndexForLocale, unchangedInOtherLocales } from './qa.js'
@@ -70,6 +71,7 @@ const ResponseSchema = z.object({
   acceptedEchoes: z.number().int().nonnegative().optional(),
   acceptedEchoIds: z.array(z.string()).optional(),
   reviewFlagged: z.object({ flagged: z.number().int().nonnegative(), total: z.number().int().nonnegative() }).optional(),
+  unresolvedMeaning: z.array(UnresolvedMeaningSchema).optional(),
   reviewAccepted: z.array(z.object({ id: z.string(), checks: z.array(z.string()) })).optional(),
   batchSizeChanges: z.array(z.object({ afterBatch: z.number().int().nonnegative(), from: z.number().positive(), to: z.number().positive() })).optional(),
   collapsedForms: z.number().int().positive().optional(),
@@ -229,6 +231,7 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: T
   const started = Date.now()
   const cwd = resolve(context.cwd ?? process.cwd())
   const parsed = GroupConfigSchema.parse(context.config)
+  validateTargetLocales('translate', options.locales, parsed.targetLocales)
   const config = { ...parsed, outputDir: resolve(cwd, parsed.outputDir), lockFile: resolve(cwd, parsed.lockFile) }
   const { sources, lockFile, configFiles, resources } = await groupedWriteResources(context, config, cwd)
   let partial: TranslateResult | undefined
@@ -239,32 +242,32 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: T
     const originalLock = 'value' in inspection.lock ? inspection.lock.value : undefined
     const planningLock = originalLock ?? emptyGroupLock()
     const configSnapshots = await Promise.all(configFiles.map(async file => snapshotOf(file, await bytesAt(file))))
-    const entries = inspection.sources.flatMap(source => source.catalog.entries)
-    const trees = new Map(inspection.sources.map(source => [source.catalog.file, source.catalog.tree]))
-    const canonicalOutput = canonicalResourceCache()
-    const groups = await Promise.all(buildRuntimeGroups(entries, trees, config, inspection.countHints).map(async group => ({ ...group, outputPath: await canonicalOutput(group.outputPath) })))
+    const { groups } = inspection
     const invalidSources = new Set(groups.filter(group => !validateCandidateGroup(group, renderSourceGroupedMessage(group), {
       producer: 'source', htmlMessages: config.validation.htmlMessages,
     }).accepted).map(pair))
-    const sourceGroups = await Promise.all(buildSourceRuntimeGroups(entries, trees, config).map(async group => ({ ...group, outputPath: await canonicalOutput(group.outputPath) })))
+    const canonicalOutput = canonicalResourceCache()
+    const sourceGroups = await Promise.all(inspection.sourceGroups.map(async group => ({ ...group, outputPath: await canonicalOutput(group.outputPath) })))
     const artifacts = await planSourceArtifacts(sourceGroups, inspection.sources.map(source => source.catalog), config)
     const canonicalResources = new Map(resources.map(file => [file, file]))
     for (const source of sources) canonicalResources.set(source.file, source.file)
+    const outputFiles = new Set(inspection.outputs.map(output => output.file))
     const orphans: OrphanGroup[] = []
     const active = new Set(groups.map(pair))
     for (const [id, state] of Object.entries(planningLock.groups)) {
       const [namespace, path] = parseGroupId(id)
       for (const locale of Object.keys(state.targets)) {
         if (active.has(pair({ id, locale }))) continue
-        const file = await canonicalWriteResource(outputPath(config, locale, namespace))
+        const file = await canonicalOutput(outputPath(config, locale, namespace))
         // Historical locales/namespaces outside this loaded composition remain untouched.
-        if (!inspection.outputs.some(output => output.file === file)) continue
+        if (!outputFiles.has(file)) continue
         canonicalResources.set(file, file)
         orphans.push({ id, locale, file, path })
       }
     }
     const plan = planMessageWork({ lock: planningLock, lockFile, outputs: inspection.outputs,
-      sourceFiles: sources.map(source => source.file), canonicalResources, sourceArtifacts: artifacts, orphans }, groups, {
+      sourceFiles: sources.map(source => source.file), canonicalResources, sourceArtifacts: artifacts, orphans,
+      preserveMeaningConflicts: !canResolveMeaningConflict(config, 'translate') }, groups, {
       mode: options.mode ?? config.translation.mode, humanEdits: options.includeAdopted ? options.humanEdits : options.humanEdits ?? config.translation.humanEdits,
       force: options.force, includeAdopted: options.includeAdopted, prune: options.prune, resetLock: options.resetLock,
       check: options.check, dry: options.dry, locales: options.locales, keys: options.keys, handWrittenLocales: config.handWrittenLocales,
@@ -373,6 +376,8 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: T
     const attemptedGroups = new Set<string>()
     const committedGroups = new Set<string>()
     const failedGroups = new Set<string>()
+    const meaningConflicts = new Map<string, MeaningConflict>()
+    const plannedPending = new Set(plan.pending.map(pair))
     const fail = (group: RuntimeGroup, message: string) => {
       if (!attemptedGroups.has(pair(group))) return
       if (failedGroups.has(pair(group))) return
@@ -385,6 +390,14 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: T
     const acceptedReviews = new Map<string, Map<string, QaCheck[]>>()
     let fatalToolUse = false
     let fatalLocale: string | undefined
+    if (await hasProviderReceipt(lockFile)) {
+      const needsProvider = plan.actions.some(action => action.kind === 'translate' && !authoredBlank(action.group) && !invalidSources.has(pair(action.group)))
+      result.diagnostics.push({ code: 'PROVIDER_COST_UNKNOWN', file: lockFile, severity: needsProvider ? 'error' : 'warning', message: unknownProviderCost })
+      if (needsProvider) return { ...result, duration: Date.now() - started }
+    }
+    let receipt: Promise<void> | undefined
+    let uncertainCharge = false
+    const recordDispatch = () => receipt ??= createProviderReceipt(lockFile)
     let batchPrepared = false
     /** Locales whose response was fully handled: their batch results were applied */
     const settledLocales = new Set<string>()
@@ -461,11 +474,14 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: T
         }
         if (maxCostUsd !== undefined && previousSpend === null) logger.warn('Cannot enforce maxCost: previous usage is unknown; continuing (subscription run)')
         if (maxCostUsd !== undefined) request.budget = { maxCostUsd, spentUsd: previousSpend ?? 0 }
-        dispatched = true
+        if (batchPrepared) request.beforeProviderDispatch = recordDispatch
+        else await recordDispatch()
         for (const group of generated) attemptedGroups.add(pair(group))
         control.throwIfStopped()
+        dispatched = true
         operation = localeAdapter.translateBatch(request)
         const response = await control.wait(operation)
+        if (response.unknownProviderCost || (response.errors?.length && response.usage && uncertainProviderCost(undefined, response.usage))) uncertainCharge = true
         if (response.usage) {
           const previous = result.usage?.total
           const localeUsage = result.usage?.perLocale[locale]
@@ -486,7 +502,7 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: T
         const seen = new Set<string>()
         const duplicates = new Set<string>()
         let unknown = false
-        for (const item of [...checked.translations, ...(checked.errors ?? [])]) {
+        for (const item of [...checked.translations, ...(checked.errors ?? []), ...(checked.unresolvedMeaning ?? [])]) {
           if (!expected.has(item.id)) unknown = true
           if (seen.has(item.id)) duplicates.add(item.id)
           seen.add(item.id)
@@ -507,8 +523,18 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: T
           }
           if (!unknown) acceptedReviews.set(locale, accepted)
         }
+        const unresolved = new Map(checked.unresolvedMeaning?.map(item => [item.id, item.reason]))
         let leftPending = false
         for (const group of generated) {
+          const meaning = group.members.map(member => unresolved.get(member.id)).find(reason => reason !== undefined)
+          if (meaning && !unknown && !group.members.some(member => duplicates.has(member.id))) {
+            leftPending = true
+            meaningConflicts.set(pair(group), meaning)
+            if (!plannedPending.has(pair(group))) result.pending++
+            result.diagnostics.push({ code: 'MEANING_UNRESOLVED', severity: 'error', locale, id: group.id, key: group.runtimeKey.map(String).join('.'),
+              message: `Review could not preserve the source ${meaning}. Check this translation before writing it.` })
+            continue
+          }
           // A group with a member that was never sent (also a collected retry after the stop) stays pending; with an errored member it fails, so the error is reported
           if (response.aborted && !unknown && group.members.some(member => !seen.has(member.id)) && !group.members.some(member => errored.has(member.id))) {
             attemptedGroups.delete(pair(group))
@@ -532,7 +558,7 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: T
           const { reason, notReviewed } = response.aborted
           const cause = reason === 'fatal' ? response.aborted.message : `Translation stopped by ${reason}`
           const message = notReviewed === undefined ? cause
-            : `${cause} in the flagged review of ${locale}: ${notReviewed} item(s) not reviewed; every value of ${locale} was written`
+            : `${cause} in the flagged review of ${locale}: ${notReviewed} item(s) not reviewed; ${leftPending ? 'unresolved groups remain pending' : `every value of ${locale} was written`}`
           result.stopped = { reason, message, pending: result.pending }
           // Every value of the locale is written: its batch results are used up, and a stopped review does not resume
           if (notReviewed !== undefined && !leftPending && !unknown) settledLocales.add(locale)
@@ -543,6 +569,7 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: T
         await captureGroupedCleanup(control, cleanup)
         const usage = usageConsumed ? undefined : getErrorUsage(error) ?? getOperationUsage(operation)
         if (usage) result.usage = { perLocale: { ...result.usage?.perLocale, [locale]: usage }, total: result.usage ? sumUsage(result.usage.total, usage) : usage }
+        if (dispatched && receipt && !usageConsumed && !providerSetupDiagnostic(error, locale) && uncertainProviderCost(error, usage)) uncertainCharge = true
         if (isExecutionStopped(error) || stop()) {
           if (isExecutionStopped(error)) {
             if (error.code === 'CANCELLED') result.cancelled = true
@@ -641,6 +668,11 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: T
         }
       }
       for (const action of actions) {
+        const conflict = meaningConflicts.get(pair(action.group))
+        const previous = planningLock.groups[action.group.id]?.targets[locale]
+        if (conflict && previous && previous.meaningConflict !== conflict) {
+          patches.push({ id: action.group.id, target: { ...previous, meaningConflict: conflict } })
+        }
         const candidate = values.get(pair(action.group))
         if ((action.kind === 'translate' || action.kind === 'raw') && candidate !== undefined) {
           let target: TargetState = { inputHash: action.inputHash, valueHash: hash(candidate), origin: 'machine', ...(action.group.countMessage ? { count: true } : {}) }
@@ -670,10 +702,12 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: T
       const reset = resetLock && (!stopped || replaceUnreadableLock)
       if (patches.length === 0 && outputs.length === 0 && !reset) continue
       // Acceptance without an output mutation still compares the observed output.
-      const acceptanceSnapshots = actions.filter(action => action.kind === 'accept' || action.kind === 'record-drift').flatMap(action => {
+      const acceptanceSnapshots = new Set<TransactionSnapshot>()
+      for (const action of actions) {
+        if (action.kind !== 'accept' && action.kind !== 'record-drift' && !meaningConflicts.has(pair(action.group))) continue
         const snapshot = outputsBefore.get(action.group.outputPath)
-        return snapshot === undefined || files.has(action.group.outputPath) ? [] : [snapshot]
-      })
+        if (snapshot !== undefined && !files.has(snapshot.file)) acceptanceSnapshots.add(snapshot)
+      }
       let durableCommit = false
       let accounted = false
       const accountCommit = () => {
@@ -763,11 +797,16 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: T
     stop()
     const writeConflict = result.diagnostics.some(diagnostic => ['SOURCE_CHANGED', 'OUTPUT_CHANGED', 'LOCK_CHANGED', 'RECOVERY_REQUIRED'].includes(diagnostic.code))
     // The record goes once the results are written; until then a rerun downloads them again instead of resubmitting
-    if (batchPrepared && adapter?.batch !== undefined && !result.cancelled && !result.deadlineExceeded && !recoveryRequired && !writeConflict) {
+    if (batchPrepared && !uncertainCharge && adapter?.batch !== undefined && !result.cancelled && !result.deadlineExceeded && !recoveryRequired && !writeConflict) {
       await adapter.batch.finish(stateFile, settledLocales)
     }
     result.toTranslate = plan.actions.filter(action => action.kind === 'translate' && !committedGroups.has(pair(action.group))).length
     result.failed = failedGroups.size
+    if (receipt) {
+      await receipt
+      if (uncertainCharge) result.diagnostics.push({ code: 'PROVIDER_COST_UNKNOWN', file: lockFile, severity: 'warning', message: unknownProviderCost })
+      else await clearProviderReceipt(lockFile)
+    }
     if (result.stopped) result.stopped.pending = result.pending
     return { ...result, duration: Date.now() - started }
   }
@@ -796,14 +835,20 @@ export async function groupedWriteResources(context: Pick<GroupedPipelineContext
   const sources = await Promise.all(context.sources.map(async source => ({ ...source, file: await canonicalWriteResource(resolve(cwd, source.file)) })))
   const lockFile = await canonicalWriteResource(config.lockFile)
   const configFiles = await Promise.all((context.configFiles ?? []).map(file => canonicalWriteResource(resolve(cwd, file))))
-  const destinations = await Promise.all(sources.flatMap(source => [...config.targetLocales, config.sourceLocale].map(locale => canonicalWriteResource(outputPath(config, locale, source.namespace)))))
+  const namespaces = [...new Set(sources.map(source => source.namespace))]
+  const resolveDestinations = (locales: readonly string[]) => Promise.all(namespaces.flatMap(namespace =>
+    locales.map(locale => canonicalWriteResource(outputPath(config, locale, namespace)))))
+  const [targetDestinations, sourceDestinations] = await Promise.all([
+    resolveDestinations(config.targetLocales), resolveDestinations([config.sourceLocale]),
+  ])
+  const destinations = [...targetDestinations, ...sourceDestinations]
   const resources = [...new Set([lockFile, ...destinations])]
   const forbidden = new Set([lockFile, ...configFiles])
   if (configFiles.includes(lockFile) || [...resources, ...sources.map(source => source.file), ...configFiles].some(isReservedTransactionResource) || sources.some(source => forbidden.has(source.file))
     || destinations.some(file => forbidden.has(file))) throw new Error('Output, source, config and lock resource roles collide')
 
-  const targetDestinations = await Promise.all(sources.flatMap(source => config.targetLocales.map(locale => canonicalWriteResource(outputPath(config, locale, source.namespace)))))
-  if (targetDestinations.some(file => sources.some(source => source.file === file))) throw new Error('Output aliases source; resource roles collide')
+  const sourcePaths = new Set(sources.map(source => source.file))
+  if (targetDestinations.some(file => sourcePaths.has(file))) throw new Error('Output aliases source; resource roles collide')
   return { sources, lockFile, configFiles, resources }
 }
 

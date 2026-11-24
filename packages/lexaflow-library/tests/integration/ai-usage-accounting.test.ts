@@ -1,6 +1,6 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { runPipeline } from '../../src/core/engine.js'
+import { runGroupedPipeline } from '../../src/core/grouped-pipeline.js'
 import { MockLanguageModelV4 } from 'ai/test'
 import { describe, expect, it } from 'vitest'
 import { AiAdapter } from '../../src/adapters/ai/adapter.js'
@@ -35,7 +35,7 @@ describe('operation usage accounting', () => {
       const adapter = new AiAdapter(ai, translationConfig({ concurrency: 1, retries: 0, failureMode: 'continue' }), { model })
       adapter.checkStatus = async () => ({ available: true })
       const controller = new AbortController()
-      const pending = runPipeline({ cwd, config: { sourceLocale: 'en', targetLocales: ['de', 'fr'], sourceFiles: ['source.json'], outputDir: 'out', outputFormat: 'vue-i18n', adapter: 'ai', ai },
+      const pending = runGroupedPipeline({ cwd, config: { sourceLocale: 'en', targetLocales: ['de', 'fr'], sourceFiles: ['source.json'], outputDir: 'out', outputFormat: 'vue-i18n', adapter: 'ai', ai },
         adapter, sources: [{ file: 'source.json', namespace: '' }] }, { signal: controller.signal })
       await entered.promise
       controller.abort()

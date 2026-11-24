@@ -1,3 +1,4 @@
+import { validateTargetLocales } from './locale-list.js'
 import { parseGroupedDocument, readGroupedValue } from '../emitters/grouped.js'
 import { resolveGroupReviewPolicy } from '../api/group-engine.js'
 import { acceptedGroupChecks, reviewPolicyHash } from '../lock/review-policy.js'
@@ -10,7 +11,6 @@ import { GitRefReader } from './git.js'
 import { inspectGrouped, inspectionPlan, type GroupedInspectionContext } from './grouped-status.js'
 import { checkLocale, type QaValueContext } from './qa.js'
 import { localeLanguage } from './echo.js'
-import { UsageError } from './errors.js'
 import { splitPipePluralForms } from './tokenizer.js'
 import { groupInputHash } from './runtime-groups.js'
 import type { InspectionSnapshot } from './inspection-snapshot.js'
@@ -32,8 +32,7 @@ export function createGroupedQaService(context: GroupedInspectionContext): Group
 }
 
 export function qaGroupedSnapshot(config: GroupConfig, cwd: string, snapshot: InspectionSnapshot, options: QaOptions = {}): QaResult {
-  const unknown = options.locales?.filter(locale => !config.targetLocales.includes(locale)) ?? []
-  if (unknown.length > 0) throw new UsageError(`qa: not a target locale: ${unknown.join(', ')}`)
+  validateTargetLocales('qa', options.locales, config.targetLocales)
   if (!('value' in snapshot.lock)) throw snapshot.lock.error
   const lock = snapshot.lock.value
   const plan = inspectionPlan(snapshot, config.handWrittenLocales)

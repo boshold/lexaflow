@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
-import { createLoadedEngine, importRuntimeCatalog, inspectGroupedRecovery, loadAiProviderStatus, recoverGroupedTransaction, loadLexaflowConfigWithSources, parseQaBaseline, serializeQaBaseline } from '@bosdev/lexaflow-library'
+import { createLoadedEngine, importRuntimeCatalog, inspectGroupedRecovery, inspectGroupedProviderCost, loadAiProviderStatus, recoverGroupedTransaction, loadLexaflowConfigWithSources, parseQaBaseline, serializeQaBaseline } from '@bosdev/lexaflow-library'
 import type { AiProvider, GroupExecutionControl, LexaflowConfig } from '@bosdev/lexaflow-library'
 import { writeFileAtomic } from './atomic-write.js'
 import { commandError } from './errors.js'
@@ -85,7 +85,7 @@ export function createRuntimeHandlers(options: { reporter?: JsonReporter; json?:
       const picked = await pickProviderUpfront(request, loaded.config.adapter)
       if (picked !== undefined) loaded = await load(picked)
       reporter.redact.add(configKeys(loaded.config))
-      return { engine: createLoadedEngine(loaded), sourceLocale: loaded.config.sourceLocale, config: loaded.config }
+      return { engine: createLoadedEngine(loaded), sourceLocale: loaded.config.sourceLocale, config: loaded.config, configWarnings: loaded.configWarnings }
     },
     importCatalog: importRuntimeCatalog,
     baseline: {
@@ -96,7 +96,7 @@ export function createRuntimeHandlers(options: { reporter?: JsonReporter; json?:
     providerStatus: request => loadAiProviderStatus(request),
     pickProvider: pickAiProvider,
     interactive: interactiveTerminal,
-    recovery: { inspect: inspectGroupedRecovery, recover: recoverGroupedTransaction },
+    recovery: { inspect: inspectGroupedRecovery, inspectCost: inspectGroupedProviderCost, recover: recoverGroupedTransaction },
     setupGit(root, lockFile, command) {
       const setup = setupLockMergeDriver(root, lockFile, command)
       if (setup) {

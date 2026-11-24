@@ -16,6 +16,8 @@ export interface RequestSpec {
   payload: string
   shape: ResponseShape
   items: AiBatchItem[]
+  readingCount?: number
+  translations?: ReadonlyMap<string, string>
 }
 
 export type { RetryContext } from './prompt.js'
@@ -79,6 +81,7 @@ export class RequestPlanner {
       targetLocale: request.targetLocale,
       instructions: flagged ? instructions.flaggedReview : instructions.review,
       payload: buildReviewPayload(batch, { ...this.scope(request), config: this.config }, translations, flags),
+      translations,
       shape: responseShape('review', batch.items, request.targetLocale),
       items: batch.items,
     }

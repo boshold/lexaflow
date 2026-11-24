@@ -57,6 +57,24 @@ describe('CLI argument contracts', () => {
     expect(TranslateSchema.parse({ includeAdopted: true, force: true })).toEqual({ includeAdopted: true, force: true })
   })
 
+  it('retains the structured issue code and flag names for every custom option conflict', () => {
+    for (const [schema, flags, words] of [
+      [TranslateSchema, { verbose: true, quiet: true }, ['--verbose', '--quiet']],
+      [TranslateSchema, { batchCancel: true, batchDiscard: true }, ['--batch-cancel', '--batch-discard']],
+      [TranslateSchema, { batchCancel: true, dry: true }, ['--dry', '--check']],
+      [TranslateSchema, { batch: true, watch: true }, ['--watch']],
+      [TranslateSchema, { batch: false, batchTimeout: '2' }, ['--no-batch']],
+      [TranslateSchema, { mode: 'missing', force: true }, ['force']],
+      [TranslateSchema, { includeAdopted: true }, ['--force']],
+      [QaSchema, { since: 'main', baseline: 'baseline.json' }, ['--since', '--baseline']],
+      [QaSchema, { limit: '1', all: true }, ['--limit', '--all']],
+    ] as const) {
+      const issue = schema.safeParse(flags).error?.issues[0]
+      expect(issue?.code).toBe('custom')
+      for (const word of words) expect(issue?.message).toContain(word)
+    }
+  })
+
   it('resolves log levels and rejects conflicting flags', () => {
     expect(toLogLevel({})).toBe(3)
     expect(toLogLevel({ quiet: true })).toBe(2)

@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createEngine, ExecutionStoppedError } from '../../src/index.js'
-import { runPipeline } from '../../src/core/engine.js'
+import { runGroupedPipeline } from '../../src/core/grouped-pipeline.js'
 import { runReview } from '../../src/core/review.js'
 import { UsageError } from '../../src/core/errors.js'
 import { trackExecutionCleanup } from '../../src/core/execution-control.js'
@@ -54,7 +54,7 @@ describe('public execution control', () => {
     const held = deferred<void>()
     const failure = new Error('Unexpected factory failure')
     try {
-      await expect(runPipeline({ ...f.context, adapter: undefined, createAdapter: (_config, control) => {
+      await expect(runGroupedPipeline({ ...f.context, adapter: undefined, createAdapter: (_config, control) => {
         trackExecutionCleanup(held.promise, control ?? {})
         throw failure
       } }, { shutdownTimeoutMs: 20 })).rejects.toBe(failure)
@@ -103,7 +103,7 @@ describe('public execution control', () => {
     const entered = deferred<void>()
     const held = deferred<TranslationAdapter>()
     const controller = new AbortController()
-    const result = runPipeline({ ...f.context, adapter: undefined, createAdapter: (_config, control) => {
+    const result = runGroupedPipeline({ ...f.context, adapter: undefined, createAdapter: (_config, control) => {
       expect(control?.signal).toBeInstanceOf(AbortSignal)
       entered.resolve()
       return held.promise
@@ -169,7 +169,7 @@ describe('public execution control', () => {
   it('observes an elapsed deadline after synchronous offline estimation without waiting for the timer turn', async () => {
     const f = await fixture(['de'])
     const deadlineAt = Date.now() + 5000
-    const result = await runPipeline({ ...f.context, estimateOffline: async () => {
+    const result = await runGroupedPipeline({ ...f.context, estimateOffline: async () => {
       vi.spyOn(Date, 'now').mockReturnValue(deadlineAt + 1)
       return { requests: 1, inputTokens: 1, outputTokens: 1, costUsd: 0, paidEquivalentUsd: 0, model: 'fake' }
     } }, { dry: true, deadlineAt })
@@ -201,7 +201,7 @@ describe('public execution control', () => {
   it('retains a durable transaction when cancellation arrives at the commit receipt', async () => {
     const f = await fixture(['de'])
     const controller = new AbortController()
-    const result = await runPipeline({ ...f.context, transactionBarrier: async point => {
+    const result = await runGroupedPipeline({ ...f.context, transactionBarrier: async point => {
       if (point === 'committed') controller.abort()
     } }, { signal: controller.signal })
     expect(result).toMatchObject({ cancelled: true, translated: 1, pending: 0, failed: 0, sourceFilesWritten: 0 })
@@ -216,7 +216,7 @@ describe('public execution control', () => {
     const before = await f.lock()
     f.adapter.translateBatch = async request => ({ translations: request.texts.map(text => ({ id: text.id, translatedValue: `Changed ${text.value}` })) })
     const controller = new AbortController()
-    const result = await runPipeline({ ...f.context, transactionBarrier: async point => {
+    const result = await runGroupedPipeline({ ...f.context, transactionBarrier: async point => {
       if (point === 'committed') controller.abort()
     } }, { signal: controller.signal, force: true })
     expect(result).toMatchObject({ cancelled: true, translated: 1, pending: 0, failed: 0, sourceFilesWritten: 0 })

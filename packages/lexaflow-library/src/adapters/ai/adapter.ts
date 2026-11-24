@@ -53,9 +53,13 @@ import { agentError } from './providers/subscription.js'
 import type { ProviderMeta } from './providers/index.js'
 import { createRateLimiter } from './rate-limit.js'
 import type { RateLimitClock, TrackedRateLimiter } from './rate-limit.js'
+import type { MeaningConflict } from '../../types/message-gate.js'
+import { conflictingMeaning, meaningConstraint } from './meaning.js'
+import { meaningReadingsSchema } from './meaning-reading.js'
+import type { RequestSpec } from './plan.js'
 import { reviewBatch } from './review.js'
 import type { ReviewItem } from './review.js'
-import { attemptText, pluralReviewSchema, pluralTranslationSchema, reconcileRows, ReviewOutputSchema, ReviewResponseSchema, TranslationOutputSchema, TranslationResponseSchema } from './response.js'
+import { attemptText, pluralReviewSchema, pluralTranslationSchema, reconcileRows, ReviewOutputSchema, ReviewResponseSchema, reviewModelSchema, TranslationOutputSchema, TranslationResponseSchema } from './response.js'
 import type { ModelText, ReviewOutput, TranslationOutput } from './response.js'
 import { AiConfigSchema } from './schema.js'
 import { BATCH_PRICE_FACTOR, UsageMeter, withUsageEvidence, usageObservationsOf, observeUsageError, type UsageObservation } from './usage.js'
@@ -115,6 +119,9 @@ class CapturedRequestSignal extends Error {}
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex')
 
 interface CallState {
+  beforeProviderDispatch?: () => Promise<void>
+  reviewedIds: Set<string>
+  unresolved: Map<string, MeaningConflict>
   usage: UsageMeter
   /** Bounds the requests in flight of this call, retries included, to `translation.concurrency` */
   slots: Semaphore
@@ -386,9 +393,12 @@ export class AiAdapter implements TranslationAdapter {
     return state
   }
 
-  private startCall(control: ExecutionControlOptions): string | undefined {
+  private startCall(control: ExecutionControlOptions & Pick<TranslateBatchRequest, 'beforeProviderDispatch'>): string | undefined {
     if (control.signal === undefined) throw new Error('Missing adapter operation signal')
     this.calls.set(control.signal, {
+      beforeProviderDispatch: control.beforeProviderDispatch,
+      reviewedIds: new Set(),
+      unresolved: new Map(),
       usage: new UsageMeter(this.usageProvider(), this.modelName, this.billing, this.priceLookup),
       slots: createSemaphore(this.concurrency()),
       reservedBudgetUsd: 0,
@@ -408,13 +418,21 @@ export class AiAdapter implements TranslationAdapter {
     return undefined
   }
 
+  canResolveMeaningConflict(operation: 'translate' | 'review'): boolean {
+    return this.config.reviewMeaning === true && (operation === 'review' || this.config.review === true)
+  }
+
   translateBatch(request: TranslateBatchRequest): Promise<TranslateBatchResult> {
+    return this.controlled(request, signal => this.translateControlled({ ...request, signal }))
+  }
+
+  private controlled<T>(request: ExecutionControlOptions, execute: (signal: AbortSignal) => Promise<T>): Promise<T> {
     const control = createExecutionControl(request)
     let finalUsage: ReturnType<UsageMeter['snapshot']> | undefined
     const operation = (async () => {
       try {
         control.throwIfStopped()
-        try { return await this.translateControlled({ ...request, signal: control.signal }) }
+        try { return await execute(control.signal) }
         finally { await drainExecutionCleanup(control) }
       } catch (error) {
         let failure = error
@@ -541,10 +559,25 @@ export class AiAdapter implements TranslationAdapter {
       if (reviewed.aborted) notReviewed = reviewed.notReviewed
       reviewFlagged = reviewed.flagged
       reviewAccepted = reviewed.accepted
+      for (const text of reviewed.accepted) this.state(request).reviewedIds.add(text.id)
     }
 
+    const unresolved = this.state(request).unresolved
+    if (this.config.reviewMeaning && this.config.review && !request.skipReview) {
+      const sources = new Map(request.texts.map(text => [text.id, text.value]))
+      for (const translation of translations) {
+        const source = sources.get(translation.id)
+        const conflict = source === undefined ? undefined : conflictingMeaning(source, translation.translatedValue, request.sourceLocale, request.targetLocale)
+        if (conflict) unresolved.set(translation.id, conflict)
+        else if (abortError && source !== undefined && !this.state(request).reviewedIds.has(translation.id)) {
+          const needed = meaningConstraint(source, translation.translatedValue)
+          if (needed) unresolved.set(translation.id, needed)
+        }
+      }
+    }
     return {
-      translations,
+      translations: unresolved.size ? translations.filter(text => !unresolved.has(text.id)) : translations,
+      ...(unresolved.size && { unresolvedMeaning: Array.from(unresolved, ([id, reason]) => ({ id, reason })) }),
       ...(errors.length > 0 && { errors }),
       ...(acceptedEchoIds.length > 0 && { acceptedEchoes: acceptedEchoIds.length, acceptedEchoIds }),
       ...(this.state(request).collapsedForms > 0 && { collapsedForms: this.state(request).collapsedForms }),
@@ -585,28 +618,7 @@ export class AiAdapter implements TranslationAdapter {
    * translation share one review item.
    */
   review(request: ReviewRequest): Promise<ReviewResult> {
-    const control = createExecutionControl(request)
-    let finalUsage: ReturnType<UsageMeter['snapshot']> | undefined
-    const operation = (async () => {
-      try {
-        control.throwIfStopped()
-        try { return await this.reviewControlled({ ...request, signal: control.signal }) }
-        finally { await drainExecutionCleanup(control) }
-      } catch (error) {
-        let failure = error
-        if (!(error instanceof ExecutionCleanupError)) {
-          try { control.throwIfStopped() } catch (stopped) { failure = stopped }
-        }
-        const state = this.calls.get(control.signal)
-        throw state === undefined || state.usage.snapshot().requests === 0 ? failure : withUsage(failure, state.usage.snapshot())
-      } finally {
-        finalUsage = this.calls.get(control.signal)?.usage.snapshot()
-        await this.recordCalibration(this.calls.get(control.signal))
-        this.calls.delete(control.signal)
-        control.dispose()
-      }
-    })()
-    return trackOperationUsage(operation, () => this.calls.get(control.signal)?.usage.snapshot() ?? finalUsage)
+    return this.controlled(request, signal => this.reviewControlled({ ...request, signal }))
   }
 
   private async reviewControlled(request: ReviewRequest): Promise<ReviewResult> {
@@ -624,6 +636,7 @@ export class AiAdapter implements TranslationAdapter {
       groupKey: text => translationById.get(text.id) ?? '',
     })
     return {
+      ...(this.state(request).unresolved.size && { unresolvedMeaning: Array.from(this.state(request).unresolved, ([id, reason]) => ({ id, reason })) }),
       corrections: [...run.corrected].map(([id, translatedValue]) => ({ id, translatedValue })),
       confirmedIds: run.confirmed,
       failed: run.failed,
@@ -1400,6 +1413,7 @@ export class AiAdapter implements TranslationAdapter {
     })
     try {
       const reviewed = await reviewBatch({
+        sourceLocale: this.config.reviewMeaning ? request.sourceLocale : undefined,
         locale: request.targetLocale,
         batchIndex,
         batchCount: batchCount(),
@@ -1409,11 +1423,20 @@ export class AiAdapter implements TranslationAdapter {
         textChecks: this.textChecks(request.targetLocale),
         admit: (item, text) => this.admit(request, batch.idMap.get(item.id) ?? [], item.value, text, 'review'),
         request: reviewItems => this.requestReview(batch, request, reviewItems, false),
+        read: spec => this.sendReviewSpec(spec, request).then(result => meaningReadingsSchema.parse(result)),
+        reviewModel: this.config.reviewModel ?? this.modelName,
+        retryUnresolved: this.translationConfig.retries > 0,
         isStopError: error => isExecutionStopped(error) || error instanceof QuotaExhaustedError
           || error instanceof BudgetExhaustedError
           || error instanceof FatalAiError
           || error instanceof ConfigError,
       }, items)
+      for (const item of reviewed.unresolved ?? []) {
+        for (const id of batch.idMap.get(item.id) ?? []) this.state(request).unresolved.set(id, item.reason)
+      }
+      for (const id of [...reviewed.confirmed, ...reviewed.corrections.keys()]) {
+        for (const member of batch.idMap.get(id) ?? []) this.state(request).reviewedIds.add(member)
+      }
       if (reviewed.corrections.size === 0) return result
       const canonicalByRequestId = new Map<string, string>()
       for (const [canonicalId, requestIds] of batch.idMap) {
@@ -1475,8 +1498,11 @@ export class AiAdapter implements TranslationAdapter {
       if (translated === undefined) return false
       const accepted = request.reviewedChecks?.(text.id, translated)
       const findings = flagsOf(text, translated).filter(finding => !accepted?.has(finding.check))
-      if (findings.length === 0) return false
-      flagsById.set(text.id, findings.map(finding => `${finding.check}: ${finding.message}`))
+      const flags = findings.map(finding => `${finding.check}: ${finding.message}`)
+      const conflict = this.config.reviewMeaning && conflictingMeaning(text.value, translated, request.sourceLocale, request.targetLocale)
+      if (conflict) flags.push(`The source and translation disagree on ${conflict}. Check this constraint.`)
+      if (flags.length === 0) return false
+      flagsById.set(text.id, flags)
       checksById.set(text.id, findings.map(finding => finding.check))
       return true
     })
@@ -1554,6 +1580,7 @@ export class AiAdapter implements TranslationAdapter {
         })
         try {
           const reviewed = await reviewBatch({
+            sourceLocale: this.config.reviewMeaning ? request.sourceLocale : undefined,
             locale: request.targetLocale,
             batchIndex: index + 1,
             batchCount: batches.length,
@@ -1563,11 +1590,18 @@ export class AiAdapter implements TranslationAdapter {
             textChecks: this.textChecks(request.targetLocale),
             admit: (item, text) => this.admit(request, batch.idMap.get(item.id) ?? [], item.value, text, 'review'),
             request: reviewItems => this.requestReview(batch, request, reviewItems, true),
+            read: spec => this.sendReviewSpec(spec, request).then(result => meaningReadingsSchema.parse(result)),
+            reviewModel: this.config.reviewModel ?? this.modelName,
+            flagged: true,
+            retryUnresolved: this.translationConfig.retries > 0,
             isStopError: error => isExecutionStopped(error) || error instanceof QuotaExhaustedError
               || error instanceof BudgetExhaustedError
               || error instanceof FatalAiError
               || error instanceof ConfigError,
           }, items)
+          for (const item of reviewed.unresolved ?? []) {
+            for (const id of batch.idMap.get(item.id) ?? []) this.state(request).unresolved.set(id, item.reason)
+          }
           if (!reviewed.failed) {
             const accepted = new Set([...reviewed.corrections.keys(), ...reviewed.confirmed])
             run.dropped += items.reduce((count, item) => count + (accepted.has(item.item.id) ? 0 : batch.idMap.get(item.item.id)?.length ?? 0), 0)
@@ -1604,7 +1638,6 @@ export class AiAdapter implements TranslationAdapter {
     flagged: boolean,
   ): Promise<ReviewOutput> {
     const start = Date.now()
-    const reviewModelName = this.config.reviewModel ?? this.modelName
     const reviewBatchValue: AiBatch = {
       ...batch,
       items: items.map(item => item.item),
@@ -1612,11 +1645,18 @@ export class AiAdapter implements TranslationAdapter {
     }
     const spec = this.planner.review(reviewBatchValue, request, new Map(items.map(item => [item.item.id, item.translation])), flagged,
       new Map(items.flatMap(item => item.flags ? [[item.item.id, item.flags]] : [])))
+    const output = ReviewOutputSchema.parse(await this.sendReviewSpec(spec, request))
+    logger.debug(`Review response ${request.sourceLocale} → ${request.targetLocale}: ${output.corrections.length} correction(s), ${Date.now() - start}ms`)
+    return output
+  }
+
+  private async sendReviewSpec(spec: RequestSpec, request: ReviewScope): Promise<unknown> {
+    const reviewModelName = spec.model
     const { instructions: reviewInstructions, payload: prompt, shape } = spec
     const planned = await plannedTokens(spec, this.config, this.measures)
     const admitted = await this.admissionTokens(planned, spec.kind, reviewModelName, request.targetLocale)
     const cached = this.cachedInstructions(request, reviewModelName, reviewInstructions, planned.prefixTokens, shape.name)
-    logger.debug(`Review request ${request.sourceLocale} → ${request.targetLocale}: ${items.length} item(s)`)
+    logger.debug(`Review request ${request.sourceLocale} → ${request.targetLocale}: ${spec.items.length} item(s)`)
     try {
       const result = await withRetry(
         () => this.send(
@@ -1638,9 +1678,9 @@ export class AiAdapter implements TranslationAdapter {
               this.meta.minReasoning(reviewModelName),
             ),
             maxRetries: 0,
-            output: shape.plural
-              ? Output.object({ schema: pluralReviewSchema(shape.categories) })
-              : Output.object({ schema: ReviewResponseSchema }),
+            output: shape.name === 'meaning-reading' ? Output.object({ schema: meaningReadingsSchema }) : shape.plural
+              ? Output.object({ schema: pluralReviewSchema(shape.categories, this.config.reviewMeaning) })
+              : Output.object({ schema: this.config.reviewMeaning ? reviewModelSchema : ReviewResponseSchema }),
             providerOptions: { ...this.meta.providerOptions({ instructionsHash: hash(reviewInstructions) }), ...this.agentControl(request) },
           }),
           cached.cache,
@@ -1661,11 +1701,7 @@ export class AiAdapter implements TranslationAdapter {
         },
       )
       requireCompleteOutput(result)
-      const output = ReviewOutputSchema.parse(result.output)
-      logger.debug(
-        `Review response ${request.sourceLocale} → ${request.targetLocale}: ${output.corrections.length} correction(s), ${Date.now() - start}ms`,
-      )
-      return output
+      return result.output
     } catch (error) {
       throwIfExecutionStopped(request)
       if (this.meta.classifyFatal(error)) throw this.providerError(error, `review model "${reviewModelName}"`)
@@ -1847,6 +1883,10 @@ export class AiAdapter implements TranslationAdapter {
     const observedSource = (source: unknown) => observations.length ? observeUsageError(source, observations) : source
     const dispatch = async () => {
       throwIfExecutionStopped(control)
+      if (state.beforeProviderDispatch) {
+        await state.beforeProviderDispatch()
+        throwIfExecutionStopped(control)
+      }
       dispatched = true
       attemptIndex = state.usage.begin(tag.kind)
       const timeoutMs = this.requestTimeoutMs(kind)
@@ -1868,7 +1908,13 @@ export class AiAdapter implements TranslationAdapter {
         throwIfExecutionStopped(control)
         if (!timeout.signal.aborted) throw error
         // An agent run settles once its child process has exited: never retry next to a live one
-        if (this.info.kind === 'subscription') await waitForExecution(running.then(() => undefined, () => undefined), control)
+        if (this.info.kind === 'subscription') {
+          const attempt = createExecutionControl(control)
+          try {
+            trackExecutionCleanup(running, attempt)
+            await drainExecutionCleanup(attempt)
+          } finally { attempt.dispose() }
+        }
         throw new RequestTimeoutError(timeoutMs)
       } finally {
         clearTimeout(timer)

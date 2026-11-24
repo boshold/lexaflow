@@ -152,6 +152,7 @@ Subscription runs send at most two requests at a time. The usage report shows `t
 | `tier` | provider default | `free` or `paid`; selects rate-limit defaults and billed-cost reporting. Defaults to `free` for Google and Mistral and `paid` for Anthropic and OpenAI. Subscription runs always report `subscription` |
 | `reasoning` | `none` | Translation reasoning: `provider-default`, `none`, `minimal`, `low`, `medium`, or `high` |
 | `review` | `true` | Second pass that returns corrections only: `true` reviews every batch, `'flagged'` only the items the [qa checks](qa-checks.md#checking-the-output) flag, `false` none |
+| `reviewMeaning` | `false` | Enable experimental [meaning checks](review.md#meaning-conflicts-during-translation) during AI review. They can add provider requests and leave a group pending. |
 | `reviewModel` | translation model | Optional separate model for review |
 | `reviewReasoning` | `low` | Review reasoning, with the same choices as `reasoning` |
 | `temperature` | `0.2` | Generation temperature from 0 to 1. Not sent to models that reject it (Claude 5 models, Claude Opus 4.7 and 4.8, OpenAI o-series, GPT-5 and GPT-6) or to subscription providers |

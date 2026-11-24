@@ -16,7 +16,7 @@ afterEach(() => {
 
 function lockWith(keys: string[], edits: Record<string, string> = {}, revision = 0): TranslationLock {
   return { version: 8, revision, groups: Object.fromEntries(keys.map(key => [JSON.stringify(['app', [key]]), { targets: { de: {
-    valueHash: (edits[key] === 'ours' ? 'b' : edits[key] === 'theirs' ? 'c' : edits[key] === 'same' ? 'd' : 'a').repeat(64).slice(0, 64).replace(/[^a-f0-9]/g, 'b'), inputHash: 'c'.repeat(64), origin: 'machine',
+    valueHash: (edits[key] === 'ours' ? 'b' : edits[key] === 'theirs' ? 'c' : edits[key] === 'same' ? 'd' : 'a').repeat(64), inputHash: 'c'.repeat(64), origin: 'machine',
   } } }])) }
 }
 
@@ -30,7 +30,7 @@ function merge(base: TranslationLock | undefined, ours: TranslationLock, theirs:
   const repo = mkdtempSync(join(import.meta.dirname, '.git-merge-'))
   repos.push(repo)
   git(repo, 'init', '-q', '-b', 'main')
-  if (driver) setupLockMergeDriver(repo, LOCK, `node "${BIN}"`)
+  if (driver) setupLockMergeDriver(repo, LOCK, `"${process.execPath}" "${BIN}"`)
   const write = (lock: TranslationLock) => writeFileSync(join(repo, LOCK), serializeLock(lock))
   if (base) write(base)
   else writeFileSync(join(repo, 'README.md'), 'test\n')
@@ -78,6 +78,29 @@ describe('lock merge driver in git', () => {
     expect(setupLockMergeDriver(repo, `i18n/${LOCK}`, 'pnpm exec lexaflow')).toEqual({ pattern: `i18n/${LOCK}`, attributesAdded: false })
     expect(readFileSync(join(repo, '.gitattributes'), 'utf8')).toBe(`i18n/${LOCK} merge=lexaflow\n`)
     expect(git(repo, 'config', 'merge.lexaflow.driver').trim()).toBe('pnpm exec lexaflow lock merge-driver %O %A %B')
+  })
+
+  it('registers a custom lock path literally in Git', () => {
+    const repo = mkdtempSync(join(import.meta.dirname, '.git-merge-'))
+    repos.push(repo)
+    git(repo, 'init', '-q')
+    const file = 'my locales/[de]/lock file.json'
+    expect(setupLockMergeDriver(repo, file)?.attributesAdded).toBe(true)
+    expect(setupLockMergeDriver(repo, file)?.attributesAdded).toBe(false)
+    expect(git(repo, 'check-attr', '-z', 'merge', '--', file, 'my locales/d/lock file.json').split('\0'))
+      .toEqual([file, 'merge', 'lexaflow', 'my locales/d/lock file.json', 'merge', 'unspecified', ''])
+  })
+
+  it('leaves attributes untouched when Git cannot register the driver', () => {
+    const repo = mkdtempSync(join(import.meta.dirname, '.git-merge-'))
+    repos.push(repo)
+    git(repo, 'init', '-q')
+    const attributes = join(repo, '.gitattributes')
+    writeFileSync(attributes, '*.txt text\n')
+    expect(() => setupLockMergeDriver(repo, '../external.json')).toThrow('inside the Git repository')
+    writeFileSync(join(repo, '.git/config.lock'), '')
+    expect(() => setupLockMergeDriver(repo, LOCK)).toThrow('local Git configuration')
+    expect(readFileSync(attributes, 'utf8')).toBe('*.txt text\n')
   })
 
   it.each([

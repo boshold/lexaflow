@@ -1,7 +1,10 @@
 import { asSchema, jsonSchema, zodSchema, type FlexibleSchema, type Schema } from 'ai'
 import { z } from 'zod'
+import { MeaningConflictSchema, UnresolvedMeaningSchema } from '../../types/message-gate.js'
 import type { PluralForm } from '../../types/entry.js'
 import type { ResponseShape } from './prompt.js'
+
+import { meaningReadingsSchema } from './meaning-reading.js'
 
 const PluralCategorySchema = z.enum(['zero', 'one', 'two', 'few', 'many', 'other'])
 
@@ -52,6 +55,11 @@ export function pluralTranslationSchema(categories?: readonly PluralForm[]): typ
   return limited(z.object({ items: z.array(z.object({ id: z.string(), text: z.string(), forms: limitedForms(categories) })) }), PluralTranslationResponseSchema)
 }
 
+const checks = z.array(z.object({ id: z.string(), reason: MeaningConflictSchema, example: z.string(), sourceTrue: z.boolean(), translationTrue: z.boolean() }))
+const unresolved = z.array(UnresolvedMeaningSchema)
+const meaningFields = { checks, unresolved }
+const optionalMeaning = { checks: checks.optional(), unresolved: unresolved.optional() }
+
 export const ReviewResponseSchema = z.object({
   confirmedIds: z.array(z.string()),
   corrections: z.array(z.object({
@@ -60,6 +68,11 @@ export const ReviewResponseSchema = z.object({
     reason: z.string(),
   })),
 })
+
+export const reviewModelSchema = limited(
+  z.object({ ...meaningFields, ...ReviewResponseSchema.shape }),
+  ReviewResponseSchema.extend(optionalMeaning),
+)
 
 /** For review batches with at least one item with `pipeCategories` */
 export const PluralReviewResponseSchema = z.object({
@@ -72,12 +85,12 @@ export const PluralReviewResponseSchema = z.object({
   })),
 })
 
-export function pluralReviewSchema(categories?: readonly PluralForm[]): typeof PluralReviewResponseSchema | Schema<z.infer<typeof PluralReviewResponseSchema>> {
-  if (categories === undefined) return PluralReviewResponseSchema
-  return limited(z.object({
-    confirmedIds: z.array(z.string()),
+export function pluralReviewSchema(categories?: readonly PluralForm[], reviewMeaning = false) {
+  const schema = categories === undefined ? PluralReviewResponseSchema : PluralReviewResponseSchema.extend({
     corrections: z.array(z.object({ id: z.string(), text: z.string(), forms: limitedForms(categories), reason: z.string() })),
-  }), PluralReviewResponseSchema)
+  })
+  if (reviewMeaning) return limited(z.object({ ...meaningFields, ...schema.shape }), PluralReviewResponseSchema.extend(optionalMeaning))
+  return categories === undefined ? PluralReviewResponseSchema : limited(schema, PluralReviewResponseSchema)
 }
 
 /** Parses the output of either translation schema */
@@ -88,6 +101,7 @@ export type TranslationOutput = z.infer<typeof TranslationOutputSchema>
 
 /** Parses the output of either review schema */
 export const ReviewOutputSchema = z.object({
+  ...optionalMeaning,
   confirmedIds: z.array(z.string()),
   corrections: z.array(z.object({ id: z.string(), text: z.string(), forms: FormsSchema.optional(), reason: z.string() })),
 })
@@ -134,12 +148,12 @@ async function jsonOf<T>(schema: FlexibleSchema<T>): Promise<string> {
 const schemaJson = new Map<string, Promise<string>>()
 
 /** JSON of the output schema a request of `kind` and `shape` sends, as the API receives it */
-export function responseSchemaJson(kind: 'translation' | 'review', shape: ResponseShape): Promise<string> {
-  const key = `${kind}\0${shape.name}`
+export function responseSchemaJson(kind: 'translation' | 'review', shape: ResponseShape, reviewMeaning = false): Promise<string> {
+  const key = `${kind}\0${shape.name}\0${reviewMeaning}`
   let json = schemaJson.get(key)
   if (json === undefined) {
-    json = kind === 'review'
-      ? shape.plural ? jsonOf(pluralReviewSchema(shape.categories)) : jsonOf(ReviewResponseSchema)
+    json = shape.name === 'meaning-reading' ? jsonOf(meaningReadingsSchema) : kind === 'review'
+      ? shape.plural ? jsonOf(pluralReviewSchema(shape.categories, reviewMeaning)) : jsonOf(reviewMeaning ? reviewModelSchema : ReviewResponseSchema)
       : shape.plural ? jsonOf(pluralTranslationSchema(shape.categories)) : jsonOf(TranslationResponseSchema)
     schemaJson.set(key, json)
   }

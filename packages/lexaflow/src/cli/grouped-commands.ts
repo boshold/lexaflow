@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 import { z } from 'zod'
 import { ExecutionCleanupError, FLAGGED_REVIEW_SHARE, RunStoppedError, createExecutionControl, getAdapterErrorUsage, leftoverWordCounts, newQaFindings, parseSourceFile, serializeSourceFile } from '@bosdev/lexaflow-library'
 import type { AiProvider, AiProviderStatus, Glossary, LexaflowEngine, GroupExecutionControl, GroupImportCatalog, QaResult, ReviewRunResult, TranslateOptions, TranslateResult, ProviderDetection, QaFinding } from '@bosdev/lexaflow-library'
-import type { LexaflowConfig, RecoveryResult } from '@bosdev/lexaflow-library'
+import type { LexaflowConfig, GroupedRecoveryResult, ValidationIssue } from '@bosdev/lexaflow-library'
 import { renderAcceptedEchoes, renderBatchEstimate, renderBatchRun, renderBatchSizeChanges, renderCollapsedForms, renderDroppedForms, renderRepairedEncoding, renderReviewFlagged, renderBudgetLine, renderEstimate, renderPendingGroups, renderStop, renderTranslatePending, renderUsage, reportContext, stopExitCode } from './report.js'
 import { DEFAULT_QA_LIMIT, renderQaSummary, renderLeftoverWords } from './qa-report.js'
 import type { JsonReporter } from './json-reporter.js'
@@ -33,7 +33,7 @@ export interface GroupEngineFactoryRequest {
   requireAiProvider: boolean
   nonInteractive: boolean
 }
-export interface GroupCommandContext { engine: LexaflowEngine; sourceLocale: string; config?: LexaflowConfig }
+export interface GroupCommandContext { engine: LexaflowEngine; sourceLocale: string; config?: LexaflowConfig; configWarnings?: readonly ValidationIssue[] }
 export interface GitSetupResult { pattern: string; attributesAdded: boolean }
 export interface GroupedCommandDependencies {
   engineFactory(request: GroupEngineFactoryRequest): Promise<GroupCommandContext>
@@ -52,7 +52,8 @@ export interface GroupedCommandDependencies {
   setupGit?(cwd: string, lockFile: string, command?: string): GitSetupResult | undefined
   recovery?: {
     inspect(context: { config: LexaflowConfig; cwd: string }): Promise<RecoveryInspection | null>
-    recover(context: { config: LexaflowConfig; cwd: string }, control: { signal?: AbortSignal }): Promise<RecoveryResult>
+    inspectCost?(context: { config: LexaflowConfig; cwd: string }): Promise<boolean>
+    recover(context: { config: LexaflowConfig; cwd: string }, control: { signal?: AbortSignal; acknowledgeProviderCost?: boolean }): Promise<GroupedRecoveryResult>
   }
   fileExists?(file: string): boolean
   globalConfig?: string
@@ -150,11 +151,15 @@ export function createGroupedCommandHandlers(dependencies: GroupedCommandDepende
     if (!fileExists(file)) throw { ...commandError('CONFIG_NOT_FOUND', `Config file does not exist: ${file}`), file }
     return config
   }
-  function context(options: { config?: string; provider?: string; aiProvider?: AiProvider; aiModel?: string; nonInteractive?: boolean; ci?: boolean }, requireAiProvider: boolean) {
-    return dependencies.engineFactory({
+  async function context(options: { config?: string; provider?: string; aiProvider?: AiProvider; aiModel?: string; nonInteractive?: boolean; ci?: boolean }, requireAiProvider: boolean, reportWarnings = true) {
+    const loaded = await dependencies.engineFactory({
       config: configFile(options), cwd, provider: options.provider, aiProvider: options.aiProvider, aiModel: options.aiModel,
       requireAiProvider, nonInteractive: options.nonInteractive === true || options.ci === true || reporter.json,
     })
+    if (reportWarnings) for (const issue of loaded.configWarnings ?? []) {
+      await reporter.log(`[warning] [${issue.rule}] ${issue.file ? `${issue.file}:` : ''}${issue.key}: ${issue.message}`)
+    }
+    return loaded
   }
   async function controlledContext(options: Parameters<typeof context>[0], requireAiProvider: boolean, baselineFile?: string) {
     const control = createExecutionControl(dependencies.executionControl)
@@ -236,8 +241,9 @@ export function createGroupedCommandHandlers(dependencies: GroupedCommandDepende
       return { result, code: translateExit(result, request), terminal: translationSummary(result, config, options.maxCost ?? config?.translation.maxCost) }
     }),
     validate: (input: unknown) => run(async () => {
-      const { engine } = await context(parse(ValidateSchema, input), false)
-      const result = await engine.validate()
+      const options = parse(ValidateSchema, input)
+      const { engine } = await context(options, false, false)
+      const result = await engine.validate({ strict: options.strict })
       for (const [severity, issues] of [['error', result.errors], ['warning', result.warnings]] as const) {
         for (const issue of issues) await reporter.log(`[${severity}] [${issue.rule}] ${issue.locale ? `[${issue.locale}] ` : ''}${issue.file ? `${issue.file}:` : ''}${issue.key || '<root>'}${issue.form === undefined ? '' : ` (form ${issue.form})`}: ${issue.message}`)
       }
@@ -393,17 +399,22 @@ export function createGroupedCommandHandlers(dependencies: GroupedCommandDepende
       const target = { config: available(config, 'Config'), cwd }
       if (options.dryRun) {
         const inspection = await recovery.inspect(target)
+        const providerCost = await recovery.inspectCost?.(target) ? 'unknown' : undefined
+        const warning = 'An interrupted request may have incurred provider charges. Check usage before running recover --acknowledge-provider-cost.'
+        if (inspection === null && providerCost) return { result: { pending: true, providerCost }, code: OK, terminal: warning }
         if (inspection === null) return { result: { pending: false }, code: OK, terminal: NOTHING_TO_RECOVER }
         const resources = inspection.resources.map(entry => entry.resource.path)
         return {
-          result: { pending: true, outcome: inspection.outcome, ownerStatus: inspection.ownerStatus, journalPath: inspection.journalPath, resources },
+          result: { pending: true, outcome: inspection.outcome, ownerStatus: inspection.ownerStatus, journalPath: inspection.journalPath, resources, providerCost },
           code: OK,
-          terminal: [`Interrupted transaction (${inspection.journalPath}), owner ${inspection.ownerStatus}; recovery rolls ${inspection.outcome === 'after' ? 'forward' : 'back'}:`, ...resources.map(path => `  ${path}`)].join('\n'),
+          terminal: [`Interrupted transaction (${inspection.journalPath}), owner ${inspection.ownerStatus}; recovery rolls ${inspection.outcome === 'after' ? 'forward' : 'back'}:`, ...resources.map(path => `  ${path}`), ...(providerCost ? [warning] : [])].join('\n'),
         }
       }
       const control = createExecutionControl(dependencies.executionControl)
       try {
-        const result = await recovery.recover(target, { signal: control.signal })
+        const result = await recovery.recover(target, { signal: control.signal, ...(options.acknowledgeProviderCost && { acknowledgeProviderCost: true }) })
+        if (result.providerCost === 'unknown') return { result, code: FAILED, terminal: 'File recovery complete. Provider charges are unknown. Check usage before running recover --acknowledge-provider-cost.' }
+        if (result.providerCost === 'acknowledged') return { result, code: OK, terminal: 'File recovery complete. Possible provider charges acknowledged.' }
         return { result, code: OK, terminal: result.recovered ? `Recovered the interrupted transaction (${result.outcome === 'after' ? 'rolled forward' : 'rolled back'}).` : NOTHING_TO_RECOVER }
       } finally { control.dispose() }
     }),
@@ -475,8 +486,14 @@ function reviewSummary(result: ReviewRunResult, config: LexaflowConfig | undefin
   if (result.cancelled) lines.push('Run cancelled.')
   if (result.deadlineExceeded) lines.push('Run deadline exceeded.')
   if (result.stopped) {
-    const hint = dry ? 'Raise --max-cost to run it.' : result.locales.some(locale => locale.reviewed > 0)
-      ? 'Corrections so far are written; raise --max-cost or rerun later.' : 'Raise --max-cost or rerun later.'
+    let hint: string
+    if (result.stopped.reason === 'quota') {
+      const saved = result.locales.some(locale => locale.corrected > 0) ? 'Corrections so far are written. ' : ''
+      hint = `${saved}Rerun when provider quota is available.`
+    } else {
+      hint = dry ? 'Raise --max-cost to run it.' : result.locales.some(locale => locale.reviewed > 0)
+        ? 'Corrections so far are written; raise --max-cost or rerun later.' : 'Raise --max-cost or rerun later.'
+    }
     lines.push(`Stopped: ${result.stopped.message}. ${hint}`)
   }
   return lines.join('\n') || 'No review work'

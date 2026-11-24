@@ -72,6 +72,42 @@ describe('grouped standalone flagged review', () => {
     expect(result.stopped?.reason).toBe(billing === 'paid' ? 'budget' : undefined)
   })
 
+  it('persists an unresolved meaning decision until explicitly approved', async () => {
+    const f = await fixture()
+    const before = await f.bytes()
+    f.respond(request => ({ corrections: [], confirmedIds: [], unresolvedMeaning: request.texts.map(text => ({ id: text.id, reason: 'permission' })), dropped: 1, failed: 0, notSent: 0 }))
+    const result = await reviewGroupedMessages(f.context, unchangedOptions())
+    expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: 'MEANING_UNRESOLVED', key: 'hello' }))
+    expect(result.locales[0]).toMatchObject({ unchanged: 0, corrected: 0 })
+    expect(await f.bytes()).toBe(before)
+    const check = () => runGroupedPipeline(pipelineContext(f.context), { check: true })
+    expect(await check()).toMatchObject({ pending: 1, pendingGroups: [expect.objectContaining({ reason: 'meaning' })] })
+    f.respond(confirmed)
+    await reviewGroupedMessages(f.context, unchangedOptions())
+    expect(await check()).toMatchObject({ pending: 0 })
+  })
+
+  it('keeps recorded conflicts through weaker AI runs until a human adopts the output', async () => {
+    const f = await fixture(undefined, { adapter: 'ai', ai: { review: true, reviewMeaning: true } })
+    f.respond(request => ({ corrections: [], confirmedIds: [], unresolvedMeaning: request.texts.map(text => ({ id: text.id, reason: 'deadline' })), dropped: 1, failed: 0, notSent: 0 }))
+    await reviewGroupedMessages(f.context, unchangedOptions())
+    const lock = await f.bytes('.lexaflow-lock.json')
+    const output = await f.bytes()
+    for (const ai of [{ review: true }, { review: false, reviewMeaning: true }, { review: 'flagged', reviewMeaning: true }]) {
+      const context = { ...pipelineContext(f.context), config: { ...f.config, ai } }
+      expect(await runGroupedPipeline(context, { force: true })).toMatchObject({ translated: 0, pending: 1, toTranslate: 0 })
+      expect(await f.bytes('.lexaflow-lock.json')).toBe(lock)
+      expect(await f.bytes()).toBe(output)
+    }
+    const ordinary = { ...f.context, config: { ...f.config, ai: { review: true } } }
+    expect(await runGroupedPipeline(pipelineContext(ordinary), { check: true, mode: 'missing' })).toMatchObject({ pending: 1, toTranslate: 0 })
+    expect((await reviewGroupedMessages(ordinary, unchangedOptions())).locales[0]?.skipped.pending).toBe(1)
+    expect(f.calls).toHaveLength(1)
+    await createGroupedAdoptionService(ordinary)({ locales: ['de'] })
+    expect(await runGroupedPipeline(pipelineContext(ordinary), { check: true })).toMatchObject({ pending: 0 })
+    expect(await f.bytes()).toBe(output)
+  })
+
   it('injects the facade and records unchanged acceptance without rewriting output', async () => {
     const f = await fixture()
     const unavailable = async (): Promise<never> => { throw new Error('Unimplemented') }

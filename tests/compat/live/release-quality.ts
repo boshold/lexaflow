@@ -1,20 +1,21 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { currentConsumers, assertInstalledProduct } from '../../consumers/helpers/packages.ts'
 import { repositoryRoot, runProcess, workRoot } from '../../consumers/helpers/process.ts'
-import { ReleaseIdentitySchema, verifyGeneration, prepareHumanReviews } from '../assessment/release.ts'
+import { ReleaseIdentitySchema, verifyGeneration, humanReviewForm, prepareHumanReviews } from '../assessment/release.ts'
 import { frozenLinguisticCorpusHash, loadLinguisticCorpus } from '../assessment/corpus.ts'
 import { AssessmentStore } from '../assessment/history.ts'
 import { evaluateLinguisticPaths } from '../assessment/aggregate.ts'
 import { BudgetStore, validationStateDirectory } from '../budget/ledger.ts'
 import { budgetSummary } from '../budget/schema.ts'
 import { loadValidationCredentials } from '../credentials.ts'
-import { collectCandidates, liveArtifactRoot, productSucceeded, safeProductReport, type GenerationContext } from './orchestrator.ts'
-import { releaseGlossary, runLexaflow } from './product.ts'
-import { liveModels, withBudgetedAnthropic } from './transport.ts'
+import { collectCandidates, liveArtifactRoot, releaseDispatch, sameTreeShape } from './orchestrator.ts'
+import { readTarget, releaseGlossary, runLexaflow } from './product.ts'
+import { releaseTrace } from './release-trace.ts'
+import { liveModels, withBudgetedAnthropic, type HttpAttempt } from './transport.ts'
 
 const corpus = await loadLinguisticCorpus()
 const [operation, directory, ...reviewFiles] = process.argv.slice(2)
@@ -44,25 +45,54 @@ async function generate() {
   const store = new BudgetStore(join(validationStateDirectory, '..', 'release-haiku'), 'release-haiku', 10)
   await store.initialize()
   const runId = randomUUID()
-  const cellId = 'release:' + runId
-  const cell = await store.openCell({ cellId, tool: 'lexaflow', provider: 'anthropic', model })
   const path = join(liveArtifactRoot, runId)
   await mkdir(path, { recursive: true, mode: 0o700 })
-  const context: GenerationContext = { directory: path, tool: 'lexaflow', provider: 'anthropic', model, cellId, runId, corpus, store, attempts: [], signal: AbortSignal.timeout(Math.max(1, cell.deadlineAt - Date.now())), deadlineAt: cell.deadlineAt, probe: false }
-  const result = await withBudgetedAnthropic(context, () => runLexaflow(path, corpus, 'anthropic', model, key, context.signal, cell.deadlineAt, undefined, false, workspace, 'cldr'))
-  await writeFile(join(path, 'dispatch.json'), JSON.stringify({ result: safeProductReport(result), attempts: context.attempts }, null, 2))
-  assert.ok(productSucceeded(result), 'Generation incomplete: ' + path)
+  const trace = releaseTrace(corpus, globalThis.fetch)
+  const dispatches = []
+  const locales = corpus.targetLocales.map(locale => ({ locale, directory: join(path, locale), cellId: `release:${runId}:${locale}` }))
+  for (const { locale, directory, cellId } of locales) {
+    const attempts: HttpAttempt[] = []
+    const outcome = await releaseDispatch(async () => {
+      const cell = await store.openCell({ cellId, tool: 'lexaflow', provider: 'anthropic', model })
+      const signal = AbortSignal.timeout(Math.max(1, cell.deadlineAt - Date.now()))
+      return withBudgetedAnthropic({ tool: 'lexaflow', model, store, runId, cellId, attempts },
+        () => runLexaflow(directory, corpus, 'anthropic', model, key, signal, cell.deadlineAt, undefined, false, workspace, 'cldr', locale), trace.fetcher)
+    })
+    dispatches.push({ locale, cellId, ...outcome, attempts })
+    await writeFile(join(path, 'dispatch.json'), JSON.stringify(dispatches, null, 2))
+    if (outcome.interrupted) break
+  }
+  if (dispatches.some(dispatch => !dispatch.succeeded)) {
+    await trace.write(path)
+    const incomplete = []
+    for (const { locale, directory } of locales) {
+      const target = await readTarget(directory, 'lexaflow', locale)
+      for (const group of corpus.groups) {
+        if (!sameTreeShape(group.source, target?.[group.fixtureId])) incomplete.push({ locale, fixtureId: group.fixtureId })
+      }
+    }
+    await writeFile(join(path, 'incomplete.json'), JSON.stringify({ provenance: identity, incomplete }, null, 2))
+    throw new Error('Generation incomplete: see dispatch.json and incomplete.json in ' + path)
+  }
   const budget = budgetSummary(await store.read())
   assert.equal(budget.unknownPaidCharges, false)
-  const { candidates, runtime } = await collectCandidates(context, identity.packageVersion, null, workspace, 'cldr')
+  const batches = []
+  for (const { locale, directory } of locales) {
+    batches.push(await collectCandidates({ directory, corpus, tool: 'lexaflow', provider: 'anthropic', model },
+      identity.packageVersion, null, workspace, 'cldr', locale))
+  }
+  const candidates = batches.flatMap(batch => batch.candidates)
+  const runtime = batches.flatMap(batch => batch.runtime)
   assert.ok(candidates.every(candidate => candidate.structuralPass && candidate.runtimePass), 'Release runtime checks failed')
   const batch = verifyGeneration(corpus, { candidates, provenance: identity }, identity)
-  const provenance = { settings: { glossary: releaseGlossary, pipePlurals: 'cldr', review: true, reviewModel: model, promptCache: false, formality: 'default', temperature: 0.2, reasoning: 'none', batchSize: 100, retries: 2 }, ...identity, cellId, budget, attempts: context.attempts }
+  const provenance = { settings: { glossary: releaseGlossary, pipePlurals: 'cldr', review: true, reviewMeaning: false, reviewModel: model, promptCache: false, formality: 'default', temperature: 0.2, reasoning: 'none', batchSize: 100, retries: 2 }, ...identity, cellIds: dispatches.map(dispatch => dispatch.cellId), budget, attempts: dispatches.flatMap(dispatch => dispatch.attempts) }
   await writeFile(join(path, 'generation.json'), JSON.stringify({ provenance, candidates, runtime }, null, 2))
+  await copyFile(join(import.meta.dirname, '../assessment/prompts/lexaflow-linguistic-v1.md'), join(path, 'rubric.md'))
   for (const locale of corpus.targetLocales) {
     const items = batch.request.items.filter(item => item.targetLocale === locale)
     assert.equal(items.length, 24)
     await writeFile(join(path, locale + '.json'), JSON.stringify(items, null, 2))
+    await writeFile(join(path, locale + '-review.json'), JSON.stringify(humanReviewForm(items), null, 2))
   }
   console.log(path)
 }

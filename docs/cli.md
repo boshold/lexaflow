@@ -19,6 +19,8 @@ pnpm exec lexaflow review --locales de --dry
 pnpm exec lexaflow adopt --locales de
 ```
 
+`lexaflow validate --strict --json` exits with code 2 when a config file has an unknown key. Ordinary validation lists these keys under `warnings`. Strict validation lists them under `errors`. Other validation warnings keep their severity.
+
 `translate` also accepts `--mode incremental|missing`, `--human-edits preserve|replace`, `--json`, `--force`, `--include-adopted`, `--reset-lock`, `--prune`, `--provider <name>` (adapter), `--ai-provider <name>`, `--ai-model <id>`, `--max-cost <usd>`, `--check`, `--non-interactive`, `--ci`, `--verbose`, `--quiet`, and `--config <path>`. Anthropic runs also take `--batch`, `--no-batch`, `--batch-timeout <minutes>`, `--batch-cancel`, `--batch-discard`, `--batch-discard-pending`, and `--batch-adopt <id>` (see [Message Batches](ai-providers.md#message-batches-anthropic)).
 
 Config-backed commands find their config file in this order: its own `--config <path>`, a global `--config <path>` before the command name (`lexaflow --config i18n/lexaflow.config.ts qa`), the `LEXAFLOW_CONFIG` environment variable, then the default lookup (`lexaflow.config.*` in the working directory). An explicit path (flag or variable) that does not exist stops with a configuration error and exit code 2. In a monorepo, set `LEXAFLOW_CONFIG` once in the script instead of repeating the flag:
@@ -138,3 +140,7 @@ Validate issues carry `rule`, `key` and `message`. A diagnostic for a present ta
 When work partially completes, the normal result carries safe errors/diagnostics and a nonzero exit; a second error object is not appended. Provider listing retains its own established shape. `--json --watch` is refused until an event protocol exists.
 
 Runtime action/status counters and IDs count emitted groups; provider translation requests keep source EntryIds. Translate adds `toTranslate`, `protected`, `untracked`, `invalid`, `sourceFilesWritten`, and `diagnostics`; status retains `totalKeys`/`locales` with additive counters/diagnostics. `reviewFlagged` and `batchSizeChanges` remain provider-row telemetry, not fabricated group counts. Review uses one complete runtime group per standalone request item and returns GroupIds in `correctedIds`. Consumers should tolerate additive fields and preserve unknown monetary measurements rather than treating them as zero.
+
+### Possible charges after an interrupted translation
+
+A synchronous translation records that it may have contacted a provider before dispatch. A killed process, cancellation, or disconnected request with an unknown final charge can leave this local receipt next to the project lock. If you see `PROVIDER_COST_UNKNOWN`, run `lexaflow recover --dry-run --json` to inspect the pending work, then `lexaflow recover` to finish any interrupted file transaction. Check the provider's usage before running `lexaflow recover --acknowledge-provider-cost`. This clears the receipt and permits another translation. It makes no provider call. Work missing locally can incur a second charge. Message Batches use their own recorded batch ID and resume commands. Reading saved results is safe to repeat. A synchronous retry or review following a batch can also leave a charge receipt.

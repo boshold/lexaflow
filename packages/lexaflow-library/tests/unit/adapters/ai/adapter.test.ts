@@ -1,3 +1,5 @@
+import { ExecutionCleanupError } from '../../../../src/core/execution-control.js'
+import { readingPlan } from '../../../../src/adapters/ai/meaning-reading.js'
 import { APICallError } from 'ai'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AiAdapter } from '../../../../src/adapters/ai/adapter.js'
@@ -496,6 +498,75 @@ describe('AiAdapter', () => {
     expect(logs).not.toContain('Sichern')
   })
 
+  it.each([
+    ['en', 'The request must arrive by 09:15 at the latest. At 09:15 it is already too late.', true],
+    ['ja', 'リクエストは09:15までに届く必要があります。09:15では遅すぎます。', true],
+    ['pl', 'Zgłoszenie musi dotrzeć przed godziną 09:15. O 09:15 jest już za późno.', false],
+  ] as const)('checks confirmed %s cutoff against the source', async (targetLocale, translated, conflict) => {
+    const model = scriptedModel([output(translated)])
+    const source = 'Die Anfrage muss vor 09:15 Uhr eintreffen. Um 09:15 Uhr ist es zu spät.'
+    const plan = readingPlan([{ item: { id: '1', key: 'key0', value: source }, translation: translated }], 'de', targetLocale, 'test', false)!
+    const reference = plan.references[0]!
+    const reading = { endpoint: '09:15', actor: 'none', scope: 'none', effect: 'none', condition: 'none', modality: 'required' }
+    const reviewModel = scriptedModel([
+      { json: { checks: [{ id: '1', reason: 'deadline', example: 'Exactly at 09:15 is allowed.', sourceTrue: false, translationTrue: false }], corrections: [], confirmedIds: ['1'] } },
+      { json: { readings: [reference.source, reference.original].map(id => ({ ...reading, id, boundary: 'exclusive-end' })) } },
+    ])
+    const adapter = new AiAdapter(config('google', { review: true, reviewMeaning: true }), translation, { model, reviewModel })
+    const input = request([source])
+    const result = await adapter.translateBatch({ ...input, sourceLocale: 'de', targetLocale })
+    expect(result.translations).toEqual(conflict ? [] : [{ id: 'app::key0', translatedValue: translated }])
+    expect(result.unresolvedMeaning).toEqual(conflict ? [{ id: 'app::key0', reason: 'deadline' }] : undefined)
+  })
+
+  it.each([true, 'flagged'] as const)('preserves standard translation review for a cutoff with review %s', async (review) => {
+    const translated = 'The request must arrive by 09:15 at the latest. At 09:15 it is already too late.'
+    const model = scriptedModel([output(translated)])
+    const reviewModel = scriptedModel([{ json: { confirmedIds: ['1'], corrections: [] } }])
+    const adapter = new AiAdapter(config('google', { review }), translation, { model, reviewModel })
+    const input = request(['Die Anfrage muss vor 09:15 Uhr eintreffen. Um 09:15 Uhr ist es zu spät.'])
+    const result = await adapter.translateBatch({ ...input, sourceLocale: 'de', targetLocale: 'en' })
+    expect(result.translations).toEqual([{ id: 'app::key0', translatedValue: translated }])
+    expect(result.unresolvedMeaning).toBeUndefined()
+    expect(reviewModel.doGenerateCalls).toHaveLength(review === true ? 1 : 0)
+  })
+
+  it('uses one standard review for a sensitive item unless meaning checks are enabled', async () => {
+    const input = { sourceLocale: 'en', targetLocale: 'de', texts: [{ id: 'time', key: 'time', value: 'Arrive before 09:15.', translation: 'Vor 09:15 eintreffen.', flags: [] }] }
+    const reviewModel = scriptedModel([{ json: { confirmedIds: ['1'], corrections: [] } }])
+    const adapter = new AiAdapter(config('google'), translation, { model: scriptedModel([]), reviewModel })
+    expect((await adapter.estimateReview(input)).requests).toBe(1)
+    expect(await adapter.review(input)).toMatchObject({ confirmedIds: ['time'], usage: { requests: 1 } })
+    expect(JSON.stringify(reviewModel.doGenerateCalls)).not.toContain('checkMeaning')
+  })
+
+  it('estimates and bills an independent standalone review and rejects a stronger obligation', async () => {
+    const source = 'Sie können eine Telefonnummer angeben.'
+    const original = '電話番号は任意で入力できます。'
+    const proposal = '電話番号を入力する必要があります。'
+    const row = { item: { id: '1', key: 'phone', value: source }, translation: original, proposal }
+    const { source: from, original: to, proposal: edited } = readingPlan([row], 'de', 'ja', 'test', true)!.references[0]!
+    const reviewModel = scriptedModel([
+      { json: { checks: [{ id: '1', reason: 'obligation', example: 'Can omit', sourceTrue: false, translationTrue: true }], confirmedIds: [], corrections: [{ id: '1', text: proposal, reason: 'Make mandatory' }] } },
+      { json: { readings: [from, to, edited].map(id => ({ id, endpoint: '', actor: 'none', scope: 'none', effect: 'none', condition: 'none', modality: id === edited ? 'required' : 'optional', boundary: 'none' })) } },
+    ])
+    const adapter = new AiAdapter(config('google', { reviewMeaning: true }), translation, { model: scriptedModel([]), reviewModel })
+    const input = { sourceLocale: 'de', targetLocale: 'ja', texts: [{ id: 'phone', key: 'phone', value: source, translation: original, flags: [] }] }
+    expect((await adapter.estimateReview(input)).requests).toBe(2)
+    expect(await adapter.review(input)).toMatchObject({ corrections: [], confirmedIds: ['phone'], usage: { requests: 2 } })
+    expect(reviewModel.doGenerateCalls).toHaveLength(2)
+  })
+
+  it('honors unresolved model decisions, including deduplicated members', async () => {
+    const model = scriptedModel([output('Nur die Person mit Zugriff darf die Datei löschen.')])
+    const reviewModel = scriptedModel([{ json: { corrections: [], confirmedIds: [], unresolved: [{ id: '1', reason: 'permission' }] } }])
+    const adapter = new AiAdapter(config('google', { review: true, reviewMeaning: true }), translation, { model, reviewModel })
+    const input = request(['Only the owner may delete the file.', 'Only the owner may delete the file.'])
+    const result = await adapter.translateBatch(input)
+    expect(result.translations).toEqual([])
+    expect(result.unresolvedMeaning?.map(item => item.id)).toEqual(input.texts.map(text => text.id))
+  })
+
   it('drops a review correction that echoes the source', async () => {
     const model = scriptedModel([output('Kranliste sichern')])
     const reviewModel = scriptedModel([corrections('Save crane list')])
@@ -747,6 +818,21 @@ describe('AiAdapter', () => {
     })
     expect(reviewModel.doGenerateCalls).toHaveLength(0)
     expect(loggerMocks.info).toHaveBeenCalledWith('de: review flagged 0 of 2 item(s), 0 review request(s)')
+  })
+
+  it('withholds a permission decision when the budget stops before its review', async () => {
+    const reviewModel = scriptedModel([])
+    const adapter = new AiAdapter(config('google', { review: true, reviewMeaning: true }), translation, {
+      model: scriptedModel([output('Alle Gäste dürfen die Datei löschen.')]), reviewModel,
+      priceLookup: ({ inputTokens, outputTokens }) => inputTokens + outputTokens === 0 ? 0 : 0.6,
+    })
+    const result = await adapter.translateBatch({
+      ...request(['Only the owner may delete the file.']), budget: { maxCostUsd: 1.1, spentUsd: 0 },
+    })
+    expect(result.translations).toEqual([])
+    expect(result.unresolvedMeaning).toEqual([{ id: 'app::key0', reason: 'permission' }])
+    expect(result.aborted?.reason).toBe('budget')
+    expect(reviewModel.doGenerateCalls).toHaveLength(0)
   })
 
   it('review flagged: a review budget stop keeps the first-pass translations', async () => {
@@ -1563,6 +1649,32 @@ describe('AiAdapter with a subscription provider', () => {
     expect(stalled?.aborted).toBe(true)
     await vi.advanceTimersByTimeAsync(3_000)
     await expect(pending).resolves.toMatchObject({ translations: [{ translatedValue: 'Hallo' }], usage: { requests: 2 } })
+  })
+
+  it('does not retry a timed-out agent when native cleanup failed', async () => {
+    vi.useFakeTimers()
+    const stalled = (runRequest: AgentRunRequest) => new Promise<never>((_, reject) => {
+      runRequest.abortSignal?.addEventListener('abort', () => reject(new ExecutionCleanupError()), { once: true })
+    })
+    const { adapter, runner } = subscription('codex', [stalled, result(itemsText('Hallo'))], { overrides: { requestTimeoutMs: 10_000 } })
+    const pending = expect(adapter.translateBatch(request())).rejects.toMatchObject({ code: 'CLEANUP_TIMEOUT' })
+    await vi.waitFor(() => expect(runner.requests).toHaveLength(1))
+    await vi.advanceTimersByTimeAsync(20_000)
+    await pending
+    expect(runner.requests).toHaveLength(1)
+  })
+
+  it('bounds cleanup when the timed-out agent never settles', async () => {
+    vi.useFakeTimers()
+    const blocked = Promise.withResolvers<AgentRunResult>()
+    const { adapter, runner } = subscription('codex', [() => blocked.promise], { overrides: { requestTimeoutMs: 10_000 } })
+    const pending = expect(adapter.translateBatch({ ...request(), shutdownTimeoutMs: 100 })).rejects.toMatchObject({ code: 'CLEANUP_TIMEOUT' })
+    try {
+      await vi.waitFor(() => expect(runner.requests).toHaveLength(1))
+      await vi.advanceTimersByTimeAsync(11_000)
+      await pending
+      expect(runner.requests).toHaveLength(1)
+    } finally { blocked.resolve(result(itemsText('Hallo'))) }
   })
 
   it('gives agent runs a 15 min default timeout and waits for the child to exit before the one retry', async () => {

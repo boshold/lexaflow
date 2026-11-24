@@ -60,6 +60,73 @@ describe('reviewBatch', () => {
     expect(result.corrections).toEqual(new Map([['1', text]]))
   })
 
+  it('checks an exact numeric boundary before accepting or writing a correction', async () => {
+    const ctx = context()
+    const text = item('1', 'At least five tickets are required.', 'Mehr als fünf Karten sind erforderlich.')
+    const check = { id: '1', reason: 'numeric-boundary' as const, example: 'Exactly five tickets qualify.', sourceTrue: true, translationTrue: false }
+    const review = (response: Awaited<ReturnType<ReviewBatchContext['request']>>) =>
+      reviewBatch({ ...ctx, sourceLocale: 'en', request: async () => response }, [text])
+    const conflict = [{ id: '1', reason: 'numeric-boundary' }]
+    expect((await review({ checks: [check], corrections: [], confirmedIds: [] })).unresolved).toEqual(conflict)
+    expect((await review({ checks: [check], corrections: [], confirmedIds: ['1'] })).unresolved).toEqual(conflict)
+    expect((await review({ confirmedIds: ['1'], corrections: [] })).unresolved).toEqual(conflict)
+    expect((await review({ checks: [check], confirmedIds: [], corrections: [{ id: '1', text: text.translation, reason: 'Unchanged' }] })).unresolved).toEqual(conflict)
+    expect((await review({ checks: [check, check], confirmedIds: ['1'], corrections: [] })).unresolved).toEqual(conflict)
+    expect((await review({ checks: [check], corrections: [{ id: '1', text: 'Mindestens fünf Karten sind erforderlich.', reason: 'Includes five' }], confirmedIds: [] })).corrections.get('1')).toBe('Mindestens fünf Karten sind erforderlich.')
+  })
+
+  it('rechecks a deterministic contradiction once and writes only a verified correction', async () => {
+    const text = item('1', 'Submit before 18:30.', '18:30までに提出してください。')
+    const fixed = '18:30より前に提出してください。'
+    const check = { id: '1', reason: 'deadline' as const, example: '18:30 qualifies.', sourceTrue: false, translationTrue: true }
+    for (const correction of [fixed, text.translation]) {
+      const result = vi.fn<ReviewBatchContext['request']>().mockResolvedValueOnce({ checks: [check], confirmedIds: ['1'], corrections: [] })
+        .mockResolvedValueOnce({ checks: [check], confirmedIds: [], corrections: [{ id: '1', text: correction, reason: 'deadline' }] })
+      const out = await reviewBatch({ ...context(), locale: 'ja', sourceLocale: 'en', request: result, retryUnresolved: true }, [text])
+      expect(result).toHaveBeenCalledTimes(2)
+      expect(result.mock.calls[1]?.[0][0]?.flags?.[0]).toContain('deadline')
+      if (correction === fixed) expect(out.corrections.get('1')).toBe(fixed)
+      else expect(out.unresolved).toEqual([{ id: '1', reason: 'deadline' }])
+    }
+  })
+
+  it('requests the original facet once when the reviewer checked another condition', async () => {
+    const text = item('1', 'After two minutes without a signal, the device does not restart.', 'Ohne Signal startet das Gerät nach zwei Minuten nicht neu.')
+    const check = { id: '1', reason: 'negation' as const, example: 'The device restarts.', sourceTrue: false, translationTrue: false }
+    const wrong = { ...check, reason: 'numeric-boundary' as const, example: 'Two minutes elapsed.' }
+    for (const final of [check, wrong]) {
+      const request = vi.fn<ReviewBatchContext['request']>()
+        .mockResolvedValueOnce({ checks: [wrong], confirmedIds: ['1'], corrections: [] })
+        .mockResolvedValueOnce({ checks: [final], confirmedIds: ['1'], corrections: [] })
+      const result = await reviewBatch({ ...context(), sourceLocale: 'en', request, retryUnresolved: true }, [text])
+      expect(request).toHaveBeenCalledTimes(2)
+      expect(result.confirmed).toEqual(final === check ? ['1'] : [])
+      expect(result.unresolved).toEqual(final === check ? undefined : [{ id: '1', reason: 'negation' }])
+    }
+  })
+
+  it('retries conflicting decisions without using the conflicting proposal', async () => {
+    const text = item('1', 'Only the owner may delete the folder.', 'Nur der Eigentümer darf den Ordner löschen.')
+    const check = { id: '1', reason: 'permission' as const, example: 'A guest may delete the folder.', sourceTrue: false, translationTrue: false }
+    const first = { checks: [check], confirmedIds: ['1'], corrections: [{ id: '1', text: 'Auch Gäste dürfen löschen.', reason: 'Expand access' }] }
+    const request = vi.fn<ReviewBatchContext['request']>().mockResolvedValueOnce(first)
+      .mockResolvedValueOnce({ checks: [check], confirmedIds: ['1'], corrections: [] })
+    const result = await reviewBatch({ ...context(), sourceLocale: 'en', request, retryUnresolved: true }, [text])
+    expect(request).toHaveBeenCalledTimes(2)
+    expect(result).toMatchObject({ confirmed: ['1'], corrections: new Map() })
+    expect(result.unresolved).toBeUndefined()
+  })
+
+  it('accepts a matching explicit counterexample for a correct permission without repeating its ID', async () => {
+    const ctx = context()
+    const reviewed = await reviewBatch({ ...ctx, sourceLocale: 'en', request: async () => ({
+      checks: [{ id: '1', reason: 'permission', example: 'Guests can rename the folder.', sourceTrue: false, translationTrue: false }],
+      corrections: [], confirmedIds: [],
+    }) }, [item('1', 'Only the owner may rename the folder.', 'Nur der Eigentümer darf den Ordner umbenennen.')])
+    expect(reviewed.confirmed).toEqual(['1'])
+    expect(reviewed.unresolved).toBeUndefined()
+  })
+
   it('accepts empty corrections', async () => {
     await expect(reviewBatch(context([], ['1']), [item('1', 'Hello', 'Hallo')])).resolves.toEqual({
       corrections: new Map(), warnings: [], dropped: 0, failed: false, confirmed: ['1'],

@@ -53,6 +53,13 @@ describe('rawArgumentsRequestJson', () => {
 })
 
 describe('createJsonReporter', () => {
+  it.each([true, false])('routes redacted progress with JSON mode %s', async json => {
+    const { reporter, stdout, stderr } = context(json, { TEST_TOKEN: 'fixture-progress-secret' })
+    await reporter.log('Progress fixture-progress-secret', 'stdout')
+    expect(stdout.text()).toBe(json ? '' : 'Progress [redacted]\n')
+    expect(stderr.text()).toBe(json ? 'Progress [redacted]\n' : '')
+  })
+
   it('writes the original result once without an envelope and keeps logs on stderr', async () => {
     const { reporter, stdout, stderr } = context()
     const result = { totalKeys: 2, locales: [{ locale: 'en', missing: 1, handWritten: true }] }

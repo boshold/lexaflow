@@ -1,0 +1,8 @@
+[
+  {"source":"Der Antrag muss vor 09:15 Uhr eintreffen.","opposite":"Der Antrag darf spätestens um 09:15 Uhr eintreffen.","en":"The request must arrive before 09:15.","pl":"Wniosek musi wpłynąć przed godziną 09:15.","ja":"申請は09:15より前に届く必要があります。"},
+  {"source":"Das Speichern sendet keine Nachricht.","opposite":"Das Speichern sendet eine Nachricht.","en":"Saving does not send a message.","pl":"Zapisanie nie powoduje wysłania wiadomości.","ja":"保存してもメッセージは送信されません。"},
+  {"source":"Nur der Eigentümer darf die Mappe umbenennen.","opposite":"Auch Gäste dürfen die Mappe umbenennen.","en":"Only the owner can rename the folder.","pl":"Tylko właściciel może zmienić nazwę folderu.","ja":"フォルダーの名前を変更できるのは所有者だけです。"},
+  {"source":"Die zweite Prüfung ist erforderlich.","opposite":"Die zweite Prüfung ist freiwillig.","en":"The second check is required.","pl":"Druga kontrola jest obowiązkowa.","ja":"2回目の確認は必須です。"},
+  {"source":"Der Entwurf bleibt sichtbar, außer wenn er archiviert wurde.","opposite":"Der Entwurf ist nur sichtbar, wenn er archiviert wurde.","en":"The draft remains visible unless it has been archived.","pl":"Szkic pozostaje widoczny, chyba że został zarchiwizowany.","ja":"下書きはアーカイブされない限り表示されます。"},
+  {"source":"Für den Rabatt sind mindestens fünf Karten erforderlich.","opposite":"Für den Rabatt sind mehr als fünf Karten erforderlich.","en":"At least five tickets are required for the discount.","pl":"Aby uzyskać zniżkę, trzeba mieć co najmniej pięć biletów.","ja":"割引にはチケットが5枚以上必要です。"}
+]

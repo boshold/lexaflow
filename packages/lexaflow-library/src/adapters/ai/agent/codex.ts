@@ -1,4 +1,4 @@
-import { createExecutionControl, executionShutdownDeadline, isExecutionStopped, resumeExecutionAfterCleanup, waitForExecution, type ExecutionControl, type ExecutionControlOptions } from '../../../core/execution-control.js'
+import { createExecutionControl, ExecutionCleanupError, executionShutdownDeadline, isExecutionStopped, resumeExecutionAfterCleanup, waitForExecution, type ExecutionControl, type ExecutionControlOptions } from '../../../core/execution-control.js'
 import { existsSync, realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
@@ -411,8 +411,8 @@ export function createCodexRunner(options: CodexRunnerOptions = {}): AgentRunner
             try {
               turn = await runTurn(sdk, controlled, cwd, effort, control, state)
             } catch (error) {
-              control.throwIfStopped()
               if (effort !== 'minimal' || !isUnsupportedMinimal(error)) throw error
+              control.throwIfStopped()
               minimalRejected.add(input.model)
               resumeExecutionAfterCleanup(control)
               if (turnObservations(state).length === 0) state.observations.push(unknownAgentUsage())
@@ -420,6 +420,7 @@ export function createCodexRunner(options: CodexRunnerOptions = {}): AgentRunner
             }
             return toRunResult(turn)
           } catch (error) {
+            if (error instanceof ExecutionCleanupError) throw error
             control.throwIfStopped()
             throw mapCodexError(error)
           }

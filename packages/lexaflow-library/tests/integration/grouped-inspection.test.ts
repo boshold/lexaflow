@@ -89,6 +89,35 @@ describe('grouped inspection', () => {
     expect((await f.services.validate()).isValid).toBe(true)
     expect(await readdir(f.cwd)).toEqual(['out', 'source.json'])
   })
+  it('reports unused leaf hints at their authored paths only during validation', async () => {
+    const f = await fixture({
+      'literal.dot': 'Alpha',
+      'literal.dot.$note': 'Valid dotted hint',
+      'pane.title.$raw': false, 'literal.dot.$maxLength': 12,
+      actor: { $female: 'Pilot', $male: 'Pilot', $note: 'Role label' },
+      'literal.typo.$note': 'Lost note',
+      pane: { $context: 'Screen', $example: 'Inherited example', title: 'Title', 'titel.$maxLength': 12,
+        files: { $one: 'One', $other: 'Files', $countMessage: true }, 'files.$note': 'Valid plural hint' },
+      rows: [{ label: 'Name', 'lable.$raw': false, typo: { $note: 'Missing value' } }],
+      'rowCount.$countMessage': false,
+    }, {})
+    const before = await readFile(f.sourceFile)
+    const result = await f.services.validate()
+    expect(result.isValid).toBe(true)
+    const warnings = result.warnings.filter(issue => issue.rule === 'SOURCE_HINT_UNUSED')
+    expect(warnings.map(issue => [issue.key, issue.file]).sort()).toEqual([
+      ['literal.typo', 'source.json'], ['pane.titel', 'source.json'],
+      ['rowCount', 'source.json'], ['rows.0.lable', 'source.json'], ['rows.0.typo', 'source.json'],
+    ])
+    for (const [key, path] of [
+      ['literal.typo', '["literal.typo.$note"]'], ['pane.titel', '["pane","titel.$maxLength"]'],
+      ['rowCount', '["rowCount.$countMessage"]'], ['rows.0.lable', '["rows",0,"lable.$raw"]'],
+      ['rows.0.typo', '["rows",0,"typo","$note"]'],
+    ]) expect(warnings.find(issue => issue.key === key)?.message).toContain(path)
+    expect((await f.services.status()).diagnostics.some(issue => issue.code === 'SOURCE_HINT_UNUSED')).toBe(false)
+    expect(await readFile(f.sourceFile)).toEqual(before)
+    expect(await readdir(f.cwd)).toEqual(['out', 'source.json'])
+  })
   it('counts source runtime leaves once even when target i18next plural expansion differs', async () => {
     const f = await fixture({ files: { $one: '{{count}} file', $other: '{{count}} files' } },
       { files_one: '{{count}} Datei', files_other: '{{count}} Dateien' }, { outputFormat: 'i18next', targetLocales: ['de', 'ru'] })

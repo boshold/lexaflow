@@ -23,7 +23,7 @@ jobs:
       matrix:
         package: [lexaflow-library, lexaflow, lexaflow-nuxt]
     runs-on: vega-ubuntu-2404
-    timeout-minutes: 120
+    timeout-minutes: ${{ matrix.package == 'lexaflow-library' && 360 || 120 }}
     env:
       PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN: "false"
       PNPM_CONFIG_MANAGE_PACKAGE_MANAGER_VERSIONS: "false"
@@ -44,12 +44,21 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ github.token }}
 
-      - name: Build library for package imports
-        if: matrix.package != 'lexaflow-library'
-        run: pnpm --filter @bosdev/lexaflow-library build
+      - name: Build packages for coverage and child-process tests
+        run: pnpm build
+
+      - name: Measure executable source lines
+        run: pnpm --filter @bosdev/${{ matrix.package }} test:coverage
+        env:
+          VITEST_MAX_WORKERS: "1"
+          NODE_OPTIONS: --import=${{ github.workspace }}/tests/setup/offline.mjs
 
       - name: Mutation tests
         run: pnpm --filter @bosdev/${{ matrix.package }} test:mutation
+
+      - name: Summarize mutation scope and outcomes
+        if: ${{ !cancelled() && hashFiles(format('packages/{0}/reports/mutation/mutation.json', matrix.package)) != '' }}
+        run: node tests/mutation/summary.ts packages/${{ matrix.package }}
 
       - name: Upload report
         if: always()
@@ -59,4 +68,5 @@ jobs:
           path: |
             packages/${{ matrix.package }}/reports/mutation/index.html
             packages/${{ matrix.package }}/reports/mutation/mutation.json
+            packages/${{ matrix.package }}/reports/mutation/scope.json
           if-no-files-found: warn

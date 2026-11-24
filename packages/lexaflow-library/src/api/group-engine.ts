@@ -23,7 +23,7 @@ export class GroupEngineError extends Error implements GroupCommandError {
 export function composeGroupEngine(services: GroupEngineServices): LexaflowEngine {
   return {
     translate: options => services.translate(options),
-    validate: () => services.validate(),
+    validate: options => services.validate(options),
     status: options => services.status(options),
     qa: options => services.qa(options),
     review: options => services.review(options),
@@ -35,9 +35,19 @@ export function composeGroupEngine(services: GroupEngineServices): LexaflowEngin
   }
 }
 
+export function canResolveMeaningConflict(config: GroupConfig, operation: 'translate' | 'review'): boolean {
+  const adapter = config.adapter
+  if (typeof adapter !== 'string' && adapter.canResolveMeaningConflict) return adapter.canResolveMeaningConflict(operation)
+  const name = typeof adapter === 'string' ? adapter : adapter.name
+  if (name === 'ai') return config.ai?.reviewMeaning === true && (operation === 'review' || config.ai.review === true)
+  return name !== 'deepl'
+}
+
 export function resolveGroupReviewPolicy(config: GroupConfig, locale: string) {
   const ai = config.ai
+  const adapterName = typeof config.adapter === 'string' ? config.adapter : config.adapter.name
   return {
+    ...(adapterName === 'ai' && canResolveMeaningConflict(config, 'review') && { reviewMeaning: true }),
     glossary: ai?.glossary[locale] ?? {},
     termNotes: ai?.termNotes ?? {},
     qa: config.qa === undefined ? undefined : { ...config.qa, severity: severitiesFor(config.qa, locale) },

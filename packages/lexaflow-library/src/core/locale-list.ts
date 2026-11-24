@@ -1,5 +1,17 @@
+import { z } from 'zod'
+import { UsageError } from './errors.js'
 import { QA_CHECKS } from '../types/qa.js'
 import type { LocaleList, QaCheck, QaConfig, QaSeverityLevel } from '../types/qa.js'
+
+const localeSelection = z.array(z.string())
+
+export function validateTargetLocales(command: string, selection: unknown, targets: readonly string[]): void {
+  if (selection === undefined) return
+  const locales = localeSelection.safeParse(selection)
+  if (!locales.success) throw new UsageError(`${command}: locales must be a list of nonempty locale names`)
+  const unknown = locales.data.filter(locale => !targets.includes(locale))
+  if (unknown.length) throw new UsageError(`${command}: not a target locale: ${unknown.map(locale => locale || '""').join(', ')}`)
+}
 
 /** Entries for a target locale: a plain list applies to every locale; a map gives `'*'` plus the locale's own entries. */
 export function localeListFor(list: LocaleList | undefined, locale: string): string[] {

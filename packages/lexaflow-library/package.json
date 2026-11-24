@@ -1,6 +1,6 @@
 {
   "name": "@bosdev/lexaflow-library",
-  "version": "0.10.1",
+  "version": "0.11.0",
   "description": "Configure lexaflow and translate i18n catalogs from Node.js.",
   "license": "MIT",
   "homepage": "https://github.com/kboshold/lexaflow/blob/main/docs/library.md",
@@ -34,6 +34,16 @@
       "require": {
         "types": "./dist/plural-rules.d.cts",
         "default": "./dist/plural-rules.cjs"
+      }
+    },
+    "./option-values": {
+      "import": {
+        "types": "./dist/options/option-values.d.ts",
+        "default": "./dist/options/option-values.js"
+      },
+      "require": {
+        "types": "./dist/options/option-values.d.cts",
+        "default": "./dist/options/option-values.cjs"
       }
     }
   },

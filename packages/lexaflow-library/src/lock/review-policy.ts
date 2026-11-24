@@ -27,6 +27,7 @@ const ReviewPolicySchema = z.object({
   termNotes: ReviewTermNotesSchema,
   customInstructions: z.array(z.string()).default([]),
   formality: z.string().default('prefer_more'),
+  reviewMeaning: z.boolean().optional(),
   checkRevision: z.string().min(1).default(REVIEW_CHECK_REVISION),
 })
 
@@ -49,6 +50,7 @@ export function reviewPolicyHash(input: unknown): string {
     customInstructions: policy.customInstructions,
     formality: policy.formality,
     checkRevision: policy.checkRevision,
+    ...(policy.reviewMeaning && { reviewMeaning: true }),
     qa: {
       lengthRatio: qa.lengthRatio ?? DEFAULT_LENGTH_RATIO,
       unchangedAllowlist: qa.unchangedAllowlist ?? [],

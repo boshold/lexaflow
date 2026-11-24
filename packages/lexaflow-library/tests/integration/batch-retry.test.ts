@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { AiAdapter } from '../../src/adapters/ai/adapter.js'
 import { AiConfigSchema } from '../../src/adapters/ai/schema.js'
-import { runPipeline } from '../../src/core/engine.js'
+import { runGroupedPipeline } from '../../src/core/grouped-pipeline.js'
 import { flagTranslation } from '../../src/core/qa.js'
 import type { TranslationConfig } from '../../src/types/config.js'
 import { translatorModel } from '../unit/adapters/ai/mock-model.js'
@@ -85,7 +85,7 @@ async function run(
   })
   const adapter = new AiAdapter(ai, translation, { model })
   adapter.checkStatus = async () => ({ available: true })
-  const result = await runPipeline({
+  const result = await runGroupedPipeline({
     config,
     adapter,
     sources: [{ file: 'common.json', namespace: 'common' }],

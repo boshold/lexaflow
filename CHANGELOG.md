@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Added
+
+- `validate` reports unknown config keys and suggests corrections. Run `validate --strict` to reject them in CI.
+- Set `ai.reviewMeaning: true` to try additional meaning checks during review. An unresolved conflict leaves the group pending and the CLI reports its key and locale. The default keeps the 0.10.1 review behavior.
+
+### Changed
+
+- After an interrupted provider request, `recover --dry-run` reports possible charges. Check provider usage before allowing another request with `recover --acknowledge-provider-cost`.
+- CLI help and version lookup load without starting the translation runtime.
+
+## 0.10.1
+
 ### Fixed
 
 - `translate --prune` keeps old translations and lock entries when a replacement message fails. It can also replace a deeply nested namespace with one translated value.

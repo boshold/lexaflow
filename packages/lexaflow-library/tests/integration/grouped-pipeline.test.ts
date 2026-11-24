@@ -47,6 +47,27 @@ async function fixture(source: unknown, overrides: Record<string, unknown> = {})
 }
 
 describe('internal grouped translation pipeline', () => {
+  it('keeps existing and missing translations pending after unresolved meaning, including a forced refresh', async () => {
+    const f = await fixture({ existing: 'Original' })
+    await runGroupedPipeline(f.context)
+    await writeFile(join(f.cwd, 'source.json'), JSON.stringify({ existing: 'Original', missing: 'New' }))
+    f.respond(request => ({ translations: [], unresolvedMeaning: request.texts.map(text => ({ id: text.id, reason: 'permission' })) }))
+    const result = await runGroupedPipeline(f.context, { force: true })
+    expect(result).toMatchObject({ translated: 0, pending: 2, diagnostics: expect.arrayContaining([
+      expect.objectContaining({ code: 'MEANING_UNRESOLVED', key: 'existing', locale: 'de' }),
+      expect.objectContaining({ code: 'MEANING_UNRESOLVED', key: 'missing', locale: 'de' }),
+    ]) })
+    expect(await f.read()).toEqual({ existing: 'DE Original' })
+    const check = await runGroupedPipeline(f.context, { check: true })
+    expect(check.pendingGroups).toEqual(expect.arrayContaining([
+      expect.objectContaining({ key: 'existing', reason: 'meaning' }),
+      expect.objectContaining({ key: 'missing', reason: 'missing' }),
+    ]))
+    f.respond(request => ({ translations: request.texts.map(text => ({ id: text.id, translatedValue: 'Geprüft' })) }))
+    expect(await runGroupedPipeline(f.context)).toMatchObject({ translated: 2, pending: 0 })
+    expect(await runGroupedPipeline(f.context, { check: true })).toMatchObject({ pending: 0 })
+  })
+
   it('binds translation through the injected facade; rerun is provider-free and byte-stable', async () => {
     const f = await fixture({ hello: 'Hello {{name}}' })
     const unavailable = async (): Promise<never> => { throw new Error('Unimplemented service') }
@@ -454,6 +475,22 @@ describe('internal grouped translation pipeline', () => {
     f.createAdapter.mockClear()
     expect(await runGroupedPipeline({ ...f.context, config: unmatched })).toMatchObject({ translated: 0, pending: 0 })
     expect(f.createAdapter).not.toHaveBeenCalled()
+  })
+
+  it('rejects a late catalog edit while accepting several hand-written values', async () => {
+    const f = await fixture({ title: 'Title', message: 'Message' }, { handWrittenLocales: ['de'] })
+    await runGroupedPipeline(f.context)
+    const previous = await f.lock()
+    const file = join(f.cwd, 'out/de.json')
+    const edits = { title: 'Überschrift', message: 'Nachricht' }
+    await writeFile(file, JSON.stringify(edits))
+    const later = { ...edits, message: 'Neuere Nachricht' }
+    const result = await runGroupedPipeline({ ...f.context, transactionBarrier: async (point, journal) => {
+      if (journal.locale === 'de' && point === 'staged') await writeFile(file, JSON.stringify(later))
+    } })
+    expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: 'SOURCE_CHANGED', file }))
+    expect(await f.lock()).toEqual(previous)
+    expect(await f.read()).toEqual(later)
   })
 
   it('stops after a published transaction failure, reports committed counts, and recovers on rerun', async () => {

@@ -4,7 +4,8 @@ import type { AiBatchItem } from './batcher.js'
 import type { RequestSpec } from './plan.js'
 import { answerFormFactor, formCategories, type ResponseShape } from './prompt.js'
 import { PROVIDER_INFO } from './provider-info.js'
-import { responseSchemaJson } from './response.js'
+import { responseSchemaJson, type ReviewOutput } from './response.js'
+import { meaningConstraint } from './meaning.js'
 import { countTokens } from './tokens.js'
 
 export type TokenCounter = (text: string) => number | Promise<number>
@@ -72,7 +73,7 @@ export async function plannedPrefix(
   instructions: string, shape: ResponseShape, kind: 'translation' | 'review', config: AiConfig, measures: Measures,
 ): Promise<Pick<PlannedTokens, 'instructionTokens' | 'prefixTokens'>> {
   const [instructionTokens, schemaTokens] = await Promise.all([
-    measures.input(instructions), responseSchemaJson(kind, shape).then(measures.input),
+    measures.input(instructions), responseSchemaJson(kind, shape, config.reviewMeaning).then(measures.input),
   ])
   const overhead = PROVIDER_INFO[config.provider].requestOverheadTokens ?? 0
   return { instructionTokens, prefixTokens: instructionTokens + schemaTokens + overhead }
@@ -85,8 +86,10 @@ export async function plannedTokens(spec: RequestSpec, config: AiConfig, measure
     plannedPrefix(spec.instructions, spec.shape, review ? 'review' : 'translation', config, measures),
     measures.input(spec.payload),
   ])
-  const outputTokens = review
-    ? await reviewOutputTokens(spec.items, spec.shape.plural, config, spec.targetLocale, measures.output)
+  const outputTokens = spec.readingCount !== undefined
+    ? await measures.output(JSON.stringify({ readings: [] })) + spec.readingCount * (48 + REASONING_TOKENS_PER_ITEM[config.reviewReasoning])
+    : review
+    ? await reviewOutputTokens(spec.items, spec.shape.plural, config, spec.targetLocale, measures.output, spec.translations)
     : await translationOutputTokens(spec.items, spec.shape.plural, spec.targetLocale, measures.output)
       + spec.items.length * REASONING_TOKENS_PER_ITEM[config.reasoning]
   return { ...prefix, inputTokens: prefix.prefixTokens + payloadTokens, outputTokens }
@@ -124,19 +127,24 @@ export async function translationOutputTokens(items: readonly AiBatchItem[], plu
 export async function reviewOutputTokens(
   items: readonly AiBatchItem[],
   plural: boolean,
-  config: Pick<AiConfig, 'reviewReasoning'>,
+  config: Pick<AiConfig, 'reviewReasoning' | 'reviewMeaning'>,
   locale: string,
   measure: TokenCounter,
+  translations?: ReadonlyMap<string, string>,
 ): Promise<number> {
   const corrections = await Promise.all(items.map(async item => await measure(`${JSON.stringify({ ...answerFields(item, plural), reason: '' })},`)
     + await answerTokens(item, locale, measure) * answerCopies(item, plural) + REASON_TOKENS))
-  return await reviewResponseOverhead(items.map(item => item.id), measure)
+  const checks = config.reviewMeaning ? items.flatMap(item => {
+    const reason = meaningConstraint(item.value, translations?.get(item.id) ?? '')
+    return reason ? [{ id: item.id, reason, example: 'Does the stated action still apply at the exact boundary?', sourceTrue: false, translationTrue: false }] : []
+  }) : undefined
+  return await reviewResponseOverhead(items.map(item => item.id), measure, checks)
     + Math.ceil(corrections.reduce((total, value) => total + value, 0) * REVIEW_CORRECTION_RATE)
     + items.length * REASONING_TOKENS_PER_ITEM[config.reviewReasoning]
 }
 
-export function reviewResponseOverhead(ids: readonly string[], measure: TokenCounter = countTokens): Promise<number> {
-  return Promise.resolve(measure(JSON.stringify({ corrections: [], confirmedIds: ids })))
+export function reviewResponseOverhead(ids: readonly string[], measure: TokenCounter = countTokens, checks?: ReviewOutput['checks']): Promise<number> {
+  return Promise.resolve(measure(JSON.stringify({ ...(checks && { checks, unresolved: [] }), corrections: [], confirmedIds: ids })))
 }
 
 export async function sumItemTokens(

@@ -98,6 +98,26 @@ describe('current installed package contracts', () => {
     evidence[`mixed-${engineFormat}-${adapterFormat}-${provider}`] = result
   })
 
+  it('prints installed CLI help and version without resolving the translation engine', async () => {
+    const workspace = join(workRoot, 'api')
+    const cwd = await project(workspace, 'cli-startup')
+    const guard = join(cwd, 'guard.mjs')
+    await writeFile(guard, `import { registerHooks } from 'node:module'
+      registerHooks({ resolve(name, context, next) {
+        if (name === '@bosdev/lexaflow-library' || name.startsWith('@ai-sdk/')) throw new Error('CLI discovery loaded ' + name)
+        return next(name, context)
+      } })
+    `)
+    const binary = join(workspace, 'node_modules/@bosdev/lexaflow/dist/bin/lexaflow.js')
+    const run = (args: string[]) => invoke(workspace, ['--import', guard, binary, ...args], cwd)
+    const version = setup.artifacts.find(item => item.name === '@bosdev/lexaflow')?.version
+    expect(output(await run(['--version', '--json']))).toEqual({ version })
+    expect(output(await run(['review', '--json', '--help']))).toMatchObject({ help: expect.stringContaining('--checks') })
+    const help = await run(['--help'])
+    expect(help.code, help.stderr).toBe(0)
+    expect(help.stdout).toContain('Get started:')
+  })
+
   it('runs the installed CLI binary with offline reads, missing-only translation and one JSON result', async () => {
     const workspace = join(workRoot, 'api')
     const cwd = await project(workspace, 'cli')

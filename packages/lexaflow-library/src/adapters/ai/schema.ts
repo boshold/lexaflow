@@ -1,5 +1,8 @@
 import { z } from 'zod'
+import { AI_PROVIDER_NAMES } from '../../option-values.js'
 import { DEFAULT_ECHO_THRESHOLD } from '../../core/echo.js'
+
+export { AI_PROVIDER_NAMES }
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
 
@@ -11,8 +14,6 @@ export const ReasoningLevelSchema = z.enum([
   'medium',
   'high',
 ])
-
-export const AI_PROVIDER_NAMES = ['google', 'mistral', 'anthropic', 'openai', 'claude-code', 'codex'] as const
 
 const AiTierSchema = z.enum(['free', 'paid'])
 // Deferred keys keep `$VAR` until provider selection resolves them; AiConfigSchema checks the value.
@@ -102,6 +103,7 @@ export const AiFileConfigSchema = z.object({
   tier: FileTierSchema.optional(),
   reasoning: ReasoningLevelSchema.optional(),
   review: ReviewModeSchema.optional(),
+  reviewMeaning: z.boolean().optional(),
   reviewModel: z.string().optional(),
   reviewReasoning: ReasoningLevelSchema.optional(),
   temperature: z.number().min(0).max(1).optional(),
@@ -129,6 +131,7 @@ export const AiConfigSchema = z.object({
   tier: AiTierSchema.optional(),
   reasoning: ReasoningLevelSchema.default('none'),
   review: ReviewModeSchema.default(true),
+  reviewMeaning: z.boolean().optional(),
   reviewModel: z.string().optional(),
   reviewReasoning: ReasoningLevelSchema.default('low'),
   temperature: z.number().min(0).max(1).default(0.2),

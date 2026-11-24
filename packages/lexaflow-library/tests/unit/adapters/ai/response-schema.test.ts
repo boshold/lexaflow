@@ -5,20 +5,25 @@ import { createAgentLanguageModel } from '../../../../src/adapters/ai/agent/lang
 import type { AgentRunner, AgentRunRequest } from '../../../../src/adapters/ai/agent/language-model.js'
 import { resolveProvider } from '../../../../src/adapters/ai/providers/index.js'
 import {
-  PluralReviewResponseSchema,
+  pluralReviewSchema,
   PluralTranslationResponseSchema,
   ReviewResponseSchema,
+  reviewModelSchema,
   TranslationResponseSchema,
 } from '../../../../src/adapters/ai/response.js'
+import { meaningReadingsSchema } from '../../../../src/adapters/ai/meaning-reading.js'
 import { AiConfigSchema } from '../../../../src/adapters/ai/schema.js'
 
 afterEach(() => vi.unstubAllGlobals())
 
 const SCHEMAS = {
+  reading: meaningReadingsSchema,
   translation: TranslationResponseSchema,
   pluralTranslation: PluralTranslationResponseSchema,
   review: ReviewResponseSchema,
-  pluralReview: PluralReviewResponseSchema,
+  meaningReview: reviewModelSchema,
+  meaningPluralReview: pluralReviewSchema(undefined, true),
+  pluralReview: pluralReviewSchema(),
 }
 
 const JsonObject = z.record(z.string(), z.unknown())
@@ -83,13 +88,13 @@ describe('response schemas under strict JSON schema', () => {
       preflight: async () => {},
       run: async (request) => {
         requests.push(request)
-        return { text: '{"items":[],"corrections":[],"confirmedIds":[]}', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1 } }
+        return { text: '{"readings":[],"items":[],"corrections":[],"confirmedIds":[]}', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1 } }
       },
     }
     for (const schema of Object.values(SCHEMAS)) {
       await generateText({ model: createAgentLanguageModel(provider, undefined, runner), prompt: '{}', maxRetries: 0, output: Output.object({ schema }) })
     }
-    expect(requests).toHaveLength(4)
+    expect(requests).toHaveLength(Object.keys(SCHEMAS).length)
     for (const request of requests) expect(strictProblems(request.jsonSchema)).toEqual([])
   })
 

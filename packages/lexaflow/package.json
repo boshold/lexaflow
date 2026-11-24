@@ -1,6 +1,6 @@
 {
   "name": "@bosdev/lexaflow",
-  "version": "0.10.1",
+  "version": "0.11.0",
   "description": "Translate and check i18n catalogs from the command line.",
   "license": "MIT",
   "homepage": "https://github.com/kboshold/lexaflow#install",

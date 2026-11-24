@@ -1,4 +1,4 @@
-import { prepareHumanReviews, ReleaseIdentitySchema, verifyGeneration } from './release.ts'
+import { humanReviewForm, prepareHumanReviews, ReleaseIdentitySchema, verifyGeneration } from './release.ts'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
@@ -267,8 +267,17 @@ describe('strict provenance, retained history and complete path gates', () => {
   })
 })
 
-describe('0.10 release evidence', () => {
-  const identity = ReleaseIdentitySchema.parse({ commit: '1'.repeat(40), packageName: '@bosdev/lexaflow-library', packageVersion: '0.10.0', packageSha256: 'a'.repeat(64), provider: 'anthropic', model: 'claude-haiku-5-5', corpusHash: frozenLinguisticCorpusHash })
+describe('stable release evidence', () => {
+  const identity = ReleaseIdentitySchema.parse({ commit: '1'.repeat(40), packageName: '@bosdev/lexaflow-library', packageVersion: '0.11.0', packageSha256: 'a'.repeat(64), provider: 'anthropic', model: 'claude-haiku-5-5', corpusHash: frozenLinguisticCorpusHash })
+  it('accepts stable major and minor releases and rejects malformed versions', () => {
+    for (const version of ['0.10.1', '0.11.0', '1.0.0']) {
+      expect(ReleaseIdentitySchema.safeParse({ ...identity, packageVersion: version }).success).toBe(true)
+    }
+    for (const version of ['1', 'v1.0.0', '01.0.0', '1.0.00', '0.11.0-rc.1']) {
+      expect(ReleaseIdentitySchema.safeParse({ ...identity, packageVersion: version }).success).toBe(false)
+    }
+  })
+
   function generation() {
     return { candidates: candidates().map(candidate => ({ ...candidate, version: identity.packageVersion })), provenance: identity }
   }
@@ -289,6 +298,14 @@ describe('0.10 release evidence', () => {
     expect(() => verifyGeneration(corpus, input, identity)).toThrow()
     input.candidates.push({ ...input.candidates[0]!, candidate: 'different' })
     expect(() => verifyGeneration(corpus, input, identity)).toThrow('duplicate fixture')
+  })
+  it('scopes blank response forms to the reviewed language and requires explicit ratings', () => {
+    const { request, bindings } = verifyGeneration(corpus, generation(), identity)
+    const items = request.items.filter(row => row.targetLocale === 'ja')
+    const form = humanReviewForm(items)
+    expect(form.assessments.map(row => row.opaqueId)).toEqual(items.map(row => row.opaqueId))
+    expect(form.assessments).toHaveLength(24)
+    expect(() => prepareHumanReviews([{ ...form, reviewer: 'fixture', independent: true }], bindings)).toThrow()
   })
   it('rejects repeated and cross-build reviews before producing records for storage', () => {
     const input = generation()

@@ -34,6 +34,7 @@ if (config.mode === 'preflight') {
   process.exit(0)
 }
 
+const streamStartedAt = Date.now()
 emit({ type: 'thread.started', thread_id: 'owned-fixture-thread' })
 if (config.mode === 'tool') {
   emit({ type: 'item.started', item: { id: 'owned-tool', type: 'command_execution', command: 'fixture-only' } })
@@ -47,5 +48,5 @@ if (config.mode === 'tool') {
 } else if (config.mode === 'close') {
   process.stdout.end()
 }
-record('ready.json', { pid: process.pid })
+record('ready.json', { pid: process.pid, streamStartedAt })
 setInterval(() => {}, 1000)

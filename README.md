@@ -108,6 +108,8 @@ LexaFlow writes `i18n/locales/de.json`, `i18n/locales/fr.json`, the source local
 
 Commit the config, source catalogs, generated catalogs, lock file, and Git attributes. To try an incremental update, change only `save` in the source and run `pnpm exec lexaflow translate --dry` again. You should see two pending translations, one per target locale.
 
+A short label can have two meanings. For an "Open" button, write `"open": { "$value": "Open", "$note": "Button that opens a saved project" }` in the source. Run `pnpm exec lexaflow validate` to catch hints attached to a misspelled key. Have a fluent reviewer check wording that controls access, deadlines or sharing. [Source hints](docs/source-hints-and-plurals.md#source-hints)
+
 ## Use the files in Nuxt
 
 In a Nuxt 4 app with `@nuxtjs/i18n` installed, open `nuxt.config.ts` and register the generated files with Nuxt i18n. Merge these options with your existing modules and locales.
@@ -185,6 +187,13 @@ Run `pnpm exec lexaflow <command> --help` for all options.
 | Upgrade or contribute | [Upgrade from 0.9](docs/migration-0.10.md) · [Changelog](CHANGELOG.md) · [Development](docs/development.md) |
 
 [Browse all documentation](docs/README.md)
+
+## Troubleshooting your first run
+
+| What you see | What to check |
+| --- | --- |
+| Translation reports that a credential is missing | Set the variable named in the error in your shell or project `.env`. For the Anthropic example above, use `ANTHROPIC_API_KEY`. Run `pnpm exec lexaflow translate --dry` to preview without credentials. |
+| A key stays pending | Run `pnpm exec lexaflow translate --check --json`. Find its locale, key, and reason in `pendingGroups`. For example, `missing` means that the target value is absent. Exit 3 means work remains. See [pending work and exit codes](docs/cli.md#exit-codes). |
 
 ## Privacy
 

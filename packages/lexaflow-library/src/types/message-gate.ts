@@ -2,6 +2,10 @@ import { z } from 'zod'
 import { QaConfigSchema } from '../config/qa-schema.js'
 import { SourcePathSchema } from './source-tree.js'
 
+export const MeaningConflictSchema = z.enum(['deadline', 'negation', 'permission', 'obligation', 'exception', 'numeric-boundary'])
+export const UnresolvedMeaningSchema = z.object({ id: z.string(), reason: MeaningConflictSchema })
+export type MeaningConflict = z.infer<typeof MeaningConflictSchema>
+
 export const MessageDiagnosticSchema = z.strictObject({
   code: z.string(),
   message: z.string(),

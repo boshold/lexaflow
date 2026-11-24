@@ -5,7 +5,6 @@ import { runGroupedPipeline, type GroupedPipelineContext } from '../../src/core/
 import { withUsage } from '../../src/core/usage.js'
 import { RunStoppedError } from '../../src/core/errors.js'
 import type { AdapterEstimate, TranslationAdapter, TranslateBatchRequest } from '../../src/types/adapter.js'
-import { runPipeline } from '../../src/core/engine.js'
 
 const logs = vi.hoisted(() => ({ warn: vi.fn() }))
 vi.mock('../../src/utils/logger.js', () => ({ createLogger: () => ({ warn: logs.warn, debug: vi.fn(), info: vi.fn(), error: vi.fn() }) }))
@@ -51,7 +50,7 @@ describe('grouped pipeline budget and retained engine contracts', () => {
   it('accepts nullable custom estimates and propagates unknown token totals offline', async () => {
     const f = await fixture()
     f.estimateOffline.mockResolvedValue(estimate({ inputTokens: null, outputTokens: null }))
-    const result = await runPipeline(f.context, { dry: true })
+    const result = await runGroupedPipeline(f.context, { dry: true })
     expect(result.estimate?.total).toMatchObject({ requests: 2, inputTokens: null, outputTokens: null })
     expect(f.createAdapter).not.toHaveBeenCalled()
   })
@@ -64,7 +63,7 @@ describe('grouped pipeline budget and retained engine contracts', () => {
       })
       return { translations: request.texts.map(text => ({ id: text.id, translatedValue: 'Bonjour' })), usage: { requests: 1, inputTokens: 5, outputTokens: 2, costUsd: billing === 'subscription' ? 0 : 0.1, paidEquivalentUsd: 0.1, model: 'test-model', billing } }
     })
-    const result = await runPipeline(f.context, { maxCost: 3 })
+    const result = await runGroupedPipeline(f.context, { maxCost: 3 })
     expect(result.usage?.perLocale.de).toMatchObject({ requests: 1, inputTokens: null, outputTokens: 2 })
     expect(result.usage?.total).toMatchObject({ requests: billing === 'paid' ? 1 : 2, inputTokens: null, paidEquivalentUsd: null })
     expect(f.adapter.translateBatch).toHaveBeenCalledTimes(billing === 'paid' ? 1 : 2)
@@ -73,7 +72,7 @@ describe('grouped pipeline budget and retained engine contracts', () => {
 
   it.each([
     { dry: false, priced: true }, { dry: true, priced: true }, { dry: false, priced: false }, { dry: true, priced: false },
-  ])('public runPipeline refuses an already supplied adapter estimate before requests: %j', async ({ dry, priced }) => {
+  ])('the grouped pipeline refuses an already supplied adapter estimate before requests: %j', async ({ dry, priced }) => {
     const f = await fixture(undefined, { targetLocales: ['de'] })
     const suppliedEstimate = vi.fn(async function (this: TranslationAdapter, request: TranslateBatchRequest) {
       expect(this).toBe(f.adapter)
@@ -81,7 +80,7 @@ describe('grouped pipeline budget and retained engine contracts', () => {
       return estimate({ costUsd: priced ? 5 : null, paidEquivalentUsd: priced ? 5 : null })
     })
     f.adapter.estimate = suppliedEstimate
-    const result = await runPipeline({ ...f.context, adapter: f.adapter, estimateOffline: undefined }, { dry, maxCost: 1 })
+    const result = await runGroupedPipeline({ ...f.context, adapter: f.adapter, estimateOffline: undefined }, { dry, maxCost: 1 })
     expect(result).toMatchObject({ translated: 0, pending: 1, failed: 0, sourceFilesWritten: 0, stopped: { reason: 'budget' } })
     expect(result.estimate?.total.paidEquivalentUsd).toBe(priced ? 5 : null)
     expect(suppliedEstimate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ targetLocale: 'de', texts: [expect.objectContaining({ key: 'hello' })] }))
@@ -93,13 +92,13 @@ describe('grouped pipeline budget and retained engine contracts', () => {
     if (dry) expect(await readdir(f.cwd)).toEqual(['source.json'])
   })
 
-  it.each([false, true])('public runPipeline estimates an admitted supplied adapter without a factory (dry=%s)', async dry => {
+  it.each([false, true])('the grouped pipeline estimates an admitted supplied adapter without a factory (dry=%s)', async dry => {
     const f = await fixture(undefined, { targetLocales: ['de'] })
     f.adapter.estimate = vi.fn(async function (this: TranslationAdapter) {
       expect(this).toBe(f.adapter)
       return estimate({ costUsd: 0.25, paidEquivalentUsd: 0.25 })
     })
-    const result = await runPipeline({ ...f.context, adapter: f.adapter, estimateOffline: undefined }, { dry, maxCost: 1 })
+    const result = await runGroupedPipeline({ ...f.context, adapter: f.adapter, estimateOffline: undefined }, { dry, maxCost: 1 })
     expect(result.stopped).toBeUndefined()
     expect(result.estimate?.total.paidEquivalentUsd).toBe(0.25)
     expect(result.translated).toBe(dry ? 0 : 1)
@@ -114,7 +113,7 @@ describe('grouped pipeline budget and retained engine contracts', () => {
     f.adapter.translateBatch = vi.fn<TranslationAdapter['translateBatch']>(async request => ({
       translations: request.texts.map(text => ({ id: text.id, translatedValue: `DE ${text.value}` })), diagnostics: [note],
     }))
-    const result = await runPipeline(f.context, {})
+    const result = await runGroupedPipeline(f.context, {})
     expect(result.diagnostics).toContainEqual(note)
   })
 
@@ -122,19 +121,19 @@ describe('grouped pipeline budget and retained engine contracts', () => {
     const range = { low: 0.3, mid: 0.4, high: 0.6, calibrated: false }
     const ranged = await fixture()
     ranged.estimateOffline.mockResolvedValue(estimate({ costUsd: 0.4, paidEquivalentUsd: 0.4, range }))
-    const stopped = await runPipeline(ranged.context, { dry: true, maxCost: 1 })
+    const stopped = await runGroupedPipeline(ranged.context, { dry: true, maxCost: 1 })
     expect(stopped.stopped).toMatchObject({ reason: 'budget', message: 'Estimate up to $1.20 exceeds budget $1.00; nothing sent' })
     expect(stopped.estimate?.perLocale.de?.range).toEqual(range)
 
     const plain = await fixture()
     plain.estimateOffline.mockResolvedValue(estimate({ costUsd: 0.4, paidEquivalentUsd: 0.4 }))
-    expect((await runPipeline(plain.context, { dry: true, maxCost: 1 })).stopped).toBeUndefined()
+    expect((await runGroupedPipeline(plain.context, { dry: true, maxCost: 1 })).stopped).toBeUndefined()
   })
 
-  it('public runPipeline keeps unpriced supplied subscription estimates advisory during dry runs', async () => {
+  it('the grouped pipeline keeps unpriced supplied subscription estimates advisory during dry runs', async () => {
     const f = await fixture(undefined, { targetLocales: ['de'] })
     f.adapter.estimate = vi.fn(async () => estimate({ costUsd: 0, paidEquivalentUsd: null, billing: 'subscription' }))
-    const result = await runPipeline({ ...f.context, adapter: f.adapter, estimateOffline: undefined }, { dry: true, maxCost: 1 })
+    const result = await runGroupedPipeline({ ...f.context, adapter: f.adapter, estimateOffline: undefined }, { dry: true, maxCost: 1 })
     expect(result.stopped).toBeUndefined()
     expect(result.estimate?.total).toMatchObject({ costUsd: 0, paidEquivalentUsd: null, billing: 'subscription' })
     expect(logs.warn).toHaveBeenCalledOnce()
@@ -143,10 +142,10 @@ describe('grouped pipeline budget and retained engine contracts', () => {
     expect(await readdir(f.cwd)).toEqual(['source.json'])
   })
 
-  it('public runPipeline check never invokes an already supplied adapter estimator', async () => {
+  it('the grouped pipeline check never invokes an already supplied adapter estimator', async () => {
     const f = await fixture(undefined, { targetLocales: ['de'] })
     f.adapter.estimate = vi.fn(async () => { throw new Error('Must not estimate') })
-    expect(await runPipeline({ ...f.context, adapter: f.adapter, estimateOffline: undefined }, { check: true, maxCost: 1 })).toMatchObject({ translated: 0, pending: 1 })
+    expect(await runGroupedPipeline({ ...f.context, adapter: f.adapter, estimateOffline: undefined }, { check: true, maxCost: 1 })).toMatchObject({ translated: 0, pending: 1 })
     expect(f.adapter.estimate).not.toHaveBeenCalled()
     expect(f.createAdapter).not.toHaveBeenCalled()
     expect(await readdir(f.cwd)).toEqual(['source.json'])
@@ -155,7 +154,7 @@ describe('grouped pipeline budget and retained engine contracts', () => {
   it('prefers the explicit offline estimator over the supplied adapter estimator', async () => {
     const f = await fixture(undefined, { targetLocales: ['de'] })
     f.adapter.estimate = vi.fn(async () => { throw new Error('Must not use fallback') })
-    await runPipeline({ ...f.context, adapter: f.adapter }, { dry: true })
+    await runGroupedPipeline({ ...f.context, adapter: f.adapter }, { dry: true })
     expect(f.estimateOffline).toHaveBeenCalledOnce()
     expect(f.adapter.estimate).not.toHaveBeenCalled()
     expect(f.createAdapter).not.toHaveBeenCalled()

@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import { createEngine, LexaflowConfigSchema, parseLock, type TranslateResult, type WatchSession } from '../../src/index.js'
-import { createWatcher } from '../../src/watch/index.js'
+import { createWatcher } from '../../src/watch/watcher.js'
 import { AiAdapter } from '../../src/adapters/ai/adapter.js'
 import { AiConfigSchema } from '../../src/adapters/ai/schema.js'
 import { countTokens } from '../../src/adapters/ai/tokens.js'
@@ -55,6 +55,7 @@ describe.skipIf(!posix)('subscription cleanup through repeated watch cycles', ()
     let completed = deferred<TranslateResult>()
     const held = deferred<void>()
     let session: WatchSession | undefined
+    let activeTranslation: Promise<TranslateResult> | undefined
     let calls = 0
     try {
       const home = join(cwd, 'home')
@@ -112,11 +113,12 @@ if (config.hold) {
         watch: { debounce: 100 }, translation: { batchSize: 1 },
       })
       const engine = createEngine(config, { cwd })
-      const deadlineAt = Date.now() + 12_000
+      const deadlineAt = mode === 'deadline' ? Date.now() + 12_000 : undefined
       const watcher = createWatcher({
         config, cwd, translateOptions: { deadlineAt, shutdownTimeoutMs: 600 },
         translate: async options => {
-          const result = await engine.translate(options)
+          activeTranslation = engine.translate(options)
+          const result = await activeTranslation
           results.push(result)
           completed.resolve(result)
           return result
@@ -127,10 +129,13 @@ if (config.hold) {
         () => ({ error: undefined, survivors: owned.filter(child => pidExists(child.pid)) }),
         (error: unknown) => ({ error, survivors: owned.filter(child => pidExists(child.pid)) }),
       )
+      function whileOpen<T>(ready: Promise<T>): Promise<T> {
+        return Promise.race([ready, closure.then(({ error }) => { throw error ?? new Error('Watcher closed before the native fixture was ready') })])
+      }
       expect(calls).toBe(0)
       for (const value of ['First', 'Second']) {
         await writeFile(source, JSON.stringify({ hello: value }))
-        expect(await completed.promise).toMatchObject({
+        expect(await whileOpen(completed.promise)).toMatchObject({
           translated: 2, failed: 0,
           usage: { total: { requests: 2, inputTokens: 14, outputTokens: 6, costUsd: 0 } },
         })
@@ -139,7 +144,7 @@ if (config.hold) {
         completed = deferred<TranslateResult>()
       }
       await writeFile(source, '{"hello":"Third"}')
-      await held.promise
+      await whileOpen(held.promise)
       expect(calls).toBe(6)
       expect(owned.filter(child => pidExists(child.pid)).map(child => child.kind).sort()).toEqual(['bridge', 'native'])
       const outputBefore = await readFile(join(cwd, 'out/de.json'), 'utf8')
@@ -155,7 +160,7 @@ if (config.hold) {
       const closed = await closure
       expect(closed.error).toEqual(mode === 'stop' ? undefined : expect.objectContaining({ code: 'DEADLINE_EXCEEDED' }))
       expect(closed.survivors, 'owned PIDs must exit before closed settles, without emergency cleanup').toEqual([])
-      expect(Date.now()).toBeLessThan(deadlineAt + 1500)
+      if (deadlineAt !== undefined) expect(Date.now()).toBeLessThan(deadlineAt + 1500)
       expect(await completed.promise).toMatchObject({
         translated: 1, pending: 1, failed: 0,
         usage: {
@@ -185,6 +190,7 @@ if (config.hold) {
       await session?.stop().catch(() => {})
       for (const child of owned) if (pidExists(child.pid)) process.kill(child.pid, 'SIGKILL')
       for (const child of owned) await expect.poll(() => pidExists(child.pid), { timeout: 5000 }).toBe(false)
+      await activeTranslation?.catch(() => {})
       await rm(cwd, { recursive: true, force: true })
     }
   }, 25_000)

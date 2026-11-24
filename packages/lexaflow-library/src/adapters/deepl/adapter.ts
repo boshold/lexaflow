@@ -12,6 +12,7 @@ import { createBatches } from './batcher.js'
 import { toDeepLSource, toDeepLTarget } from './locale.js'
 import { DeepLConfigSchema } from './schema.js'
 import { mapConcurrent } from '../../utils/concurrency.js'
+import { uncertainProviderCost } from '../../core/provider-receipt.js'
 import { withRetry } from '../../utils/retry.js'
 import { createLogger } from '../../utils/logger.js'
 import { ConfigError } from '../../core/errors.js'
@@ -67,6 +68,7 @@ export class DeepLAdapter implements TranslationAdapter {
     const translations: Array<{ id: string; translatedValue: string }> = []
     const errors: Array<{ id: string; error: string }> = []
     let billedCharacters = 0
+    let unknownProviderCost = false
 
     const settled = await mapConcurrent(
       allBatches,
@@ -99,6 +101,7 @@ export class DeepLAdapter implements TranslationAdapter {
         if (isExecutionStopped(result.reason) || this.translationConfig.failureMode === 'abort') {
           throw result.reason
         }
+        if (result.reason instanceof deepl.DeepLError && uncertainProviderCost(result.reason)) unknownProviderCost = true
         for (const text of allBatches[i]!.texts) {
           errors.push({
             id: text.id,
@@ -111,6 +114,7 @@ export class DeepLAdapter implements TranslationAdapter {
     return {
       translations,
       billedCharacters,
+      ...(unknownProviderCost && { unknownProviderCost }),
       ...(errors.length > 0 && { errors }),
       ...(this.quotaMessage !== undefined && { aborted: { reason: 'quota' as const, message: this.quotaMessage } }),
     }

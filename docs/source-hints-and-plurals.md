@@ -18,6 +18,8 @@ This page covers per-message hints in source files, plural generation and the vu
 }
 ```
 
+Run `lexaflow validate` to check that `$note`, `$maxLength`, `$raw` and `$countMessage` point to a source message. For example, if the message is `checkout.submit`, a sidecar spelled `checkout.sumbit.$maxLength` produces a `SOURCE_HINT_UNUSED` warning with its file and exact path. These hints apply to the named message, including its plural or gender variants.
+
 The AI adapter checks placeholders, linked messages, empty output, length limits, and required plural forms. Items that fail are retried after the locale's batches, collected into requests of up to 10 items, each with its earlier answer and the problem found. An item that fails again gets requests of its own until `translation.retries` is used up. Echoes keep their own path (see [Echo rejection](ai-providers.md#echo-rejection)), and with `translation.failureMode: 'abort'` items are retried at once.
 
 ## Plural generation

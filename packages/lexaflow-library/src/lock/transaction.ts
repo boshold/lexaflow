@@ -1,3 +1,4 @@
+import { providerReceiptSuffix } from '../core/provider-receipt.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
@@ -140,7 +141,7 @@ const reservedStagePattern = new RegExp(`(?:\\.lexaflow-${uuidPattern}\\.(?:stag
 
 /** Data and lock paths cannot occupy the transaction protocol's files or directories. */
 export function isReservedTransactionResource(resource: string): boolean {
-  return path.resolve(resource).split(path.sep).some(component => component.endsWith(journalSuffix)
+  return path.resolve(resource).split(path.sep).some(component => component.endsWith(journalSuffix) || component.endsWith(providerReceiptSuffix)
     || component.endsWith(writeResourceGuardPath('')) || reservedStagePattern.test(component))
 }
 
@@ -187,14 +188,14 @@ interface PreparedWrite {
 }
 
 function pruneRuntimeDocument(document: RuntimeValue, output: RuntimeTransactionOutput): RuntimeValue {
+  const written = output.groups.filter(group => output.values.has(group.id))
   for (const prune of output.prunes ?? []) {
     const address = SourcePathSchema.parse(prune.path)
     const current = readGroupedValue(document, address)
     // Removing a scalar leaf that blocks a new nested message (`a` -> `a.b`) is allowed.
     const blockingLeaf = prune.kind === 'property' && current.present && current.blockedAt === undefined
       && !isObjectRecord(current.value)
-    const overlaps = output.groups.some(group => output.values.has(group.id)
-      && isPathPrefix(address, group.runtimeKey)
+    const overlaps = written.some(group => isPathPrefix(address, group.runtimeKey)
       && (prune.kind === 'property' ? !blockingLeaf || group.runtimeKey.length === address.length : typeof group.runtimeKey[address.length] === 'number'
         && Number(group.runtimeKey[address.length]) >= prune.length))
     if (overlaps) throw new TransactionError('TRANSACTION_INVALID', output.snapshot.file, 'Pruned addresses cannot also receive values')
@@ -213,7 +214,7 @@ function pruneRuntimeDocument(document: RuntimeValue, output: RuntimeTransaction
       delete parent.value[key]
       // A namespace emptied by the prune gives way to a new leaf at its path (`a.b` -> `a`)
       let path = address.slice(0, -1)
-      while (path.length > 0 && output.groups.some(group => output.values.has(group.id) && isPathPrefix(group.runtimeKey, path))) {
+      while (path.length > 0 && written.some(group => isPathPrefix(group.runtimeKey, path))) {
         const empty = readGroupedValue(document, path)
         const holder = readGroupedValue(document, path.slice(0, -1))
         const last = path.at(-1)

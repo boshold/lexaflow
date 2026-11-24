@@ -161,8 +161,6 @@ export { loadLexaflowConfig, loadLexaflowConfigWithSources, loadAiProviderStatus
 export type { LoadConfigOptions, LoadedLexaflowConfig, AiProviderStatus } from './config/loader.js'
 export { ConfigLoadError } from './config/loader.js'
 
-// Watch
-
 // Utils
 export { createLogger, setLogLevel } from './utils/logger.js'
 
@@ -173,7 +171,7 @@ export { GroupEngineError } from './api/group-engine.js'
 export type { TargetState, LockGroup } from './lock/v8-schema.js'
 export { createGroupId, parseGroupId } from './utils/identity.js'
 export { GroupLockError } from './lock/v8-errors.js'
-export { inspectGroupedRecovery, recoverGroupedTransaction } from './core/grouped-recovery.js'
+export { inspectGroupedRecovery, inspectGroupedProviderCost, recoverGroupedTransaction, type GroupedRecoveryResult } from './core/grouped-recovery.js'
 export type { RecoveryResult, TransactionInspection } from './lock/recovery.js'
 
 export { getErrorUsage as getAdapterErrorUsage, withUsage as withAdapterUsage, totalEstimate } from './core/usage.js'

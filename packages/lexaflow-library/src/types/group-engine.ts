@@ -68,7 +68,7 @@ export interface WatchSession {
 
 export interface GroupEngineServices {
   translate(options?: TranslateOptions): Promise<TranslateResult>
-  validate(): Promise<ValidationResult>
+  validate(options?: { strict?: boolean }): Promise<ValidationResult>
   status(options?: StatusOptions): Promise<StatusResult>
   qa(options?: QaOptions): Promise<QaResult>
   review(options?: ReviewOptions): Promise<ReviewRunResult>

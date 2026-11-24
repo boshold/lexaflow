@@ -121,6 +121,20 @@ describe('public subscription adapter cleanup', () => {
     } finally { f.cleanup.resolve(); await pending }
   })
 
+  it('retains measured usage and the native cleanup failure after the SDK aborts', async () => {
+    const f = fixture()
+    const caller = new AbortController()
+    const pending = f.adapter.translateBatch({ sourceLocale: 'en', targetLocale: 'de', signal: caller.signal,
+      shutdownTimeoutMs: 1000, texts: [{ id: 'hello', key: 'hello', value: 'Hello' }] }).catch((error: unknown) => error)
+    await f.entered.promise
+    caller.abort()
+    await f.aborted.promise
+    f.cleanup.reject(observeUsageError(new ExecutionCleanupError(), [{ inputTokens: 7, outputTokens: 3 }]))
+    const error = await pending
+    expect(error).toBeInstanceOf(ExecutionCleanupError)
+    expect(getErrorUsage(error)).toMatchObject({ requests: 1, inputTokens: 7, outputTokens: 3, costUsd: 0 })
+  })
+
   it('reports failed cleanup rather than successful cancellation when a subscription never drains', async () => {
     const f = fixture()
     const caller = new AbortController()

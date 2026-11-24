@@ -65,6 +65,7 @@ function renderGroups(valid: GroupLock): string {
       const target = group.targets[locale]!
       const ordered = {
         valueHash: target.valueHash, inputHash: target.inputHash, origin: target.origin,
+        ...(target.meaningConflict ? { meaningConflict: target.meaningConflict } : {}),
         ...(target.count ? { count: true } : {}),
         ...(target.reviewed ? { reviewed: {
           valueHash: target.reviewed.valueHash, policyHash: target.reviewed.policyHash, checks: target.reviewed.checks,

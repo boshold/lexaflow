@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import { afterEach, describe, expect, it } from 'vitest'
 import { runGroupedPipeline } from '../../src/core/grouped-pipeline.js'
-import { inspectGroupedRecovery, recoverGroupedTransaction } from '../../src/core/grouped-recovery.js'
+import { inspectGroupedProviderCost, inspectGroupedRecovery, recoverGroupedTransaction } from '../../src/index.js'
 import { withWriteResources } from '../../src/lock/coordinator.js'
 import { cleanupProjects, project } from './project-fixture.js'
 
@@ -22,6 +22,58 @@ async function interrupted() {
 }
 
 describe('recovery outside the current config scope', () => {
+  it('preserves unknown charges through repeat recovery and requires explicit acknowledgement to retry', async () => {
+    const f = await project({ hello: 'Hello' }, { de: {} }, { lockFile: 'state/lock.json' })
+    const scope = { cwd: f.cwd, config: f.config }
+    const receipt = join(f.cwd, 'state', 'lock.json.lexaflow-provider-pending')
+    await mkdir(join(f.cwd, 'state'))
+    await writeFile(receipt, '')
+    expect(await inspectGroupedProviderCost(scope)).toBe(true)
+    expect(await runGroupedPipeline(f.context)).toMatchObject({ pending: 1, diagnostics: [{ code: 'PROVIDER_COST_UNKNOWN', severity: 'error' }] })
+    expect(f.calls).toHaveLength(0)
+    expect(await recoverGroupedTransaction(scope)).toEqual({ recovered: false, outcome: 'none', revision: null, providerCost: 'unknown' })
+    const other = { ...scope, config: { ...f.config, lockFile: 'state/other.json' } }
+    expect(await recoverGroupedTransaction(other, { acknowledgeProviderCost: true })).not.toHaveProperty('providerCost')
+    expect(await inspectGroupedProviderCost(scope)).toBe(true)
+    expect(await recoverGroupedTransaction(scope, { acknowledgeProviderCost: true })).toHaveProperty('providerCost', 'acknowledged')
+    expect(await inspectGroupedProviderCost(scope)).toBe(false)
+    expect(await recoverGroupedTransaction(scope, { acknowledgeProviderCost: true })).not.toHaveProperty('providerCost')
+    expect(await runGroupedPipeline(f.context)).toMatchObject({ translated: 1 })
+    expect(f.calls).toHaveLength(1)
+    expect(await inspectGroupedProviderCost(scope)).toBe(false)
+    await writeFile(receipt, '')
+    expect(await runGroupedPipeline(f.context)).toMatchObject({ pending: 0, diagnostics: [{ code: 'PROVIDER_COST_UNKNOWN', severity: 'warning' }] })
+    expect(f.calls).toHaveLength(1)
+    await writeFile(receipt, 'User data')
+    await expect(recoverGroupedTransaction(scope, { acknowledgeProviderCost: true })).rejects.toThrow('Unexpected file')
+    expect(await readFile(receipt, 'utf8')).toBe('User data')
+  })
+
+  it.each(['cancel', 'disconnect', 'deadline'] as const)('blocks replay when a dispatched request loses settlement on %s', async mode => {
+    const f = await project({ text: 'Charge' }, { de: {} })
+    const abort = new AbortController()
+    f.respond(async request => {
+      if (mode === 'cancel') abort.abort()
+      if (mode === 'deadline') await new Promise<void>(done => request.signal?.addEventListener('abort', () => done(), { once: true }))
+      throw Object.assign(new Error('Disconnected'), { code: 'ECONNRESET' })
+    })
+    const first = await runGroupedPipeline(f.context, mode === 'deadline' ? { deadlineAt: Date.now() + 2000 } : { signal: abort.signal })
+    expect(first.diagnostics).toContainEqual(expect.objectContaining({ code: 'PROVIDER_COST_UNKNOWN' }))
+    expect((await runGroupedPipeline(f.context)).diagnostics).toContainEqual(expect.objectContaining({ code: 'PROVIDER_COST_UNKNOWN', severity: 'error' }))
+    expect(f.calls).toHaveLength(1)
+  })
+
+  it.each([{ code: 'ENOTFOUND' }, { statusCode: 401 }])('permits retries of unsent or rejected requests', async fields => {
+    const f = await project({ text: 'Charge' }, { de: {} })
+    f.respond(() => { throw Object.assign(new Error('Rejected'), fields) })
+    for (let i = 0; i < 2; i++) {
+      const result = await runGroupedPipeline(f.context)
+      expect(result.failed).toBe(1)
+      expect(result.diagnostics.some(issue => issue.code === 'PROVIDER_COST_UNKNOWN')).toBe(false)
+    }
+    expect(f.calls).toHaveLength(2)
+  })
+
   it('a mutating run recovers a journal whose locale was removed from the config', async () => {
     const f = await interrupted()
     const config = { ...f.config, targetLocales: ['de'] }

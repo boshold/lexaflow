@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { executionShutdownDeadline, type ExecutionControl } from '../../../core/execution-control.js'
+import { ExecutionCleanupError, executionShutdownDeadline, type ExecutionControl } from '../../../core/execution-control.js'
 import { AgentError } from './errors.js'
 
 export interface OwnedSpawnOptions {
@@ -34,7 +34,7 @@ export function createOwnedProcesses(control: ExecutionControl) {
         await Promise.race([
           Promise.all(active.map(([, exited]) => exited)),
           new Promise<never>((_, reject) => {
-            timeout = setTimeout(() => reject(new AgentError('transient', 'Subscription process did not exit within shutdown deadline')), Math.max(0, deadline - Date.now()))
+            timeout = setTimeout(() => reject(new ExecutionCleanupError()), Math.max(0, deadline - Date.now()))
           }),
         ])
         for (const [child] of active) signalChild(child, 'SIGKILL')

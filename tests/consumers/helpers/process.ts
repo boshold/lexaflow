@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { lstat, mkdir, realpath, rm, symlink } from 'node:fs/promises'
+import { lstat, mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { delimiter, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -8,12 +8,20 @@ export const repositoryRoot = fileURLToPath(new URL('../../../', import.meta.url
 export const consumersRoot = join(repositoryRoot, 'tests/consumers')
 export const workRoot = join(consumersRoot, '.work')
 
+export function redactDiagnostic(value: string): string {
+  return value.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
+    .replace(/\bBearer\s+[^\s"']+/gi, 'Bearer [redacted]')
+    .replace(/\b(?:sk-[A-Za-z0-9_-]+|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b/g, '[redacted]')
+    .replace(/((?:["']?)(?:api[-_]?key|(?:access|refresh|auth)[-_]?token|token|password|secret|account[-_]?id|email)["']?\s*[=:]\s*)("(?:\\[\s\S]|[^"\\])*"?|'(?:\\[\s\S]|[^'\\])*'?|[^\s,;]+)/gi, '$1[redacted]')
+}
+
 export interface ProcessResult { code: number; stdout: string; stderr: string }
 export interface ProcessOptions {
   cwd: string
   env?: NodeJS.ProcessEnv
   timeoutMs?: number
   maxOutputBytes?: number
+  logFile?: string
 }
 
 export async function runProcess(command: string, args: string[], options: ProcessOptions): Promise<ProcessResult> {
@@ -21,6 +29,7 @@ export async function runProcess(command: string, args: string[], options: Proce
     const child = spawn(command, args, { cwd: options.cwd, env: options.env, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] })
     const stdout: Buffer[] = []
     const stderr: Buffer[] = []
+    const limit = options.maxOutputBytes ?? 2_000_000
     let bytes = 0
     let failure: Error | undefined
     let escalation: NodeJS.Timeout | undefined
@@ -35,14 +44,15 @@ export async function runProcess(command: string, args: string[], options: Proce
     }
     const timer = setTimeout(() => stop(new Error(`Consumer process exceeded ${options.timeoutMs ?? 60_000}ms`)), options.timeoutMs ?? 60_000)
     const collect = (chunks: Buffer[]) => (chunk: Buffer): void => {
+      const available = limit - bytes
+      if (available > 0) chunks.push(chunk.subarray(0, available))
       bytes += chunk.length
-      if (bytes > (options.maxOutputBytes ?? 2_000_000)) { stop(new Error('Consumer process output limit exceeded')); return }
-      chunks.push(chunk)
+      if (bytes > limit && failure === undefined) stop(new Error('Consumer process output limit exceeded'))
     }
     child.stdout.on('data', collect(stdout))
     child.stderr.on('data', collect(stderr))
     child.once('error', error => { failure = new Error('Consumer process could not start', { cause: error }) })
-    child.once('close', code => {
+    child.once('close', (code, signal) => {
       clearTimeout(timer)
       const drain = async (): Promise<void> => {
         if (process.platform === 'win32' || child.pid === undefined) return
@@ -64,11 +74,16 @@ export async function runProcess(command: string, args: string[], options: Proce
           await new Promise<void>(resolveTick => setTimeout(resolveTick, 10))
         }
       }
-      void drain().catch(error => { failure ??= error instanceof Error ? error : new Error('Consumer cleanup failed') }).finally(() => {
+      void drain().catch(error => { failure ??= error instanceof Error ? error : new Error('Consumer cleanup failed') }).then(async () => {
         if (escalation !== undefined) clearTimeout(escalation)
-        if (failure !== undefined) { reject(failure); return }
-        resolveResult({ code: code ?? 1, stdout: Buffer.concat(stdout).toString('utf8'), stderr: Buffer.concat(stderr).toString('utf8') })
-      })
+        const result = { code: code ?? 1, stdout: Buffer.concat(stdout).toString('utf8'), stderr: Buffer.concat(stderr).toString('utf8') }
+        if (options.logFile !== undefined) {
+          const status = failure?.message ?? (signal ? `Consumer process terminated by ${signal}` : `Consumer process exited with code ${result.code}`)
+          await writeFile(options.logFile, `${redactDiagnostic(result.stdout)}\n${redactDiagnostic(result.stderr)}\n${redactDiagnostic(status)}\n`, { mode: 0o600 })
+        }
+        if (failure !== undefined) throw failure
+        return result
+      }).then(resolveResult, reject)
     })
   })
 }

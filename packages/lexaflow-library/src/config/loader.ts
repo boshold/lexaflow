@@ -16,6 +16,8 @@ import type {
 import { resolveEnvVars } from '../utils/env.js'
 import { createLogger } from '../utils/logger.js'
 import type { LexaflowConfigInput } from '../api/define-config.js'
+import type { ValidationIssue } from '../types/validation.js'
+import { inspectConfigKeys } from './unknown-keys.js'
 import { normalizeAiFileConfig } from './ai-normalize.js'
 import { resolveAiProvider, resolveAiEstimateConfig, selectAiProvider } from './ai-provider.js'
 import type { AiProviderSelectionInput } from './ai-provider.js'
@@ -235,7 +237,7 @@ async function resolveLoadedAi(
 async function loadConfigSources(options: Pick<LoadConfigOptions, 'configFile' | 'cwd' | 'overrides'>) {
   const cwd = options.cwd ?? process.cwd()
 
-  const { config: fileConfig, _configFile: sharedFile } = await loadConfig<Partial<LexaflowConfig>>({
+  const { config: rawShared, _configFile: sharedFile } = await loadConfig<Partial<LexaflowConfig>>({
     name: 'lexaflow',
     cwd,
     configFile: options.configFile,
@@ -255,19 +257,23 @@ async function loadConfigSources(options: Pick<LoadConfigOptions, 'configFile' |
   const sharedDir = sharedFile !== undefined
     ? dirname(sharedFile)
     : options.configFile !== undefined ? dirname(resolve(cwd, options.configFile)) : cwd
-  const local = await loadLocalConfig(sharedDir)
+  const rawLocal = await loadLocalConfig(sharedDir)
   rejectRcFiles([cwd, sharedDir])
-  rejectUnsupportedKeys(fileConfig, sharedFile)
-  rejectUnsupportedKeys(local.config, local.file)
+  rejectUnsupportedKeys(rawShared, sharedFile)
+  rejectUnsupportedKeys(rawLocal.config, rawLocal.file)
+  const shared = inspectConfigKeys(rawShared, sharedFile)
+  const local = { ...inspectConfigKeys(rawLocal.config, rawLocal.file), file: rawLocal.file }
+  const overrides = inspectConfigKeys(options.overrides)
+  const fileConfig = shared.config
 
   const sharedAi = normalizeFileAi(fileConfig?.ai, sharedFile)
   const localAi = normalizeFileAi(local.config.ai, local.file)
-  const overridesAi = normalizeFileAi(options.overrides?.ai, undefined)
+  const overridesAi = normalizeFileAi(overrides.config?.ai, undefined)
   const mergedAi = sharedAi === undefined && localAi === undefined && overridesAi === undefined
     ? undefined
     : normalizeAiFileConfig(mergeReplacingArrays({}, overridesAi, localAi, sharedAi))
 
-  return { fileConfig, sharedFile, local, sharedDir, sharedAi, localAi, mergedAi }
+  return { fileConfig, sharedFile, local, sharedDir, sharedAi, localAi, mergedAi, overrides: overrides.config, configWarnings: [...shared.warnings, ...local.warnings, ...overrides.warnings] }
 }
 
 export interface AiProviderStatus {
@@ -296,6 +302,7 @@ export interface LoadedLexaflowConfig {
   config: LexaflowConfig
   cwd: string
   configFiles: string[]
+  configWarnings?: ValidationIssue[]
   createAdapter?: (config?: LexaflowConfig) => Promise<import('../types/adapter.js').TranslationAdapter>
   estimateConfig?: (config?: LexaflowConfig) => ReturnType<typeof resolveAiEstimateConfig>
 }
@@ -307,15 +314,15 @@ export async function loadLexaflowConfig(options: LoadConfigOptions = {}): Promi
 export async function loadLexaflowConfigWithSources(options: LoadConfigOptions = {}): Promise<LoadedLexaflowConfig> {
   const cwd = resolve(options.cwd ?? process.cwd())
   options = { ...options, cwd }
-  const { fileConfig, sharedFile, local, sharedDir, sharedAi, localAi, mergedAi } = await loadConfigSources(options)
+  const { fileConfig, sharedFile, local, sharedDir, sharedAi, localAi, mergedAi, overrides, configWarnings } = await loadConfigSources(options)
 
   const adapter = defaultAdapter({
-    adapter: options.overrides?.adapter ?? local.config.adapter ?? fileConfig?.adapter,
+    adapter: overrides?.adapter ?? local.config.adapter ?? fileConfig?.adapter,
     ai: mergedAi,
-    deepl: options.overrides?.deepl ?? local.config.deepl ?? fileConfig?.deepl,
+    deepl: overrides?.deepl ?? local.config.deepl ?? fileConfig?.deepl,
   })
   const { ai: _ai, deepl, ...rest } = {
-    ...mergeReplacingArrays({}, options.overrides ?? {}, local.config, fileConfig ?? {}, options.defaults ?? {}, buildConfigDefaults()),
+    ...mergeReplacingArrays({}, overrides ?? {}, local.config, fileConfig ?? {}, options.defaults ?? {}, buildConfigDefaults()),
     ...(adapter && { adapter }),
   }
   const resolvedBase = resolveEnvVars(rest)
@@ -346,6 +353,7 @@ export async function loadLexaflowConfigWithSources(options: LoadConfigOptions =
   const currentAi = (current: LexaflowConfig) => normalizeAiFileConfig(applyConfigEdits(mergedAi, initialAi, current.ai))
   const loaded: LoadedLexaflowConfig = {
     config, cwd,
+    configWarnings,
     configFiles: [sharedFile, local.file].filter((file): file is string => file !== undefined).map(file => resolve(cwd, file)),
     estimateConfig: (current = config) => resolveAiEstimateConfig(currentAi(current) ?? {}, { provider: options.aiProvider, model: options.aiModel, sources: { local: localAi, shared: sharedAi } }),
     createAdapter: async (current = config) => {

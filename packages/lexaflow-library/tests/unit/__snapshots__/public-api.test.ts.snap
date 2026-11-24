@@ -55,6 +55,7 @@ exports[`public API > exports exactly the supported runtime names 1`] = `
   "getAdapterErrorUsage",
   "hash",
   "importRuntimeCatalog",
+  "inspectGroupedProviderCost",
   "inspectGroupedRecovery",
   "isAiProvider",
   "leftoverWordCounts",

@@ -51,7 +51,7 @@ export const TranslateSchema = z.strictObject({
   }
 })
 export const StatusSchema = z.strictObject({ ...common, locales: list.optional() })
-export const ValidateSchema = z.strictObject(common)
+export const ValidateSchema = z.strictObject({ ...common, strict: z.boolean().optional() })
 export const AdoptSchema = z.strictObject({ ...common, locales: list, dry: z.boolean().optional(), resetLock: z.boolean().optional(), origin: z.enum(['baseline', 'machine']).optional() })
 export const QaSchema = z.strictObject({
   ...common, ...selection, since: OptionTextSchema.optional(), baseline: OptionTextSchema.optional(), writeBaseline: OptionTextSchema.optional(),
@@ -80,4 +80,4 @@ export const GlossarySuggestSchema = z.strictObject({
 })
 export const ProviderSchema = z.strictObject({ ...common, list: z.boolean().optional() })
 export const SetupGitSchema = z.strictObject({ ...common, command: OptionTextSchema.optional() })
-export const RecoverSchema = z.strictObject({ ...common, dryRun: z.boolean().optional() })
+export const RecoverSchema = z.strictObject({ ...common, dryRun: z.boolean().optional(), acknowledgeProviderCost: z.boolean().optional() })

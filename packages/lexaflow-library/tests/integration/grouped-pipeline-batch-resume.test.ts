@@ -23,11 +23,12 @@ function fakeClock(): RateLimitClock {
 }
 
 /** Synchronous model: records each prompt and answers every item */
-function syncModel(calls: string[]) {
+function syncModel(calls: string[], receipt: string) {
   return new MockLanguageModelV4({
     provider: 'anthropic.messages',
     modelId: 'claude-sonnet-5-5',
     doGenerate: async (options) => {
+      expect(await readFile(receipt, 'utf8')).toBe('')
       const prompt = options.prompt.filter(message => message.role === 'user').flatMap(message => message.content)
         .flatMap(part => part.type === 'text' ? [part.text] : []).join('')
       calls.push(prompt)
@@ -59,7 +60,7 @@ describe('grouped pipeline: Message Batch resume after a partial commit', () => 
     const priceLookup = ({ inputTokens, outputTokens }: { inputTokens: number; outputTokens: number }) => inputTokens + outputTokens === 0 ? 0 : 1
     const run = (calls: string[]) => {
       const adapter = new AiAdapter(AiConfigSchema.parse({ provider: 'anthropic', apiKey: 'not-a-real-key', tier: 'paid', model: 'claude-sonnet-5-5', review: false, batchSize: 1 }),
-        translationConfig({ concurrency: 1, retries: 1, failureMode: 'continue' }), { model: syncModel(calls), batchClient: client, clock: fakeClock(), priceLookup })
+        translationConfig({ concurrency: 1, retries: 1, failureMode: 'continue' }), { model: syncModel(calls, join(cwd, '.lexaflow-lock.json.lexaflow-provider-pending')), batchClient: client, clock: fakeClock(), priceLookup })
       vi.spyOn(adapter, 'checkStatus').mockResolvedValue({ available: true })
       const context: GroupedPipelineContext = { cwd, config, sources: [{ file: 'source.json', namespace: '' }], createAdapter: () => adapter }
       return context

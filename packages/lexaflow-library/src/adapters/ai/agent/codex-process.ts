@@ -2,7 +2,7 @@ import { chmod, mkdir, symlink, writeFile } from 'node:fs/promises'
 import { createServer, type Socket } from 'node:net'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { executionShutdownDeadline, type ExecutionControl } from '../../../core/execution-control.js'
+import { ExecutionCleanupError, executionShutdownDeadline, type ExecutionControl } from '../../../core/execution-control.js'
 import { baseAgentEnv } from './shared.js'
 import { AgentError } from './errors.js'
 import { createOwnedProcesses } from './owned-process.js'
@@ -114,11 +114,10 @@ export async function createCodexProcess(cwd: string, control: ExecutionControl,
         }
       } catch {
         socket.destroy()
-        void owner.close()
       }
     })
     socket.on('error', () => {})
-    socket.on('close', () => { sockets.delete(socket); void owner.close() })
+    socket.on('close', () => { sockets.delete(socket); void owner.close().catch(() => {}) })
   })
   try {
     await new Promise<void>((resolve, reject) => {
@@ -139,18 +138,19 @@ export async function createCodexProcess(cwd: string, control: ExecutionControl,
       closePromise ??= (async () => {
         closed = true
         const deadlineAt = executionShutdownDeadline(control)
-        await owner.close()
         for (const socket of sockets) socket.destroy()
-        await new Promise<void>(resolve => server.close(() => resolve()))
-        // SDK owns this byte bridge; observe its physical exit, including early iterator return.
-        await Promise.all([...bridgePids].map(pid => new Promise<void>((resolve, reject) => {
+        const serverClosed = new Promise<void>(resolve => server.close(() => resolve()))
+        // The SDK owns the bridge. Observe its exit alongside the native process under their shared deadline.
+        const bridgesExited = [...bridgePids].map(pid => new Promise<void>((resolve, reject) => {
           const check = () => {
             if (!processExists(pid)) { resolve(); return }
-            if (Date.now() >= deadlineAt) { reject(new AgentError('transient', 'Codex byte bridge did not exit within shutdown deadline')); return }
+            if (Date.now() >= deadlineAt) { reject(new ExecutionCleanupError()); return }
             setTimeout(check, 5)
           }
           check()
-        })))
+        }))
+        const results = await Promise.allSettled([owner.close(), serverClosed, ...bridgesExited])
+        for (const result of results) if (result.status === 'rejected') throw result.reason
       })()
       return closePromise
     },

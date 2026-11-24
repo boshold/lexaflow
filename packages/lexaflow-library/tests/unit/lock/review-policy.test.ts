@@ -19,6 +19,7 @@ describe('group review policy', () => {
     expect(reviewPolicyHash({ qa: { severity: { quotes: 'warning', invisible: 'warning' } } })).toBe(reviewPolicyHash({}))
     expect(reviewPolicyHash({ qa: { severity: { invisible: 'off' } } })).not.toBe(reviewPolicyHash({}))
     expect(reviewPolicyHash({ qa: { severity: { quotes: 'error' } } })).not.toBe(reviewPolicyHash({}))
+    expect(reviewPolicyHash({ reviewMeaning: false })).toBe(reviewPolicyHash({}))
     // Hashes of 0.8.7: review memory recorded then stays valid
     expect(reviewPolicyHash({})).toBe('b342d9c0976fdc04af6ead85f74fd94f826fb8adf1d5065a81e79f069de617c6')
     expect(reviewPolicyHash({ qa: { severity: { encoding: 'off' } }, glossary: { a: 'b' } })).toBe('eebdea81fda8426a84122f01482eefbb5e4a45092f49e9efd47d2656074a8342')
@@ -38,7 +39,7 @@ describe('group review policy', () => {
 
   it.each([
     { glossary: { Hallo: 'Hello' } }, { customInstructions: ['Use short sentences'] }, { formality: 'less' },
-    { checkRevision: '1' }, { qa: { pluralForms: { minLengthRatio: 0.7 } } },
+    { reviewMeaning: true }, { checkRevision: '1' }, { qa: { pluralForms: { minLengthRatio: 0.7 } } },
     { qa: { lengthRatio: { min: 0.4, max: 2 } } }, { qa: { unchangedAllowlist: ['Brand'] } },
     { qa: { leftover: { ignore: ['Brand'] } } }, { qa: { unchanged: { internationalShare: 0.7 } } },
     { qa: { inconsistent: { minOccurrences: 5 } } },

@@ -2,8 +2,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { Writable } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { importRuntimeCatalog, type SourceImportContext } from '../../../lexaflow-library/src/core/source-import.js'
-import { parseSourceFile } from '../../../lexaflow-library/src/parsers/detect.js'
+import { importRuntimeCatalog, parseSourceFile } from '@bosdev/lexaflow-library'
 import { createGroupedCommandHandlers } from '../../src/cli/grouped-commands.js'
 import { createJsonReporter } from '../../src/cli/json-reporter.js'
 
@@ -11,7 +10,7 @@ let root: string
 beforeEach(async () => { root = await fs.mkdtemp(path.join(process.cwd(), '.grouped-import-')) })
 afterEach(async () => { await fs.rm(root, { recursive: true, force: true }) })
 
-function harness(context: SourceImportContext = {}) {
+function harness(context: Parameters<typeof importRuntimeCatalog>[1] = {}) {
   let stdout = ''
   const reporter = createJsonReporter({ json: true, env: {}, isTTY: false,
     stdout: new Writable({ write(chunk: Buffer, _encoding, done) { stdout += chunk.toString(); done() } }),

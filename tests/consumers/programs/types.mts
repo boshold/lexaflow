@@ -1,6 +1,9 @@
-import { createEngine, defineConfig, type AdapterUsage, type LexaflowEngine, type TranslateOptions, type TranslateResult, type TranslationAdapter, type WatchSession } from '@bosdev/lexaflow-library'
+import { createEngine, defineConfig, type AdapterUsage, type AiProvider, type QaCheck, type LexaflowEngine, type TranslateOptions, type TranslateResult, type TranslationAdapter, type WatchSession } from '@bosdev/lexaflow-library'
 import { pluralRulesFor, type PluralRule } from '@bosdev/lexaflow-library/plural-rules'
+import { AI_PROVIDER_NAMES, REVIEW_CHECKS } from '@bosdev/lexaflow-library/option-values'
 
+export const providers: readonly AiProvider[] = AI_PROVIDER_NAMES
+export const checks: readonly QaCheck[] = REVIEW_CHECKS
 export const unknownUsage: AdapterUsage = {
   requests: 1, inputTokens: null, outputTokens: null, cacheReadTokens: null,
   costUsd: 0, paidEquivalentUsd: null, model: 'declaration-consumer', billing: 'subscription',
@@ -20,3 +23,11 @@ export async function stopSession(session: WatchSession): Promise<void> {
   await session.closed
 }
 export const plural: PluralRule | undefined = pluralRulesFor(['de'], undefined, { mode: 'cldr', decimals: 'last' }).de
+
+export async function inspectRecovery(context: import('@bosdev/lexaflow-library').GroupedRecoveryContext) {
+  const { inspectGroupedProviderCost, recoverGroupedTransaction } = await import('@bosdev/lexaflow-library')
+  const unknown: boolean = await inspectGroupedProviderCost(context)
+  const result = await recoverGroupedTransaction(context, { acknowledgeProviderCost: false })
+  const cost: 'unknown' | 'acknowledged' | undefined = result.providerCost
+  return { unknown, cost }
+}

@@ -10,6 +10,7 @@ import { emptyGroupLock, parseGroupLock } from '../lock/v8-codec.js'
 import { GroupLockError } from '../lock/v8-errors.js'
 import type { GroupLock } from '../lock/v8-schema.js'
 import type { MessageDiagnostic, MessagePolicy } from '../types/message-gate.js'
+import type { RuntimeGroup } from '../types/runtime-group.js'
 import type { SourceCatalog } from '../types/source-tree.js'
 import { OUTPUT_PATH_PRESETS, renderPathPattern } from '../utils/path-pattern.js'
 import { readOutputSnapshot, readSourceSnapshot, type OutputSnapshot, type SnapshotIO, type SourceSnapshot } from './output-snapshot.js'
@@ -33,6 +34,8 @@ export type InspectionLock = {
 export interface InspectionSnapshot {
   lock: InspectionLock
   sources: { snapshot: SourceSnapshot; catalog: SourceCatalog }[]
+  sourceGroups: RuntimeGroup[]
+  groups: RuntimeGroup[]
   outputs: OutputSnapshot[]
   diagnostics: MessageDiagnostic[]
   /** Group ids that an existing target value marks as count messages; pass to every further target group build */
@@ -94,6 +97,8 @@ export async function readInspectionSnapshot(request: InspectionRequest): Promis
     const sources: InspectionSnapshot['sources'] = []
     const outputs: OutputSnapshot[] = []
     const diagnostics: MessageDiagnostic[] = []
+    let groups: RuntimeGroup[] = []
+    let sourceGroups: RuntimeGroup[] = []
     let countHints: ReadonlySet<string> = new Set()
     let failure: { error: unknown } | undefined
     try {
@@ -105,7 +110,8 @@ export async function readInspectionSnapshot(request: InspectionRequest): Promis
       }
       const entries = sources.flatMap(source => source.catalog.entries)
       const trees = new Map(sources.map(source => [source.catalog.file, source.catalog.tree]))
-      for (const group of buildSourceRuntimeGroups(entries, trees, config)) {
+      sourceGroups = buildSourceRuntimeGroups(entries, trees, config)
+      for (const group of sourceGroups) {
         diagnostics.push(...validateCandidateGroup(group, renderSourceGroupedMessage(group),
           { ...request.policy, producer: 'source' }).diagnostics)
       }
@@ -135,7 +141,7 @@ export async function readInspectionSnapshot(request: InspectionRequest): Promis
         try { documents.set(file, parseGroupedDocument(Buffer.from(bytes).toString('utf8'))) } catch { /* reported by readOutputSnapshot */ }
       }
       countHints = countMessageHints(baseGroups, group => documents.get(group.outputPath), config)
-      const groups = countHints.size === 0 ? baseGroups : await Promise.all(buildRuntimeGroups(entries, trees, config, countHints)
+      groups = countHints.size === 0 ? baseGroups : await Promise.all(buildRuntimeGroups(entries, trees, config, countHints)
         .map(async group => ({ ...group, outputPath: await canonicalOutput(group.outputPath) })))
       const byFile = new Map<string, typeof groups>([...files.keys()].map(file => [file, []]))
       for (const group of groups) byFile.get(group.outputPath)?.push(group)
@@ -180,7 +186,7 @@ export async function readInspectionSnapshot(request: InspectionRequest): Promis
     if (abandoned) throw new InspectionSnapshotError('RECOVERY_REQUIRED', [...markers.keys()])
     if (failure !== undefined) throw failure.error
     if (request.mode === 'require-current-lock' && (lock.status === 'invalid' || lock.status === 'unsupported')) throw lock.error
-    return { lock, sources, outputs, diagnostics, countHints }
+    return { lock, sources, sourceGroups, groups, outputs, diagnostics, countHints }
   }
   throw new InspectionSnapshotError('CONCURRENT_MODIFICATION', [...paths])
 }

@@ -56,16 +56,16 @@ describe('estimateAiRequest', () => {
     expect(result).toMatchInlineSnapshot(`
       {
         "billing": "paid",
-        "costUsd": 0.000512,
-        "inputTokens": 474,
+        "costUsd": 0.000548,
+        "inputTokens": 510,
         "model": "google/translation-model",
         "outputTokens": 19,
-        "paidEquivalentUsd": 0.000512,
+        "paidEquivalentUsd": 0.000548,
         "range": {
           "calibrated": false,
-          "high": 0.0006656,
-          "low": 0.0004096,
-          "mid": 0.000512,
+          "high": 0.0007124,
+          "low": 0.00043840000000000003,
+          "mid": 0.000548,
         },
         "requests": 2,
       }

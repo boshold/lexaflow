@@ -45,3 +45,6 @@ Existing projects should ignore exactly these private artifacts; `init` and `loc
 ```
 
 Keep the normal translation lock and source/output artifacts tracked. Ignoring recovery files is not permission to delete them during recovery.
+## Downgrading from 0.11 to 0.10.1
+
+0.11 reads existing v8 locks. With `ai.reviewMeaning: true`, a review that withholds an existing translation can add a `meaningConflict` field to its target state. The 0.10.1 lock parser rejects that field. To roll back, restore the lock and catalogs together from the same pre-upgrade commit before running the older CLI.

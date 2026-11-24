@@ -149,6 +149,46 @@ describe('installed CLI consumer CI recipes', () => {
     await expect(readFile(join(cwd, 'requests.jsonl'))).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
+  it('recovers a killed installed writer before acknowledging possible duplicate provider charges', async () => {
+    const uninterrupted = await project()
+    const interrupted = await project()
+    const missing = ['--mode', 'missing', '--non-interactive', '--json']
+    for (const fixture of [uninterrupted, interrupted]) {
+      await writeFile(join(fixture.cwd, 'source.de.json'), JSON.stringify({ ...fixture.source, extra: 'Neu' }))
+      await writeFile(join(fixture.cwd, 'locales/en.json'), JSON.stringify({ ...await target(fixture.cwd, 'en'), human: 'Hand edited' }))
+    }
+    const reference = await uninterrupted.run(missing)
+    expect(reference.code, reference.stderr || reference.stdout).toBe(0)
+    const killed = await interrupted.run(missing, {
+      NODE_OPTIONS: `${interrupted.env.NODE_OPTIONS} --import=${join(workspace, 'programs/crash-after-locale.mjs')}`,
+    })
+    expect(killed.code).not.toBe(0)
+    const recover = (...options: string[]) => runProcess(binary, ['recover', '--json', ...options], interrupted)
+    const requests = () => readFile(join(interrupted.cwd, 'requests.jsonl'), 'utf8')
+    const before = await requests()
+    const inspection = await recover('--dry-run')
+    expect(JSON.parse(inspection.stdout)).toMatchObject({ pending: true, outcome: 'after', providerCost: 'unknown' })
+    const repaired = await recover()
+    expect(repaired.code).toBe(1)
+    expect(JSON.parse(repaired.stdout)).toMatchObject({ recovered: true, outcome: 'after', providerCost: 'unknown' })
+    const blocked = await interrupted.run(missing)
+    expect(blocked.code).toBe(1)
+    expect(Report.parse(JSON.parse(blocked.stdout)).diagnostics).toContainEqual({ code: 'PROVIDER_COST_UNKNOWN' })
+    expect(await requests()).toBe(before)
+    const accepted = await recover('--acknowledge-provider-cost')
+    expect(accepted.code).toBe(0)
+    expect(JSON.parse(accepted.stdout)).toMatchObject({ recovered: false, providerCost: 'acknowledged' })
+    expect(JSON.parse((await recover('--acknowledge-provider-cost')).stdout)).toEqual({ recovered: false, revision: null, outcome: 'none' })
+    expect((await interrupted.run(missing)).code).toBe(0)
+    for (const locale of ['de', 'en', 'fr', 'pl']) {
+      expect(await target(interrupted.cwd, locale)).toEqual(await target(uninterrupted.cwd, locale))
+    }
+    expect((await target(interrupted.cwd, 'en')).human).toBe('Hand edited')
+    expect(await readFile(join(interrupted.cwd, '.lexaflow-lock.json'), 'utf8')).toBe(await readFile(join(uninterrupted.cwd, '.lexaflow-lock.json'), 'utf8'))
+    const replayed = (await requests()).slice(before.length).trim().split('\n').map(line => z.object({ locale: z.string() }).parse(JSON.parse(line)).locale)
+    expect(replayed).toEqual(['fr', 'pl'])
+  })
+
   it('keeps both workflow templates inactive, guarded and artifact uploads unconditional', async () => {
     for (const name of ['translation-pr', 'translation-all']) {
       const text = await readFile(join(repositoryRoot, `examples/ci/${name}.yml`), 'utf8')

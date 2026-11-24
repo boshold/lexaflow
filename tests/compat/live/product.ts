@@ -45,7 +45,7 @@ export function budgetClaudeModel(model: LanguageModelV4, nativeBudget: NativeBu
       async doStream() { throw new Error('LIVE_NATIVE_STREAM_UNSUPPORTED') },
     }
 }
-export async function runLexaflow(directory: string, corpus: LinguisticCorpus, provider: 'anthropic' | 'claude-code' | 'codex', model: string, key: string | undefined, signal: AbortSignal, deadlineAt: number, nativeBudget?: NativeBudget, probe = false, workspace = liveWorkspace, pipePlurals: 'source' | 'cldr' = 'source'): Promise<unknown> {
+export async function runLexaflow(directory: string, corpus: LinguisticCorpus, provider: 'anthropic' | 'claude-code' | 'codex', model: string, key: string | undefined, signal: AbortSignal, deadlineAt: number, nativeBudget?: NativeBudget, probe = false, workspace = liveWorkspace, pipePlurals: 'source' | 'cldr' = 'source', targetLocale?: LinguisticCorpus['targetLocales'][number]): Promise<unknown> {
   const library = LexaflowModuleSchema.parse(await import(pathToFileURL(createRequire(join(workspace, 'package.json')).resolve('@bosdev/lexaflow-library')).href))
   library.setLogLevel(-999)
   await mkdir(directory, { recursive: true, mode: 0o700 })
@@ -66,7 +66,7 @@ export async function runLexaflow(directory: string, corpus: LinguisticCorpus, p
     adapter = new library.AiAdapter(ai, translation, { ...resolved, model: guarded, reviewModel: guarded, interpolation: { prefix: '{', suffix: '}' }, protectVueI18nSyntax: true, pipePlurals: true })
   }
   const engine = library.createEngine({
-    sourceLocale: corpus.sourceLocale, sourceFiles: ['source.json'], targetLocales: probe ? ['en'] : [...corpus.targetLocales], outputDir: 'output', outputFormat: 'vue-i18n',
+    sourceLocale: corpus.sourceLocale, sourceFiles: ['source.json'], targetLocales: probe ? ['en'] : targetLocale ? [targetLocale] : [...corpus.targetLocales], outputDir: 'output', outputFormat: 'vue-i18n',
     adapter, output: { pipePlurals }, interpolation: { prefix: '{', suffix: '}' },
     ai, translation,
   }, { cwd: directory })

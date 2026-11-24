@@ -4,13 +4,11 @@ import { dirname, resolve } from 'node:path'
 import { Command } from 'commander'
 import { consola, type ConsolaReporter } from 'consola'
 import { formatWithOptions } from 'node:util'
-import { AI_PROVIDER_NAMES, REVIEW_CHECKS, setLogLevel } from '@bosdev/lexaflow-library'
+import { AI_PROVIDER_NAMES, REVIEW_CHECKS } from '@bosdev/lexaflow-library/option-values'
 import type { GroupExecutionControl } from '@bosdev/lexaflow-library'
-import { initHandler } from './commands/init.js'
-import { lockMergeDriverHandler } from './commands/lock.js'
 import { toLogLevel } from '../options.js'
 import { exitAfterFlush, ignoreBrokenPipe } from './exit.js'
-import { createRuntimeHandlers, withCliExecutionControl } from './grouped-runtime.js'
+import type { createRuntimeHandlers } from './grouped-runtime.js'
 import type { SignalHandlingOptions } from './grouped-runtime.js'
 import type { GroupedCommandDependencies } from './grouped-commands.js'
 import { createJsonReporter, rawArgumentsRequestJson, rawArgumentsRequestVerbose, runReportedCommand } from './json-reporter.js'
@@ -54,6 +52,7 @@ let actionCode = 0
  * `immediate`: the command never reads the abort signal, so the first signal exits at once.
  */
 async function execute(commandOptions: CommandOptions, work: (handlers: ReturnType<typeof createRuntimeHandlers>) => Promise<number>, immediate = false): Promise<void> {
+  const { createRuntimeHandlers, withCliExecutionControl } = await import('./grouped-runtime.js')
   const configured = options.executionControl ?? options.dependencies?.executionControl
   const json = commandOptions.json === true
   const code = await withCliExecutionControl(executionControl => work(createRuntimeHandlers({ reporter: options.reporter, json, cwd, dependencies: options.dependencies, executionControl })), configured, { ...options.signals, immediate })
@@ -106,13 +105,15 @@ program
   .option('--batch-discard-pending', 'Drop only a recorded batch whose id was lost; batches with an id and their paid results stay')
   .option('--batch-adopt <id>', 'Id of the submitted batch when a crash lost it before it was recorded')
   .action(async (opts: CommandOptions) => {
+    const { setLogLevel } = await import('@bosdev/lexaflow-library')
     setLogLevel(toLogLevel(opts))
     await execute(opts, handlers => handlers.translate(opts))
   })
 
 program
   .command('validate')
-  .description('Validate source translation files')
+  .description('Validate config, source translation files and present output')
+  .option('--strict', 'Treat unknown config keys as errors')
   .option('--config <path>', 'Config file path override')
   .option('--json', 'Machine-readable JSON output')
   .action(async (opts: CommandOptions) => {
@@ -179,6 +180,7 @@ program
   .option('--quiet', 'Minimal output')
   .option('--config <path>', 'Config file path override')
   .action(async (opts: CommandOptions) => {
+    const { setLogLevel } = await import('@bosdev/lexaflow-library')
     setLogLevel(toLogLevel(opts))
     await execute(opts, handlers => handlers.review(opts))
   })
@@ -226,6 +228,7 @@ lock
   .argument('<ours>', 'Current version, receives the result (%A)')
   .argument('<theirs>', 'Other branch (%B)')
   .action(async (base: string, ours: string, theirs: string) => {
+    const { lockMergeDriverHandler } = await import('./commands/lock.js')
     await execute({}, () => lockMergeDriverHandler(base, ours, theirs, cwd), true)
   })
 
@@ -244,6 +247,7 @@ program
   .description('Finish or roll back a transaction an interrupted command left behind')
   .option('--config <path>', 'Config file path override')
   .option('--dry-run', 'Only show the interrupted transaction; change nothing')
+  .option('--acknowledge-provider-cost', 'Allow new requests after checking possible charges from the interrupted run')
   .option('--json', 'Machine-readable JSON output')
   .action(async (opts: CommandOptions) => {
     await execute(opts, handlers => handlers.recover(opts))
@@ -264,6 +268,7 @@ program
   .description('Initialize lexaflow config and example files')
   .option('--ci', 'CI mode (not supported for init)')
   .action(async (opts: CommandOptions) => {
+    const { initHandler } = await import('./commands/init.js')
     await execute(opts, async () => initHandler({ ci: opts.ci === true }, cwd), true)
   })
 
@@ -291,7 +296,7 @@ export async function run(args = process.argv.slice(2)): Promise<void> {
   let logFailure: { error: unknown } | undefined
   const logReporter: ConsolaReporter = {
     log(log) {
-      const pending = reporter.log(formatWithOptions({ colors: false }, ...log.args))
+      const pending = reporter.log(formatWithOptions({ colors: false }, ...log.args), log.level >= 3 ? 'stdout' : 'stderr')
       pendingLogs.add(pending)
       void pending.then(() => { pendingLogs.delete(pending) }, error => { pendingLogs.delete(pending); logFailure = { error } })
     },

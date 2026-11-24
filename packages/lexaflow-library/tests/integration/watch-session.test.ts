@@ -3,7 +3,7 @@ import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { createEngine, ExecutionStoppedError, LexaflowConfigSchema, parseLock, type TranslateResult, type TranslationAdapter, type WatchSession } from '../../src/index.js'
-import { createWatcher } from '../../src/watch/index.js'
+import { createWatcher } from '../../src/watch/watcher.js'
 
 const directories: string[] = []
 const sessions: WatchSession[] = []

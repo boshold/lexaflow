@@ -34,7 +34,7 @@ What is sent:
 - `--min-severity warning` sends only findings of severity `warning` or `error`, also for named checks and for `leftover`. `review --checks unchanged --min-severity warning` reviews the likely untranslated values without the international words.
 - Values with a `placeholders`, `literal` or `pipe-plurals` finding are never sent: review cannot repair them safely. Rerun them with `translate --force --keys`. They are counted as `structural`, as are values whose placeholders do not match the source.
 - Never values of a [hand-written locale](adopting.md#hand-written-locales); they are counted as `handWritten`.
-- Only current, structurally safe, unprotected groups: the target lock state must match current input and the whole observed value. Pending groups, drift, and human/baseline/adopted values are skipped and counted. Preserve mode leaves these unresolved until deliberate acceptance or replacement; translation does not automatically overwrite them.
+- The target lock must match the current input and the whole output value. Review skips and counts groups with missing or stale lock data, external edits, or human/baseline/adopted values. If a recorded meaning conflict is the only reason a group is pending, `ai.reviewMeaning: true` lets review retry it when it has a selected QA finding.
 
 The review model gets the flagged review prompt whatever `ai.review` is set to: a flag can be a false positive, and only what a real flag points to may change. Values with the same source and context but different existing translations are reviewed as separate items. Corrections preserve placeholder multiplicity, literals, linked messages and required plural forms. Only runtime-proven singleton count slots may omit their count token; a collapsed wording for every count retains it. Invalid or source-echoing corrections are dropped and the old value stays. Placeholders keep their place also when the existing value orders them differently from the source.
 
@@ -59,7 +59,9 @@ When to use which:
 - `review` for values that `qa` flags: a glossary term, a word left in the source language, wrong capitalization. Good values stay byte-identical.
 - `translate --force --keys <pattern>` for structural problems (placeholders, plural forms) or when you want new translations of a whole area. It translates from scratch and rewords values that were fine.
 
-Cost: one review request per `batchSize` reviewed values with the review model (`ai.reviewModel`, else `ai.model`). Requests, including failed attempts, can incur charges. `--dry` reports the exact number of values a run would send (`toReview`); the cost is an estimate from the real payload. A stronger review model costs more per value but sends far fewer values than a forced retranslation. The run stops before sending when the estimate exceeds the cap (exit code 4); a cap reached during the run keeps the corrections written so far. Only the `ai` adapter can review; with `deepl` the command exits with code 2.
+Each batch of reviewed values uses one review request. With `ai.reviewMeaning: true`, recognized constraints can add an independent reading request. If the response omits readings, LexaFlow requests the missing IDs once. With translation retries enabled, a verified contradiction or inconsistent decision can trigger one additional review of the affected items.
+
+All requests use `ai.reviewModel` or fall back to `ai.model`. Failed attempts can incur charges. Use `review --dry` to see how many values would be sent (`toReview`) and their estimated cost. The run exits with code 4 if the estimate exceeds the cap. If the run reaches the cap partway through, it keeps corrections already written. The `review` command requires the `ai` adapter and exits with code 2 for `deepl`.
 
 ## Reviewing only flagged items
 
@@ -82,3 +84,15 @@ qa: {
 ```
 
 The `qa` section applies: `lengthRatio`, `unchangedAllowlist`, and `severity` set to `'off'` to skip a check. The log reports per locale how many items were flagged and how many review requests were sent, and the usage report after `translate` prints `Review flagged es: 12 of 340 item(s)` (`reviewFlagged` in the result of `engine.translate()`). The `--dry` estimate cannot know the real share, so it assumes that 2 percent of the items are flagged (`ai.reviewFlaggedShare`, a number from 0 to 1) and says so; the `leftover` trigger does not change that assumption. Set the share from the `Review flagged` lines of earlier runs.
+
+### Meaning conflicts during translation
+
+To try experimental checks for deadlines, negation, permissions, obligations, exceptions and numeric limits, set `reviewMeaning: true` in your existing `ai` config. It defaults to `false`. During translation the checks run with `review: true` or `review: 'flagged'`. The standalone `lexaflow review` command also uses them on selected QA findings.
+
+When the reviewer cannot resolve a contradiction, LexaFlow reports `MEANING_UNRESOLVED` with the key, locale and constraint. The group stays pending. Existing output stays in place. A new group gets output when it passes.
+
+The reviewer tests sensitive wording with a concrete example and reports whether the same claim is true in the source and translation. For recognized deadlines, permissions, obligations, conditions and negations, a separate request reads each distinct source, translation and proposed correction in isolation. LexaFlow compares the readings and keeps the original if a proposed change fails that comparison and the original passes. Built-in checks also catch some explicit clock and numeric boundary changes and polarity changes in send actions across German, English, Polish, and Japanese. With `review: 'flagged'`, a recognized contradiction triggers a review. Other checks in flagged mode apply to the items selected for review. With review disabled the guard makes no calls.
+
+Run `pnpm exec lexaflow translate --check --json` to find pending groups. A conflict recorded for an existing output has the pending reason `meaning`. It stays pending with default AI review, including `--force`. In flagged mode, skipping a group leaves its recorded conflict open. A new group without a previous output has no lock target to carry a conflict and stays pending as `missing`.
+
+To retry a recorded conflict, check the source and its context, set both `ai.review` and `ai.reviewMeaning` to `true`, then rerun `translate`. If the group has a QA finding, you can also run `lexaflow review` with `ai.reviewMeaning: true` and select that finding. To keep wording you have checked yourself, adopt the reviewed output.

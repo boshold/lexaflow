@@ -51,6 +51,13 @@ describe('AI prompt builder', () => {
     expect(instructions).toContain('A glossary translation takes the grammatical form the sentence needs')
   })
 
+  it('keeps action roles, message intent and inclusive limits explicit during generation', () => {
+    const instructions = buildInstructions(config())
+    expect(instructions).toContain('same actor, action and object')
+    expect(instructions).toContain('user instruction as an instruction and a system status as a status')
+    expect(instructions).toContain('whether a time or quantity limit includes its endpoint')
+  })
+
   it('treats additions as errors in review and inflects a glossary term in a flagged correction', () => {
     expect(buildReviewInstructions(config(), undefined, false)).toContain('Words, qualifiers, or product types that are not in the source are a real error.')
     expect(buildReviewInstructions(config(), undefined, false)).not.toContain('insert the term in the grammatical form')

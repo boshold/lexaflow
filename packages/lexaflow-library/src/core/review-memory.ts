@@ -1,7 +1,7 @@
 import type { QaCheck, QaFinding } from '../types/qa.js'
+import { REVIEW_CHECKS } from '../option-values.js'
 
-/** Checks whose findings `review` sends: the text checks, `leftover` and `inconsistent` */
-export const REVIEW_CHECKS = ['glossary', 'unchanged', 'length', 'capitalization', 'encoding', 'script', 'alphabet', 'leftover', 'inconsistent', 'plural-forms', 'quotes', 'invisible'] as const satisfies readonly QaCheck[]
+export { REVIEW_CHECKS }
 
 /** `leftover` triggers a review at any severity: noisy as a CI gate, cheap as a review trigger */
 const ANY_SEVERITY: ReadonlySet<QaCheck> = new Set(['leftover'])

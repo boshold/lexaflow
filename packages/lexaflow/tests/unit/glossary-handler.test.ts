@@ -89,6 +89,27 @@ describe('glossary suggest', () => {
     expect(test.stderr()).toContain('Warning: tr: most suggestions equal the es reference')
   })
 
+  it('sorts saved glossary terms and keeps existing translations on duplicate keys', async () => {
+    const out = join(dir, 'terms.json')
+    writeFileSync(out, JSON.stringify({ Peach: 'Melocotón', Apricot: 'Albaricoque' }))
+    const test = harness(result({ added: { es: { Zebra: 'Cebra', Apricot: 'Duplicado', Banana: 'Plátano' } } }))
+    expect(await test.suggest({ locales: 'es', out })).toBe(0)
+    expect(Object.entries(JSON.parse(readFileSync(out, 'utf8')))).toEqual([
+      ['Apricot', 'Albaricoque'], ['Banana', 'Plátano'], ['Peach', 'Melocotón'], ['Zebra', 'Cebra'],
+    ])
+  })
+
+  it('reports unchanged files and individual term errors without overwriting translations', async () => {
+    const out = join(dir, 'terms.json')
+    const original = '{"Save":"Guardar"}'
+    writeFileSync(out, original)
+    const test = harness(result({ added: {}, errors: [{ locale: 'es', term: 'Invoice', error: 'No valid translation' }] }))
+    expect(await test.suggest({ locales: 'es', out: 'terms.json' })).toBe(1)
+    expect(test.stdout()).toBe('Nothing to add; terms.json unchanged\n')
+    expect(test.stderr()).toBe('2 candidate term(s) from the source\n[es] Invoice: No valid translation\n')
+    expect(readFileSync(out, 'utf8')).toBe(original)
+  })
+
   it('writes YAML for a .yaml file', async () => {
     expect(await harness().suggest({ locales: 'es', out: 'glossary.yaml', wrap: true })).toBe(0)
     expect(readFileSync(join(dir, 'glossary.yaml'), 'utf-8')).toBe('es:\n  Invoice: Factura\n')
@@ -115,6 +136,7 @@ describe('glossary suggest', () => {
   it('--dry writes nothing and needs no provider', async () => {
     const test = harness(result({ added: {}, pending: 2 }))
     expect(await test.suggest({ locales: 'es', out: 'glossary.json', dry: true })).toBe(0)
+    expect(test.stdout()).toBe('Dry run: 2 term(s) to translate; nothing sent, glossary.json not written\n')
     expect(test.suggestGlossary).toHaveBeenCalledWith(expect.objectContaining({ dry: true }))
     expect(test.engineFactory).toHaveBeenCalledWith(expect.objectContaining({ requireAiProvider: false }))
     expect(existsSync(join(dir, 'glossary.json'))).toBe(false)
@@ -163,5 +185,27 @@ describe('glossary suggest', () => {
     expect(await test.suggest({ locales: 'es', out: 'glossary.json' })).toBe(2)
     expect(test.stderr()).toContain('expected { "<term>": "<translation>" } or { "<locale>"')
     expect(test.suggestGlossary).not.toHaveBeenCalled()
+  })
+
+  it('preserves a malformed glossary and stops before requesting suggestions', async () => {
+    const file = join(dir, 'glossary.json')
+    const original = '{"private glossary entry":'
+    writeFileSync(file, original)
+    const test = harness(result(), { json: true })
+    expect(await test.suggest({ locales: 'es', out: file })).toBe(2)
+    expect(JSON.parse(test.stdout()).error).toEqual({ code: 'GLOSSARY_INVALID', file, message: `${file}: cannot be read or parsed` })
+    expect(test.stderr()).not.toContain('private glossary entry')
+    expect(test.suggestGlossary).not.toHaveBeenCalled()
+    expect(readFileSync(file, 'utf8')).toBe(original)
+  })
+
+  it('identifies the output path when writing the glossary fails', async () => {
+    const parent = join(dir, 'catalog')
+    writeFileSync(parent, 'existing catalog')
+    const file = join(parent, 'glossary.json')
+    const test = harness(result(), { json: true })
+    expect(await test.suggest({ locales: 'es', out: file })).toBe(1)
+    expect(JSON.parse(test.stdout()).error).toEqual({ code: 'WRITE_FAILED', file, message: `Glossary file could not be written: ${file}` })
+    expect(readFileSync(parent, 'utf8')).toBe('existing catalog')
   })
 })

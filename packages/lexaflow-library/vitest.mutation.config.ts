@@ -18,7 +18,8 @@ export default defineConfig({
       'tests/unit/**/*.test.ts',
       // The lock core is tested on the file system here; the unit suite barely reaches it
       ...['lock-coordinator', 'group-transaction', 'transaction-recovery', 'recovery-scope', 'coherent-read', 'guard-liveness',
-        'leftover-fixture', 'grouped-review', 'term-notes', 'fused-links',
+        'grouped-pipeline', 'grouped-pipeline-inline-review', 'grouped-pipeline-budget',
+        'grouped-pipeline-batch-resume', 'grouped-pipeline-batch', 'leftover-fixture', 'grouped-review', 'term-notes', 'fused-links',
         'output-path-pattern', 'leaf-to-namespace', 'estimate-calibration-fixture', 'count-label-upgrade', 'pending-groups',
         'group-lock-merge', 'source-import', 'plural-edge-whitespace', 'reset-lock-scope', 'write-failure-isolation', 'plural-profile-runtime']
         .map(name => `tests/integration/${name}.test.ts`),

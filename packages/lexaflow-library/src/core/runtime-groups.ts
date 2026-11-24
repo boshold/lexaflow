@@ -175,6 +175,11 @@ function buildGroups(
   }
 
   const groups: RuntimeGroup[] = []
+  const vue = config.outputFormat !== 'i18next'
+  const pipeMode = config.output.pipePlurals ?? 'source'
+  const decimals = config.output.pluralDecimals ?? 'last'
+  const countVariables = [...new Set(config.output.countVariables ?? DEFAULT_COUNT_VARIABLES)].sort(compareCodeUnits)
+  const targetLocales = [...new Set(locales)].sort(compareCodeUnits)
   for (const family of families.values()) {
     family.sort(memberOrder)
     const first = family[0]
@@ -183,10 +188,6 @@ function buildGroups(
     if (structured && family.some(member => member.entry.pluralForm === undefined)) {
       fail(first.entry, 'A runtime leaf cannot combine $value and structured plural members', true)
     }
-    const vue = config.outputFormat !== 'i18next'
-    const pipeMode = config.output.pipePlurals ?? 'source'
-    const decimals = config.output.pluralDecimals ?? 'last'
-    const countVariables = [...new Set(config.output.countVariables ?? DEFAULT_COUNT_VARIABLES)].sort(compareCodeUnits)
     const tokens = tokenize(first.entry.value, config.interpolation, { protectVueI18nSyntax: vue }).tokenized
     const sourceForms = structured ? family.length : vue ? countPipePluralForms(tokens) : 1
     const override = first.entry.countMessage
@@ -200,7 +201,7 @@ function buildGroups(
     const sourceCategories = family.flatMap(member => member.entry.pluralForm === undefined ? [] : [member.entry.pluralForm])
     const basePath = first.logicalPath
 
-    for (const locale of [...new Set(locales)].sort(compareCodeUnits)) {
+    for (const locale of targetLocales) {
       let requiredForms: PluralForm[] = [...sourceCategories]
       let targetForms = sourceForms
       let sourceFormIndices: readonly number[] | undefined
@@ -322,9 +323,9 @@ function canonicalJsonPart(value: unknown): string | undefined {
   }
   const prototype: unknown = Object.getPrototypeOf(value)
   if (prototype !== Object.prototype && prototype !== null) return undefined
-  const entries = new Map<string, unknown>(Object.entries(value))
-  for (const key of [...entries.keys()].sort(compareCodeUnits)) {
-    const part = canonicalJsonPart(entries.get(key))
+  const entries: [string, unknown][] = Object.entries(value)
+  for (const [key, child] of entries.sort(([left], [right]) => compareCodeUnits(left, right))) {
+    const part = canonicalJsonPart(child)
     if (part === undefined) return undefined
     parts.push(`${JSON.stringify(key)}:${part}`)
   }

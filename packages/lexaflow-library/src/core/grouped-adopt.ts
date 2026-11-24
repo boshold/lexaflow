@@ -103,7 +103,7 @@ export async function adoptGroupedOutputs(context: GroupedAdoptContext, input: A
         if (machine && sameValue && state?.origin === 'machine') { counts.unchanged++; continue }
         // A baseline keeps its recorded input, so a source change since adoption stays pending.
         if (machine && sameValue && state?.origin === 'baseline') { add(group.id, { ...state, origin: 'machine' }); continue }
-        if (sameValue && state.inputHash === inputHash && (!group.countMessage || state.count)) {
+        if (sameValue && !state.meaningConflict && state.inputHash === inputHash && (!group.countMessage || state.count)) {
           counts.unchanged++
           continue
         }

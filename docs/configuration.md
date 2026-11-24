@@ -18,6 +18,8 @@ export default defineConfig({
 })
 ```
 
+Run `pnpm exec lexaflow validate` to check your config. Unknown options carry the rule `CONFIG_UNKNOWN_KEY`, the file and the full key path. For example, `outputDri` suggests `outputDir`. Use `validate --strict` in CI to fail on these warnings. The library supports the same check with `engine.validate({ strict: true })`.
+
 ## Files and locales
 
 | Field | Default | Purpose |

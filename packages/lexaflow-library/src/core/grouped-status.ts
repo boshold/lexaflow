@@ -1,7 +1,7 @@
+import { validateTargetLocales } from './locale-list.js'
 import { relative, resolve } from 'node:path'
 import { ZodError } from 'zod'
-import { UsageError } from './errors.js'
-import { SourceCatalogError } from './source-catalog.js'
+import { SourceCatalogError, unusedSourceHints } from './source-catalog.js'
 import { OutputSnapshotError } from './output-snapshot.js'
 import { validateCandidateGroup, type MessagePolicy } from './message-gate.js'
 import { detectLinkedMessages } from './tokenizer.js'
@@ -10,7 +10,6 @@ import type { StatusOptions } from '../types/engine.js'
 import type { ValidationResult } from '../types/validation.js'
 import { readInspectionSnapshot, type InspectionRequest, type InspectionSnapshot } from './inspection-snapshot.js'
 import { planMessageWork } from './work-planner.js'
-import { buildSourceRuntimeGroups } from './runtime-groups.js'
 import { validate } from './validator.js'
 import { listPendingGroups } from './pending-groups.js'
 
@@ -70,13 +69,11 @@ export function createGroupedInspectionServices(context: GroupedInspectionContex
   return {
     status: async (options = {}) => {
       const { config, snapshot } = await inspectGrouped(context, 'require-current-lock')
-      const unknown = options.locales?.filter(locale => !config.targetLocales.includes(locale)) ?? []
-      if (unknown.length > 0) throw new UsageError(`status: not a target locale: ${unknown.join(', ')}`)
+      validateTargetLocales('status', options.locales, config.targetLocales)
       const plan = inspectionPlan(snapshot, config.handWrittenLocales, options, config.translation.humanEdits)
       const pending = listPendingGroups(plan.pending)
       return {
-        totalKeys: buildSourceRuntimeGroups(snapshot.sources.flatMap(source => source.catalog.entries),
-          new Map(snapshot.sources.map(source => [source.catalog.file, source.catalog.tree])), config).length,
+        totalKeys: snapshot.sourceGroups.length,
         locales: config.targetLocales.filter(locale => !options.locales || options.locales.includes(locale)).map(locale => {
           const metrics = plan.locales[locale]
           const translated = metrics?.present ?? 0
@@ -103,6 +100,7 @@ export function createGroupedInspectionServices(context: GroupedInspectionContex
       const result = validate(snapshot.sources.flatMap(source => source.catalog.entries),
         { ...config.validation, keyCollisions: false, orphanedKeys: 'ignore' })
       result.errors = result.errors.filter(issue => !['keySeparator', 'duplicateKeys'].includes(issue.rule))
+      result.warnings = result.warnings.concat(snapshot.sources.flatMap(source => unusedSourceHints(source.catalog, cwd)))
       const files = new Map(snapshot.outputs.flatMap(output => output.diagnostics.map(diagnostic => [diagnostic, relative(cwd, output.file)] as const)))
       for (const diagnostic of snapshot.diagnostics) {
         if (diagnostic.code === 'SOURCE_VALUE_EMPTY') continue

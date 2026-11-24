@@ -1,9 +1,10 @@
+import { validateTargetLocales } from './locale-list.js'
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { z } from 'zod'
 import { createLogger } from '../utils/logger.js'
-import { resolveGroupReviewPolicy } from '../api/group-engine.js'
+import { canResolveMeaningConflict, resolveGroupReviewPolicy } from '../api/group-engine.js'
 import { finalizeGroupedMessage, projectSourceGroupedMessage } from '../emitters/grouped.js'
 import { escapeVueI18nLiteral } from '../emitters/utils.js'
 import { withWriteResources, type WriteLease } from '../lock/coordinator.js'
@@ -14,6 +15,7 @@ import type { TargetState } from '../lock/v8-schema.js'
 import type { AdapterEstimate, ReviewRequest, TranslationAdapter } from '../types/adapter.js'
 import type { ReviewLocaleResult } from '../types/engine.js'
 import { GroupConfigSchema, type GroupConfig, type GroupDiagnostic, type GroupEngineServices, type ReviewOptions, type ReviewRunResult } from '../types/group-engine.js'
+import { UnresolvedMeaningSchema } from '../types/message-gate.js'
 import type { QaCheck } from '../types/qa.js'
 import { RuntimeGroupSchema, type ObservedRuntimeGroup } from '../types/runtime-group.js'
 import { providerSetupDiagnostic, UsageError } from './errors.js'
@@ -70,6 +72,7 @@ async function snapshot(file: string): Promise<TransactionSnapshot> {
   }
 }
 const ResponseSchema = z.object({
+  unresolvedMeaning: z.array(UnresolvedMeaningSchema).optional(),
   corrections: z.array(z.object({ id: z.string(), translatedValue: z.string() })), confirmedIds: z.array(z.string()),
   failed: z.number().int().nonnegative(), dropped: z.number().int().nonnegative(), notSent: z.number().int().nonnegative(),
 })
@@ -106,8 +109,7 @@ async function reviewControlledMessages(context: GroupedReviewContext, options: 
   const cwd = resolve(context.cwd ?? process.cwd())
   const parsed = GroupConfigSchema.parse(context.config)
   const config = { ...parsed, lockFile: resolve(cwd, parsed.lockFile), outputDir: resolve(cwd, parsed.outputDir) }
-  const unknownLocales = options.locales?.filter(locale => !config.targetLocales.includes(locale)) ?? []
-  if (unknownLocales.length) throw new UsageError(`review: not a target locale: ${unknownLocales.join(', ')}`)
+  validateTargetLocales('review', options.locales, config.targetLocales)
   const checks: ReadonlySet<QaCheck> = new Set(options.checks ?? REVIEW_CHECKS)
   const selection = { named: new Set(options.checks ?? []), minSeverity: options.minSeverity }
   const { sources, lockFile, configFiles, resources } = await groupedWriteResources(context, config, cwd)
@@ -151,9 +153,10 @@ async function reviewControlledMessages(context: GroupedReviewContext, options: 
         if (handWritten) { report.skipped.handWritten = (report.skipped.handWritten ?? 0) + 1; continue }
         if (target?.origin === 'human' || target?.origin === 'baseline') { report.skipped.adopted++; continue }
         const inputHash = groupInputHash(group)
-        if (!target || target.inputHash !== inputHash || group.countMessage && !target.count) { report.skipped.pending++; continue }
+        if (!target || target.inputHash !== inputHash || group.countMessage && !target.count
+          || target.meaningConflict && !canResolveMeaningConflict(config, 'review')) { report.skipped.pending++; continue }
         if (target.valueHash !== group.observedHash) { report.skipped.drifted++; continue }
-        const accepted = options.recheck ? new Set<string>() : acceptedGroupChecks(target, {
+        const accepted = options.recheck || target.meaningConflict ? new Set<string>() : acceptedGroupChecks(target, {
           valueHash: target.valueHash, inputHash, policyHash, structurallyValid: group.valid })
         const open = selected.filter(finding => !accepted.has(finding.check))
         if (!open.length) { report.skipped.reviewed++; continue }
@@ -278,7 +281,7 @@ async function reviewControlledMessages(context: GroupedReviewContext, options: 
       const seen = new Set<string>()
       const duplicates = new Set<string>()
       let unknown = false
-      for (const id of [...checked.data.corrections.map(correction => correction.id), ...checked.data.confirmedIds]) {
+      for (const id of [...checked.data.corrections.map(correction => correction.id), ...checked.data.confirmedIds, ...(checked.data.unresolvedMeaning ?? []).map(member => member.id)]) {
         if (!expected.has(id)) unknown = true
         if (seen.has(id)) duplicates.add(id)
         seen.add(id)
@@ -286,10 +289,18 @@ async function reviewControlledMessages(context: GroupedReviewContext, options: 
       if (unknown || duplicates.size) result.diagnostics.push({ code: 'REVIEW_RESPONSE_INVALID', locale, severity: 'error', message: 'Review response has unknown or duplicate request IDs' })
       const corrections = new Map(checked.data.corrections.filter(correction => !duplicates.has(correction.id)).map(correction => [correction.id, correction.translatedValue]))
       const confirmed = new Set(checked.data.confirmedIds.filter(id => !duplicates.has(id)))
-      const accepted: Array<{ candidate: Candidate; value: string; target: TargetState; corrected: boolean }> = []
+      const changes: Array<{ candidate: Candidate; value: string; target: TargetState; corrected: boolean }> = []
+      const conflicts = new Map(checked.data.unresolvedMeaning?.map(member => [member.id, member.reason]))
       let unresolved = 0
       for (const candidate of item.candidates) {
         const { item: member } = candidate
+        const reason = conflicts.get(member.id)
+        if (!unknown && !duplicates.has(member.id) && reason !== undefined) {
+          result.diagnostics.push({ code: 'MEANING_UNRESOLVED', locale, id: candidate.group.id, key: candidate.group.runtimeKey.map(String).join('.'), severity: 'error', message: `Review could not preserve the source ${reason}.` })
+          changes.push({ candidate, value: member.existing, corrected: false, target: { ...candidate.target, reviewed: undefined, meaningConflict: reason } })
+          unresolved++
+          continue
+        }
         if (unknown || duplicates.has(member.id) || !corrections.has(member.id) && !confirmed.has(member.id)) { unresolved++; continue }
         const correction = corrections.get(member.id)
         let value = correction === undefined ? member.existing : detokenize(correction, { ...candidate.group.render.interpolation,
@@ -300,21 +311,21 @@ async function reviewControlledMessages(context: GroupedReviewContext, options: 
         result.diagnostics.push(...gate.diagnostics)
         if (!gate.accepted) { item.result.dropped++; continue }
         const valueHash = fingerprint(value)
-        const target = withAcceptedGroupChecks({ ...candidate.target, valueHash, ...(corrected ? { reviewed: undefined } : {}) }, {
+        const target = withAcceptedGroupChecks({ ...candidate.target, meaningConflict: undefined, valueHash, ...(corrected ? { reviewed: undefined } : {}) }, {
           valueHash, inputHash: groupInputHash(candidate.group), policyHash: reviewPolicyHash(resolveGroupReviewPolicy(config, locale)), structurallyValid: true,
         }, candidate.checks)
-        accepted.push({ candidate, value, target, corrected })
+        changes.push({ candidate, value, target, corrected })
       }
       // Aggregate adapter failures identify no individual IDs; they never authorize acceptance.
       const unaccounted = checked.data.failed + checked.data.dropped + checked.data.notSent
       if (unaccounted > unresolved) {
         result.diagnostics.push({ code: 'REVIEW_RESPONSE_INVALID', severity: 'error', locale, message: 'Review response counters overlap identified results' })
-        accepted.splice(0)
+        changes.splice(0)
       }
       item.result.notSent = Math.min(item.result.toReview, checked.data.notSent)
       item.result.failed = Math.min(item.result.toReview - item.result.notSent, checked.data.failed)
       item.result.dropped += Math.min(item.result.toReview - item.result.notSent - item.result.failed, checked.data.dropped)
-      if (unresolved > unaccounted && !unknown && duplicates.size === 0) result.diagnostics.push({ code: 'REVIEW_RESPONSE_INCOMPLETE', locale, severity: 'warning', message: 'Review omitted items without confirmation or correction' })
+      if (unresolved > Math.max(unaccounted, conflicts.size) && !unknown && duplicates.size === 0) result.diagnostics.push({ code: 'REVIEW_RESPONSE_INCOMPLETE', locale, severity: 'warning', message: 'Review omitted items without confirmation or correction' })
       item.result.reviewed = item.result.toReview - item.result.notSent
       const changedInputs = new Set<string>()
       for (const before of inputs) if ((await snapshot(before.file)).hash !== before.hash) changedInputs.add(before.file)
@@ -322,9 +333,9 @@ async function reviewControlledMessages(context: GroupedReviewContext, options: 
       const changedOutputs = new Set<string>()
       for (const before of originalOutputs.values()) if ((await snapshot(before.file)).hash !== before.hash) changedOutputs.add(before.file)
       const globalChange = lockChanged || configFiles.some(file => changedInputs.has(file))
-      const eligible = accepted.filter(({ candidate }) => !globalChange && !changedOutputs.has(candidate.group.outputPath)
+      const eligible = changes.filter(({ candidate }) => !globalChange && !changedOutputs.has(candidate.group.outputPath)
         && !candidate.group.sourceMembers.some(member => changedInputs.has(member.entry.file)))
-      const withheld = accepted.length - eligible.length
+      const withheld = changes.length - eligible.length
       if (withheld) {
         item.result.dropped += withheld
         result.diagnostics.push({ file: lockChanged ? lockFile : [...changedInputs][0] ?? [...changedOutputs][0], locale, code: lockChanged ? 'LOCK_CHANGED' : changedInputs.size ? 'SOURCE_CHANGED' : 'OUTPUT_CHANGED', severity: 'error', message: 'Review inputs changed; dependent acceptance withheld' })
@@ -343,7 +354,7 @@ async function reviewControlledMessages(context: GroupedReviewContext, options: 
         const account = () => {
           const corrected = eligible.filter(value => value.corrected)
           item.result.corrected += corrected.length
-          item.result.unchanged += eligible.length - corrected.length
+          item.result.unchanged += eligible.filter(value => !value.corrected && !value.target.meaningConflict).length
           if (corrected.length) result.correctedIds[locale] = corrected.map(value => value.candidate.group.id).sort()
         }
         try {

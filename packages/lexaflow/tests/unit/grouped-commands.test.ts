@@ -2,17 +2,17 @@ import { Writable } from 'node:stream'
 import { resolve } from 'node:path'
 import { Command } from 'commander'
 import { describe, expect, it, vi } from 'vitest'
-import { ConfigError, ExecutionCleanupError, LockFileError, RunStoppedError, newQaFindings, qaFindingFingerprint } from '@bosdev/lexaflow-library'
+import { ConfigError, ExecutionCleanupError, LockFileError, RunStoppedError, resolveConfig, newQaFindings, qaFindingFingerprint } from '@bosdev/lexaflow-library'
 import type { AdapterUsage, GroupCommandError, LexaflowEngine, GroupExecutionControl, QaFinding } from '@bosdev/lexaflow-library'
-import { createGroupedCommandHandlers } from '../../src/cli/grouped-commands.js'
+import { createGroupedCommandHandlers, type GroupCommandContext } from '../../src/cli/grouped-commands.js'
 import { createJsonReporter, rawArgumentsRequestJson, runReportedCommand } from '../../src/cli/json-reporter.js'
 import { adoptResult, createFakeGroupEngine, qaResult, reviewResult, statusResult, translationResult } from '../helpers/group-engine.js'
 
-function harness(overrides: Partial<LexaflowEngine> = {}, options: { env?: NodeJS.ProcessEnv; globalConfig?: string; json?: boolean; executionControl?: GroupExecutionControl } = {}) {
+function harness(overrides: Partial<LexaflowEngine> = {}, options: { env?: NodeJS.ProcessEnv; globalConfig?: string; json?: boolean; executionControl?: GroupExecutionControl; context?: Partial<Pick<GroupCommandContext, 'config' | 'configWarnings'>> } = {}) {
   let stdout = ''
   let stderr = ''
   const engine = createFakeGroupEngine(overrides)
-  const engineFactory = vi.fn(async () => ({ engine, sourceLocale: 'de' }))
+  const engineFactory = vi.fn(async () => ({ engine, sourceLocale: 'de', ...options.context }))
   const importCatalog = vi.fn(async () => ({ imported: 2, written: true, diagnostics: [] }))
   const baseline = { read: vi.fn(async (): Promise<ReadonlySet<string>> => new Set()), write: vi.fn(async () => {}) }
   const reporter = createJsonReporter({
@@ -531,6 +531,16 @@ describe('isolated root integration', () => {
 
 describe('grouped terminal compatibility reports', () => {
   const usage = { requests: 2, inputTokens: 100, outputTokens: 20, costUsd: 0.01, paidEquivalentUsd: 0.02, model: 'fake/model' }
+
+  it.each([
+    ['0.02', 'fits'],
+    ['0.01', 'exceeds budget'],
+  ])('compares the dry translation estimate with the $%s budget', async (maxCost, status) => {
+    const estimate = { perLocale: { de: usage }, total: usage }
+    const test = harness({ translate: async () => translationResult({ estimate }) }, { json: false })
+    expect(await test.handlers.translate({ dry: true, maxCost })).toBe(0)
+    expect(test.stdout()).toContain(`Budget: $${maxCost}, estimate $0.02 at list price, ${status}`)
+  })
   it.each([false, true])('prints the dry-run estimate range, or passes it through unchanged in JSON, with json=%s', async json => {
     const range = { low: 0.017, mid: 0.021, high: 0.028, calibrated: true, calibrationItems: 250 }
     const estimate = { perLocale: { de: { ...usage, range } }, total: { ...usage, range } }
@@ -564,6 +574,14 @@ describe('grouped terminal compatibility reports', () => {
     expect(await test.handlers.translate({})).toBe(0)
     for (const text of ['Usage', 'Hand-written: fr', '3 outdated hand-written value(s) kept; update them by hand or adopt them', '2 count message(s)', '1 of 2', 'opaque-id', '40', '20']) expect(test.stdout()).toContain(text)
   })
+
+  it('shows the translation batch cost when results arrive from an earlier submission', async () => {
+    const result = translationResult({ translated: 2, batch: { submitted: 0, resumed: 3, replayable: 2, costUsd: 0.35, earlierCostUsd: 0.3,
+      counts: { succeeded: 2, errored: 0, expired: 0, canceled: 0, dropped: 0, unused: 1 } } })
+    const test = harness({ translate: async () => result }, { json: false })
+    expect(await test.handlers.translate({ batch: true })).toBe(0)
+    expect(test.stdout()).toBe('2 translated, 0 pending, 0 failed\nBatch: 3 request(s) resumed, 2 answered from results, 1 result(s) no longer needed, batch cost $0.35 for all billed results (in the total), $0.30 counted by an earlier run\n')
+  })
   it('prints no hand-written line when no locale is hand-written', async () => {
     const test = harness({ translate: vi.fn(async () => translationResult({ handWritten: [] })) }, { json: false })
     expect(await test.handlers.translate({})).toBe(0)
@@ -578,6 +596,20 @@ describe('grouped terminal compatibility reports', () => {
     })) }, { json: false })
     expect(await test.handlers.review({ dry: true, maxCost: '0.5' })).toBe(4)
     for (const text of ['1 to review', '2 accepted earlier', 'fr: hand-written locale, not reviewed', 'Estimate', 'Dry run: nothing sent', 'Raise --max-cost to run it.']) expect(test.stdout()).toContain(text)
+  })
+
+  it.each([0, 1])('reports partial review counts and provider quota with %i saved corrections', async corrected => {
+    const result = reviewResult({
+      locales: [{ locale: 'de', selected: 15, toReview: 5, reviewed: 2, corrected, unchanged: 2 - corrected, dropped: 1, failed: 1, notSent: 1,
+        skipped: { adopted: 1, pending: 2, drifted: 3, structural: 4, reviewed: 0 } }],
+      stopped: { reason: 'quota', message: 'Provider quota reached' },
+    })
+    const test = harness({ review: async () => result }, { json: false })
+    expect(await test.handlers.review({})).toBe(4)
+    expect(test.stdout().trim().split('\n')).toEqual([
+      `de: 15 with findings, 2 reviewed, ${corrected} corrected, ${2 - corrected} unchanged, 1 correction(s) dropped, 1 failed, 1 not sent (stopped); skipped 1 adopted, 2 pending, 3 drifted, 4 structural`,
+      `Stopped: Provider quota reached. ${corrected ? 'Corrections so far are written. ' : ''}Rerun when provider quota is available.`,
+    ])
   })
   it('keeps partial translation diagnostics as one result and fails the command', async () => {
     const test = harness({ translate: vi.fn(async () => translationResult({ diagnostics: [{ code: 'OUTPUT_CHANGED', message: 'Edits preserved', severity: 'error', file: '/output.json' }] })) })
@@ -683,4 +715,103 @@ it('reports the file and position of loader syntax errors without their cause', 
   expect(test.json()).toEqual({ error: { code: 'CONFIG_LOAD_FAILED', message: 'Cannot load config /project/broken.json:3:5: Unexpected token', file: '/project/broken.json', line: 3, column: 5 } })
   expect(test.stdout()).not.toMatch(/private|cause/i)
   expect(test.stdout().trim().split('\n')).toHaveLength(1)
+})
+
+describe('public CLI diagnostics and exit codes', () => {
+  it('shows unknown flags, positionals and multiple validation errors without their values', async () => {
+    const test = harness({}, { json: false })
+    expect(await test.handlers.merge({ sources: [], fakeArg: 'private', anotherFlag: 'private' })).toBe(2)
+    expect(test.stderr()).toContain('<sources>:')
+    expect(test.stderr()).toContain('\nUnknown option --fake-arg, --another-flag')
+    expect(test.stderr()).not.toContain('private')
+    expect(test.engineFactory).not.toHaveBeenCalled()
+  })
+
+  it('reports configuration warnings once and preserves strict validator issue locations', async () => {
+    const configWarnings = [
+      { rule: 'config', file: 'local.yaml', key: 'ai.max', message: 'Unknown option' },
+      { rule: 'config', key: 'typo', message: 'Unknown key' },
+    ]
+    const status = harness({}, { context: { configWarnings }, json: false })
+    expect(await status.handlers.status({})).toBe(0)
+    expect(status.stdout()).toBe('No target locales\n')
+    expect(status.stderr()).toBe('[warning] [config] local.yaml:ai.max: Unknown option\n[warning] [config] typo: Unknown key\n')
+    const validate = vi.fn(async () => ({ errors: [{ rule: 'plural', locale: 'en', form: 0, key: '', message: 'Missing form' }], warnings: configWarnings, isValid: false }))
+    const strict = harness({ validate }, { context: { configWarnings }, json: false })
+    expect(await strict.handlers.validate({ strict: true })).toBe(2)
+    expect(validate).toHaveBeenCalledExactlyOnceWith({ strict: true })
+    expect(strict.stderr()).toBe('[error] [plural] [en] <root> (form 0): Missing form\n' + status.stderr())
+  })
+
+  it('returns checkable summaries for empty adoption, merge and review', async () => {
+    const adopt = harness({}, { json: false })
+    expect(await adopt.handlers.adopt({ locales: 'fr' })).toBe(0)
+    expect(adopt.stdout()).toBe('No adoption work\n')
+    const merge = harness({}, { json: false })
+    expect(await merge.handlers.merge({ sources: ['source.lock=shared'] })).toBe(0)
+    expect(merge.stdout()).toBe('0 added, 0 unchanged, 0 conflicts\n')
+    const review = harness({}, { json: false })
+    expect(await review.handlers.review({})).toBe(0)
+    expect(review.stdout()).toBe('No review work\n')
+  })
+
+  it.each([false, true])('shows adoption origins only if requested, dry=%s', async dry => {
+    const result = adoptResult({ locales: [{ locale: 'fr', adopted: 0, unchanged: 2, handEdited: 0, missing: 1, origins: { machine: 0, human: 0, baseline: 0 } }] })
+    const test = harness({ adopt: async () => result }, { json: false })
+    expect(await test.handlers.adopt({ locales: 'fr', origin: 'baseline', dry })).toBe(0)
+    expect(test.stdout()).toBe('fr: 0 adopted [no origin changes], 2 unchanged, 1 missing\n' + (dry ? 'Dry run: lock not written\n' : ''))
+  })
+
+  it('prints namespaced and root QA findings within the per-check limit', async () => {
+    const findings = [finding(), finding({ key: 'other', target: 'second' }), finding({ check: 'glossary', namespace: '', key: 'term', message: 'Check term', target: 'third' })]
+    const result = qaResult({ findings, checked: { en: 3 }, warnings: 3 })
+    for (const limited of [true, false]) {
+      const test = harness({ qa: async () => result }, { json: false })
+      expect(await test.handlers.qa(limited ? { limit: '1' } : { all: true })).toBe(0)
+      expect(test.stdout().slice(test.stdout().indexOf('script (warning'))).toBe([
+        'script (warning, 2)', '[en] main::job: Unexpected script', '  source: Auftrag', '  target: Order漢',
+        ...(limited ? ['... 1 more (--all lists them)'] : ['[en] main::other: Unexpected script', '  source: Auftrag', '  target: second']),
+        'glossary (warning, 1)', '[en] term: Check term', '  source: Auftrag', '  target: third', '0 errors, 3 warnings, 0 info', '',
+      ].join('\n'))
+    }
+  })
+
+  it.each([false, true])('prints the partial translation and review stop reason, deadline=%s', async deadline => {
+    const stop = deadline ? { deadlineExceeded: true as const } : { cancelled: true as const }
+    const test = harness({ translate: async () => translationResult({ ...stop, errors: [{ locale: 'de', key: 'a.b', error: 'Invalid placeholder' }] }) }, { json: false })
+    const exit = deadline ? 1 : 130
+    const reason = deadline ? 'Run deadline exceeded.' : 'Run cancelled.'
+    expect(await test.handlers.translate({})).toBe(exit)
+    expect(test.stdout()).toBe(`0 translated, 0 pending, 0 failed\n${reason}\n[de] a.b: Invalid placeholder\n`)
+    const review = harness({ review: async () => reviewResult(stop) }, { json: false })
+    expect(await review.handlers.review({})).toBe(exit)
+    expect(review.stdout()).toBe(reason + '\n')
+  })
+
+  it.each([true, false])('explains a review budget stop after review work=%s', async progressed => {
+    const result = reviewResult({ locales: [{ locale: 'de', selected: 1, toReview: 1, corrected: 0, reviewed: Number(progressed), unchanged: Number(progressed), dropped: 0, failed: 0, notSent: 0, skipped: { pending: 0, adopted: 0, drifted: 0, structural: 0, reviewed: 0 } }], stopped: { reason: 'budget', message: 'Limit reached' } })
+    const test = harness({ review: async () => result }, { json: false })
+    expect(await test.handlers.review({})).toBe(4)
+    expect(test.stdout()).toBe(`de: 1 with findings, ${Number(progressed)} reviewed, 0 corrected, ${Number(progressed)} unchanged\nStopped: Limit reached. ${progressed ? 'Corrections so far are written; raise --max-cost or rerun later.' : 'Raise --max-cost or rerun later.'}\n`)
+  })
+
+  it('renders monitored prices and omits unavailable subscription caps for review and translation', async () => {
+    const config = resolveConfig({ sourceFiles: [], targetLocales: [], outputFormat: 'i18next', adapter: 'ai', ai: { review: 'flagged', reviewFlaggedShare: 0.125 }, translation: { maxCost: 2 } })
+    for (const known of [true, false]) {
+      const row = { requests: 3, inputTokens: 20, outputTokens: 10, model: 'fixture', costUsd: 0, billing: 'subscription' as const, paidEquivalentUsd: known ? 1.5 : null,
+        batch: { requests: 2, paidEquivalentUsd: 1 } }
+      const estimate = { total: row, perLocale: { de: row } }
+      const test = harness({ translate: async () => translationResult({ estimate }) }, { context: { config }, json: false })
+      expect(await test.handlers.translate({ dry: true })).toBe(0)
+      const review = harness({ review: async () => reviewResult({ estimate }) }, { context: { config }, json: false })
+      expect(await review.handlers.review({ dry: true })).toBe(0)
+      expect(test.stdout()).toContain('Review: flagged items only; the estimate assumes 12.5% of the items are flagged')
+      expect(test.stdout()).toContain('Batch: 2 request(s) at batch prices $1.00, synchronous follow-ups 1 request(s)')
+      for (const output of [test.stdout(), review.stdout()]) {
+        if (known) expect(output).toContain('Budget: $2.00, estimate $1.50 at list price, fits')
+        else expect(output).not.toMatch(/Budget:|\n\n/)
+      }
+      expect(review.stdout()).toContain('Dry run: nothing sent, nothing written')
+    }
+  })
 })

@@ -1,7 +1,6 @@
 import { Writable } from 'node:stream'
 import { stripVTControlCharacters } from 'node:util'
 import { Command, CommanderError } from 'commander'
-import { toReportedError } from './errors.js'
 import type { ReportedError } from './errors.js'
 import { createSecretRedactor } from './redact.js'
 import type { SecretRedactor } from './redact.js'
@@ -23,7 +22,7 @@ export interface JsonReporter {
   readonly redact: SecretRedactor
   result(value: unknown, terminalText?: string): Promise<void>
   error(error: unknown): Promise<number>
-  log(message: string): Promise<void>
+  log(message: string, stream?: 'stdout' | 'stderr'): Promise<void>
 }
 
 function renderErrorText(error: ReportedError): string {
@@ -129,6 +128,7 @@ export function createJsonReporter(options: JsonReporterOptions): JsonReporter {
     },
     async error(error) {
       if (error instanceof Error && writeErrors.has(error)) throw error
+      const { toReportedError } = await import('./errors.js')
       const safe = toReportedError(error, { verbose })
       if (!emitted) {
         emitted = true
@@ -141,8 +141,8 @@ export function createJsonReporter(options: JsonReporterOptions): JsonReporter {
       }
       return safe.exitCode
     },
-    async log(message) {
-      await write(options.stderr, `${stripVTControlCharacters(message)}\n`)
+    async log(message, stream = 'stderr') {
+      await write(stream === 'stdout' && !options.json ? options.stdout : options.stderr, `${stripVTControlCharacters(message)}\n`)
     },
   }
 }

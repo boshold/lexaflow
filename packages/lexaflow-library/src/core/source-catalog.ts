@@ -2,6 +2,7 @@ import { extname, relative, resolve } from 'node:path'
 import JSON5 from 'json5'
 import { parse as parseYaml } from 'yaml'
 import { z } from 'zod'
+import type { ValidationIssue } from '../types/validation.js'
 import {
   SourceEntrySchema,
   SourceMetadataSchema,
@@ -33,6 +34,17 @@ const GenderSchema = z.enum(['male', 'female', 'neutral'])
 const PluralDirectiveSchema = z.string().startsWith('$').transform(value => value.slice(1)).pipe(PluralSchema)
 const GenderDirectiveSchema = z.string().startsWith('$').transform(value => value.slice(1)).pipe(GenderSchema)
 const MetadataKeySchema = SourceMetadataSchema.keyof()
+
+function childKey(parent: string, name: string): string {
+  return parent ? `${parent}.${name}` : name
+}
+
+function directiveTarget(key: string, name: string) {
+  if (name.startsWith('$')) return { key, directive: name }
+  const suffix = name.indexOf('.$')
+  if (suffix !== -1) return { key: childKey(key, name.slice(0, suffix)), directive: name.slice(suffix + 1) }
+  return undefined
+}
 
 interface Member {
   key: string
@@ -138,13 +150,9 @@ export function buildSourceCatalog(input: unknown, options: SourceCatalogOptions
       const directives: [string, SourceDirectiveValue][] = []
       for (const [name, child] of Object.entries(parsed.data)) {
         const childPath = [...path, name]
-        const suffix = name.indexOf('.$')
-        if (name.startsWith('$')) directives.push([name, addDirective(key, name, child, childPath)])
-        else if (suffix !== -1) {
-          const base = name.slice(0, suffix)
-          const childKey = key ? `${key}.${base}` : base
-          directives.push([name, addDirective(childKey, name.slice(suffix + 1), child, childPath)])
-        } else children.push([name, walk(child, key ? `${key}.${name}` : name, childPath)])
+        const target = directiveTarget(key, name)
+        if (target) directives.push([name, addDirective(target.key, target.directive, child, childPath)])
+        else children.push([name, walk(child, childKey(key, name), childPath)])
       }
       return { kind: 'object', children: Object.fromEntries(children), directives: Object.fromEntries(directives) }
     } finally {
@@ -184,6 +192,29 @@ export function buildSourceCatalog(input: unknown, options: SourceCatalogOptions
     })
   })
   return { file, namespace: config.namespace, tree, entries }
+}
+
+const leafHints: ReadonlySet<string> = new Set(['$note', '$maxLength', '$countMessage', '$raw'])
+
+export function unusedSourceHints(catalog: SourceCatalog, cwd: string): ValidationIssue[] {
+  const keys = new Set(catalog.entries.map(entry => entry.key))
+  const warnings: ValidationIssue[] = []
+  function visit(node: SourceTree, key: string, path: SourcePath): void {
+    if (node.kind === 'array') {
+      node.items.forEach((item, index) => visit(item, `${key}.${index}`, [...path, index]))
+    } else if (node.kind === 'object') {
+      for (const name of Object.keys(node.directives)) {
+        const target = directiveTarget(key, name)
+        if (target && leafHints.has(target.directive) && !keys.has(target.key)) warnings.push({
+          rule: 'SOURCE_HINT_UNUSED', file: relative(cwd, catalog.file), key: target.key,
+          message: `${JSON.stringify([...path, name])}: ${target.directive} has no source message at ${JSON.stringify(target.key)}`,
+        })
+      }
+      for (const [name, child] of Object.entries(node.children)) visit(child, childKey(key, name), [...path, name])
+    }
+  }
+  visit(catalog.tree, '', [])
+  return warnings
 }
 
 export function parseSourceCatalog(

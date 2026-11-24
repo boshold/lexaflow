@@ -275,13 +275,15 @@ fixtureAdapter.translateBatch = async request => {
           catch (error) { if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return undefined; throw error }
         }, 'actual public Nuxt.close completion while provider request is held', 10_000)
         expect(publicClose.startedAt).toBeGreaterThanOrEqual(closeStartedAt)
+        expect(publicClose.closedAt).toBeGreaterThanOrEqual(publicClose.startedAt)
+        expect(publicClose.closedAt - closeStartedAt).toBeLessThan(10_000)
         const gracefulEvents = await providerEvents()
         expect(gracefulEvents.filter(event => event.event === 'aborted')).toHaveLength(1)
         expect(gracefulEvents.filter(event => event.event === 'batch')).toHaveLength(batchesBefore + 1)
+        const serviceStopStartedAt = Date.now()
         await stopNuxtDev()
         devStopped = true
         const closedAt = Date.now()
-        expect(closedAt - closeStartedAt).toBeLessThan(10_000)
         const stoppedEvents = await providerEvents()
         const aborted = stoppedEvents.filter(event => event.event === 'aborted')
         expect(aborted).toHaveLength(1)
@@ -293,10 +295,16 @@ fixtureAdapter.translateBatch = async request => {
         for (const pid of providerPids) expect(alive(pid), `Nuxt provider process ${pid} exited`).toBe(false)
         for (const [file, bytes] of targetBytes) expect(await readFile(file), file).toEqual(bytes)
         expect(GroupState.parse(JSON.parse(await readFile(join(nuxtWorkspace, '.lexaflow-lock.json'), 'utf8'))).groups).toEqual(groupsBefore)
+        const inspection = await runProcess(join(nuxtWorkspace, 'node_modules/.bin/lexaflow'), ['recover', '--dry-run', '--json'], { cwd: nuxtWorkspace, env })
+        expect(inspection.code, inspection.stderr).toBe(0)
+        expect(JSON.parse(inspection.stdout)).toMatchObject({ pending: true, providerCost: 'unknown' })
         await watching.evidence('dev-held-close')
-        await writeFile(join(watching.directory, 'watch-events.json'), JSON.stringify({ publicClose, events: stoppedEvents, providerPids, providerProcessesExited: true, closeStartedAt, closedAt, targetFilesPreserved: [...targetBytes.keys()], groupsPreserved: true }, null, 2))
+        await writeFile(join(watching.directory, 'watch-events.json'), JSON.stringify({ publicClose, events: stoppedEvents, providerPids, providerProcessesExited: true, closeStartedAt, serviceStopStartedAt, closedAt, targetFilesPreserved: [...targetBytes.keys()], groupsPreserved: true }, null, 2))
       }, [() => watching.close(), async () => { if (!devStopped) await stopNuxtDev() }], 'Opted-in dev test and cleanup failed')
     }, [async () => {
+      // The held recording adapter made no paid requests. Settle its receipt before reusing the fixture.
+      const recovery = await runProcess(join(nuxtWorkspace, 'node_modules/.bin/lexaflow'), ['recover', '--acknowledge-provider-cost', '--json'], { cwd: nuxtWorkspace, env })
+      expect(recovery.code, recovery.stderr).toBe(0)
       for (const [index, file] of [configPath, adapterPath, sourcePath].entries()) await writeFile(file, originals[index] ?? '')
       await rm(localeDirectory, { recursive: true })
       for (const [file, content] of localeBackup) { await mkdir(join(file, '..'), { recursive: true }); await writeFile(file, content) }

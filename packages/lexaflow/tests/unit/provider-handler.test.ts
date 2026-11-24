@@ -16,7 +16,7 @@ const CONTEXT: AiProviderStatus = {
   detections: DETECTIONS,
 }
 
-function harness(options: { tty?: boolean; json?: boolean; status?: AiProviderStatus | Error; picked?: 'google' } = {}) {
+function harness(options: { tty?: boolean; useProcessTty?: boolean; json?: boolean; status?: AiProviderStatus | Error; picked?: 'google' } = {}) {
   let stdout = ''
   let stderr = ''
   const reporter = createJsonReporter({ json: options.json ?? false, isTTY: false, env: {},
@@ -28,7 +28,7 @@ function harness(options: { tty?: boolean; json?: boolean; status?: AiProviderSt
   const pickProvider = vi.fn(async () => options.picked)
   const handlers = createGroupedCommandHandlers({
     engineFactory: vi.fn(), importCatalog: vi.fn(), reporter, cwd: '/project', env: {},
-    providerStatus, pickProvider, interactive: () => options.tty === true, fileExists: () => true,
+    providerStatus, pickProvider, ...(options.useProcessTty ? {} : { interactive: () => options.tty === true }), fileExists: () => true,
   })
   return { run: (input: Record<string, unknown>) => handlers.provider(input), providerStatus, pickProvider, stdout: () => stdout, stderr: () => stderr }
 }
@@ -63,6 +63,31 @@ describe('provider command', () => {
     expect(test.stderr()).toMatch(/^AI_PICKER_NOT_TTY: /)
     expect(test.providerStatus).not.toHaveBeenCalled()
     expect(test.pickProvider).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [true, true, 0], [true, false, 2], [false, true, 2], [false, false, 2],
+  ] as const)('checks the real streams before opening the picker (input=%s, output=%s)', async (input, output, exit) => {
+    const originalInput = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY')
+    const originalOutput = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY')
+    try {
+      Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: input })
+      Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: output })
+      const test = harness({ useProcessTty: true, picked: 'google' })
+      expect(await test.run({})).toBe(exit)
+      expect(test.pickProvider).toHaveBeenCalledTimes(exit === 0 ? 1 : 0)
+    } finally {
+      if (originalInput) Object.defineProperty(process.stdin, 'isTTY', originalInput)
+      else Reflect.deleteProperty(process.stdin, 'isTTY')
+      if (originalOutput) Object.defineProperty(process.stdout, 'isTTY', originalOutput)
+      else Reflect.deleteProperty(process.stdout, 'isTTY')
+    }
+  })
+
+  it('does not warn when the environment already selects the chosen provider', async () => {
+    const test = harness({ tty: true, picked: 'google', status: { ...CONTEXT, selection: { provider: 'google', source: 'env', modelSource: 'default' } } })
+    expect(await test.run({})).toBe(0)
+    expect(test.stderr()).toBe('')
   })
 
   it('prints the table to stdout with --list', async () => {

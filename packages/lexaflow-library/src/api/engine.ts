@@ -8,6 +8,7 @@ import { withCalibration } from '../adapters/ai/adapter.js'
 import { resolveAiEstimateConfig } from '../config/ai-provider.js'
 import { resolveAdapter } from '../adapters/registry.js'
 import { buildConfigDefaults, defaultAdapter } from '../config/defaults.js'
+import { inspectConfigKeys } from '../config/unknown-keys.js'
 import { loadedConfigFor, type LoadedLexaflowConfig } from '../config/loader.js'
 import { DEFERRED_AI_KEYS, configIssuesError, isAiProviderSelected, resolveAiEnv, resolveEngineConfig } from '../config/resolve.js'
 import { normalizeAiFileConfig } from '../config/ai-normalize.js'
@@ -31,13 +32,14 @@ import { composeGroupEngine } from './group-engine.js'
 export function createEngine(configOverrides?: LexaflowConfigInput, options: GroupEngineOptions = {}): LexaflowEngine {
   const loaded = loadedConfigFor(configOverrides)
   const cwd = resolve(options.cwd ?? loaded?.cwd ?? process.cwd())
-  const adapter = defaultAdapter(configOverrides ?? {})
-  const config = resolveEngineConfig({ ...buildConfigDefaults(), ...configOverrides, ...(adapter === undefined ? {} : { adapter }) })
-  if (loaded !== undefined) return createLoadedEngine({ ...loaded, config, cwd })
-  const ai = isAiProviderSelected(config) ? config.ai : normalizeAiFileConfig(resolveAiEnv(configOverrides?.ai, DEFERRED_AI_KEYS))
+  const inspected = inspectConfigKeys(configOverrides)
+  const adapter = defaultAdapter(inspected.config ?? {})
+  const config = resolveEngineConfig({ ...buildConfigDefaults(), ...inspected.config, ...(adapter === undefined ? {} : { adapter }) })
+  if (loaded !== undefined) return createLoadedEngine({ ...loaded, config, cwd, configWarnings: [...loaded.configWarnings ?? [], ...inspected.warnings] })
+  const ai = isAiProviderSelected(config) ? config.ai : normalizeAiFileConfig(resolveAiEnv(inspected.config?.ai, DEFERRED_AI_KEYS))
   const adapterConfig = { ...config, ...(ai === undefined ? {} : { ai }) }
   return createLoadedEngine({
-    config, cwd, configFiles: [],
+    config, cwd, configFiles: [], configWarnings: inspected.warnings,
     createAdapter: async () => resolveAdapter(adapterConfig.adapter, adapterConfig),
     estimateConfig: () => resolveAiEstimateConfig(ai ?? {}),
   })
@@ -79,7 +81,15 @@ export function createLoadedEngine(loaded: LoadedLexaflowConfig): LexaflowEngine
   const translate: LexaflowEngine['translate'] = async options => createGroupedTranslationService({ ...context(), estimateOffline })(options)
   return composeGroupEngine({
     translate,
-    validate: async () => createGroupedInspectionServices(context()).validate(),
+    validate: async options => {
+      const result = await createGroupedInspectionServices(context()).validate()
+      const issues = loaded.configWarnings ?? []
+      if (options?.strict) {
+        result.errors.push(...issues)
+        result.isValid = result.errors.length === 0
+      } else result.warnings.push(...issues)
+      return result
+    },
     status: async options => createGroupedInspectionServices(context()).status(options),
     qa: async options => createGroupedQaService(context())(options),
     adopt: async options => createGroupedAdoptionService(context())(options),

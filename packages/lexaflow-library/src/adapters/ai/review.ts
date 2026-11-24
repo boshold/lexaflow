@@ -3,6 +3,9 @@ import type { EchoOptions } from '../../core/echo.js'
 import type { InterpolationConfig } from '../../types/config.js'
 import { createLogger } from '../../utils/logger.js'
 import type { AiBatchItem } from './batcher.js'
+import { conflictingMeaning, meaningConstraint } from './meaning.js'
+import { readingPlan, readingDecisions, missingReadings, type MeaningReadings } from './meaning-reading.js'
+import type { RequestSpec } from './plan.js'
 import { formCategories } from './prompt.js'
 import type { ReviewOutput } from './response.js'
 import { attemptText, reconcileRows } from './response.js'
@@ -19,6 +22,7 @@ export interface ReviewItem {
 }
 
 export interface ReviewBatchContext {
+  sourceLocale?: string
   locale: string
   batchIndex: number
   batchCount: number
@@ -31,10 +35,15 @@ export interface ReviewBatchContext {
   /** Admission of a correction (shared text checks and write gate); a refused one is dropped */
   admit?: (item: AiBatchItem, text: string) => AdmissionResult
   request(items: ReviewItem[]): Promise<ReviewOutput>
+  read?(spec: RequestSpec): Promise<MeaningReadings>
+  reviewModel?: string
+  flagged?: boolean
+  retryUnresolved?: boolean
   isStopError(error: unknown): boolean
 }
 
 export interface ReviewBatchResult {
+  unresolved?: ReviewOutput['unresolved']
   corrections: Map<string, string>
   warnings: string[]
   /** Corrections that failed verification */
@@ -70,26 +79,68 @@ export async function reviewBatch(
     const warning = `${ctx.locale}: review skipped for batch ${ctx.batchIndex}/${ctx.batchCount} (${message(error)})`
     logger.warn(warning)
     warnings.push(warning)
-    return { corrections, warnings, dropped, failed: true, confirmed: [] }
+    const unresolved = ctx.sourceLocale ? items.flatMap(({ item, translation }) => {
+      const reason = meaningConstraint(item.value, translation)
+      return reason ? [{ id: item.id, reason }] : []
+    }) : []
+    return { corrections, warnings, dropped, failed: true, confirmed: [], ...(unresolved.length && { unresolved }) }
   }
 
   const known = new Map(items.map(item => [item.item.id, item]))
-  const rows = reconcileRows([...known.keys()], [
-    ...response.corrections.map(correction => ({ ...correction, kind: 'correction' as const })),
+  const checks = reconcileRows([...known.keys()], response.checks ?? []).accepted
+  const explicitConfirmations = new Set(response.confirmedIds)
+  // Some providers repeat a confirmed value verbatim as a no-op correction.
+  const proposals = !ctx.sourceLocale ? response.corrections : response.corrections.filter(row => !(explicitConfirmations.has(row.id)
+    && !row.forms?.length && known.get(row.id)?.translation === row.text))
+  const decisions = [
+    ...proposals.map(correction => ({ ...correction, kind: 'correction' as const })),
+    ...(response.unresolved ?? []).map(item => ({ ...item, kind: 'unresolved' as const })),
     ...response.confirmedIds.map(id => ({ id, kind: 'confirmed' as const })),
-  ])
+  ]
+  const explicit = new Set(decisions.map(row => row.id))
+  // A checked pair has its own verdict. An absent correction leaves opposing answers unresolved.
+  for (const [id, check] of checks) {
+    if (!explicit.has(id) && check.example.trim()) {
+      decisions.push(check.sourceTrue === check.translationTrue ? { id, kind: 'confirmed' } : { id, kind: 'unresolved', reason: check.reason })
+    }
+  }
+  const rows = reconcileRows([...known.keys()], decisions)
   dropped += rows.missing.length + rows.refused.size
   if (rows.unknown.length || rows.refused.size || rows.missing.length) {
     const warning = `${ctx.locale}: review response has unknown, duplicate or missing IDs`
     logger.warn(warning)
     warnings.push(warning)
   }
+  const unresolved: NonNullable<ReviewOutput['unresolved']> = []
   const confirmed: string[] = []
+  for (const decision of decisions) {
+    if (decision.kind === 'unresolved' && known.has(decision.id)) unresolved.push({ id: decision.id, reason: decision.reason })
+  }
+  for (const id of [...rows.missing, ...rows.refused.keys()]) {
+    const original = known.get(id)
+    if (!original || !ctx.sourceLocale) continue
+    const reason = meaningConstraint(original.item.value, original.translation)
+    if (reason) unresolved.push({ id, reason })
+  }
   for (const row of rows.accepted.values()) {
-    if (row.kind === 'confirmed') { confirmed.push(row.id); continue }
+    const original = known.get(row.id)
+    if (!original || row.kind === 'unresolved') continue
+    const constraint = ctx.sourceLocale && meaningConstraint(original.item.value, original.translation)
+    const check = checks.get(row.id)
+    if (ctx.sourceLocale && constraint && (!check || !check.example.trim() || check.reason !== constraint)) {
+      unresolved.push({ id: row.id, reason: constraint })
+      continue
+    }
+    if (row.kind === 'confirmed') {
+      const conflict = ctx.sourceLocale && conflictingMeaning(original.item.value, original.translation, ctx.sourceLocale, ctx.locale)
+      if (check && check.sourceTrue !== check.translationTrue) {
+        unresolved.push({ id: row.id, reason: check.reason })
+      } else if (conflict) {
+        unresolved.push({ id: row.id, reason: conflict })
+      } else confirmed.push(row.id)
+      continue
+    }
     const correction = row
-    const original = known.get(correction.id)
-    if (!original) continue
     const categories = formCategories(original.item)
     const verified = verifyItem({
       source: original.item.value,
@@ -112,10 +163,93 @@ export async function reviewBatch(
     if (!verified.ok) {
       const problem = verified.failures.map(failure => failure.reason).join('; ')
       logger.debug(`${ctx.locale}: dropped review correction for ${correction.id} (${truncate(correction.reason)}; ${problem}): ${truncate(attemptText(correction))}`)
+      if (check && check.sourceTrue !== check.translationTrue) unresolved.push({ id: row.id, reason: check.reason })
       dropped++
       continue
     }
+    if (check && check.sourceTrue !== check.translationTrue && verified.text.trim() === original.translation.trim()) {
+      unresolved.push({ id: row.id, reason: check.reason })
+      continue
+    }
+    const conflict = ctx.sourceLocale && conflictingMeaning(original.item.value, verified.text, ctx.sourceLocale, ctx.locale)
+    if (conflict) {
+      unresolved.push({ id: row.id, reason: conflict })
+      continue
+    }
     corrections.set(correction.id, verified.text)
+  }
+
+  if (ctx.read && ctx.sourceLocale && ctx.reviewModel) {
+    const independentOnly = new Set<string>()
+    const eligible = items.filter(({ item, translation }) => {
+      if (!rows.accepted.has(item.id)) return false
+      const constraint = meaningConstraint(item.value, translation)
+      const check = checks.get(item.id)
+      if (constraint === 'negation' && !check && rows.accepted.get(item.id)?.kind === 'confirmed'
+        && !(response.checks ?? []).some(row => row.id === item.id)) {
+        independentOnly.add(item.id)
+        return true
+      }
+      return !constraint || (check?.reason === constraint && Boolean(check.example.trim()))
+    })
+    const plan = readingPlan(eligible.map(row => ({ ...row, proposal: corrections.get(row.item.id) })), ctx.sourceLocale, ctx.locale, ctx.reviewModel, ctx.flagged === true)
+    if (plan) {
+      let readings: MeaningReadings = { readings: [] }
+      try {
+        readings = await ctx.read(plan.spec)
+        const missing = missingReadings(plan.spec, readings)
+        if (missing) {
+          const retry = await ctx.read(missing.spec)
+          readings.readings.push(...retry.readings.filter(reading => missing.ids.has(reading.id)))
+        }
+      } catch (error) {
+        if (ctx.isStopError(error)) throw error
+        warnings.push(`${ctx.locale}: independent meaning check failed (${message(error)})`)
+      }
+      for (const decision of readingDecisions(plan, readings)) {
+        const { id, facet } = decision
+        if (independentOnly.has(id) && !decision.explicitStatus) continue
+        const prior = unresolved.findIndex(row => row.id === id)
+        if (prior >= 0 && unresolved[prior]?.reason !== facet) continue
+        if (decision.proposalMatches) continue
+        const hadProposal = corrections.delete(id)
+        const wasConfirmed = confirmed.indexOf(id)
+        if (decision.originalMatches && (hadProposal || wasConfirmed >= 0 || prior >= 0)) {
+          if (prior >= 0) unresolved.splice(prior, 1)
+          if (wasConfirmed < 0) confirmed.push(id)
+        } else {
+          if (wasConfirmed >= 0) confirmed.splice(wasConfirmed, 1)
+          if (prior < 0) unresolved.push({ id, reason: facet })
+        }
+      }
+    }
+  }
+
+  if (ctx.retryUnresolved && ctx.sourceLocale && unresolved.length) {
+    const sourceLocale = ctx.sourceLocale
+    const repair = items.flatMap(row => {
+      const reason = unresolved.find(record => record.id === row.item.id)?.reason
+      if (!reason) return []
+      const contradiction = conflictingMeaning(row.item.value, row.translation, sourceLocale, ctx.locale)
+      const check = checks.get(row.item.id)
+      const ambiguousDecision = rows.refused.has(row.item.id) || rows.missing.includes(row.item.id)
+        || (rows.accepted.get(row.item.id)?.kind !== 'unresolved' && (check?.reason !== reason || !check.example.trim()))
+      if (!contradiction && !ambiguousDecision) return []
+      const flag = contradiction
+        ? `The supplied translation contradicts the source ${reason}. Translate the source again and return a correction that preserves the exact boundary or action.`
+        : `A previous response gave inconsistent decisions. Evaluate the supplied text on its own and give exactly one decision for this id, with a ${reason} check.`
+      return [{ ...row, flags: [...row.flags ?? [], flag] }]
+    })
+    if (repair.length) {
+      const result = await reviewBatch({ ...ctx, retryUnresolved: false }, repair)
+      warnings.push(...result.warnings)
+      for (const [id, text] of result.corrections) corrections.set(id, text)
+      confirmed.push(...result.confirmed)
+      for (const id of [...result.corrections.keys(), ...result.confirmed]) {
+        const index = unresolved.findIndex(row => row.id === id)
+        if (index >= 0) unresolved.splice(index, 1)
+      }
+    }
   }
 
   if (corrections.size > items.length / 2) {
@@ -123,5 +257,5 @@ export async function reviewBatch(
     logger.warn(warning)
     warnings.push(warning)
   }
-  return { corrections, warnings, dropped, failed: false, confirmed }
+  return { corrections, warnings, dropped, failed: false, confirmed, ...(unresolved.length && { unresolved }) }
 }

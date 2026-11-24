@@ -1,5 +1,5 @@
 import type { AdmissionResult } from '../core/checks/admission.js'
-import type { MessageDiagnostic } from './message-gate.js'
+import type { MeaningConflict, MessageDiagnostic } from './message-gate.js'
 import type { ConsistencyIndex } from '../core/consistency.js'
 import type { LeftoverIndex } from '../core/leftover.js'
 import type { ContextVariant, PluralForm } from './entry.js'
@@ -78,6 +78,8 @@ export interface AdapterCapabilities {
 export interface TranslationAdapter {
   readonly name: string
   readonly capabilities?: AdapterCapabilities
+  /** Whether this adapter can recheck a previously recorded meaning conflict in the current mode. */
+  canResolveMeaningConflict?(operation: 'translate' | 'review'): boolean
   translateBatch(request: TranslateBatchRequest): Promise<TranslateBatchResult>
   estimate?(request: TranslateBatchRequest): Promise<AdapterEstimate>
   /** Message Batches (Anthropic): first-pass requests of all locales submitted at once, answered from the results */
@@ -90,6 +92,8 @@ export interface TranslationAdapter {
 }
 
 export interface TranslateBatchRequest extends ExecutionControlOptions {
+  /** In batch mode, record a synchronous provider dispatch before sending it. Cached batch results skip this. */
+  beforeProviderDispatch?: () => Promise<void>
   texts: Array<{
     /** Opaque provider member ID, unique within the request; return unchanged */
     id: string
@@ -156,6 +160,7 @@ export interface ReviewRequest extends ExecutionControlOptions {
 }
 
 export interface ReviewResult {
+  unresolvedMeaning?: Array<{ id: string; reason: MeaningConflict }>
   /** Verified corrections by request `id`, tokenized */
   corrections: Array<{ id: string; translatedValue: string }>
   /** Request ids the reviewer left unchanged (not in a failed request, no correction and no dropped correction) */
@@ -179,6 +184,10 @@ export interface BatchSizeChange {
 }
 
 export interface TranslateBatchResult {
+  /** A dispatched request failed without enough evidence to determine its charge. */
+  unknownProviderCost?: boolean
+  /** Candidate withheld because its reviewed meaning conflicts with the source. */
+  unresolvedMeaning?: Array<{ id: string; reason: MeaningConflict }>
   translations: Array<{
     /** matches the request `id`; the field results are joined on */
     id: string

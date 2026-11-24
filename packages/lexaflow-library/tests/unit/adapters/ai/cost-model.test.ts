@@ -16,6 +16,12 @@ const batch = (pipePluralCategories?: Array<'one' | 'few' | 'many' | 'other'>): 
 })
 
 describe('plannedTokens', () => {
+  it('budgets the counterexample when a reviewed candidate introduces a critical constraint', async () => {
+    const item = { id: '1', key: 'notice', value: 'Save' }
+    const estimate = (translation: string) => reviewOutputTokens([item], false, { reviewReasoning: 'none', reviewMeaning: true }, 'de', text => text.length, new Map([['1', translation]]))
+    expect(await estimate('Speichern ist erforderlich.')).toBeGreaterThan(await estimate('Speichern'))
+  })
+
   it('counts the JSON schema sent for the response shape instead of a fixed overhead', async () => {
     const count = (text: string) => text.length
     const measures = measuresFor(config, count)

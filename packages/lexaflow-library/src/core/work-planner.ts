@@ -31,7 +31,8 @@ function preflight(snapshot: MessageWorkSnapshot, groups: readonly RuntimeGroup[
   const outputs = new Map<string, string>()
   interface AddressNode { leaf: boolean; children: Map<string | number, AddressNode> }
   const addresses = new Map<string, AddressNode>()
-  const destinations = [snapshot.lockFile, ...groups.map(group => group.outputPath), ...snapshot.outputs.map(output => output.file), ...(snapshot.sourceArtifacts ?? []).map(artifact => artifact.file), ...(snapshot.orphans ?? []).map(orphan => orphan.file)]
+  const outputFiles = new Set([...snapshot.outputs.map(output => output.file), ...groups.map(group => group.outputPath)])
+  const destinations = new Set([snapshot.lockFile, ...outputFiles, ...(snapshot.sourceArtifacts ?? []).map(artifact => artifact.file), ...(snapshot.orphans ?? []).map(orphan => orphan.file)])
   for (const file of destinations) {
     const identity = canonical(snapshot, file)
     if (isReservedTransactionResource(file) || isReservedTransactionResource(identity)) {
@@ -39,7 +40,7 @@ function preflight(snapshot: MessageWorkSnapshot, groups: readonly RuntimeGroup[
     }
   }
   if (inputs.has(lock)) throw new WorkPlanError('OUTPUT_COLLISION', 'Lock aliases source input')
-  for (const file of new Set([...snapshot.outputs.map(output => output.file), ...groups.map(group => group.outputPath)])) {
+  for (const file of outputFiles) {
     const identity = canonical(snapshot, file)
     if (inputs.has(identity) || identity === lock) throw new WorkPlanError('OUTPUT_COLLISION', `Output aliases input or lock: ${file}`)
     outputs.set(identity, file)
@@ -225,14 +226,16 @@ export function planMessageWork(snapshot: MessageWorkSnapshot, groups: readonly 
     metrics.countPending += Number(countPending)
     const outdatedProtected = handWritten && valid && stale && !acceptance && !refresh
     metrics.outdatedProtected += Number(outdatedProtected)
-    const unresolved = options.mode === 'missing' ? !present : handWritten ? !present || !valid || stale && !acceptance && !outdatedProtected
-      : !present || stale || !valid || untracked || drift || countPending
+    const meaningPending = state?.meaningConflict !== undefined && !handWritten
+    const unresolved = options.mode === 'missing' ? !present || meaningPending : handWritten ? !present || !valid || stale && !acceptance && !outdatedProtected
+      : !present || stale || !valid || untracked || drift || countPending || meaningPending
     if (unresolved) {
-      plan.pending.push({ id: group.id, locale: group.locale, reason: pendingReason({ stuck, present, valid, stale, untracked, drift, countPending }) })
+      plan.pending.push({ id: group.id, locale: group.locale, reason: meaningPending && present && valid && !stuck ? 'meaning' : pendingReason({ stuck, present, valid, stale, untracked, drift, countPending }) })
       metrics.pending++
     }
-    const eligible = !stuck && (options.mode === 'missing' ? !present : handWritten ? !present || refresh
-      : !present || !protectedValue && (options.force || stale || !valid || untracked || drift || countPending))
+    const preserveMeaning = meaningPending && snapshot.preserveMeaningConflicts
+    const eligible = !stuck && !preserveMeaning && (options.mode === 'missing' ? !present : handWritten ? !present || refresh
+      : !present || !protectedValue && (options.force || stale || !valid || untracked || drift || countPending || meaningPending))
     let action: GroupWorkAction = { kind: 'retain', group }
     if (eligible) {
       const raw = group.members.every(member => member.entry.isRaw === true)
@@ -242,7 +245,7 @@ export function planMessageWork(snapshot: MessageWorkSnapshot, groups: readonly 
         const accepted: TargetState = { origin: 'human', valueHash: observed.observedHash, inputHash,
           ...(group.countMessage ? { count: true } : {}) }
         action = { kind: 'accept', group, state: accepted }
-      } else if (!handWritten && valid && drift && options.humanEdits === 'preserve' && state !== undefined) {
+      } else if (!meaningPending && !handWritten && valid && drift && options.humanEdits === 'preserve' && state !== undefined) {
         action = { kind: 'record-drift', group, state: { origin: 'human', valueHash: observed.observedHash, inputHash: state.inputHash,
           ...(state.count ? { count: true } : {}) } }
       }

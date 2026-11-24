@@ -10,6 +10,11 @@ const library = format === 'esm' ? await import('@bosdev/lexaflow-library') : re
 const pluralLibrary = format === 'esm'
   ? await import('@bosdev/lexaflow-library/plural-rules')
   : require('@bosdev/lexaflow-library/plural-rules')
+const optionValues = format === 'esm'
+  ? await import('@bosdev/lexaflow-library/option-values')
+  : require('@bosdev/lexaflow-library/option-values')
+assert.deepEqual(optionValues.AI_PROVIDER_NAMES, library.AI_PROVIDER_NAMES)
+assert.deepEqual(optionValues.REVIEW_CHECKS, library.REVIEW_CHECKS)
 library.setLogLevel(-999)
 
 const source = { greeting: 'Welcome back', menu: ['Open settings', 'Close settings'] }

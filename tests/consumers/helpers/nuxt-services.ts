@@ -4,7 +4,7 @@ import { constants } from 'node:fs'
 import { access, appendFile, lstat, mkdir, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { delimiter, dirname, join, resolve } from 'node:path'
 import { z } from 'zod'
-import { repositoryRoot, runProcess, setupEnvironment, workRoot } from './process.ts'
+import { redactDiagnostic, repositoryRoot, runProcess, setupEnvironment, workRoot } from './process.ts'
 
 const Sessions = z.array(z.object({ id: z.string().min(1), backend: z.literal('shell'), configPath: z.string(), projectDir: z.string() }))
 const Daemon = z.object({ running: z.literal(true), pid: z.number().int().positive() })
@@ -20,11 +20,7 @@ const diagnosticSnapshots = new Map<string, string>()
 const diagnosticTools = new Map<string, Promise<void>>()
 
 function diagnosticText(value: string): string {
-  return value.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
-    .replace(/\bBearer\s+[^\s"']+/gi, 'Bearer [redacted]')
-    .replace(/\b(?:sk-[A-Za-z0-9_-]+|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b/g, '[redacted]')
-    .replace(/((?:["']?)(?:api[-_]?key|(?:access|refresh|auth)[-_]?token|token|password|secret|account[-_]?id|email)["']?\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s,;]+)/gi, '$1[redacted]')
-    .slice(0, 2048)
+  return redactDiagnostic(value).slice(0, 2048)
 }
 
 async function diagnostic(event: string, fields: Record<string, unknown>): Promise<void> {
@@ -244,6 +240,7 @@ async function serviceStatus(env: NodeJS.ProcessEnv, id: string, name: string) {
   const key = `${env.XDG_RUNTIME_DIR}:${id}:${name}`
   if (diagnosticSnapshots.get(key) !== snapshot) {
     await diagnostic('service-status', { runtime: env.XDG_RUNTIME_DIR, session: id, ...safeStatus })
+    process.stdout.write(`[consumer] ${name} ${status.state}\n`)
     diagnosticSnapshots.set(key, snapshot)
   }
   return safeStatus
@@ -256,7 +253,8 @@ async function startNuxtService(name: string, url: string): Promise<{ url: strin
   const before = await serviceStatus(env, id, name)
   assert.equal(before.state, 'stopped', `${name} fixture service must start stopped: ${JSON.stringify(before)}`)
   const result = await TestRunner(['-s', id, 'start', name], env)
-  assert.equal(result.code, 0, result.stderr)
+  // The daemon can finish starting Nuxt after the CLI's IPC response deadline.
+  if (!/^Error: IPC request timed out after \d+ms$/m.test(result.stderr)) assert.equal(result.code, 0, result.stderr)
   const pid = await poll(async () => {
     const status = await serviceStatus(env, id, name)
     assert.notEqual(status.state, 'error', `${name} service failed to start: ${JSON.stringify(status)}`)

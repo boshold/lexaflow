@@ -1,9 +1,13 @@
-import { defineConfig } from 'tsdown'
+import { defineConfig, type UserConfig } from 'tsdown'
 
-export default defineConfig({
-  entry: ['src/index.ts', 'src/plural-rules.ts'],
+const options = {
   format: ['esm', 'cjs'],
   dts: true,
   hash: false,
   fixedExtension: false,
-})
+} satisfies UserConfig
+
+export default defineConfig([
+  { ...options, entry: ['src/index.ts', 'src/plural-rules.ts'] },
+  { ...options, entry: ['src/option-values.ts'], outDir: 'dist/options' },
+])

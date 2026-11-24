@@ -1,9 +1,10 @@
+import { promises as fs } from 'node:fs'
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { createEngine, createGroupId, createLoadedEngine, emptyLock, importRuntimeCatalog, loadLexaflowConfigWithSources, LOCK_VERSION, LexaflowConfigSchema, parseGroupId, parseLock, serializeLock, mergeGroupedGitArtifacts, type LexaflowConfig, type TranslationAdapter } from '../../src/index.js'
-import { runPipeline } from '../../src/core/engine.js'
+import { runGroupedPipeline } from '../../src/core/grouped-pipeline.js'
 import { runReview } from '../../src/core/review.js'
 import { getProviderDefinition } from '../../src/adapters/index.js'
 
@@ -26,6 +27,27 @@ async function fixture(source: unknown = { hello: 'Hello', menu: ['First', 'Seco
 }
 
 describe('grouped public engine activation', () => {
+  it('compares the same catalog equally often for one or many human edits', async () => {
+    const source = Object.fromEntries(Array.from({ length: 16 }, (_, index) => [`key${index}`, `Source ${index}`]))
+    const f = await fixture(source)
+    const engine = createEngine({ ...f.config, targetLocales: ['de'], handWrittenLocales: ['de'] }, { cwd: f.cwd })
+    await engine.translate()
+    const file = join(f.cwd, 'out/de.json')
+    const translated = await f.read('out/de.json')
+    const reads = vi.spyOn(fs, 'readFile')
+    async function accept(edits: Record<string, unknown>) {
+      await writeFile(file, JSON.stringify(edits))
+      reads.mockClear()
+      expect(await engine.translate()).toMatchObject({ translated: 0, pending: 0, failed: 0 })
+      return reads.mock.calls.filter(([path]) => path === file).length
+    }
+    const one = await accept({ ...translated, key0: 'First edit' })
+    const many = await accept(Object.fromEntries(Object.keys(source).map(key => [key, `Edited ${key}`])))
+    expect(one).toBeGreaterThan(0)
+    expect(many).toBe(one)
+    expect(Object.values((await f.lock()).groups).map(group => group.targets.de?.origin)).toEqual(Array(16).fill('human'))
+  })
+
   it('runs translate/status/QA/adopt/review/rerun on one v8 state with arrays and source emission', async () => {
     const f = await fixture()
     expect(await f.engine.translate({ locales: ['de'] })).toMatchObject({ translated: 3, failed: 0, sourceFilesWritten: 1 })
@@ -125,7 +147,7 @@ describe('grouped public engine activation', () => {
   it('routes direct public orchestrators to grouped state and keeps idle public watch provider-free', async () => {
     const f = await fixture({ hello: 'Hello' })
     const context = { config: f.config, cwd: f.cwd, sources: [{ file: 'source.json', namespace: 'source' }], adapter: f.adapter }
-    expect(await runPipeline(context, { locales: ['de'] })).toMatchObject({ translated: 1 })
+    expect(await runGroupedPipeline(context, { locales: ['de'] })).toMatchObject({ translated: 1 })
     expect(await f.engine.status({ locales: ['de'] })).toMatchObject({ locales: [{ translated: 1, missing: 0 }] })
     expect(await runReview(context, { locales: ['de'] })).toMatchObject({ locales: [{ corrected: 0 }] })
     const createAdapter = vi.fn(async (): Promise<TranslationAdapter> => { throw new Error('Idle watch must not create a provider') })

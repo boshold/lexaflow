@@ -138,6 +138,66 @@ describe('recovery evidence', () => {
 
 
 describe('recovery decision persistence', () => {
+  it('records the chosen direction on replacement and persists the committed state before cleanup', async () => {
+    const { file, scope, journalPath, journal, resource } = await fixture('old', 'new', 'old', 'committing')
+    const interrupted = new Error('Interrupted before cleanup')
+    await withWriteResources([file], async lease => {
+      await persistTransactionJournal(journalPath, { ...journal, owner: lease.owner })
+      const checkpoints: string[] = []
+      await expect(recoverPendingTransaction({ ...scope, lease, barrier: async (point, record) => {
+        checkpoints.push(point)
+        const durable = JSON.parse(await readFile(journalPath, 'utf8'))
+        expect(durable).toEqual(record)
+        expect(durable).toMatchObject({ owner: lease.owner, recovery: 'after',
+          state: point === 'before-cleanup' ? 'committed' : 'committing',
+          resources: [{ path: file, replaced: point === 'before-cleanup' }] })
+        expect(await readFile(file, 'utf8')).toBe('new')
+        expect(await readFile(resource.backupPath, 'utf8')).toBe('old')
+        if (point === 'before-cleanup') throw interrupted
+      } })).rejects.toBe(interrupted)
+      expect(checkpoints).toEqual(['after-replace', 'before-cleanup'])
+    })
+    expect(await inspectPendingTransaction(scope)).toMatchObject({ outcome: 'after', ownerStatus: 'released', journal: { state: 'committed' } })
+    expect(await recoverPendingTransaction(scope)).toMatchObject({ recovered: true, outcome: 'after' })
+    await expect(readFile(resource.backupPath)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await inspectPendingTransaction(scope)).toBeNull()
+    expect(await readFile(file, 'utf8')).toBe('new')
+  })
+
+  it('keeps an interrupted rollback decision when a valid forward stage becomes available again', async () => {
+    const { file, scope, journalPath, resource } = await fixture('new', null, 'old', 'committing', 'before')
+    const interrupted = new Error('Interrupted after restoration')
+    await withWriteResources([file], async lease => {
+      await expect(recoverPendingTransaction({ ...scope, lease, barrier: async point => {
+        expect(point).toBe('after-replace')
+        expect(JSON.parse(await readFile(journalPath, 'utf8'))).toMatchObject({ owner: lease.owner, state: 'committing', recovery: 'before' })
+        throw interrupted
+      } })).rejects.toBe(interrupted)
+    })
+    expect(await readFile(file, 'utf8')).toBe('old')
+    await writeFile(resource.stagedPath, 'new')
+    expect(await inspectPendingTransaction(scope)).toMatchObject({ outcome: 'before' })
+    expect(await recoverPendingTransaction(scope)).toMatchObject({ recovered: true, outcome: 'before' })
+    expect(await readFile(file, 'utf8')).toBe('old')
+    await expect(readFile(resource.stagedPath)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await inspectPendingTransaction(scope)).toBeNull()
+  })
+
+  it('removes a newly created destination on rollback and keeps its valid stage until cleanup', async () => {
+    const { file, journalPath, journal, scope, resource } = await fixture('new', 'new', null, 'committing', 'before')
+    await persistTransactionJournal(journalPath, { ...journal, resources: [{ ...resource, beforeHash: null, backupPath: null }] })
+    const checkpoints: string[] = []
+    const result = await recoverPendingTransaction({ ...scope, barrier: async point => {
+      checkpoints.push(point)
+      await expect(readFile(file)).rejects.toMatchObject({ code: 'ENOENT' })
+      expect(await readFile(resource.stagedPath, 'utf8')).toBe('new')
+    } })
+    expect(checkpoints).toEqual(['after-replace', 'before-cleanup'])
+    expect(result).toMatchObject({ recovered: true, outcome: 'before' })
+    await expect(readFile(resource.stagedPath)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await inspectPendingTransaction(scope)).toBeNull()
+  })
+
   it.each([
     ['old', 'after', 'committing'],
     ['new', 'before', 'committing'],
@@ -153,8 +213,12 @@ describe('recovery decision persistence', () => {
     expect(await readFile(file, 'utf8')).toBe(current)
   })
 
-  it('retains a matching committed journal during cleanup regardless of owner key order', async () => {
-    const { file, scope, journal, journalPath } = await fixture('new', null, 'old', 'committed', 'after')
+  it.each([
+    ['new', 'committed', undefined, 'after'],
+    ['new', 'committed', 'after', 'after'],
+    ['old', 'committing', 'before', 'before'],
+  ] as const)('keeps completed %s / %s / %s evidence intact when only cleanup remains', async (current, state, direction, outcome) => {
+    const { file, scope, journal, journalPath } = await fixture(current, null, 'old', state, direction)
     await withWriteResources([file], async lease => {
       const reordered = Object.fromEntries(Object.entries(lease.owner).reverse())
       const bytes = JSON.stringify({ ...journal, owner: reordered })
@@ -165,7 +229,7 @@ describe('recovery decision persistence', () => {
           expect(point).toBe('before-cleanup')
           expect(await readFile(journalPath, 'utf8')).toBe(bytes)
         } })
-        expect(result).toEqual({ recovered: true, outcome: 'after', revision: null })
+        expect(result).toEqual({ recovered: true, outcome, revision: null })
         expect(persist).not.toHaveBeenCalled()
       } finally { persist.mockRestore() }
     })

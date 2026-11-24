@@ -51,6 +51,20 @@ async function recordBatch(stateFile: string): Promise<void> {
 }
 
 describe('grouped pipeline with Message Batches', () => {
+  it.each([false, true])('retains interruption evidence only when a synchronous follow-up dispatched (%s)', async synchronous => {
+    const f = await fixture()
+    const abort = new AbortController()
+    vi.mocked(f.adapter.translateBatch).mockImplementationOnce(async request => {
+      if (synchronous) await request.beforeProviderDispatch?.()
+      abort.abort()
+      throw new Error('Disconnected')
+    })
+    const interrupted = await runGroupedPipeline(f.context, { batch: true, signal: abort.signal })
+    expect(interrupted.diagnostics.some(issue => issue.code === 'PROVIDER_COST_UNKNOWN')).toBe(synchronous)
+    const resumed = await runGroupedPipeline(f.context, { batch: true })
+    expect(resumed.translated).toBe(synchronous ? 0 : 4)
+  })
+
   it('prepares the first pass of all locales before translating, then removes the record after writing', async () => {
     const f = await fixture()
     const result = await runGroupedPipeline(f.context, { batch: true })

@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createI18n } from 'vue-i18n'
 import { z } from 'zod'
-import { runPipeline } from '../../src/core/engine.js'
+import { runGroupedPipeline } from '../../src/core/grouped-pipeline.js'
 import { pluralRulesFor } from '../../src/core/plurals.js'
 import type { TranslationAdapter } from '../../src/types/adapter.js'
 import { testConfig, translationConfig, validationConfig } from '../support/config.js'
@@ -63,7 +63,7 @@ describe('vue-i18n round trip', () => {
       validation: validationConfig({ keyCollisions: true, crossFileCollisions: true, requiredSuffixes: [], orphanedKeys: 'ignore', dollarCheck: false, consistentInterpolation: true }),
       adapter: 'mock',
     })
-    const result = await runPipeline({ config, adapter, sources: [{ file: 'common.json', namespace: 'common' }], cwd: dir })
+    const result = await runGroupedPipeline({ config, adapter, sources: [{ file: 'common.json', namespace: 'common' }], cwd: dir })
     expect(result.failed).toBe(0)
 
     const messages = z.record(z.string(), z.string()).parse(JSON.parse(readFileSync(join(dir, 'output', 'pl.json'), 'utf8')))
@@ -125,7 +125,7 @@ describe('vue-i18n round trip', () => {
       validation: validationConfig({ keyCollisions: true, crossFileCollisions: true, requiredSuffixes: [], orphanedKeys: 'ignore', dollarCheck: false, consistentInterpolation: true }),
       adapter: 'mock',
     })
-    const result = await runPipeline({ config, adapter: identity, sources: [{ file: 'common.json', namespace: 'common' }], cwd: dir })
+    const result = await runGroupedPipeline({ config, adapter: identity, sources: [{ file: 'common.json', namespace: 'common' }], cwd: dir })
     expect(result.failed).toBe(0)
 
     const read = (locale: string): string => readFileSync(join(dir, 'output', `${locale}.json`), 'utf8')

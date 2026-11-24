@@ -1,0 +1,9 @@
+{
+  "version": 8,
+  "revision": 3,
+  "groups": {
+    "[\"source\",[\"approved\"]]": {"targets":{"de":{"valueHash":"584058717c5b6d9da66d9c7607920a0cc62c6b5adaf2e0a981b4e66ba4797996","inputHash":"21af7b5aa1ef5838fb642bfeb8818690e3f1f0e4838d0f2fb3e67fe8bb1a1990","origin":"human"}}},
+    "[\"source\",[\"automatic\"]]": {"targets":{"de":{"valueHash":"b3b6e5afd645f2754fcacfd0b6b3bc5415cc59654729b98295a8ffdd02d298d2","inputHash":"18d7bb790d45264ddd371dfbd446810176e5dc2a5c72dc5b66caedb1e4eed1b6","origin":"machine"}}},
+    "~": null
+  }
+}

@@ -8,7 +8,7 @@ import type { RuntimeGroup } from './runtime-group.js'
 import type { SourcePath } from './source-tree.js'
 
 /** Why a group is pending, in precedence order: the first that applies */
-export const PendingReasonSchema = z.enum(['blocked', 'missing', 'invalid', 'stale', 'untracked', 'drift', 'count'])
+export const PendingReasonSchema = z.enum(['blocked', 'missing', 'invalid', 'stale', 'untracked', 'drift', 'count', 'meaning'])
 export type PendingReason = z.infer<typeof PendingReasonSchema>
 
 export const GroupPlanOptionsSchema = z.strictObject({
@@ -54,6 +54,7 @@ export interface MessageWorkSnapshot {
   sourceArtifacts?: readonly SourceArtifactWork[]
   /** Captured against all configured groups, before action filters. */
   orphans?: readonly OrphanGroup[]
+  preserveMeaningConflicts?: boolean
 }
 export type GroupWorkAction =
   | { kind: 'translate' | 'raw'; group: RuntimeGroup; inputHash: string; skipReview: boolean }

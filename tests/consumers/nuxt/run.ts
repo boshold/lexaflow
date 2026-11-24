@@ -3,7 +3,7 @@ import { chmod, copyFile, lstat, mkdir, mkdtemp, readdir, rm, writeFile } from '
 import { join } from 'node:path'
 import { cleanupOwnedBrowsers } from '../helpers/browser.ts'
 import { alive, daemonPid, devService, ownedSession, poll, serviceEnvironment, ssrService, validateRuntime, TestRunner, TestRunnerBundleLauncher } from '../helpers/nuxt-services.ts'
-import { repositoryRoot, runProcess, workRoot } from '../helpers/process.ts'
+import { redactDiagnostic, repositoryRoot, runProcess, workRoot } from '../helpers/process.ts'
 
 assert.equal(process.argv.length, 2, 'The owned consumer runner accepts no arguments')
 const runtime = await mkdtemp('/tmp/lf-nuxt-')
@@ -28,14 +28,18 @@ process.on('SIGINT', onSigint)
 process.on('SIGTERM', onSigterm)
 assert.ok(env.LEXAFLOW_PNPM_LAUNCHER)
 const task = runProcess(process.execPath, [TestRunnerBundleLauncher, 'run', 'test:consumer', '--no-start'], {
-  cwd: repositoryRoot, env, timeoutMs: 900_000, maxOutputBytes: 8_000_000,
+  cwd: repositoryRoot, env, timeoutMs: 900_000, maxOutputBytes: 8_000_000, logFile: join(workRoot, 'consumer.log'),
 }).then(result => ({ result }), (error: unknown) => ({ error })).finally(() => { finished = true })
 
 try {
   session = await poll(async () => {
     const current = await ownedSession(env)
     if (current !== undefined) return current
-    assert.ok(!finished, 'Hosted task exited before session capture')
+    if (finished) {
+      const outcome = await task
+      if ('error' in outcome) throw outcome.error
+      throw new Error(`Hosted task exited before session capture with code ${outcome.result.code}. See consumer.log`)
+    }
     return undefined
   }, 'owned consumer session', 60_000)
   pid = await poll(async () => await daemonPid(env), 'owned daemon identity')
@@ -44,9 +48,8 @@ try {
   if ('interrupted' in outcome) throw new Error(`Consumer runner interrupted by ${interrupted}`)
   if ('error' in outcome) throw outcome.error
   const { result } = outcome
-  await writeFile(join(workRoot, 'consumer.log'), result.stdout + result.stderr)
-  process.stdout.write(result.stdout)
-  process.stderr.write(result.stderr)
+  process.stdout.write(redactDiagnostic(result.stdout))
+  process.stderr.write(redactDiagnostic(result.stderr))
   assert.equal(result.code, 0, 'Hosted consumer suite failed')
 } catch (error) { failure = error }
 finally {

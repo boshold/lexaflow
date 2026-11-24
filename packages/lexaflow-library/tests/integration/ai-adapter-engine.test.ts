@@ -9,7 +9,7 @@ import { createSubscriptionDefinition } from '../../src/adapters/ai/providers/su
 import type { PriceLookup } from '../../src/adapters/ai/usage.js'
 import type { AiConfig, TranslationConfig } from '../../src/types/config.js'
 import { AiConfigSchema } from '../../src/adapters/ai/schema.js'
-import { runPipeline } from '../../src/core/engine.js'
+import { runGroupedPipeline } from '../../src/core/grouped-pipeline.js'
 import { z } from 'zod'
 import { scriptedModel, translatorModel } from '../unit/adapters/ai/mock-model.js'
 import { parseGroupLock } from '../../src/lock/v8-codec.js'
@@ -44,7 +44,7 @@ describe('AI adapter engine integration', () => {
     const config = { sourceLocale: 'en', targetLocales: ['de'], sourceFiles: ['source.json'], outputDir: 'out', outputFormat: 'vue-i18n',
       adapter: 'ai', ai, output: { pipePlurals: 'cldr' }, translation: { concurrency: 1, retries: 0, failureMode: 'continue' } }
     const context = { cwd: dir, config, adapter, sources: [{ file: 'source.json', namespace: 'common' }] }
-    expect((await runPipeline(context)).translated).toBe(2)
+    expect((await runGroupedPipeline(context)).translated).toBe(2)
     const file = join(dir, 'out/de.json')
     const read = () => z.record(z.string(), z.string()).parse(JSON.parse(readFileSync(file, 'utf8')))
     const state = () => parseGroupLock(readFileSync(join(dir, '.lexaflow-lock.json'), 'utf8'), '.lexaflow-lock.json')
@@ -58,12 +58,12 @@ describe('AI adapter engine integration', () => {
       return { translations: member ? [...rows, { id: member.id, translatedValue: 'Mehrdeutig' }] : rows }
     }
     writeFileSync(join(dir, 'source.json'), JSON.stringify(source(true)))
-    expect(await runPipeline(context)).toMatchObject({ translated: 1, failed: 1, pending: 1 })
+    expect(await runGroupedPipeline(context)).toMatchObject({ translated: 1, failed: 1, pending: 1 })
     expect(read()).toEqual({ amount: previous, ready: 'Bereit aktualisiert' })
     expect(state().groups[groupId]?.targets.de).toEqual(previousTarget)
   })
 
-  it('writes plural, placeholder, note, and lock data through runPipeline', async () => {
+  it('writes plural, placeholder, note, and lock data through the grouped pipeline', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'lexaflow-ai-engine-'))
     testDirs.push(dir)
     writeFileSync(join(dir, 'common.json'), JSON.stringify({
@@ -115,7 +115,7 @@ describe('AI adapter engine integration', () => {
       ai,
     })
 
-    const result = await runPipeline({
+    const result = await runGroupedPipeline({
       config,
       adapter,
       sources: [{ file: 'common.json', namespace: 'common' }],
@@ -195,7 +195,7 @@ describe('AI adapter engine integration', () => {
         adapter: 'ai',
         ai,
       })
-      return { dir, runner, run: (maxCost?: number) => runPipeline(
+      return { dir, runner, run: (maxCost?: number) => runGroupedPipeline(
         { config, adapter, sources: [{ file: 'common.json', namespace: 'common' }], cwd: dir },
         maxCost === undefined ? {} : { maxCost },
       ) }

@@ -1,0 +1,8 @@
+[
+  {"source":"Die Reservierung gilt bis einschließlich Freitag.","opposite":"Die Reservierung endet vor Freitag.","en":"The reservation is valid through Friday.","pl":"Rezerwacja jest ważna do piątku włącznie.","ja":"予約は金曜日まで有効で、金曜日も含まれます。"},
+  {"source":"Beim Abmelden werden die Daten vom Gerät gelöscht.","opposite":"Beim Abmelden werden keine Daten vom Gerät gelöscht.","en":"Signing out deletes the data from this device.","pl":"Wylogowanie usuwa dane z tego urządzenia.","ja":"ログアウトするとこの端末からデータが削除されます。"},
+  {"source":"Jedes Teammitglied kann den Ordner freigeben.","opposite":"Nur die Teamleitung kann den Ordner freigeben.","en":"Any team member can share the folder.","pl":"Każdy członek zespołu może udostępnić folder.","ja":"チームのメンバーなら誰でもフォルダーを共有できます。"},
+  {"source":"Sie können eine Telefonnummer angeben.","opposite":"Sie müssen eine Telefonnummer angeben.","en":"You may enter a phone number.","pl":"Możesz podać numer telefonu.","ja":"電話番号は任意で入力できます。"},
+  {"source":"Pausieren Sie den Upload, wenn Sie im Mobilfunknetz sind.","opposite":"Pausieren Sie den Upload, außer wenn Sie im Mobilfunknetz sind.","en":"Pause the upload when using mobile data.","pl":"Wstrzymaj przesyłanie podczas korzystania z danych komórkowych.","ja":"モバイルデータ通信の使用中はアップロードを一時停止してください。"},
+  {"source":"Die Datei muss kleiner als 8 MB sein.","opposite":"Die Datei darf höchstens 8 MB groß sein.","en":"The file must be smaller than 8 MB.","pl":"Plik musi mieć mniej niż 8 MB.","ja":"ファイルサイズは8 MB未満にしてください。"}
+]

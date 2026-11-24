@@ -131,7 +131,7 @@ describe('initHandler', () => {
     execFileSync('git', ['init', '-q'], { cwd: testDir })
     expect(await initHandler({})).toBe(0)
     mkdirSync(resolve(testDir, 'i18n'))
-    for (const file of ['.lexaflow-calibration.json', 'i18n/.lexaflow-calibration.json', '.lexaflow-batch.json', 'i18n/.lexaflow-batch.json']) {
+    for (const file of ['.lexaflow-calibration.json', 'i18n/.lexaflow-calibration.json', '.lexaflow-batch.json', 'i18n/.lexaflow-batch.json', 'i18n/lock.json.lexaflow-provider-pending']) {
       writeFileSync(resolve(testDir, file), '{}')
       expect(spawnSync('git', ['check-ignore', '-q', file], { cwd: testDir }).status).toBe(0)
     }

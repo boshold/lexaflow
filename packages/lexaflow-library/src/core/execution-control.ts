@@ -42,6 +42,7 @@ export class ExecutionCleanupError extends Error {
 }
 
 interface CleanupScope {
+  cleanupFailed?: boolean
   pending: Set<Promise<void>>
   shutdownTimeoutMs: number
   parent?: CleanupScope
@@ -90,7 +91,11 @@ const { shutdownDeadlines, cleanupScopes } = executionRegistry()
 export function trackExecutionCleanup<T>(promise: Promise<T>, options: ExecutionControlOptions): Promise<T> {
   const scopes: CleanupScope[] = []
   let scope = options.signal === undefined ? undefined : cleanupScopes.get(options.signal)
-  const settled = promise.then(() => {}, () => {})
+  const settled = promise.then(() => {}, (error: unknown) => {
+    if (error instanceof ExecutionCleanupError) {
+      for (const entry of scopes) entry.cleanupFailed = true
+    }
+  })
   while (scope !== undefined) {
     scopes.push(scope)
     scope.pending.add(settled)
@@ -102,7 +107,11 @@ export function trackExecutionCleanup<T>(promise: Promise<T>, options: Execution
 
 export async function drainExecutionCleanup(options: ExecutionControlOptions): Promise<void> {
   const scope = options.signal === undefined ? undefined : cleanupScopes.get(options.signal)
-  if (scope === undefined || scope.pending.size === 0) return
+  if (scope === undefined) return
+  if (scope.pending.size === 0) {
+    if (scope.cleanupFailed) throw new ExecutionCleanupError()
+    return
+  }
   const deadlineAt = executionShutdownDeadline(options)
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
@@ -112,6 +121,7 @@ export async function drainExecutionCleanup(options: ExecutionControlOptions): P
         timer = setTimeout(() => reject(new ExecutionCleanupError()), Math.max(0, deadlineAt - Date.now()))
       }),
     ])
+    if (scope.cleanupFailed) throw new ExecutionCleanupError()
   } finally { if (timer !== undefined) clearTimeout(timer) }
 }
 

@@ -31,7 +31,6 @@
     </filter>
   </defs>
 
-  <rect id="background" width="2048" height="682" fill="#0c1121"/>
   <g id="logo" transform="translate(19 0)">
     <g id="translation-icon">
       <rect x="177" y="198" width="224" height="224" rx="47" fill="url(#tile)"/>

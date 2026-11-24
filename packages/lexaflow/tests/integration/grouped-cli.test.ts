@@ -42,6 +42,56 @@ async function fixture() {
 }
 
 describe('actual public CLI and engine cutover', () => {
+  it.each(['json', 'yaml', 'ts'])('reports misspelled %s options and their local override file', async extension => {
+    const f = await fixture()
+    const file = join(f.cwd, `shared.${extension}`)
+    const local = join(f.cwd, 'lexaflow.config.local.json')
+    const config = { sourceFiles: ['source.json'], targetLocales: ['de'], outputFormat: 'vue-i18n', outputDri: '$LEXAFLOW_UNKNOWN_CONFIG_KEY_UNUSED' }
+    const content = extension === 'ts' ? `export default ${JSON.stringify(config)}` : extension === 'yaml'
+      ? 'sourceFiles: [source.json]\ntargetLocales: [de]\noutputFormat: vue-i18n\noutputDri: $LEXAFLOW_UNKNOWN_CONFIG_KEY_UNUSED\n' : JSON.stringify(config)
+    await writeFile(file, content)
+    await writeFile(local, JSON.stringify({ ai: { providers: { anthropic: { apiKee: 'other-secret-value' } },
+      glossary: { 'de-DE': { outputDri: 'term' } } } }))
+    const issues = [
+      { rule: 'CONFIG_UNKNOWN_KEY', key: 'outputDri', file, message: 'Unknown config key. Did you mean "outputDir"?' },
+      { rule: 'CONFIG_UNKNOWN_KEY', key: 'ai.providers.anthropic.apiKee', file: local, message: 'Unknown config key. Did you mean "apiKey"?' },
+    ]
+    const validate = ['validate', '--json', '--config', file]
+    const warnings = await f.run(validate, true)
+    expect(warnings).toMatchObject({ code: 0, json: { isValid: true, errors: [], warnings: issues } })
+    const strict = await f.run([...validate, '--strict'], true)
+    expect(strict).toMatchObject({ code: 2, json: { isValid: false, errors: issues, warnings: [] } })
+    expect(JSON.stringify([warnings, strict])).not.toContain('secret-value')
+    expect((await f.run(['status', '--json', '--config', file], true)).stderr).toContain('outputDri')
+  })
+  it.each([
+    { reviewMeaning: undefined, requests: 2 },
+    { reviewMeaning: false, requests: 2 },
+    { reviewMeaning: true, requests: 3 },
+  ])('applies reviewMeaning=$reviewMeaning in the loaded config', async ({ reviewMeaning, requests }) => {
+    const f = await fixture()
+    await writeFile(join(f.cwd, 'source.json'), JSON.stringify({ booking: 'Book before 09:15.' }))
+    const file = join(f.cwd, 'team.json')
+    await writeFile(file, JSON.stringify({ sourceLocale: 'en', targetLocales: ['de'], sourceFiles: ['source.json'],
+      outputFormat: 'vue-i18n', outputDir: 'out', adapter: 'ai', ai: { provider: 'openai', reviewMeaning },
+      translation: { retries: 0 } }))
+    expect(await f.run(['validate', '--strict', '--config', file, '--json'], true)).toMatchObject({ code: 0, json: { errors: [], warnings: [] } })
+    expect(await f.run(['translate', '--dry', '--config', file, '--json'], true)).toMatchObject({
+      code: 0, json: { pending: 1, estimate: { total: { requests } } },
+    })
+  })
+  it.each([
+    { args: ['translate', '--check'], locales: 'typo' },
+    { args: ['translate', '--dry'], locales: 'de,typo' },
+    { args: ['translate'], locales: 'de,typo' },
+  ])('rejects unknown targets in $args before processing $locales', async ({ args, locales }) => {
+    const f = await fixture()
+    const result = await f.run([...args, '--locales', locales, '--json'])
+    expect(result).toMatchObject({ code: 2, json: { error: { code: 'INVALID_OPTIONS', message: expect.stringContaining('typo') } } })
+    expect(f.adapter.translateBatch).not.toHaveBeenCalled()
+    await expect(readFile(join(f.cwd, 'out/en.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(readFile(join(f.cwd, 'out/de.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
   it('translates, inspects, checks, adopts, reviews and reruns with scoped locales, source emission and arrays', async () => {
     const f = await fixture()
     expect((await f.run(['translate', '--json', '--locales', 'de'])).code).toBe(0)

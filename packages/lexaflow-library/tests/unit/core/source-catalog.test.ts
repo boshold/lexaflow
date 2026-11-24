@@ -97,6 +97,15 @@ describe('source catalog', () => {
     expect(custom.entries[0]?.context).toBe('Root / Child')
   })
 
+  it('preserves internal newlines in YAML context blocks and trims each inherited boundary', () => {
+    const yaml = [
+      '$context: |', '  Page background', '  More details',
+      'panel:', '  $context: |', '    Panel heading', '  title: Title',
+    ].join('\n')
+    const result = parseSourceCatalog('source.yaml', yaml, { namespace: '', contextSeparator: ' / ' })
+    expect(result.entries).toMatchObject([{ key: 'panel.title', context: 'Page background\nMore details / Panel heading' }])
+  })
+
   it('retains all metadata on every message kind including empty strings and false raw flags', () => {
     const result = catalog({
       message: {
