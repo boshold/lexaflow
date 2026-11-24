@@ -10,7 +10,7 @@ export const JudgeItemSchema = z.object({
 export const JudgeRequestSchema = z.object({ promptVersion: z.literal('blinded-judge-v1'), rubricVersion: z.literal('linguistic-v1'), corpusVersion: z.string().min(1), items: z.array(JudgeItemSchema).min(1).max(72) }).strict()
 export type JudgeRequest = z.infer<typeof JudgeRequestSchema>
 export interface BlindBatch { request: JudgeRequest; bindings: Map<string, Candidate> }
-export function blindCandidates(corpusInput: LinguisticCorpus, candidateInputs: Candidate[]): BlindBatch {
+export function blindCandidates(corpusInput: LinguisticCorpus, candidateInputs: Candidate[], releaseScope?: string): BlindBatch {
   const corpus = LinguisticCorpusSchema.parse(corpusInput)
   if (linguisticCorpusHash(corpus) !== frozenLinguisticCorpusHash) throw new Error('LINGUISTIC_CORPUS_FROZEN')
   const bindings = new Map<string, Candidate>()
@@ -19,7 +19,7 @@ export function blindCandidates(corpusInput: LinguisticCorpus, candidateInputs: 
     const group = corpus.groups.find(row => row.fixtureId === candidate.fixtureId)
     if (group === undefined || sourceContextHash(group) !== candidate.sourceContextHash) throw new Error('LINGUISTIC_CORPUS_MISMATCH')
     if (candidate.support !== 'supported' || candidate.structuralPass !== true || candidate.runtimePass !== true) throw new Error('LINGUISTIC_CANDIDATE_NOT_READY')
-    const opaqueId = candidateHash(JSON.stringify([corpus.orderSeed, resultKey(candidate), candidateHash(candidate.candidate), candidate.sourceContextHash]))
+    const opaqueId = candidateHash(JSON.stringify([corpus.orderSeed, resultKey(candidate), candidateHash(candidate.candidate), candidate.sourceContextHash, ...(releaseScope === undefined ? [] : [releaseScope])]))
     if (bindings.has(opaqueId)) throw new Error('LINGUISTIC_DUPLICATE_CANDIDATE')
     bindings.set(opaqueId, candidate)
     return JudgeItemSchema.parse({ opaqueId, sourceLocale: corpus.sourceLocale, targetLocale: candidate.locale, source: group.source, context: group.context, glossary: group.glossary, runtimeCases: group.runtimeCases, candidate: candidate.candidate })

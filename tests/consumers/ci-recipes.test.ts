@@ -152,8 +152,9 @@ describe('installed CLI consumer CI recipes', () => {
   it('keeps both workflow templates inactive, guarded and artifact uploads unconditional', async () => {
     for (const name of ['translation-pr', 'translation-all']) {
       const text = await readFile(join(repositoryRoot, `examples/ci/${name}.yml`), 'utf8')
-      const workflow = z.object({ permissions: z.object({ contents: z.literal('read') }).strict(), jobs: z.object({ translate: z.object({ environment: z.literal('trusted-translation'), if: z.string().optional(), steps: z.array(z.record(z.string(), z.unknown())) }) }) }).parse(parse(text))
+      const workflow = z.object({ permissions: z.object({ contents: z.literal('read'), packages: z.literal('read') }).strict(), jobs: z.object({ translate: z.object({ environment: z.literal('trusted-translation'), if: z.string().optional(), steps: z.array(z.record(z.string(), z.unknown())) }) }) }).parse(parse(text))
       const steps = workflow.jobs.translate.steps
+      expect(steps.filter(step => JSON.stringify(step).includes('NODE_AUTH_TOKEN'))).toEqual([expect.objectContaining({ run: 'corepack pnpm install --frozen-lockfile', env: { NODE_AUTH_TOKEN: '${{ github.token }}' } })])
       expect(steps.find(step => typeof step.uses === 'string' && step.uses.startsWith('actions/upload-artifact@'))).toMatchObject({ if: 'always()', with: { path: 'translation-artifact/', 'include-hidden-files': true } })
       expect(steps.find(step => typeof step.run === 'string' && step.run.startsWith('bash examples/ci/translate.sh'))).toMatchObject({ run: `bash examples/ci/translate.sh ${name === 'translation-pr' ? 'pr' : 'all'}`, env: { ANTHROPIC_API_KEY: '${{ secrets.ANTHROPIC_API_KEY }}', LEXAFLOW_MAX_COST: '2' } })
       if (name === 'translation-pr') expect(workflow.jobs.translate.if).toContain('head.repo.full_name == github.repository')

@@ -1,6 +1,14 @@
 {
   "name": "@bosdev/lexaflow",
-  "version": "0.10.0",
+  "version": "0.10.1",
+  "description": "Translate and check i18n catalogs from the command line.",
+  "license": "MIT",
+  "homepage": "https://github.com/kboshold/lexaflow#install",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kboshold/lexaflow.git",
+    "directory": "packages/lexaflow"
+  },
   "type": "module",
   "engines": {
     "node": "^22.22.0 || ^24.11.0 || >=26.0.0"
@@ -26,6 +34,7 @@
     "typecheck:tests": "tsc -p tsconfig.tests.json",
     "build": "tsdown",
     "test": "vitest run",
+    "test:mutation": "stryker run",
     "test:coverage": "vitest run --coverage",
     "lint": "oxlint -c ../../.oxlintrc.json src tests"
   },

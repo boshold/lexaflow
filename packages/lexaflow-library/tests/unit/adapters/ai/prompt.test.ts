@@ -104,6 +104,18 @@ describe('AI prompt builder', () => {
     expect(formalityFor('pl', resolved)).toBeNull()
   })
 
+  it.each([
+    ['more', 'formal', 'German Sie or French vous'],
+    ['prefer_more', 'formal', 'German Sie or French vous'],
+    ['less', 'informal', 'German du or French tu'],
+    ['prefer_less', 'informal', 'German du or French tu'],
+    ['default', null, 'natural UI default'],
+  ] as const)('keeps the %s setting consistent between instructions and payload', (formality, value, guidance) => {
+    const resolved = config({ formality })
+    expect(buildInstructions(resolved)).toContain(guidance)
+    expect(formalityFor('fr', resolved)).toBe(value)
+  })
+
   it('snapshots a complete stable user payload', () => {
     const batch: AiBatch = {
       items: [{
@@ -272,6 +284,15 @@ describe('AI prompt builder', () => {
     expect(FIXED_VARIABLE_RULE).toContain('Only the words that belong to the count change between forms')
   })
 
+  it('sends the mapped count branch to a single-category target for translation and review', () => {
+    const text = '<x id="1">count</x> sheets available'
+    const batch: AiBatch = { items: [{ id: '1', key: 'sheets', value: 'One sheet available | ' + text, pipePluralForms: 1,
+      pluralProfile: { mode: 'cldr', locale: 'ja', decimals: 'last', forms: 1, categories: ['other'], sourceFormIndices: [1], leadingZero: false } }], idMap: new Map() }
+    const ctx = { sourceLocale: 'en', targetLocale: 'ja', config: config() }
+    expect(JSON.parse(buildUserPayload(batch, ctx)).items[0].text).toBe(text)
+    expect(JSON.parse(buildReviewPayload(batch, ctx, new Map())).items[0].source).toBe(text)
+  })
+
   it('keeps a request without plural items byte-identical', () => {
     const batch: AiBatch = {
       items: [
@@ -376,3 +397,20 @@ describe('AI prompt builder', () => {
   })
 })
 
+
+describe('review item metadata', () => {
+  it('keeps gender, plural category, flags and examples with the correct review item', () => {
+    const batch: AiBatch = { items: [
+      { id: 'm', key: 'ready', value: 'Ready', contextVariant: 'male', pluralForm: 'one', example: 'He is ready',
+        context: 'Subject', note: 'Person', maxLength: 0, countMessage: true },
+      { id: 'f', key: 'ready', value: 'Ready', contextVariant: 'female' },
+    ], idMap: new Map() }
+    const payload = PayloadSchema.parse(JSON.parse(buildReviewPayload(batch, { config: config(), sourceLocale: 'en', targetLocale: 'fr' },
+      new Map([['m', 'Prêt']]), new Map([['m', ['Check gender']]]))))
+    expect(payload.items).toEqual([
+      { id: 'm', source: 'Ready', translation: 'Prêt', variant: 'male', plural: 'one', example: 'He is ready',
+        context: 'Subject', note: 'Person', maxLength: 0, countMessage: true, flags: ['Check gender'] },
+      { id: 'f', source: 'Ready', translation: '', variant: 'female' },
+    ])
+  })
+})

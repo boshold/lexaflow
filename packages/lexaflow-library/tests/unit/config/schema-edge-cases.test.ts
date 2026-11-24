@@ -10,13 +10,49 @@ const minimalConfig = {
 }
 
 describe('LexaflowConfigSchema — edge cases', () => {
-  it('rejects empty targetLocales array', () => {
+  it('allows a source-only project with no target locales', () => {
     const result = LexaflowConfigSchema.safeParse({
       ...minimalConfig,
       targetLocales: [],
     })
-    // Empty array is technically valid per schema — no min constraint
     expect(result.success).toBe(true)
+  })
+
+  it.each([
+    { translation: { concurrency: 1.5 } },
+    { translation: { retries: 0.5 } },
+    { deepl: { batchSize: 2.5 } },
+    { output: { indent: 1.25 } },
+  ])('requires whole numbers for count settings: %j', override => {
+    expect(LexaflowConfigSchema.safeParse({ ...minimalConfig, ...override }).success).toBe(false)
+  })
+
+  it('reports the option path, offending placeholder and valid names', () => {
+    const options = { source: { path: '{outputDir}/{lang-code}.json' }, output: { path: '{locale}/{}.json' }, handWrittenLocales: ['de', 'fr'] }
+    const issues = LexaflowConfigSchema.safeParse({ ...minimalConfig, ...options }).error?.issues
+    expect(issues?.map(({ code, path, message }) => ({ code, path, message }))).toEqual([
+      { code: 'custom', path: ['source', 'path'], message: 'unknown placeholder {outputDir}; allowed: {namespace}, {locale}' },
+      { code: 'custom', path: ['source', 'path'], message: 'unknown placeholder {lang-code}; allowed: {namespace}, {locale}' },
+      { code: 'custom', path: ['output', 'path'], message: 'unknown placeholder {}; allowed: {outputDir}, {namespace}, {locale}' },
+      { code: 'custom', path: ['handWrittenLocales', 1], message: '"fr" is not in targetLocales' },
+    ])
+  })
+
+  it.each(['{outputDir}/{locale}/oops{foo.json', '{locale}/oops}.json', '{{locale}}.json'])('rejects unbalanced path pattern %s', path => {
+    expect(LexaflowConfigSchema.safeParse({ ...minimalConfig, output: { path } }).error?.issues[0])
+      .toMatchObject({ path: ['output', 'path'], message: 'unmatched brace in path pattern' })
+  })
+
+  it('rejects duplicate plural categories before runtime group construction', () => {
+    const output = { pluralForms: { de: ['one', 'other', 'one'] } }
+    expect(LexaflowConfigSchema.safeParse({ ...minimalConfig, output }).error?.issues).toMatchObject([
+      { path: ['output', 'pluralForms', 'de'], message: 'plural categories must be unique' },
+    ])
+  })
+
+  it('runs each target locale once, in configured order', () => {
+    const config = LexaflowConfigSchema.parse({ ...minimalConfig, targetLocales: ['fr', 'de', 'fr', 'de-CH'] })
+    expect(config.targetLocales).toEqual(['fr', 'de', 'de-CH'])
   })
 
   it('rejects targetLocales with non-string elements', () => {
@@ -139,6 +175,15 @@ describe('LexaflowConfigSchema — edge cases', () => {
     expect(result.success).toBe(false)
   })
 
+  it('rejects malformed custom adapters while loading config', () => {
+    const valid = { name: 'custom', translateBatch() {}, checkStatus() {}, validateConfig() {} }
+    for (const adapter of [null, 4, [], {}, ...Object.keys(valid).map(key => ({ ...valid, [key]: false }))]) {
+      const parsed = LexaflowConfigSchema.safeParse({ ...minimalConfig, adapter })
+      expect(parsed.success).toBe(false)
+      if (!parsed.success) expect(parsed.error.issues[0]?.path).toEqual(['adapter'])
+    }
+  })
+
   it('preserves extra properties on custom adapter object', () => {
     const adapter = {
       name: 'my-adapter',
@@ -183,8 +228,7 @@ describe('LexaflowConfigSchema — edge cases', () => {
 })
 
 describe('DeepLConfigSchema — edge cases', () => {
-  it('rejects empty string apiKey', () => {
-    // Empty string is valid per schema (z.string() allows empty)
+  it('accepts an empty API key before adapter construction', () => {
     const result = DeepLConfigSchema.safeParse({ apiKey: '' })
     expect(result.success).toBe(true)
   })

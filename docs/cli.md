@@ -35,6 +35,12 @@ pnpm exec lexaflow import --format vue-i18n --input existing/en.json --output lo
 
 Import preserves runtime strings and dense arrays, not lost DSL context or translator intent. Conversion that would lose runtime content is refused.
 
+Use `--provider` to select the adapter and `--ai-provider` to select the AI service. For example, this estimates a Polish translation with Anthropic using the project's existing configuration:
+
+```sh
+pnpm exec lexaflow translate --provider ai --ai-provider anthropic --locales pl --dry
+```
+
 For CI:
 
 - `--check` translates and writes nothing. It exits with code 3 when work is unresolved in the selected mode, and 0 otherwise. It lists the pending keys per locale by reason (`missing`, `stale`, `invalid`, ...), ten per locale in text; `--json` has the list in `pendingGroups` (at most 50 per locale) and the rest counted in `pendingGroupsOmitted`. `status` lists them the same way. It needs no provider, estimate, or API key. Missing mode checks absence only; incremental mode also reports stale, invalid, untracked, drifted, or count-incomplete work, including protected values.
@@ -42,6 +48,17 @@ For CI:
 - `--ci` is kept for existing setups: no prompts, and after translating the command exits with 3 when anything was translated and with 1 when something failed.
 
 `translate` constructs a provider only for eligible live work. Protected pending values need no key. A no-work run can still synchronize provider-free source-locale artifacts; unchanged output and lock bytes stay unchanged. Run `pnpm exec lexaflow --help` or `pnpm exec lexaflow <command> --help` for the full syntax.
+
+## Find the right command
+
+| Task | Command and options |
+| --- | --- |
+| List existing QA findings | `qa --all` lists every finding. Use `--limit <n>` to cap each check or `--include-reviewed` to show findings a reviewer accepted. |
+| Check changes in CI | `qa --since <git-ref>` checks changed values. To track existing findings, run `qa --write-baseline <file>` once and pass `--baseline <file>` on later runs. |
+| Estimate a targeted review | `review --dry --checks <checks> --min-severity warning` estimates the cost for the selected checks. Add `--recheck` to include previously accepted values. |
+| Draft a glossary | `glossary suggest --locales de --out glossary.de.json --max-terms 20 --dry` estimates the run. Remove `--dry` to write the file. Use `--from-glossary <locale>` and `--reference-mode hint\|pivot\|none` to reuse terms. `--wrap` includes the locale key for a single target. |
+| Configure Git merges | `lock setup-git` registers the merge driver. Pass `--command <cmd>` when the repository uses a custom CLI launcher. |
+| Check the installed version | `lexaflow --version` prints the version of the running CLI. |
 
 ## Translation selection and CI
 
@@ -62,7 +79,7 @@ translation: { mode: 'incremental', humanEdits: 'preserve' }
 | `adopt --origin machine` | Accept present values as machine-made: a changed source makes them stale and incremental runs retranslate them. Refused for hand-written locales |
 | `--prune` | Explicitly remove selected orphan target leaves in incremental mode, including an orphan that blocks a key turned into a namespace or back (`OUTPUT_PATH_BLOCKED`). Other locales and namespaces remain untouched |
 
-Missing mode rejects `--force`, `--prune`, and `--reset-lock` before side effects. `--include-adopted` requires `--force`. Unknown target keys remain in every locale unless explicitly pruned. An unreadable or malformed output file fails before provider requests; it is never treated as an empty catalog.
+Missing mode rejects `--force`, `--prune`, and `--reset-lock` before side effects. `--include-adopted` requires `--force`. When a source key becomes a namespace or a namespace becomes one key, pruning keeps the old translations until all replacements can be written. A failed translation can be retried with the same command. Unknown target keys remain in every locale unless explicitly pruned. An unreadable or malformed output file fails before provider requests; it is never treated as an empty catalog.
 
 For example, German source `{ "save": "Speichern", "cancel": "Abbrechen" }` and English output `{ "save": "Save changes" }` become `{ "save": "Save changes", "cancel": "Cancel" }` in missing mode. A later German edit does not replace the present English wording. A present `"cancel": ""` stays empty and is reported by QA.
 

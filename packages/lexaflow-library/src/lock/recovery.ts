@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { constants, promises as fs } from 'node:fs'
 import path from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import { assertWriteLease, canonicalWriteResource, withWriteResources, writeResourceGuardPath, type WriteControl, type WriteLease } from './coordinator.js'
 import { isReservedTransactionResource, persistTransactionJournal, transactionJournalPath, TransactionJournalSchema, TransactionOwnerSchema, withTransactionJournalMutation, type TransactionJournal, type TransactionResource } from './transaction.js'
@@ -34,10 +35,7 @@ interface CanonicalScope {
   projectRoots: string[]
   journalPath: string
 }
-interface FileSnapshot {
-  hash: string | null
-  bytes: Uint8Array | null
-}
+type FileSnapshot = { hash: string; bytes: Uint8Array } | { hash: null; bytes: null }
 export interface RecoveryResourceInspection {
   resource: TransactionResource
   currentHash: string | null
@@ -84,10 +82,8 @@ async function canonicalScope(scope: RecoveryScope): Promise<CanonicalScope> {
   const journalPath = transactionJournalPath(anchor)
   const reserved = resources.filter(isReservedTransactionResource)
   if (reserved.length > 0) conflict(reserved, 'Data and lock destinations cannot use reserved transaction artifact paths')
-  if (new Set(resources).size !== resources.length || resources.includes(journalPath)
-    || !resources.includes(anchor) || (projectLockPath === null
-      ? resources.length !== 1
-      : projectLockPath !== anchor || !resources.includes(projectLockPath))) {
+  const invalidAnchor = projectLockPath === null ? resources.length !== 1 : projectLockPath !== anchor
+  if (invalidAnchor || !resources.includes(anchor) || new Set(resources).size !== resources.length) {
     conflict([anchor, ...resources], 'Invalid recovery resource scope')
   }
   return { anchor, projectLockPath, resources, projectRoots, journalPath }
@@ -112,7 +108,7 @@ async function snapshot(file: string): Promise<FileSnapshot> {
   }
 }
 
-/** `file` is `root` or below it; both are canonical absolute paths */
+/** Both paths are canonical. Only files below the root qualify. */
 function insideTree(root: string, file: string): boolean {
   const relative = path.relative(root, file)
   return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
@@ -120,16 +116,15 @@ function insideTree(root: string, file: string): boolean {
 
 async function journalSnapshot(scope: CanonicalScope): Promise<{ journal: TransactionJournal; hash: string } | null> {
   const captured = await snapshot(scope.journalPath)
-  if (captured.bytes === null || captured.hash === null) return null
+  if (captured.bytes === null) return null
   let journal: TransactionJournal
   try { journal = TransactionJournalSchema.parse(JSON.parse(Buffer.from(captured.bytes).toString('utf8'))) }
   catch { conflict([scope.journalPath], 'Malformed transaction journal') }
   // A project journal may name outputs outside the current config scope (removed locale/namespace, changed
   // output.path); its own hash-checked resources are recovered under extra guards.
-  if (journal.projectLockPath !== scope.projectLockPath
-    || scope.projectLockPath === null && journal.resources.some(resource => !scope.resources.includes(resource.path))
-    || journal.resources.some(resource => resource.path === scope.journalPath || isReservedTransactionResource(resource.path))
-    || scope.projectLockPath === null && (journal.locale !== null || journal.resources.length !== 1 || journal.resources[0]?.path !== scope.anchor)) {
+  const invalidStandalone = scope.projectLockPath === null && (journal.locale !== null || journal.resources.length !== 1 || journal.resources[0]?.path !== scope.anchor)
+  if (journal.projectLockPath !== scope.projectLockPath || invalidStandalone
+    || journal.resources.some(resource => isReservedTransactionResource(resource.path))) {
     conflict([scope.journalPath, ...journal.resources.map(resource => resource.path)], 'Journal does not belong to this recovery scope')
   }
   const escaping = scope.projectLockPath === null ? [] : journal.resources.filter(resource => !scope.resources.includes(resource.path)
@@ -147,23 +142,26 @@ async function journalSnapshot(scope: CanonicalScope): Promise<{ journal: Transa
   return { journal, hash: captured.hash }
 }
 
+async function inspectGuard(resource: string): Promise<RecoveryGuardInspection> {
+  const guard = writeResourceGuardPath(resource)
+  const unknown = { resource, owner: null, state: 'unknown' } as const
+  try {
+    if (!(await fs.lstat(guard)).isDirectory() || await canonicalWriteResource(guard) !== guard) return unknown
+    const names = await fs.readdir(guard)
+    const [filename] = names
+    if (names.length !== 1 || filename === undefined) return unknown
+    const captured = await snapshot(path.join(guard, filename))
+    if (captured.bytes === null) return unknown
+    const owner = TransactionOwnerSchema.parse(JSON.parse(Buffer.from(captured.bytes).toString('utf8')))
+    return filename === `${owner.pid}-${owner.token}.owner` ? { resource, owner, state: 'guarded' } : unknown
+  } catch (cause) {
+    return hasCode(cause, 'ENOENT') ? { resource, owner: null, state: 'released' } : unknown
+  }
+}
+
 export async function inspectTransactionGuards(journal: TransactionJournal): Promise<RecoveryGuardInspection[]> {
   const guards: RecoveryGuardInspection[] = []
-  for (const resource of journal.resources) {
-    const guard = writeResourceGuardPath(resource.path)
-    try {
-      if (!(await fs.lstat(guard)).isDirectory() || await canonicalWriteResource(guard) !== guard) throw new Error('Unsafe guard')
-      const names = await fs.readdir(guard)
-      if (names.length !== 1 || !names[0]) throw new Error('Ambiguous guard')
-      const captured = await snapshot(path.join(guard, names[0]))
-      if (captured.bytes === null) throw new Error('Missing guard owner')
-      const owner = TransactionOwnerSchema.parse(JSON.parse(Buffer.from(captured.bytes).toString('utf8')))
-      if (names[0] !== `${owner.pid}-${owner.token}.owner`) throw new Error('Mismatched guard owner')
-      guards.push({ resource: resource.path, owner, state: 'guarded' })
-    } catch (cause) {
-      guards.push({ resource: resource.path, owner: null, state: hasCode(cause, 'ENOENT') ? 'released' : 'unknown' })
-    }
-  }
+  for (const resource of journal.resources) guards.push(await inspectGuard(resource.path))
   return guards
 }
 
@@ -189,9 +187,10 @@ async function inspectResources(journal: TransactionJournal): Promise<RecoveryRe
           catch (cause) { if (cause instanceof GroupLockError) continue; throw cause }
           conflict([file], 'A valid original project lock requires its recorded revision')
         }
-        try {
-          if (parseGroupLock(Buffer.from(captured.bytes).toString('utf8'), file).revision !== revision) conflict([file], 'Lock revision does not match the journal')
-        } catch { conflict([file], 'Invalid recorded project lock') }
+        let recordedRevision: number
+        try { recordedRevision = parseGroupLock(Buffer.from(captured.bytes).toString('utf8'), file).revision }
+        catch { conflict([file], 'Invalid recorded project lock') }
+        if (recordedRevision !== revision) conflict([file], 'Lock revision does not match the journal')
       }
     }
     observed.push({ resource, currentHash: current.hash, stageHash: stage.hash, backupHash: backup.hash })
@@ -200,18 +199,15 @@ async function inspectResources(journal: TransactionJournal): Promise<RecoveryRe
 }
 
 function recoveryOutcome(journal: TransactionJournal, resources: readonly RecoveryResourceInspection[]): 'before' | 'after' {
-  const forward = resources.every(item => item.currentHash === item.resource.afterHash || item.stageHash === item.resource.afterHash)
-  const backward = resources.every(item => item.currentHash === item.resource.beforeHash
-    || item.resource.beforeHash === null || item.backupHash === item.resource.beforeHash)
   if (journal.state === 'committed') {
     if (journal.recovery === 'before' || resources.some(item => item.currentHash !== item.resource.afterHash)) {
       conflict(resources.map(item => item.resource.path), 'Committed transaction has changed destinations')
     }
     return 'after'
   }
-  if (journal.recovery === 'after' ? forward : journal.recovery === 'before' ? backward : forward || backward) {
-    return journal.recovery ?? (forward ? 'after' : 'before')
-  }
+  if (journal.recovery !== 'before' && resources.every(item => item.currentHash === item.resource.afterHash || item.stageHash === item.resource.afterHash)) return 'after'
+  if (journal.recovery !== 'after' && resources.every(item => item.currentHash === item.resource.beforeHash
+    || item.resource.beforeHash === null || item.backupHash === item.resource.beforeHash)) return 'before'
   conflict(resources.flatMap(item => [item.resource.path, item.resource.stagedPath, ...(item.resource.backupPath === null ? [] : [item.resource.backupPath])]), 'Required recovery data is missing')
 }
 
@@ -224,7 +220,7 @@ export async function inspectPendingTransaction(scope: RecoveryScope): Promise<T
   const outcome = recoveryOutcome(captured.journal, resources)
   const guards = await inspectTransactionGuards(captured.journal)
   const ownerStatus = guards.some(guard => guard.state === 'unknown') ? 'unknown'
-    : guards.some(guard => guard.owner !== null && JSON.stringify(guard.owner) === JSON.stringify(captured.journal.owner)) ? 'guarded' : 'released'
+    : guards.some(guard => isDeepStrictEqual(guard.owner, captured.journal.owner)) ? 'guarded' : 'released'
   return { journal: captured.journal, journalPath: canonical.journalPath, ownerStatus, guards, outcome, resources }
 }
 
@@ -246,7 +242,7 @@ export async function recoverPendingTransaction(request: RecoveryRequest): Promi
       await assertWriteLease(lease, canonical.resources)
       if (extra !== undefined) await assertWriteLease(extra, outside)
       const current = await canonicalScope(request)
-      if (JSON.stringify(current) !== JSON.stringify(canonical)) conflict(canonical.resources, 'Recovery resource aliases changed')
+      if (!isDeepStrictEqual(current, canonical)) conflict(canonical.resources, 'Recovery resource aliases changed')
     }
     await validateLease()
     const captured = await journalSnapshot(canonical)
@@ -256,14 +252,13 @@ export async function recoverPendingTransaction(request: RecoveryRequest): Promi
       conflict([canonical.journalPath], 'Transaction journal changed while acquiring its resources')
     }
     let journalHash = captured.hash
-    let observed = await inspectResources(journal)
+    const observed = await inspectResources(journal)
     const outcome = recoveryOutcome(journal, observed)
     const validateEvidence = async () => {
       await validateLease()
       if ((await snapshot(canonical.journalPath)).hash !== journalHash) conflict([canonical.journalPath], 'Transaction journal changed')
       const current = await inspectResources(journal)
-      if (current.some((item, index) => item.currentHash !== observed[index]?.currentHash
-        || item.stageHash !== observed[index]?.stageHash || item.backupHash !== observed[index]?.backupHash)) {
+      if (!isDeepStrictEqual(current, observed)) {
         conflict(journal.resources.map(resource => resource.path), 'Recovery evidence changed')
       }
     }
@@ -272,7 +267,7 @@ export async function recoverPendingTransaction(request: RecoveryRequest): Promi
       journalHash = hash(Buffer.from(JSON.stringify(TransactionJournalSchema.parse(journal), null, 2) + '\n'))
     }
     await validateEvidence()
-    if (JSON.stringify(journal.owner) !== JSON.stringify(lease.owner) || journal.state !== 'committed' && journal.recovery === undefined) {
+    if (!isDeepStrictEqual(journal.owner, lease.owner) || journal.state !== 'committed' && journal.recovery === undefined) {
       journal.owner = { ...lease.owner }
       if (journal.state !== 'committed') journal.recovery = outcome
       await persist()

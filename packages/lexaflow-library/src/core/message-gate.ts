@@ -1,3 +1,4 @@
+import { z } from 'zod'
 import { detectHtmlTag, type MessageNode } from '@intlify/message-compiler'
 import { compileVueMessage } from './vue-syntax.js'
 import { pipeFormEdges, renderSourceGroupedMessage } from '../emitters/grouped.js'
@@ -7,7 +8,7 @@ import { generatedTextFailures } from './generated-text.js'
 import { localeListFor, severityFor } from './locale-list.js'
 import { singletonMagnitudeForProfile, type ResolvedPluralProfile } from './plural-profile.js'
 import { escapeKeyPattern } from '../utils/glob.js'
-import { detectLinkedMessages, detokenize, isSpaceLiteral, parseTokens, splitPipePluralForms, tokenize } from './tokenizer.js'
+import { TOKEN_PATTERN, detectLinkedMessages, detokenize, isSpaceLiteral, parseTokens, splitPipePluralForms, tokenize } from './tokenizer.js'
 
 export { CandidateGateResultSchema, MessagePolicySchema } from '../types/message-gate.js'
 export type { CandidateGateResult, MessageDiagnostic, MessagePolicy } from '../types/message-gate.js'
@@ -67,24 +68,31 @@ function vueForm(value: string, message: MessageNode): MessageForm {
   return form
 }
 
-/** Same links by modifier and key: `@:a.b` equals `@:{'a.b'}`; a source key fused with following text also matches its intended key */
+function consume(counts: Map<string, number>, key: string): boolean {
+  const count = counts.get(key) ?? 0
+  if (count === 0) return false
+  counts.set(key, count - 1)
+  return true
+}
+
+function linkIdentity(link: MessageLink, key = link.key): string {
+  return key === undefined ? JSON.stringify([link.raw]) : JSON.stringify([link.modifier, key])
+}
+
+/** Match exact links first. A fused source key may then match its intended key. */
 function sameLinks(expected: readonly MessageLink[], actual: readonly MessageLink[]): boolean {
   if (expected.length !== actual.length) return false
-  const left = [...actual]
-  return expected.every((link) => {
-    const index = left.findIndex(other => other.key === undefined || link.key === undefined
-      ? other.raw === link.raw
-      : (other.modifier ?? '') === (link.modifier ?? '') && (other.key === link.key || other.key === link.intended))
-    if (index < 0) return false
-    left.splice(index, 1)
-    return true
-  })
+  const counts = new Map<string, number>()
+  for (const link of actual) add(counts, linkIdentity(link))
+  const unmatched = expected.filter(link => !consume(counts, linkIdentity(link)))
+  return unmatched.every(link => link.intended !== undefined && consume(counts, linkIdentity(link, link.intended)))
 }
 
 function sameValues(left: readonly string[], right: readonly string[]): boolean {
   if (left.length !== right.length) return false
-  const sorted = [...right].sort()
-  return [...left].sort().every((value, index) => value === sorted[index])
+  const counts = new Map<string, number>()
+  for (const value of right) add(counts, value)
+  return left.every(value => consume(counts, value))
 }
 
 export function pluralProfileForGroup(group: RuntimeGroup): ResolvedPluralProfile {
@@ -100,14 +108,16 @@ export function pluralProfileForGroup(group: RuntimeGroup): ResolvedPluralProfil
 interface LinkIndex {
   locale: string
   ownedKeys: ReadonlySet<string>
-  reachesCycle: (start: string) => boolean
+  cycleSources: ReadonlySet<string>
 }
 const LinkSnapshotSchema = MessagePolicySchema.shape.linkSnapshot
+const PolicyFieldsSchema = MessagePolicySchema.extend({ linkSnapshot: z.unknown().optional() })
 // Keyed by the caller's snapshot object: one parse and index per snapshot, not per linked message.
 const linkIndexes = new WeakMap<object, LinkIndex | null>()
 
-function linkIndexFor(input: MessagePolicy['linkSnapshot']): LinkIndex | null | undefined {
+function linkIndexFor(input: unknown): LinkIndex | null | undefined {
   if (input === undefined) return undefined
+  if (input === null || typeof input !== 'object') return null
   const cached = linkIndexes.get(input)
   if (cached !== undefined) return cached
   const parsed = LinkSnapshotSchema.safeParse(input)
@@ -115,56 +125,40 @@ function linkIndexFor(input: MessagePolicy['linkSnapshot']): LinkIndex | null | 
   const index = snapshot === undefined ? null : {
     locale: snapshot.locale,
     ownedKeys: new Set(snapshot.ownedKeys.map(path => path.map(String).join('.'))),
-    reachesCycle: cycleDetector(snapshot.edges),
+    cycleSources: keysReachingCycle(snapshot.edges),
   }
   linkIndexes.set(input, index)
   return index
 }
 
-function cycleDetector(edges: readonly { from: string; to: string }[]): (start: string) => boolean {
-  const adjacency = new Map<string, string[]>()
-  for (const edge of edges) {
-    const targets = adjacency.get(edge.from) ?? []
-    targets.push(edge.to)
-    adjacency.set(edge.from, targets)
+/** Remove terminal keys and their incoming edges. The remaining keys can reach a cycle. */
+function keysReachingCycle(edges: readonly { from: string; to: string }[]): Set<string> {
+  const outgoing = new Map<string, number>()
+  const incoming = new Map<string, string[]>()
+  for (const { from, to } of edges) {
+    outgoing.set(from, (outgoing.get(from) ?? 0) + 1)
+    const parents = incoming.get(to) ?? []
+    parents.push(from)
+    incoming.set(to, parents)
   }
-  const results = new Map<string, boolean>()
-  return start => {
-    const known = results.get(start)
-    if (known !== undefined) return known
-    const result = hasCycle(start, adjacency)
-    results.set(start, result)
-    return result
-  }
-}
-
-function hasCycle(start: string, adjacency: ReadonlyMap<string, readonly string[]>): boolean {
-  const active = new Set<string>()
-  const done = new Set<string>()
-  const stack = [{ key: start, closing: false }]
-  while (stack.length) {
-    const entry = stack.pop()
-    if (!entry) break
-    if (entry.closing) {
-      active.delete(entry.key)
-      done.add(entry.key)
-      continue
+  const terminals = [...incoming.keys()].filter(key => !outgoing.has(key))
+  for (const key of terminals) {
+    for (const parent of incoming.get(key) ?? []) {
+      const count = outgoing.get(parent)! - 1
+      if (count === 0) {
+        outgoing.delete(parent)
+        terminals.push(parent)
+      } else outgoing.set(parent, count)
     }
-    if (active.has(entry.key)) return true
-    if (done.has(entry.key)) continue
-    active.add(entry.key)
-    stack.push({ key: entry.key, closing: true })
-    for (const key of adjacency.get(entry.key) ?? []) stack.push({ key, closing: false })
   }
-  return false
+  return new Set(outgoing.keys())
 }
 
 /** Groups are validated once where they are built; observed groups may carry extra fields. */
 export function validateCandidateGroup(group: RuntimeGroup, candidate: string, inputPolicy: MessagePolicy): CandidateGateResult {
   const diagnostics: MessageDiagnostic[] = []
-  const { linkSnapshot: linkInput, ...policyFields } = inputPolicy
-  const policyInput = MessagePolicySchema.safeParse(policyFields)
-  const snapshot = linkIndexFor(linkInput)
+  const policyInput = PolicyFieldsSchema.safeParse(inputPolicy)
+  const snapshot = linkIndexFor(policyInput.data?.linkSnapshot)
   if (!policyInput.success || snapshot === null || typeof candidate !== 'string') {
     return { accepted: false, diagnostics: [{ code: 'MESSAGE_INPUT_INVALID', severity: 'error', message: 'Invalid runtime group, message policy or candidate' }] }
   }
@@ -197,7 +191,7 @@ export function validateCandidateGroup(group: RuntimeGroup, candidate: string, i
       const tokens = tokenize(value, group.render.interpolation)
       const placeholders = new Map<string, number>()
       for (const token of parseTokens(tokens.tokenized)) add(placeholders, `n:${token.name}`)
-      return [{ placeholders, literals: [], links: detectLinkedMessages(value).map(link => ({ raw: link.raw, key: link.key })) }]
+      return [{ placeholders, literals: [], links: tokens.linkedMessages.filter(link => link.type === 'i18next') }]
     }
     const result = compileVueMessage(value)
     if (!result.ok) {
@@ -224,7 +218,7 @@ export function validateCandidateGroup(group: RuntimeGroup, candidate: string, i
     const existing = policy.producer === 'existing' || policy.producer === 'adopt'
     const hint = vue && expectedCount === 1 && group.render.sourceForms === 1 && candidateForms.length > 1
       ? existing && countLabel
-        ? `; the source is a one-form count label. A machine translation is rewritten by the next translate; a protected (adopted or hand-written) value stays: replace it with \`translate --human-edits replace --keys '${escapeKeyPattern(group.runtimeKey.map(String).join('.')).replaceAll("'", "'\\''")}'\` or keep its forms with \`$countMessage: true\` on the source key`
+        ? `; the source is a one-form count label. A machine translation is rewritten by the next translate; a protected (adopted or hand-written) value stays: replace it with \`translate --human-edits replace --keys '${escapeKeyPattern(group.runtimeKey.map(String).join('.')).replaceAll("'", `'"'"'`)}'\` or keep its forms with \`$countMessage: true\` on the source key`
         : group.render.pipePlurals === 'cldr'
         ? '; the source has one form: write the source as a plural, add a count placeholder, or write exactly the plural forms of the target locale'
         : '; the source has one form: write the source as a plural or remove the forms'
@@ -281,7 +275,7 @@ export function validateCandidateGroup(group: RuntimeGroup, candidate: string, i
   if (policy.producer === 'translation' || policy.producer === 'review') {
     const plainProtected = (value: string): string => {
       const tokenized = tokenize(value, group.render.interpolation, { protectVueI18nSyntax: vue }).tokenized
-      const withoutTokens = parseTokens(tokenized).reduce((text, token) => text.replace(`<x id="${token.id}">${token.name}</x>`, ' '), tokenized)
+      const withoutTokens = tokenized.replace(TOKEN_PATTERN, ' ')
       return detokenize(withoutTokens, group.render.interpolation)
     }
     for (const failure of generatedTextFailures(plainProtected(source), plainProtected(candidate), {
@@ -299,7 +293,7 @@ export function validateCandidateGroup(group: RuntimeGroup, candidate: string, i
       diagnostic('LINK_TARGET_MISSING', `${link.raw} is absent from the supplied static hints; runtime loading or fallback may resolve it`, 'warning')
     }
   }
-  if (snapshot && snapshot.reachesCycle(JSON.stringify([group.locale, group.runtimeKey]))) {
+  if (snapshot && snapshot.cycleSources.has(JSON.stringify([group.locale, group.runtimeKey]))) {
     diagnostic('LINK_CYCLE', 'The supplied static hints contain a reachable cycle; actual runtime composition must be checked separately', 'warning')
   }
   return finish()

@@ -14,7 +14,7 @@ import { DEFAULT_COUNT_VARIABLES, pipePluralFormsFor, pipePluralTarget } from '.
 import type { PluralDecimals } from './plurals.js'
 import type { PipePluralMode } from './plurals.js'
 import type { LinkedMessage } from './tokenizer.js'
-import { countPipePluralForms, detectLinkedMessages, detokenize, isSpaceLiteral, parseTokens, splitPipePluralForms, tokenize } from './tokenizer.js'
+import { I18NEXT_LINK_PATTERN, TOKEN_PATTERN, countPipePluralForms, detokenize, isSpaceLiteral, parseTokens, splitPipePluralForms, tokenize } from './tokenizer.js'
 
 export const DEFAULT_SEVERITY: Record<QaCheck, QaSeverity> = {
   'placeholders': 'error',
@@ -80,6 +80,7 @@ export interface QaValueContext {
 }
 
 interface ValueParts {
+  raw: string
   variables: string[]
   literals: string[]
   links: string[]
@@ -99,8 +100,9 @@ function isCode(word: string): boolean {
 }
 
 function parts(value: string, interpolation: InterpolationConfig, protect: boolean): ValueParts {
-  const { tokenized, tokens } = tokenize(value, interpolation, { protectVueI18nSyntax: protect })
-  return tokenizedParts(tokenized, tokens, value)
+  const { tokenized, tokens, linkedMessages } = tokenize(value, interpolation, { protectVueI18nSyntax: protect })
+  const format = protect ? 'vue-i18n' : 'i18next'
+  return tokenizedParts(tokenized, tokens, value, linkedMessages.filter(link => link.type === format), !protect)
 }
 
 /** `@:a.b` and `@:{'a.b'}` are the same link */
@@ -108,26 +110,30 @@ function linkIdentity(link: LinkedMessage): string {
   return link.type === 'vue-i18n' ? `@${link.modifier ? `.${link.modifier}` : ''}:${link.key}` : link.raw
 }
 
+function unescapeXml(value: string): string {
+  return value.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
+}
+
 /** Parts of a tokenized value (`<x id="n">…</x>`); `tokens` are its variables, `raw` the value before tokenizing */
-function tokenizedParts(tokenized: string, tokens: ReadonlyMap<number, string>, raw: string): ValueParts {
+function tokenizedParts(tokenized: string, tokens: ReadonlyMap<number, string>, raw: string, links: readonly LinkedMessage[], i18next: boolean): ValueParts {
   const variables = [...tokens.values()]
   const protectedTexts = parseTokens(tokenized)
     .filter(token => !tokens.has(Number(token.id)))
-    .map(token => token.name.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&'))
-  const withMarkers = tokenized.replace(/<x id="\d+">[^<]*<\/x>/g, '\u0000')
-    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
+    .map(token => unescapeXml(token.name))
+  const text = unescapeXml(tokenized.replace(TOKEN_PATTERN, '\u0000'))
+  const withMarkers = i18next ? text.replace(I18NEXT_LINK_PATTERN, '\u0000') : text
   const plainWithMarkup = withMarkers.replaceAll('\u0000', ' ')
   const leadText = withMarkers.replace(MARKUP, '').replace(/^[\s\p{P}\p{S}]+/u, '')
-  const lead = leadText[0]
-  const leadWord = /^[\p{L}\p{M}\p{N}]+/u.exec(leadText)?.[0] ?? ''
+  const leadWord = /^\p{L}[\p{L}\p{M}\p{N}]*/u.exec(leadText)?.[0]
   return {
+    raw,
     variables,
     literals: protectedTexts.filter(text => VUE_LITERAL.test(text) && !isSpaceLiteral(text)),
-    links: detectLinkedMessages(raw).map(linkIdentity),
+    links: links.map(linkIdentity),
     markup: plainWithMarkup.match(MARKUP) ?? [],
     pipeForms: countPipePluralForms(tokenized),
     plain: plainWithMarkup.replace(MARKUP, ' '),
-    ...(lead !== undefined && /\p{L}/u.test(lead) && !isCode(leadWord) && { leadingLetter: lead }),
+    ...(leadWord && !isCode(leadWord) && { leadingLetter: String.fromCodePoint(leadWord.codePointAt(0)!) }),
   }
 }
 
@@ -144,6 +150,7 @@ function difference(left: readonly string[], right: readonly string[]): string[]
 }
 
 export interface TextWarningContext {
+  protectVueI18nSyntax?: boolean
   targetLocale: string
   /** Interpolation of the tokenized values; `flagTranslation` compares `unchangedAllowlist` with the detokenized source */
   interpolation?: InterpolationConfig
@@ -157,19 +164,14 @@ type TextFinding = { check: QaCheck; message: string; severity?: QaSeverity }
 
 /** The qa-stage text checks of the registry: glossary, unchanged, length, capitalization, encoding, quotes, invisible, script, alphabet. */
 function textWarnings(
-  sourceValue: string,
-  /** Source as written in the source file, for `unchangedAllowlist` */
-  rawSource: string,
-  target: string,
   source: ValueParts,
-  output: ValueParts,
+  target: ValueParts,
   ctx: TextWarningContext,
+  rawSource: string,
   evidence?: UnchangedEvidence,
 ): TextFinding[] {
   return runChecks('qa', {
-    source: { raw: sourceValue, plain: source.plain, ...(source.leadingLetter !== undefined && { leadingLetter: source.leadingLetter }) },
-    target: { raw: target, plain: output.plain, ...(output.leadingLetter !== undefined && { leadingLetter: output.leadingLetter }) },
-    targetLocale: ctx.targetLocale, qa: ctx.qa, glossary: ctx.glossary, rawSource, ...(evidence && { evidence }),
+    source, target, targetLocale: ctx.targetLocale, qa: ctx.qa, glossary: ctx.glossary, rawSource, evidence,
   }).map(({ check, message, severity }) => ({ check, message, ...(severity && { severity }) }))
 }
 
@@ -202,17 +204,17 @@ export function flagTranslation(
   leftover?: LeftoverFlagContext,
   signals?: FlagSignals,
 ): Array<{ check: QaCheck; message: string }> {
-  const unescape = (value: string): string => value.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
   const variables = (value: string): Map<number, string> => new Map(parseTokens(value).map(token => [Number(token.id), token.name]))
-  const source = tokenizedParts(sourceTokenized, variables(sourceTokenized), unescape(sourceTokenized))
-  const output = tokenizedParts(translationTokenized, variables(translationTokenized), unescape(translationTokenized))
-  const rawSource = ctx.interpolation ? detokenize(sourceTokenized, ctx.interpolation) : unescape(sourceTokenized)
+  const i18next = ctx.protectVueI18nSyntax === false
+  const source = tokenizedParts(sourceTokenized, variables(sourceTokenized), sourceTokenized, [], i18next)
+  const output = tokenizedParts(translationTokenized, variables(translationTokenized), translationTokenized, [], i18next)
+  const rawSource = ctx.interpolation ? detokenize(sourceTokenized, ctx.interpolation) : unescapeXml(sourceTokenized)
   const consistency = signals?.consistency
   const evidence: UnchangedEvidence = {
     ...(consistency && signals && { sameSource: () => consistency.translatedElsewhere(signals.id, source.plain) }),
     ...(signals?.unchangedElsewhere && { otherLocales: signals.unchangedElsewhere }),
   }
-  const findings: Array<{ check: QaCheck; message: string }> = textWarnings(sourceTokenized, rawSource, translationTokenized, source, output, ctx, evidence)
+  const findings: Array<{ check: QaCheck; message: string }> = textWarnings(source, output, ctx, rawSource, evidence)
     .filter((finding) => {
       if (!REVIEWABLE.has(finding.check)) return false
       const configured = severityFor(ctx.qa, finding.check, ctx.targetLocale) ?? DEFAULT_SEVERITY[finding.check]
@@ -311,7 +313,7 @@ export function checkValue(
   const id = (ctx.entryIdentity ?? entryId)(entry)
   const consistency = ctx.consistency
   const otherTargets = ctx.otherTargets
-  findings.push(...textWarnings(entry.value, entry.value, target, source, output, ctx, {
+  findings.push(...textWarnings(source, output, ctx, entry.value, {
     ...(consistency && { sameSource: () => consistency.translatedElsewhere(id, source.plain) }),
     ...(otherTargets && { otherLocales: () => countUnchanged(source.plain, otherTargets(id), ctx.output, protect) }),
   }))
@@ -329,6 +331,28 @@ export function checkValue(
   return findings
 }
 
+interface LocaleValue {
+  entry: TranslationEntry
+  id: string
+  source: ValueParts
+  output?: ValueParts
+}
+
+function localeValues(
+  entries: readonly TranslationEntry[],
+  outputs: ReadonlyMap<string, string>,
+  ctx: Pick<QaValueContext, 'sourceInterpolation' | 'output' | 'entryIdentity'>,
+): LocaleValue[] {
+  const protect = ctx.output.protectVueI18nSyntax === true
+  const identity = ctx.entryIdentity ?? entryId
+  return entries.filter(entry => !entry.isRaw).map(entry => {
+    const id = identity(entry)
+    const target = outputs.get(id)
+    return { entry, id, source: parts(entry.value, ctx.sourceInterpolation, protect),
+      output: target === undefined ? undefined : parts(target, ctx.output, protect) }
+  })
+}
+
 /**
  * `leftover` index of one locale from every source entry and its existing output, as `checkLocale`
  * builds it; the engine passes it to the flagged review pass.
@@ -338,15 +362,7 @@ export function leftoverIndexForLocale(
   outputs: ReadonlyMap<string, string>,
   ctx: Pick<QaValueContext, 'sourceLocale' | 'targetLocale' | 'sourceInterpolation' | 'output' | 'glossary' | 'qa' | 'entryIdentity'>,
 ): LeftoverIndex {
-  const protect = ctx.output.protectVueI18nSyntax === true
-  const values = entries.filter(entry => !entry.isRaw).map((entry) => {
-    const target = outputs.get((ctx.entryIdentity ?? entryId)(entry))
-    return {
-      source: parts(entry.value, ctx.sourceInterpolation, protect).plain,
-      ...(target !== undefined && { target: parts(target, ctx.output, protect).plain }),
-    }
-  })
-  return buildLeftoverIndex(values, ctx)
+  return buildLeftoverIndex(localeValues(entries, outputs, ctx), ctx)
 }
 
 function countUnchanged(sourcePlain: string, others: readonly string[], output: OutputInterpolationConfig, protect: boolean): { unchanged: number; total: number } {
@@ -372,35 +388,27 @@ export function consistencyIndexForLocale(
   outputs: ReadonlyMap<string, string>,
   ctx: Pick<QaValueContext, 'sourceInterpolation' | 'output' | 'qa' | 'entryIdentity'>,
 ): ConsistencyIndex {
-  const protect = ctx.output.protectVueI18nSyntax === true
-  return buildConsistencyIndex(entries.filter(entry => !entry.isRaw).map((entry) => {
-    const target = outputs.get((ctx.entryIdentity ?? entryId)(entry))
-    return { entry, id: (ctx.entryIdentity ?? entryId)(entry), source: parts(entry.value, ctx.sourceInterpolation, protect), output: target === undefined ? undefined : parts(target, ctx.output, protect), target }
-  }), ctx)
+  return buildConsistencyIndex(localeValues(entries, outputs, ctx), ctx)
 }
 
 function buildConsistencyIndex(
-  values: ReadonlyArray<{ entry: TranslationEntry; id: string; source: ValueParts; output?: ValueParts; target?: string }>,
+  values: readonly LocaleValue[],
   ctx: Pick<QaValueContext, 'qa'>,
 ): ConsistencyIndex {
-  return ConsistencyIndex.build(values.map(({ entry, id, source, output, target }) => ({
-    id,
-    source: source.plain,
-    ...(entry.context !== undefined && { context: entry.context }),
-    ...(entry.pluralForm !== undefined && { pluralForm: entry.pluralForm }),
-    ...(entry.contextVariant !== undefined && { contextVariant: entry.contextVariant }),
-    ...(output && target !== undefined && { target: { raw: target, plain: output.plain } }),
+  return ConsistencyIndex.build(values.map(({ entry, id, source, output }) => ({
+    id, source: source.plain, context: entry.context, pluralForm: entry.pluralForm, contextVariant: entry.contextVariant,
+    target: output,
   })), ctx.qa.inconsistent?.minOccurrences)
 }
 
 function buildLeftoverIndex(
-  values: ReadonlyArray<{ source: string; target?: string }>,
+  values: readonly LocaleValue[],
   ctx: Pick<QaValueContext, 'sourceLocale' | 'targetLocale' | 'glossary' | 'qa'>,
 ): LeftoverIndex {
-  return LeftoverIndex.build(values, {
+  return LeftoverIndex.build(values.map(({ source, output }) => ({ source: source.plain, target: output?.plain })), {
     sourceLocale: ctx.sourceLocale,
     options: {
-      ...(ctx.qa.leftover?.minLength !== undefined && { minLength: ctx.qa.leftover.minLength }),
+      minLength: ctx.qa.leftover?.minLength,
       ignore: localeListFor(ctx.qa.leftover?.ignore, ctx.targetLocale),
     },
     allowlist: localeListFor(ctx.qa.unchangedAllowlist, ctx.targetLocale),
@@ -419,31 +427,21 @@ export function checkLocale(
   const findings: QaFinding[] = []
   let checked = 0
   let missing = 0
-  const protect = ctx.output.protectVueI18nSyntax === true
-  const values = entries.filter(entry => !entry.isRaw).map((entry) => {
-    const id = (ctx.entryIdentity ?? entryId)(entry)
-    const target = outputs.get(id)
-    return {
-      entry,
-      id,
-      target,
-      source: parts(entry.value, ctx.sourceInterpolation, protect),
-      output: target === undefined ? undefined : parts(target, ctx.output, protect),
-    }
-  })
+  const values = localeValues(entries, outputs, ctx)
   const valueCtx: QaValueContext = { ...ctx }
   if (!ctx.leftover && severityFor(ctx.qa, 'leftover', ctx.targetLocale) !== 'off') {
-    valueCtx.leftover = buildLeftoverIndex(values.map(value => ({ source: value.source.plain, ...(value.output && { target: value.output.plain }) })), ctx)
+    valueCtx.leftover = buildLeftoverIndex(values, ctx)
   }
   const consistencyNeeded = severityFor(ctx.qa, 'inconsistent', ctx.targetLocale) !== 'off' || severityFor(ctx.qa, 'unchanged', ctx.targetLocale) !== 'off'
   if (!ctx.consistency && consistencyNeeded) valueCtx.consistency = buildConsistencyIndex(values, ctx)
-  for (const { entry, id, target, source, output } of values) {
+  for (const { entry, id, source, output } of values) {
     if (reportIds && !reportIds.has(id)) continue
-    if (target === undefined || output === undefined) {
+    if (output === undefined) {
       missing++
       continue
     }
     checked++
+    const target = output.raw
     for (const finding of checkValue(entry, target, valueCtx, { source, output })) {
       const configured = severityFor(ctx.qa, finding.check, ctx.targetLocale) ?? DEFAULT_SEVERITY[finding.check]
       if (configured === 'off') continue
@@ -488,50 +486,7 @@ export function leftoverWordCounts(findings: readonly QaFinding[], sourceLocale:
     .sort((a, b) => b.findings - a.findings || a.word.localeCompare(b.word))
 }
 
-/**
- * Findings for values of a hand-written locale the output parser could not map to the entries (`unmapped`): a
- * plural value with an unexpected number of forms is reported by `pipe-plurals`. Values of another shape or
- * type are counted as checked without a finding.
- */
-export function checkUnmapped(
-  unmapped: ReadonlyArray<{ entry: TranslationEntry; value: unknown }>,
-  ctx: Pick<QaValueContext, 'targetLocale' | 'qa'>,
-  reportIds?: ReadonlySet<string>,
-): { findings: QaFinding[]; checked: number } {
-  const findings: QaFinding[] = []
-  const reported = unmapped.filter(({ entry }) => !reportIds || reportIds.has(entryId(entry)))
-  const plurals = new Map<string, Array<{ entry: TranslationEntry; value: unknown }>>()
-  for (const item of reported) {
-    if (item.entry.pluralForm === undefined || typeof item.value !== 'string') continue
-    const group = `${item.entry.namespace}::${item.entry.baseKey}::${item.entry.contextVariant ?? ''}`
-    plurals.set(group, [...plurals.get(group) ?? [], item])
-  }
-  const configured = severityFor(ctx.qa, 'pipe-plurals', ctx.targetLocale) ?? DEFAULT_SEVERITY['pipe-plurals']
-  for (const group of plurals.values()) {
-    const first = group[0]
-    if (first === undefined || configured === 'off' || typeof first.value !== 'string') continue
-    const all = group.length
-    const source = group.filter(item => !item.entry.generated).length
-    const expected = source > 0 && source < all ? `${source} or ${all}` : `${all}`
-    findings.push({
-      locale: ctx.targetLocale,
-      namespace: first.entry.namespace,
-      key: first.entry.key,
-      id: entryId(first.entry),
-      ...(first.entry.pluralForm !== undefined && { pluralForm: first.entry.pluralForm }),
-      ...(first.entry.contextVariant !== undefined && { contextVariant: first.entry.contextVariant }),
-      check: 'pipe-plurals',
-      severity: configured,
-      message: `expected ${expected} plural form(s), got ${first.value.split(' | ').length}`,
-      source: group.filter(item => !item.entry.generated).map(item => item.entry.value).join(' | '),
-      target: first.value,
-    })
-  }
-  return { findings, checked: reported.length }
-}
-
 export const DEFAULT_PLURAL_FORMS_RATIO = 0.4
-const PLURAL_PROBES = Array.from({ length: 201 }, (_, index) => index)
 // Sentence end: `.`, `!`, `?` or `。` followed by whitespace or the end
 const SENTENCE_END = /[.!?。](?=\s|$)/u
 
@@ -541,40 +496,31 @@ interface FormCategory {
   single: boolean
 }
 
-/**
- * Categories of `locale` (`output.pluralForms` and `pluralDecimals` applied); `withZero`: 0 has a form of its own.
- * A `zero` the locale's CLDR rules never select (added by an override) is the form for 0; a CLDR `zero` is probed
- * like the other categories (lv: 0, 10 to 20, 30, ...).
- */
-function localeCategories(locale: string, ctx: QaValueContext, withZero: boolean): FormCategory[] {
+/** Integer counts 0 to 200, as used to select the default pipe categories. */
+function localeCategories(locale: string, labels: readonly PluralForm[]): FormCategory[] {
   const rules = new Intl.PluralRules(locale)
-  const probes = withZero ? PLURAL_PROBES.slice(1) : PLURAL_PROBES
-  const matches = (category: string): number => probes.filter(count => rules.select(count) === category).length
-  return pipePluralFormsFor(locale, {
-    ...(ctx.pluralForms ? { overrides: ctx.pluralForms } : {}),
-    ...(ctx.pluralDecimals ? { decimals: ctx.pluralDecimals } : {}),
-  }).map(category => ({
-    label: category,
-    single: category === 'zero' && PLURAL_PROBES.every(count => rules.select(count) !== 'zero') ? true : matches(category) === 1,
-  }))
+  const counts = new Map<string, number>()
+  const zeroCategory = labels.includes('zero') ? 'zero' : rules.select(0)
+  counts.set(zeroCategory, 1)
+  for (let value = 1; value <= 200; value++) {
+    const category = rules.select(value)
+    counts.set(category, (counts.get(category) ?? 0) + 1)
+  }
+  return labels.map(label => ({ label, single: counts.get(label) === 1 }))
 }
 
-/**
- * Category of each pipe form of a value in `locale`: the locale's categories (`'cldr'`, with a leading zero form
- * when there is one form more), or vue-i18n's default rule for 2 (`one | other`) and 3 forms (`zero | one | other`).
- * Undefined when the number of forms fits neither; `pipe-plurals` reports that.
- */
-function pipeFormCategories(forms: number, locale: string, ctx: QaValueContext): FormCategory[] | undefined {
-  const zero = { label: 'zero', single: true }
-  const cldr = localeCategories(locale, ctx, false)
+function pipeFormCategories(forms: number, locale: string, ctx: QaValueContext, labels?: readonly PluralForm[]): FormCategory[] | undefined {
+  if (labels?.length === forms) return localeCategories(locale, labels)
+  const cldr = pipePluralFormsFor(locale, { overrides: ctx.pluralForms, decimals: ctx.pluralDecimals })
   if (ctx.pipePlurals === 'cldr') {
-    if (forms === cldr.length) return cldr
-    if (forms === cldr.length + 1) return [zero, ...localeCategories(locale, ctx, true)]
+    if (forms === cldr.length) return localeCategories(locale, cldr)
+    if (!cldr.includes('zero') && forms === cldr.length + 1) return localeCategories(locale, ['zero', ...cldr])
   }
-  if (forms === 2) return [{ label: 'one', single: true }, { label: 'other', single: false }]
-  if (forms === 3) return [zero, { label: 'one', single: true }, { label: 'other', single: false }]
-  if (forms === cldr.length) return cldr
-  return undefined
+  const one = { label: 'one', single: true }
+  const other = { label: 'other', single: false }
+  if (forms === 2) return [one, other]
+  if (forms === 3) return [{ label: 'zero', single: true }, one, other]
+  return forms === cldr.length ? localeCategories(locale, cldr) : undefined
 }
 
 interface FormProblems {
@@ -595,22 +541,15 @@ function formProblems(value: string, interpolation: InterpolationConfig, locale:
   const { tokenized, tokens } = tokenize(value, interpolation, { protectVueI18nSyntax: ctx.output.protectVueI18nSyntax === true })
   const texts = splitPipePluralForms(tokenized)
   if (texts.length < 2) return undefined
-  let categories = pipeFormCategories(texts.length, locale, ctx)
-  if (labels?.length === texts.length) {
-    const regular = localeCategories(locale, ctx, false)
-    const afterZero = labels.includes('zero') ? localeCategories(locale, ctx, true) : regular
-    categories = labels.map(label => ({ label,
-      single: (label === 'zero' ? regular : afterZero).find(category => category.label === label)?.single ?? label === 'zero',
-    }))
-  }
+  const categories = pipeFormCategories(texts.length, locale, ctx, labels)
   if (categories === undefined) return undefined
-  const forms = texts.map((text, index) => {
-    const plain = tokenizedParts(text, tokens, text).plain.replace(/\s+/g, ' ').trim()
-    const label = categories[index]?.label ?? 'other'
+  const forms = categories.map(({ label, single }, index) => {
+    const text = texts[index]!
+    const plain = unescapeXml(text.replace(TOKEN_PATTERN, ' ')).replace(MARKUP, ' ').replace(/\s+/g, ' ').trim()
     return {
       name: `form ${index + 1} (${label})`,
       label,
-      single: categories[index]?.single === true,
+      single,
       variables: new Set(parseTokens(text).flatMap(token => tokens.get(Number(token.id)) ?? [])),
       sentences: plain.split(SENTENCE_END).filter(sentence => sentence.trim().length > 0).length,
       length: plain.length,

@@ -30,6 +30,7 @@ function dedupeKey(text: AiRequestText): string {
     text.maxLength,
     text.pluralForm,
     text.contextVariant,
+    text.generated === true,
     text.pipePluralForms,
     text.pipePluralCategories,
     text.countMessage,
@@ -108,13 +109,15 @@ export async function buildBatches(texts: AiRequestText[], options: BatchOptions
   }
 
   for (const entry of ordered) {
-    const itemTokens = await measure(JSON.stringify(itemForBatch(entry.text, String(current.length + 1))))
     const shapeChanges = current[0] !== undefined && plural(current[0]) !== plural(entry)
-    if (current.length > 0 && (shapeChanges || current.length >= batchSize || currentTokens + itemTokens > maxTokens)) {
+    if (shapeChanges || current.length >= batchSize) flush()
+    let itemTokens = await measure(JSON.stringify(itemForBatch(entry.text, String(current.length + 1))))
+    if (current.length > 0 && currentTokens + itemTokens > maxTokens) {
       flush()
+      itemTokens = await measure(JSON.stringify(itemForBatch(entry.text, '1')))
     }
     current.push(entry)
-    currentTokens += await measure(JSON.stringify(itemForBatch(entry.text, String(current.length))))
+    currentTokens += itemTokens
   }
   flush()
 

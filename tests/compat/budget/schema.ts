@@ -16,9 +16,10 @@ export const BudgetEntrySchema = z.object({
 })
 export const SharedBudgetLedgerSchema = z.object({
   version: z.literal(1), ledgerId: IdentifierSchema,
-  authorizedUsd: z.literal(20), admissionUsd: z.literal(18), reserveUsd: z.literal(2),
+  authorizedUsd: z.union([z.literal(10), z.literal(20)]), admissionUsd: z.union([z.literal(8), z.literal(18)]), reserveUsd: z.literal(2),
   entries: z.array(BudgetEntrySchema),
 }).strict().superRefine((ledger, context) => {
+  if (ledger.admissionUsd + ledger.reserveUsd !== ledger.authorizedUsd) context.addIssue({ code: 'custom', message: 'Budget allowances must balance' })
   if (new Set(ledger.entries.map(entry => entry.invocationId)).size !== ledger.entries.length) context.addIssue({ code: 'custom', message: 'Invocation IDs must be unique' })
 })
 export const CellSchema = z.object({

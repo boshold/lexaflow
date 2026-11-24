@@ -312,27 +312,16 @@ export function reportContext(
   model: string,
   billing: UsageBilling | undefined,
 ): { provider: string; tier: string } {
-  const ai = config === undefined ? undefined : readRecord(config, 'ai')
-  const provider = readString(ai, 'provider') ?? inferProvider(model)
-  if (billing !== undefined) return { provider, tier: billing }
-  const tier = readString(ai, 'tier')
-  if (tier !== undefined) return { provider, tier }
-  return { provider, tier: isAiProvider(provider) ? effectiveTier({ provider }) : 'free' }
+  const provider = config?.ai?.provider ?? inferProvider(model, billing)
+  const tier = billing ?? config?.ai?.tier ?? (isAiProvider(provider) ? effectiveTier({ provider }) : 'free')
+  return { provider, tier }
 }
 
-function readRecord(value: object, key: string): Record<string, unknown> | undefined {
-  const property = Reflect.get(value, key)
-  return typeof property === 'object' && property !== null ? property : undefined
-}
-
-function readString(value: Record<string, unknown> | undefined, key: string): string | undefined {
-  const property = value?.[key]
-  return typeof property === 'string' ? property : undefined
-}
-
-function inferProvider(model: string): string {
+function inferProvider(model: string, billing: UsageBilling | undefined): string {
   const separator = model.indexOf('/')
   if (separator > 0) return model.slice(0, separator)
+  if (model.startsWith('claude-')) return billing === 'subscription' ? 'claude-code' : 'anthropic'
+  if (/^(?:gpt-|o\d)/.test(model)) return billing === 'subscription' ? 'codex' : 'openai'
   if (model.startsWith('mistral')) return 'mistral'
   return 'google'
 }

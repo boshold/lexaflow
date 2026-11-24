@@ -23,7 +23,7 @@ export default defineConfig({
 | Field | Default | Purpose |
 | --- | --- | --- |
 | `sourceLocale` | `'en'` | Locale of the source files |
-| `targetLocales` | required | Locales to translate into |
+| `targetLocales` | required | Locales to translate into. Repeated locales run once, in first-seen order |
 | `handWrittenLocales` | `[]` | Target locales that people write. Each must also be in `targetLocales`. See [Hand-written locales](adopting.md#hand-written-locales) |
 | `sourceFiles` | required | Globs of source files (`.json`, `.json5`, `.yaml`). Each file is one namespace, see [Namespaces and file layout](namespaces.md#namespaces-and-file-layout) |
 | `source.path` | none | Names namespaces by folder, see [Namespaces and file layout](namespaces.md#namespaces-and-file-layout) |
@@ -41,9 +41,9 @@ export default defineConfig({
 | `output.path` | none | Output path pattern; overrides `namespaceMode` |
 | `output.pipePlurals` | `'source'` | vue-i18n plural layout, see [vue-i18n pipe plurals](source-hints-and-plurals.md#vue-i18n-pipe-plurals) |
 | `output.pluralDecimals` | `'last'` | See [Decimal plural forms](source-hints-and-plurals.md#decimal-plural-forms) |
-| `output.pluralForms` | none | Plural categories per locale |
+| `output.pluralForms` | none | Plural categories per locale. List each category once |
 | `output.countVariables` | `['count', 'n']` | See [Count messages](source-hints-and-plurals.md#count-messages) |
-| `output.indent` | `2` | JSON indentation |
+| `output.indent` | `2` | Spaces per indentation level, as a non-negative integer |
 | `output.sortKeys` | `true` | Sort keys in the output files |
 | `output.flatKeys` | `false` | Write flat dotted keys instead of nested objects |
 
@@ -56,8 +56,8 @@ export default defineConfig({
 | `deepl` | none | See [DeepL](deepl.md#deepl) |
 | `translation.mode` | `'incremental'` | See [Translation selection and CI](cli.md#translation-selection-and-ci) |
 | `translation.humanEdits` | `'preserve'` | See [Translation selection and CI](cli.md#translation-selection-and-ci) |
-| `translation.concurrency` | `1` | Requests in flight, from 1 to 10 |
-| `translation.retries` | `3` | Retries of items that fail their checks, see [Source hints](source-hints-and-plurals.md#source-hints) |
+| `translation.concurrency` | `1` | Maximum concurrent requests, an integer from 1 to 10 |
+| `translation.retries` | `3` | Number of retries for items that fail their checks. Set to zero to disable retries, see [Source hints](source-hints-and-plurals.md#source-hints) |
 | `translation.failureMode` | `'continue'` | `'continue'` or `'abort'`, see [AI settings](ai-providers.md#ai-settings) |
 | `translation.maxCost` | none | Budget in USD, see [Rate limits, stops, and budgets](ai-providers.md#rate-limits-stops-and-budgets) |
 | `translation.fillPluralForms` | `true` for i18next, `false` for Vue/Nuxt | See [Plural generation](source-hints-and-plurals.md#plural-generation) |

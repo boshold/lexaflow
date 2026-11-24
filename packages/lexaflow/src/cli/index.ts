@@ -4,7 +4,7 @@ import { dirname, resolve } from 'node:path'
 import { Command } from 'commander'
 import { consola, type ConsolaReporter } from 'consola'
 import { formatWithOptions } from 'node:util'
-import { REVIEW_CHECKS, setLogLevel } from '@bosdev/lexaflow-library'
+import { AI_PROVIDER_NAMES, REVIEW_CHECKS, setLogLevel } from '@bosdev/lexaflow-library'
 import type { GroupExecutionControl } from '@bosdev/lexaflow-library'
 import { initHandler } from './commands/init.js'
 import { lockMergeDriverHandler } from './commands/lock.js'
@@ -64,6 +64,7 @@ program
   .name('lexaflow')
   .description('Translation pipeline CLI for i18n projects')
   .version(version)
+  .addHelpText('after', '\nGet started:\n  lexaflow init\n  lexaflow validate\n  lexaflow translate --dry\n  lexaflow translate --check')
   .enablePositionalOptions()
   .option('--config <path>', 'Config file path; subcommand selection wins')
   .hook('preAction', async (_program, action) => {
@@ -85,8 +86,8 @@ program
   .option('--ci', 'Legacy: no prompts, and exit with an error when anything was translated')
   .option('--dry', 'Dry run (no writes, no API calls)')
   .option('--max-cost <usd>', 'Stop before a request that would take the estimated run cost above this amount (USD)')
-  .option('--provider <name>', 'Adapter override')
-  .option('--ai-provider <name>', 'AI provider for this run')
+  .option('--provider <name>', 'Translation adapter: ai or deepl')
+  .option('--ai-provider <name>', `AI provider for this run: ${AI_PROVIDER_NAMES.join(', ')}`)
   .option('--ai-model <id>', 'AI model for this run')
   .option('--verbose', 'Verbose output')
   .option('--quiet', 'Minimal output')
@@ -170,8 +171,8 @@ program
   .option('--recheck', 'Ignore the review memory and send values an earlier review accepted')
   .option('--min-severity <severity>', 'Lowest finding severity to send: info (default) or warning')
   .option('--json', 'Machine-readable JSON output')
-  .option('--provider <name>', 'Adapter override')
-  .option('--ai-provider <name>', 'AI provider for this run')
+  .option('--provider <name>', 'Translation adapter: ai or deepl')
+  .option('--ai-provider <name>', `AI provider for this run: ${AI_PROVIDER_NAMES.join(', ')}`)
   .option('--ai-model <id>', 'AI model for this run')
   .option('--non-interactive', 'Never prompt (review never prompts; accepted for scripts that pass it to every command)')
   .option('--verbose', 'Verbose output')

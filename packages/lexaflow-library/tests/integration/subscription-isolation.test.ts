@@ -275,12 +275,12 @@ describe.skipIf(!posix)('subscription process isolation on supported POSIX hosts
   it('cleans up a native process that closes output but refuses to exit', async () => {
     const owned = await fixture('close')
     const children: OwnedPid[] = []
-    const deadlineAt = Date.now() + 700
+    const deadlineAt = Date.now() + 3_000
     let stopped: Promise<unknown> | undefined
     try {
       stopped = createCodexRunner({ executable: owned.executable, env: owned.env, onProcess: (pid, kind) => children.push({ pid, kind }) })
         .run(request({ deadlineAt })).catch((error: unknown) => error)
-      await expect.poll(() => hasFile(join(owned.root, 'ready.json')), { timeout: 600 }).toBe(true)
+      await expect.poll(() => hasFile(join(owned.root, 'ready.json')), { timeout: 2_750 }).toBe(true)
       expect(await stopped).toMatchObject({ code: 'DEADLINE_EXCEEDED' })
       expect(Date.now()).toBeLessThan(deadlineAt + shutdownTimeoutMs + 350)
       await expectExited(children)

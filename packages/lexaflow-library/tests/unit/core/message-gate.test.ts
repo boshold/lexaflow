@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { createI18n } from 'vue-i18n'
 import { buildDefaultConfig } from '../../../src/config/defaults.js'
-import { validateCandidateGroup } from '../../../src/core/message-gate.js'
+import { pluralProfileForGroup, validateCandidateGroup } from '../../../src/core/message-gate.js'
 import { buildRuntimeGroups, buildSourceRuntimeGroups, groupInputHash } from '../../../src/core/runtime-groups.js'
 import { buildSourceCatalog } from '../../../src/core/source-catalog.js'
 import { renderSourceGroupedMessage } from '../../../src/emitters/grouped.js'
@@ -185,6 +185,20 @@ describe('restored message gate', () => {
     expect(codes(validateCandidateGroup(input, 'Hallo {{person}} | $t(product)', {}))).toContain('MESSAGE_PLACEHOLDERS_INVALID')
   })
 
+  it('requires i18next nesting syntax and treats Vue-shaped text as plain text', () => {
+    const i18next = (config: LexaflowConfig) => { config.outputFormat = 'i18next' }
+    expect(codes(validateCandidateGroup(group('See $t(product)', i18next), 'Siehe @:product', {}))).toContain('MESSAGE_LINKS_INVALID')
+    expect(validateCandidateGroup(group('Type @:product', i18next), 'Eingabe @.upper:item', {})).toEqual({
+      accepted: true, value: 'Eingabe @.upper:item', diagnostics: [],
+    })
+  })
+
+  it.each([null, undefined, [], true, 7, ''])('rejects malformed policy %# from JavaScript callers', input => {
+    expect(Reflect.apply(validateCandidateGroup, undefined, [group('Save'), 'Speichern', input])).toEqual({
+      accepted: false, diagnostics: [{ code: 'MESSAGE_INPUT_INVALID', severity: 'error', message: 'Invalid runtime group, message policy or candidate' }],
+    })
+  })
+
   it('rejects unknown policy fields instead of allowing review memory to waive errors', () => {
     const input = group('Hello {{name}}')
     const withUnknown: MessagePolicy & { reviewed: boolean; qaBaseline: string[] } = { producer: 'adopt', reviewed: true, qaBaseline: ['placeholders'] }
@@ -332,6 +346,13 @@ describe('gate input, form count and link contracts', () => {
     expect(message(group('Hello'), 'Hallo | Hallos', { producer: 'existing' })[0]).toContain('the source has one form')
   })
 
+  it('quotes apostrophes and glob characters in the suggested key filter', () => {
+    const fixture = group('{{count}} files')
+    const input = { ...fixture, runtimeKey: ['cart', "buyer's*"] }
+    const result = validateCandidateGroup(input, 'File | Files', { producer: 'existing' })
+    expect(result.diagnostics[0]?.message).toContain(`--keys 'cart.buyer'"'"'s\\*'`)
+  })
+
   it('compares links and protected literals one to one', () => {
     expect(codes(validateCandidateGroup(group('@:a and @:b'), '@:a und @:a', {}))).toContain('MESSAGE_LINKS_INVALID')
     expect(codes(validateCandidateGroup(group('@:a'), '@:a @:a', {}))).toContain('MESSAGE_LINKS_INVALID')
@@ -344,15 +365,16 @@ describe('gate input, form count and link contracts', () => {
   })
 
   it('resolves links against the snapshot locale, its owned keys and reachable cycles', () => {
-    const input = group('Open @:product')
+    const input = group('Open @:product.0.name')
+    const candidate = 'Öffne @:product.0.name'
     const key = JSON.stringify([input.locale, input.runtimeKey])
     const diamond = [{ from: key, to: 'b', token: '@:b' }, { from: key, to: 'c', token: '@:c' }, { from: 'b', to: 'd', token: '@:d' }, { from: 'c', to: 'd', token: '@:d' }]
-    const snapshot = { locale: 'en', ownedKeys: [['product']], edges: diamond }
-    expect(validateCandidateGroup(input, 'Öffne @:product', { linkSnapshot: snapshot }).diagnostics).toEqual([])
-    expect(validateCandidateGroup(input, 'Öffne @:product', { linkSnapshot: snapshot }).diagnostics).toEqual([])
-    expect(codes(validateCandidateGroup(input, 'Öffne @:product', { linkSnapshot: { ...snapshot, locale: 'fr' } }))).toEqual(['LINK_EXTERNAL_UNRESOLVED'])
+    const snapshot = { locale: 'en', ownedKeys: [['product', 0, 'name']], edges: diamond }
+    expect(validateCandidateGroup(input, candidate, { linkSnapshot: snapshot }).diagnostics).toEqual([])
+    expect(validateCandidateGroup(input, candidate, { linkSnapshot: snapshot }).diagnostics).toEqual([])
+    expect(codes(validateCandidateGroup(input, candidate, { linkSnapshot: { ...snapshot, locale: 'fr' } }))).toEqual(['LINK_EXTERNAL_UNRESOLVED'])
     const cycle = [{ from: key, to: 'b', token: '@:b' }, { from: 'b', to: 'c', token: '@:c' }, { from: 'c', to: 'b', token: '@:b' }]
-    expect(codes(validateCandidateGroup(input, 'Öffne @:product', { linkSnapshot: { ...snapshot, edges: cycle } }))).toEqual(['LINK_CYCLE'])
+    expect(codes(validateCandidateGroup(input, candidate, { linkSnapshot: { ...snapshot, edges: cycle } }))).toEqual(['LINK_CYCLE'])
   })
 
   it('warns about trimmed plural edge whitespace unless it is written as a literal', () => {
@@ -367,5 +389,246 @@ describe('gate input, form count and link contracts', () => {
   it('does not treat a repeated CLDR count as shared when the candidate drops one', () => {
     const result = validateCandidateGroup(group('{{count}} of {{count}} files', cldr('en')), 'one | {count} files', {})
     expect(result.diagnostics.map(item => [item.code, item.form])).toEqual([['MESSAGE_PLACEHOLDERS_INVALID', 1]])
+  })
+})
+
+describe('message gate diagnostic contract', () => {
+  it('identifies the exact form and required multiplicity for each changed placeholder', () => {
+    const fixture = group({ $one: '{{name}}', $other: '{{name}} {{name}}' })
+    for (const first of [0, 1, 2, 3]) {
+      for (const second of [0, 1, 2, 3]) {
+        const candidate = [first, second].map(count => ['Text', ...Array<string>(count).fill('{name}')].join(' ')).join(' | ')
+        const diagnostics = [first, second].flatMap((got, index) => {
+          const wanted = index + 1
+          return got === wanted ? [] : [{ code: 'MESSAGE_PLACEHOLDERS_INVALID', severity: 'error',
+            id: fixture.id, key: 'message', locale: 'en', form: index,
+            message: `Placeholder name requires multiplicity ${wanted}, received ${got}` }]
+        })
+        expect(validateCandidateGroup(fixture, candidate, {})).toEqual(diagnostics.length
+          ? { accepted: false, diagnostics } : { accepted: true, value: candidate, diagnostics: [] })
+      }
+    }
+  })
+
+  it('distinguishes each format default from an explicit HTML policy', () => {
+    const value = '<b>Save</b>'
+    for (const format of ['vue-i18n', 'nuxt-i18n'] as const) {
+      const fixture = group('Speichern', config => { config.outputFormat = format })
+      for (const htmlMessages of [undefined, 'allow', 'reject'] as const) {
+        const reject = (htmlMessages ?? (format === 'nuxt-i18n' ? 'reject' : 'allow')) === 'reject'
+        const result = validateCandidateGroup(fixture, value, { htmlMessages })
+        expect(result.accepted).toBe(!reject)
+        expect(result.diagnostics).toEqual([{ code: reject ? 'HTML_MESSAGE_REJECTED' : 'HTML_MESSAGE_ALLOWED',
+          severity: reject ? 'error' : 'warning', locale: 'en', key: 'message', id: fixture.id,
+          message: reject ? 'HTML messages require an explicit policy matching the consumer strictMessage setting'
+            : 'HTML is allowed; the consumer strictMessage setting must agree' }])
+        if (result.accepted) expect(result.value).toBe(value)
+      }
+    }
+  })
+})
+
+it('accepts reordered links when both a fused key and its intended key occur', () => {
+  const input = group('See @:privacy. and @:privacy')
+  expect(codes(validateCandidateGroup(input, "Visit @:{'privacy'} and @:privacy.", {}))).not.toContain('MESSAGE_LINKS_INVALID')
+  expect(codes(validateCandidateGroup(input, 'Visit @:privacy. and @:privacy.', {}))).toContain('MESSAGE_LINKS_INVALID')
+})
+
+it('reports malformed link snapshots from JavaScript callers without throwing', () => {
+  const fixture = group('Save')
+  for (const linkSnapshot of [null, 7, 'en', true, []]) {
+    expect(Reflect.apply(validateCandidateGroup, undefined, [fixture, 'Save', { linkSnapshot }])).toEqual({
+      accepted: false, diagnostics: [{ code: 'MESSAGE_INPUT_INVALID', severity: 'error', message: 'Invalid runtime group, message policy or candidate' }],
+    })
+  }
+})
+
+describe('link graph diagnostics', () => {
+  it('ignores unreachable cycles while preserving a cycle reached alongside a terminal branch', () => {
+    const input = group('Open @:product')
+    const start = JSON.stringify([input.locale, input.runtimeKey])
+    const edge = (from: string, to: string) => ({ from, to, token: '@:product' })
+    const edges = [edge(start, 'a'), edge(start, 'a'), edge('a', 'b'), edge('c', 'd'), edge('d', 'c')]
+    const snapshot = { locale: input.locale, ownedKeys: [['product']], edges }
+    expect(codes(validateCandidateGroup(input, 'Öffne @:product', { linkSnapshot: snapshot }))).toEqual([])
+    expect(codes(validateCandidateGroup(input, 'Öffne @:product', {
+      linkSnapshot: { ...snapshot, edges: [...edges, edge('a', 'c')] },
+    }))).toEqual(['LINK_CYCLE'])
+  })
+})
+
+describe('per-form gate diagnostics', () => {
+  it('applies each member budget after removing pipe separators and tests a collapsed value against both', () => {
+    const fixture = group({ $one: 'One', $other: '{{count}} items' })
+    const input = { ...fixture, members: fixture.members.map((member, index) => ({
+      ...member, entry: { ...member.entry, maxLength: index === 0 ? 3 : 8 },
+    })) }
+    const at = (index: number, limit: number) => ({ id: input.id, locale: input.locale, key: 'message', form: index,
+      code: 'MESSAGE_MAX_LENGTH', severity: 'error', message: `Message form exceeds its ${limit} character limit` })
+    expect(validateCandidateGroup(input, 'One  |   {count}x', {}).diagnostics).toEqual([])
+    expect(validateCandidateGroup(input, 'Four | {count}xx', {}).diagnostics).toEqual([at(0, 3), at(1, 8)])
+    const counted = group({ $one: '{{count}}', $other: '{{count}}' })
+    const limited = { ...counted, members: counted.members.map((member, index) => ({
+      ...member, entry: { ...member.entry, maxLength: index === 0 ? 6 : 7 },
+    })) }
+    expect(validateCandidateGroup(limited, '{count}', {}).diagnostics).toEqual([at(0, 6)])
+  })
+
+  it('refuses an unrenderable source with its location and stops before candidate diagnostics', () => {
+    const fixture = group('Hello {{name}}')
+    const broken = { ...fixture, members: [] }
+    expect(validateCandidateGroup(broken, 'Bad {', {})).toEqual({ accepted: false, diagnostics: [{
+      id: fixture.id, locale: fixture.locale, key: 'message', code: 'SOURCE_MESSAGE_INVALID', severity: 'error',
+      message: 'Source message cannot be rendered with this group profile',
+    }] })
+  })
+
+  it('keeps the source and candidate messages distinct when both fail to compile', () => {
+    const fixture = group({ $value: 'Open {', $raw: true })
+    const diagnostics = validateCandidateGroup(fixture, 'Close {', {}).diagnostics
+    expect(diagnostics.map(item => [item.code, item.severity])).toEqual([
+      ['SOURCE_MESSAGE_INVALID', 'error'], ['MESSAGE_SYNTAX_INVALID', 'error'],
+    ])
+  })
+
+  it('does not count a gap in an i18next string as a blank Vue plural', () => {
+    const fixture = group('A |   | B', config => { config.outputFormat = 'i18next' })
+    expect(validateCandidateGroup(fixture, 'Un | | Deux', {})).toEqual({ accepted: true, value: 'Un | | Deux', diagnostics: [] })
+  })
+})
+
+describe('runtime message gate regressions', () => {
+  it('rejects changing a positional argument and locates the affected nested array entry', () => {
+    const input = { ...group('{{0}} {{1}}'), runtimeKey: ['items', 0, 'label'] }
+    const diagnostics = validateCandidateGroup(input, '{1} {1}', {}).diagnostics
+    expect(diagnostics.map(item => [item.key, item.form, item.code, item.message])).toEqual([
+      ['items.0.label', 0, 'MESSAGE_PLACEHOLDERS_INVALID', 'Placeholder 0 requires multiplicity 1, received 0'],
+      ['items.0.label', 0, 'MESSAGE_PLACEHOLDERS_INVALID', 'Placeholder 1 requires multiplicity 1, received 2'],
+    ])
+  })
+
+  it('resolves repaired fused links once per occurrence and keeps the modifier', () => {
+    const input = group('See @.upper:key. and @.upper:key.')
+    const policy: MessagePolicy = { linkSnapshot: { locale: input.locale, ownedKeys: [['key']] } }
+    const repaired = "@.upper:{'key'} and @.upper:key"
+    expect(validateCandidateGroup(input, repaired, policy)).toMatchObject({ accepted: true, diagnostics: [{
+      code: 'SOURCE_LINK_KEY_FUSED', severity: 'warning', message: expect.stringContaining('resolves the key "key."'),
+    }] })
+    for (const candidate of ['@.upper:key and @.lower:key', '@.upper:key and @.upper:other']) {
+      expect(validateCandidateGroup(input, candidate, policy)).toMatchObject({ accepted: false, diagnostics: expect.arrayContaining([
+        expect.objectContaining({ code: 'MESSAGE_LINKS_INVALID', message: 'Linked-message tokens and modifiers must remain exact' }),
+      ]) })
+    }
+  })
+
+  it('keeps a dynamic Vue link verbatim and flags it for runtime resolution', () => {
+    const input = group({ $raw: true, $value: 'Open @:{target}' })
+    const policy: MessagePolicy = { linkSnapshot: { locale: input.locale, ownedKeys: [['target'], ['other']] } }
+    expect(validateCandidateGroup(input, 'Visit @:{target}', policy)).toMatchObject({ accepted: true, diagnostics: [{
+      code: 'LINK_EXTERNAL_UNRESOLVED', severity: 'warning', message: 'Static composition cannot establish availability of @:{target}',
+    }] })
+    expect(codes(validateCandidateGroup(input, 'Visit @:{other}', policy))).toEqual(['MESSAGE_LINKS_INVALID', 'LINK_EXTERNAL_UNRESOLVED'])
+  })
+
+  it('preserves literal multiplicity when the same number of protected tokens is present', () => {
+    const input = group("Write {'@'} {'@'} {'|'}")
+    const result = validateCandidateGroup(input, "Type {'|'} {'|'} {'@'}", {})
+    expect(result).toMatchObject({ accepted: false, diagnostics: [{
+      code: 'MESSAGE_LITERALS_INVALID', message: 'Protected literal tokens must remain exact', form: 0,
+    }] })
+  })
+
+  it('reports whitespace-only branches even when Unicode spaces compile as Vue text', () => {
+    const blank = '\u00a0'
+    for (const input of [group({ $one: blank, $other: 'Many' }), group(`One | ${blank} | Many`)]) {
+      const candidate = Array.from({ length: input.render.targetForms }, () => 'Text').join(' | ')
+      expect(validateCandidateGroup(input, candidate, {})).toMatchObject({ accepted: false, diagnostics: [{
+        code: 'SOURCE_MESSAGE_INVALID', message: 'Authored plural branches must not be blank',
+      }] })
+    }
+    expect(validateCandidateGroup(group('One | Many'), `One | ${blank}`, {})).toMatchObject({ accepted: false, diagnostics: [{
+      code: 'MESSAGE_EMPTY', message: 'Plural message forms must not be blank',
+    }] })
+  })
+
+  it('distinguishes missing source forms from a candidate that needs translating', () => {
+    const fixture = group('Hello {{name}}')
+    const input = { ...fixture, render: { ...fixture.render, targetForms: 2 } }
+    expect(validateCandidateGroup(input, 'One | Many', {})).toMatchObject({ accepted: false, diagnostics: [{
+      code: 'SOURCE_MESSAGE_INVALID', message: 'Rendered source does not fulfill its required form count',
+    }] })
+    expect(validateCandidateGroup(group('One | Many'), 'A | B | C', {})).toMatchObject({ accepted: false, diagnostics: [{
+      code: 'MESSAGE_FORMS_INVALID', message: 'en: expected 2 message form(s), received 3',
+    }] })
+  })
+
+  it('requires space literals at the actual plural boundary and accepts multiple spaces', () => {
+    const fixture = group({ $one: 'One  ', $other: '  Other' })
+    expect(validateCandidateGroup(fixture, "One{'  '} | {'  '}Many", {}).diagnostics).toEqual([])
+    for (const candidate of ["{'  '}One | {'  '}Many", "One{'  '} | Many{'  '}"]) {
+      expect(codes(validateCandidateGroup(fixture, candidate, {}))).toEqual(['MESSAGE_EDGE_WHITESPACE'])
+    }
+  })
+
+  it('exposes the CLDR source-to-target branch mapping to translation and review', () => {
+    const fixture = group('One | {{count}} files', cldr('pl', 'last'))
+    expect(pluralProfileForGroup(fixture)).toMatchObject({ mode: 'cldr', locale: 'pl', categories: ['one', 'few', 'many'],
+      forms: 3, decimals: 'last', sourceFormIndices: [0, 1, 1] })
+    expect(pluralProfileForGroup(group('Simple'))).not.toHaveProperty('sourceFormIndices')
+  })
+
+  it('rejects non-string candidates from JavaScript callers before compiling them', () => {
+    expect(Reflect.apply(validateCandidateGroup, undefined, [group('Open'), null, {}])).toEqual({
+      accepted: false, diagnostics: [{ code: 'MESSAGE_INPUT_INVALID', severity: 'error', message: 'Invalid runtime group, message policy or candidate' }],
+    })
+  })
+})
+
+describe('generated text, plural repair and link hints', () => {
+  it('allows an added CLDR count in another form while keeping ordinary placeholders in their source forms', () => {
+    const input = group('One file for {{name}} | {{count}} files', cldr('en'))
+    expect(validateCandidateGroup(input, '{count} file for {name} | {count} files', {}).accepted).toBe(true)
+    const wrong = validateCandidateGroup(input, '{count} file for {name} | {count} files for {name}', {})
+    expect(wrong).toMatchObject({ accepted: false, diagnostics: [{
+      form: 1, code: 'MESSAGE_PLACEHOLDERS_INVALID', message: 'Placeholder name requires multiplicity 0, received 1',
+    }] })
+  })
+
+  it('checks newly introduced script and encoding damage outside a protected Vue literal', () => {
+    const value = "Status {'梨 CafĂŠ'}"
+    const input = group(value)
+    expect(validateCandidateGroup(input, value, { producer: 'translation' }).accepted).toBe(true)
+    const added = validateCandidateGroup(input, value + ' 梨 CafĂŠ', { producer: 'translation' })
+    expect(codes(added)).toEqual(expect.arrayContaining(['MESSAGE_ENCODING_INVALID', 'MESSAGE_SCRIPT_INVALID']))
+  })
+
+  it('reports a single required form for a one-form count message', () => {
+    const input = group({ $other: '{{count}} files' })
+    const result = validateCandidateGroup(input, 'One file | Many files', { producer: 'existing' })
+    expect(result.diagnostics.map(item => item.message)).toEqual([expect.stringContaining('en: expected 1 message form(s), received 2')])
+  })
+
+  it('keeps a missing static link advisory and distinguishes hints from another locale', () => {
+    const input = group('Open @:common.help')
+    const candidate = 'Visit @:common.help'
+    const base = { locale: input.locale, ownedKeys: [['common', 'legal']], fallbackLocales: ['fr'] }
+    expect(validateCandidateGroup(input, candidate, { linkSnapshot: base })).toMatchObject({ accepted: true, diagnostics: [{
+      code: 'LINK_TARGET_MISSING', severity: 'warning',
+      message: expect.stringContaining('@:common.help is absent from the supplied static hints; runtime loading or fallback may resolve it'),
+    }] })
+    expect(validateCandidateGroup(input, candidate, { linkSnapshot: { ...base, locale: 'fr', ownedKeys: [['common', 'help']] } })).toMatchObject({
+      accepted: true, diagnostics: [{ code: 'LINK_EXTERNAL_UNRESOLVED', severity: 'warning', message: expect.stringContaining('@:common.help') }],
+    })
+  })
+
+  it('reports the allowed form counts before suggesting per-form repairs', () => {
+    const source = group({ $one: 'One ', $other: '{{count}} files' })
+    const expanded = group('{{count}} files', cldr('en'))
+    for (const input of [source, expanded]) {
+      const result = validateCandidateGroup(input, 'One | Two | Three', { producer: 'existing' })
+      expect(result.diagnostics.map(item => [item.code, item.message])).toEqual([
+        ['MESSAGE_FORMS_INVALID', 'en: expected 1 or 2 message form(s), received 3'],
+      ])
+    }
   })
 })

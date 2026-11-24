@@ -16,7 +16,12 @@ export function requireStandardRequestPricing(input: unknown): typeof standardBi
   return standardBillingMode
 }
 export class UnsupportedUsagePricingError extends Error {
-  constructor(readonly usage: ApiUsage) { super('LIVE_RESPONSE_PRICING_UNSUPPORTED'); this.name = 'UnsupportedUsagePricingError' }
+  readonly usage: ApiUsage
+  constructor(usage: ApiUsage) {
+    super('LIVE_RESPONSE_PRICING_UNSUPPORTED')
+    this.name = 'UnsupportedUsagePricingError'
+    this.usage = usage
+  }
 }
 export function pricing(model: string) {
   if (model === liveModels.generator) return { version: pricingVersion, inputUsdPerMillion: 0.1, outputUsdPerMillion: 0.5 }
@@ -70,7 +75,7 @@ export async function withBudgetedAnthropic<T>(context: HttpContext, operation: 
     const plan: InvocationPlan = { invocationId, runId: context.runId, cellId: context.cellId, tool: context.tool, purpose: 'generation', provider: 'anthropic', model: body.model, billing: 'paid', liveCallsAllowed: true, sdkRetries: 0, maxInputTokens, maxOutputTokens, outputBoundSupported: true, pricing: pricing(body.model) }
     return invokeWithBudget(context.store, plan, async control => {
       context.attempts.push(attempt)
-      const response = await fetcher(original.url, { method: 'POST', headers: original.headers, body: JSON.stringify({ ...body, ...billingMode, max_tokens: maxOutputTokens }), signal: AbortSignal.any([original.signal, control.signal]), redirect: 'error' })
+      const response = await fetcher(original.url, { method: 'POST', headers: original.headers, body: JSON.stringify({ ...body, ...billingMode, speed: body.model === liveModels.generator ? undefined : billingMode.speed, max_tokens: maxOutputTokens }), signal: AbortSignal.any([original.signal, control.signal]), redirect: 'error' })
       attempt.status = response.status
       if (!response.ok) {
         const knownZero = [400, 401, 403, 404, 413, 429].includes(response.status)

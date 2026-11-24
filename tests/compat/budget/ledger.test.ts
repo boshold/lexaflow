@@ -9,10 +9,10 @@ import type { InvocationPlan } from '../live-policy.ts'
 
 const directories: string[] = []
 afterEach(async () => { await Promise.all(directories.splice(0).map(directory => rm(directory, { recursive: true, force: true }))) })
-async function setup() {
+async function setup(authorizedUsd: 10 | 20 = 20) {
   const directory = await mkdtemp(resolve('tests/compat/.work/budget-'))
   directories.push(directory)
-  const store = new BudgetStore(directory, 'validation-test')
+  const store = new BudgetStore(directory, 'validation-test', authorizedUsd)
   await store.initialize()
   await store.openCell({ cellId: 'lexaflow-api', tool: 'lexaflow', provider: 'anthropic', model: 'fake-generator' })
   await store.openCell({ cellId: 'fixture-api', tool: 'fixture', provider: 'anthropic', model: 'fake-generator' })
@@ -30,6 +30,12 @@ function worker(store: BudgetStore, operation: string, payload: string) {
   })
 }
 describe('durable shared validation budget', () => {
+  it('enforces the release allowance across reopen and rejects an increased ceiling', async () => {
+    const store = await setup(10)
+    await reserveInvocation(store, plan('eight', 8))
+    await expect(reserveInvocation(store, plan('over', 0.01))).rejects.toThrow('BUDGET_ADMISSION_EXHAUSTED')
+    await expect(new BudgetStore(store.directory, store.ledgerId).initialize()).rejects.toThrow('BUDGET_IDENTITY_MISMATCH')
+  })
   it('keeps one identity and refuses missing/corrupt state instead of resetting', async () => {
     const store = await setup()
     await reserveInvocation(store, plan('first'))

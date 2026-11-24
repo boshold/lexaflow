@@ -1,15 +1,18 @@
 import { QaConfigSchema } from './qa-schema.js'
 import { ReviewTermNotesSchema } from './term-notes-schema.js'
 import { z } from 'zod'
+import { isCustomAdapter } from '../utils/env.js'
 import type { TranslationAdapter } from '../types/adapter.js'
 import { AiConfigSchema, AiFileConfigSchema } from '../adapters/ai/schema.js'
 import { DEFAULT_ADAPTER, DEFAULT_CONTEXT_SEPARATOR, DEFAULT_INTERPOLATION, DEFAULT_LOCK_FILE, DEFAULT_OUTPUT, DEFAULT_OUTPUT_DIR, DEFAULT_SOURCE_LOCALE, DEFAULT_TRANSLATION, DEFAULT_VALIDATION, DEFAULT_WATCH } from './defaults.js'
 
 function pathPattern(allowed: string[]) {
   return z.string().min(1).superRefine((value, ctx) => {
-    for (const match of value.matchAll(/\{(\w*)\}/g)) {
-      const name = match[1] ?? ''
-      if (!allowed.includes(name)) {
+    for (const match of value.matchAll(/\{([^{}]*)\}|[{}]/g)) {
+      const name = match[1]
+      if (name === undefined) {
+        ctx.addIssue({ code: 'custom', message: 'unmatched brace in path pattern' })
+      } else if (!allowed.includes(name)) {
         ctx.addIssue({ code: 'custom', message: `unknown placeholder {${name}}; allowed: ${allowed.map(item => `{${item}}`).join(', ')}` })
       }
     }
@@ -26,7 +29,7 @@ export const DeepLConfigSchema = z.object({
   splitSentences: z.enum(['0', '1', 'nonewlines']).default('0'),
   glossaryIds: z.record(z.string(), z.string()).default({}),
   customInstructions: z.array(z.string()).default([]),
-  batchSize: z.number().min(1).max(50).default(50),
+  batchSize: z.number().int().min(1).max(50).default(50),
   includeKeyContext: z.boolean().default(true),
 })
 
@@ -35,7 +38,7 @@ export const GroupHumanEditsSchema = z.enum(['preserve', 'replace'])
 
 const BaseConfigSchema = z.object({
   sourceLocale: z.string().default(DEFAULT_SOURCE_LOCALE),
-  targetLocales: z.array(z.string()),
+  targetLocales: z.array(z.string()).transform(locales => [...new Set(locales)]),
   /** Target locales written by people: only missing and source-changed values are translated, nothing is reviewed */
   handWrittenLocales: z.array(z.string()).default([]),
   sourceFiles: z.array(z.string()),
@@ -63,10 +66,11 @@ const BaseConfigSchema = z.object({
     /** With `pipePlurals: 'cldr'`: `'last'` (default) maps decimal-only categories to the last form, `'cldr'` gives them their own form */
     pluralDecimals: z.enum(['last', 'cldr']).optional(),
     /** Per-locale plural categories for `pipePlurals: 'cldr'`, replacing the derived ones */
-    pluralForms: z.record(z.string(), z.array(z.enum(['zero', 'one', 'two', 'few', 'many', 'other'])).min(1)).optional(),
+    pluralForms: z.record(z.string(), z.array(z.enum(['zero', 'one', 'two', 'few', 'many', 'other'])).min(1)
+      .refine(forms => new Set(forms).size === forms.length, 'plural categories must be unique')).optional(),
     /** With `pipePlurals: 'cldr'`: placeholder names that make a one-form source a count message. Default `['count', 'n']` */
     countVariables: z.array(z.string()).optional(),
-    indent: z.number().min(0).default(DEFAULT_OUTPUT.indent),
+    indent: z.number().int().min(0).default(DEFAULT_OUTPUT.indent),
     sortKeys: z.boolean().default(DEFAULT_OUTPUT.sortKeys),
     flatKeys: z.boolean().default(DEFAULT_OUTPUT.flatKeys),
   }).prefault({}),
@@ -76,8 +80,8 @@ const BaseConfigSchema = z.object({
   translation: z.object({
     mode: GroupTranslationModeSchema.default(DEFAULT_TRANSLATION.mode),
     humanEdits: GroupHumanEditsSchema.default(DEFAULT_TRANSLATION.humanEdits),
-    concurrency: z.number().min(1).max(10).default(DEFAULT_TRANSLATION.concurrency),
-    retries: z.number().min(0).default(DEFAULT_TRANSLATION.retries),
+    concurrency: z.number().int().min(1).max(10).default(DEFAULT_TRANSLATION.concurrency),
+    retries: z.number().int().min(0).default(DEFAULT_TRANSLATION.retries),
     failureMode: z.enum(['continue', 'abort']).default(DEFAULT_TRANSLATION.failureMode),
     maxCost: z.number().positive().optional(),
     fillPluralForms: z.boolean().optional(),
@@ -93,11 +97,12 @@ const BaseConfigSchema = z.object({
     consistentInterpolation: z.boolean().default(DEFAULT_VALIDATION.consistentInterpolation),
   }).prefault({}),
   qa: QaConfigSchema,
-  adapter: z.union([z.string(), z.custom<TranslationAdapter>()]).default(DEFAULT_ADAPTER),
+  adapter: z.union([z.string(), z.custom<TranslationAdapter>(isCustomAdapter,
+    'Expected a translation adapter with name, translateBatch, checkStatus and validateConfig')]).default(DEFAULT_ADAPTER),
   deepl: DeepLConfigSchema.partial({ apiKey: true }).optional(),
   ai: AiConfigSchema.extend({ provider: AiFileConfigSchema.shape.provider, providers: AiFileConfigSchema.shape.providers, tier: AiFileConfigSchema.shape.tier, termNotes: ReviewTermNotesSchema }).optional(),
 }).superRefine((config, ctx) => {
-  for (const [index, locale] of (config.handWrittenLocales ?? []).entries()) {
+  for (const [index, locale] of config.handWrittenLocales.entries()) {
     if (!config.targetLocales.includes(locale)) {
       ctx.addIssue({
         code: 'custom',
@@ -106,7 +111,6 @@ const BaseConfigSchema = z.object({
       })
     }
   }
-
 })
 
 export const LexaflowConfigSchema = BaseConfigSchema.transform(config => ({

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { cp, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { currentConsumers, externalGraphHash, hash, prepareLock } from './packages.ts'
+import { assertInstalledProduct, currentConsumers, externalGraphHash, hash, prepareLock } from './packages.ts'
 import { consumersRoot, runProcess, setupEnvironment, workRoot } from './process.ts'
 import { prepareNuxtServiceTools } from './nuxt-services.ts'
 
@@ -34,7 +34,10 @@ export async function prepareNuxtConsumer(): Promise<void> {
 }
 
 export async function currentNuxtConsumer(): Promise<void> {
-  await currentConsumers()
+  const setup = await currentConsumers()
+  for (const artifact of setup.artifacts.filter(item => item.name.startsWith('@bosdev/lexaflow'))) {
+    await assertInstalledProduct(join(nuxtWorkspace, 'node_modules', artifact.name), artifact, nuxtWorkspace)
+  }
   const evidence = Evidence.parse(JSON.parse(await readFile(join(nuxtWorkspace, 'setup-evidence.json'), 'utf8')))
   const lock = await readFile(join(nuxtWorkspace, 'pnpm-lock.yaml'), 'utf8')
   assert.equal(hash(lock), evidence.lockHash)

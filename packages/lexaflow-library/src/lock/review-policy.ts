@@ -6,6 +6,7 @@ import { DEFAULT_SEVERITY, DEFAULT_LENGTH_RATIO, DEFAULT_INTERNATIONAL_SHARE, DE
 import { DEFAULT_LEFTOVER_MIN_LENGTH } from '../core/leftover.js'
 import { DEFAULT_MIN_OCCURRENCES } from '../core/consistency.js'
 import { canonicalJson } from '../utils/identity.js'
+import { isPlainRecord } from '../utils/object.js'
 import { compareCodeUnits } from '../utils/compare.js'
 import { GroupHashSchema, ReviewChecksSchema, TargetStateSchema } from './v8-schema.js'
 import type { TargetState } from './v8-schema.js'
@@ -18,7 +19,7 @@ export { ReviewTermNotesSchema } from '../config/term-notes-schema.js'
 
 const ReviewPolicySchema = z.object({
   glossary: z.preprocess((input) => {
-    if (typeof input !== 'object' || input === null || Array.isArray(input)) return undefined
+    if (!isPlainRecord(input)) return undefined
     const prototype: unknown = Object.getPrototypeOf(input)
     return prototype === Object.prototype || prototype === null ? Object.entries(input) : undefined
   }, z.array(z.tuple([z.string(), z.string()]))).transform(entries => Object.fromEntries(entries)).default({}),

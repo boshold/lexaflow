@@ -48,6 +48,7 @@ describe('output model', () => {
     expect(lengthRatio('pl')).toBeGreaterThan(lengthRatio('fr'))
     expect(lengthRatio('pt-BR')).toBe(lengthRatio('pt'))
     expect(lengthRatio('xx')).toBe(lengthRatio('und'))
+    expect(lengthRatio('constructor')).toBe(lengthRatio('und'))
     const items = [item('1', 'Save the changes to the document')]
     expect(await translationOutputTokens(items, false, 'pl', count)).toBeGreaterThan(await translationOutputTokens(items, false, 'fr', count))
   })
@@ -94,7 +95,7 @@ describe('output model', () => {
   it('models review output as confirmed ids plus corrections for a share of the items', async () => {
     const answer = (value: string) => Math.ceil(JSON.stringify(value).slice(1, -1).length * lengthRatio('de'))
     const items = [item('1', 'Save'), item('2', 'Open the file')]
-    const correction = (id: string, value: string, copies: number) => count(`${JSON.stringify({ id, text: '', reason: '' })},`) + answer(value) * copies + 20
+    const correction = (id: string, value: string, copies: number) => count(`${JSON.stringify({ id, text: '', ...(copies === 2 && { forms: [{ category: 'other', text: '' }] }), reason: '' })},`) + answer(value) * copies + 20
     const overhead = count(JSON.stringify({ corrections: [], confirmedIds: ['1', '2'] }))
     for (const [plural, copies] of [[false, 1], [true, 2]] as const) {
       const corrections = correction('1', 'Save', copies) + correction('2', 'Open the file', copies)

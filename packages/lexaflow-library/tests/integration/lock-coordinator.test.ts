@@ -5,7 +5,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { canonicalWriteResource, withWriteResources, writeResourceGuardPath } from '../../src/lock/coordinator'
+import { assertWriteLease, canonicalWriteResource, withWriteResources, writeResourceGuardPath } from '../../src/lock/coordinator'
 
 const moduleUrl = pathToFileURL(fileURLToPath(new URL('../../src/lock/coordinator.ts', import.meta.url))).href
 let root: string
@@ -150,7 +150,8 @@ describe('local write resource coordination', () => {
     expect(await canonicalWriteResource(path.join(root, 'linked'))).toBe(path.join(real, 'existing'))
     expect(await canonicalWriteResource(path.join(alias, 'new', 'file'))).toBe(path.join(real, 'new', 'file'))
     await fs.symlink(path.join(real, 'missing'), path.join(root, 'dangling'))
-    expect(await canonicalWriteResource(path.join(root, 'dangling', 'child'))).toBe(path.join(real, 'missing', 'child'))
+    expect(await canonicalWriteResource(path.join(root, 'dangling', 'child', 'messages.json')))
+      .toBe(path.join(real, 'missing', 'child', 'messages.json'))
     await withWriteResources([path.join(alias, 'new', 'file'), path.join(real, 'new', 'file')], async lease => {
       expect(lease.resources).toEqual([path.join(real, 'new', 'file')])
       expect(await fs.readdir(writeResourceGuardPath(lease.resources[0]!))).toEqual([`${lease.owner.pid}-${lease.owner.token}.owner`])
@@ -172,7 +173,7 @@ describe('local write resource coordination', () => {
     const second = withWriteResources([a], async () => { throw new Error('Must not enter') }, {
       signal: abort.signal, onWait: () => abort.abort(),
     })
-    await expect(second).rejects.toMatchObject({ code: 'LOCK_CONTENDED', resources: [a] })
+    await expect(second).rejects.toMatchObject({ name: 'WriteResourceError', code: 'LOCK_CONTENDED', resources: [a], message: `Write acquisition cancelled: ${a}` })
     await expect(withWriteResources([b], async () => 'independent')).resolves.toBe('independent')
     release()
     await first
@@ -210,7 +211,7 @@ describe('local write resource coordination', () => {
     const filename = `${owner.pid}-${owner.token}.owner`
     const bytes = JSON.stringify(owner)
     await fs.writeFile(path.join(guard, filename), bytes)
-    await expect(withWriteResources([resource], async () => {}, { timeoutMs: 0 })).rejects.toMatchObject({ code: 'LOCK_CONTENDED', resources: [resource] })
+    await expect(withWriteResources([resource], async () => {}, { timeoutMs: 0 })).rejects.toMatchObject({ code: 'LOCK_CONTENDED', resources: [resource], message: `Timed out waiting for write resources: ${resource}` })
     expect(await fs.readFile(path.join(guard, filename), 'utf8')).toBe(bytes)
     await fs.unlink(path.join(guard, filename))
     await fs.writeFile(path.join(guard, 'unknown'), '')
@@ -246,6 +247,19 @@ describe('local write resource coordination', () => {
     expect(await fs.readdir(root)).toEqual([])
   })
 
+  it('propagates an owner read failure and lets a later acquisition retry', async () => {
+    const resource = path.join(root, 'messages.json')
+    const filename = await deadOwner(resource)
+    const guard = writeResourceGuardPath(resource)
+    const fault = Object.assign(new Error('Owner read failed'), { code: 'EIO' })
+    vi.spyOn(fs, 'readFile').mockRejectedValueOnce(fault)
+    await expect(withWriteResources([resource], async () => {}, { timeoutMs: 0 })).rejects.toBe(fault)
+    expect(await fs.readdir(root)).toEqual([path.basename(guard)])
+    expect(await fs.readdir(guard)).toEqual([filename])
+    await expect(withWriteResources([resource], async () => 'retried')).resolves.toBe('retried')
+    expect(await fs.readdir(root)).toEqual([])
+  })
+
   it('recovers guards left by an actual crashed writer', async () => {
     const resource = path.join(root, 'a')
     const child = writer([resource])
@@ -268,7 +282,7 @@ describe('local write resource coordination', () => {
     await expect(withWriteResources([a, b], async () => {}, {
       signal: abort.signal,
       onWait: () => queueMicrotask(() => abort.abort()),
-    })).rejects.toMatchObject({ code: 'LOCK_CONTENDED', resources: [a, b] })
+    })).rejects.toMatchObject({ code: 'LOCK_CONTENDED', resources: [a, b], message: `Write acquisition cancelled: ${a}, ${b}` })
     expect(await fs.readdir(root)).toEqual([path.basename(writeResourceGuardPath(b))])
     await expect(withWriteResources([a], async () => 'released')).resolves.toBe('released')
   })
@@ -330,6 +344,23 @@ describe('local write resource coordination', () => {
     expect(await fs.readdir(root)).toEqual([path.basename(guard)])
   })
 
+  it('skips the operation and releases the last guard when cancelled during publication', async () => {
+    const file = path.join(root, 'data')
+    const abort = new AbortController()
+    const rename = fs.rename.bind(fs)
+    vi.spyOn(fs, 'rename').mockImplementationOnce(async (from, to) => {
+      await rename(from, to)
+      abort.abort()
+    })
+    const operation = vi.fn(async () => 'acquired')
+    await expect(withWriteResources([file], operation, { signal: abort.signal })).rejects.toMatchObject({
+      code: 'LOCK_CONTENDED', resources: [file], message: `Write acquisition cancelled: ${file}`,
+    })
+    expect(operation).not.toHaveBeenCalled()
+    expect(await fs.readdir(root)).toEqual([])
+    expect(await withWriteResources([file], operation)).toBe('acquired')
+  })
+
   it('does not remove a replaced token or altered ownership record on release', async () => {
     const resource = path.join(root, 'a')
     const guard = writeResourceGuardPath(resource)
@@ -369,4 +400,65 @@ describe('local write resource coordination', () => {
     }
     expect(await fs.readdir(root)).toEqual([])
   })
+})
+
+it('checks scope and on-disk ownership for an existing lease', async () => {
+  const file = path.join(root, 'data.json')
+  const other = path.join(root, 'other.json')
+  const lease = await withWriteResources([file], async active => {
+    await expect(assertWriteLease(active, [file])).resolves.toBeUndefined()
+    await expect(assertWriteLease(active, [other])).rejects.toMatchObject({ code: 'LOCK_CONTENDED', resources: [other],
+      message: `Write lease is inactive or does not cover required resources: ${other}` })
+    await expect(assertWriteLease(active, [file, other])).rejects.toMatchObject({
+      resources: [file, other], message: expect.stringContaining('does not cover required resources'),
+    })
+    const guard = writeResourceGuardPath(file)
+    const ownerFile = path.join(guard, `${active.owner.pid}-${active.owner.token}.owner`)
+    const record = await fs.readFile(ownerFile)
+    const extra = path.join(guard, 'other.owner')
+    await fs.writeFile(extra, '')
+    await expect(assertWriteLease(active, [file])).rejects.toMatchObject({ message: `Write lease ownership changed: ${file}` })
+    await fs.unlink(extra)
+    await fs.rename(ownerFile, extra)
+    await expect(assertWriteLease(active, [file])).rejects.toMatchObject({ message: `Write lease ownership changed: ${file}` })
+    await fs.rename(extra, ownerFile)
+    vi.spyOn(fs, 'readFile').mockRejectedValueOnce(Object.assign(new Error('Read failed'), { code: 'EIO' }))
+    await expect(assertWriteLease(active, [file])).rejects.toMatchObject({ message: `Write lease guard is unavailable: ${file}` })
+    await fs.writeFile(ownerFile, '{}')
+    await expect(assertWriteLease(active, [file])).rejects.toMatchObject({ code: 'LOCK_CONTENDED', resources: [file], message: `Write lease ownership changed: ${file}` })
+    await fs.writeFile(ownerFile, record)
+    return active
+  })
+  await expect(assertWriteLease(lease, [file])).rejects.toMatchObject({ message: `Write lease is inactive or does not cover required resources: ${file}` })
+  await expect(assertWriteLease(lease, [])).rejects.toMatchObject({ code: 'LOCK_CONTENDED', resources: [] })
+})
+
+it('requires the exact PID, token and filename before reclaiming a lock', async () => {
+  const resource = path.join(root, 'output.json')
+  const guard = writeResourceGuardPath(resource)
+  const token = randomUUID()
+  const record = { pid: 42, token, startedAt: '2020-01-01T00:00:00Z' }
+  const filename = `42-${token}.owner`
+  const fixtures = [
+    [filename, { ...record, token: randomUUID() }],
+    [filename, { ...record, pid: 41 }],
+    [filename, { token, pid: 42 }],
+    [`042-${token}.owner`, record],
+    [`0-${token}.owner`, { ...record, pid: 0 }],
+    [`42-${token}.owner.bak`, record],
+    [`42-${token}.xowner`, record],
+    [`extra-${filename}`, record],
+    [`42-${token.replaceAll('-', '')}.owner`, record],
+  ] as const
+  const probe = vi.spyOn(process, 'kill').mockImplementation(() => { throw Object.assign(new Error('Missing'), { code: 'ESRCH' }) })
+  await fs.mkdir(guard)
+  for (const [name, owner] of fixtures) {
+    const file = path.join(guard, name)
+    const bytes = JSON.stringify(owner)
+    await fs.writeFile(file, bytes)
+    await expect(withWriteResources([resource], async () => 'acquired', { timeoutMs: 0 })).rejects.toMatchObject({ code: 'LOCK_CONTENDED' })
+    expect(await fs.readFile(file, 'utf8')).toBe(bytes)
+    await fs.unlink(file)
+  }
+  expect(probe).not.toHaveBeenCalled()
 })

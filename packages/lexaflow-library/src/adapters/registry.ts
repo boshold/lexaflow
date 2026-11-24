@@ -49,8 +49,8 @@ export function resolveAdapter(
 ): TranslationAdapter {
   if (typeof adapter === 'string') {
     const factory = BUILTIN_ADAPTERS[adapter]
-    if (!factory) {
-      throw new Error(`Unknown adapter: "${adapter}". Available: ${Object.keys(BUILTIN_ADAPTERS).join(', ')}`)
+    if (!Object.hasOwn(BUILTIN_ADAPTERS, adapter) || !factory) {
+      throw new ConfigError(`Unknown adapter. Available: ${Object.keys(BUILTIN_ADAPTERS).join(', ')}`)
     }
     return factory(config)
   }
@@ -63,5 +63,6 @@ const BUILTIN_CAPABILITIES: Record<string, AdapterCapabilities | undefined> = {
 
 /** Capabilities of the configured adapter, without building it (no provider or API key needed). */
 export function adapterCapabilities(adapter: string | TranslationAdapter): AdapterCapabilities | undefined {
-  return typeof adapter === 'string' ? BUILTIN_CAPABILITIES[adapter] : adapter.capabilities
+  if (typeof adapter !== 'string') return adapter.capabilities
+  return Object.hasOwn(BUILTIN_CAPABILITIES, adapter) ? BUILTIN_CAPABILITIES[adapter] : undefined
 }

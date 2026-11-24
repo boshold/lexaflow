@@ -1457,6 +1457,7 @@ export class AiAdapter implements TranslationAdapter {
     const flagsOf = (text: TranslateBatchRequest['texts'][number], translated: string) => flagTranslation(text.value, translated, {
       targetLocale: request.targetLocale,
       interpolation: this.interpolation,
+      protectVueI18nSyntax: this.protectVueI18nSyntax,
       glossary: this.config.glossary,
       qa: this.qa,
     }, request.leftover && {

@@ -13,6 +13,12 @@ describe('resolveEnvVars', () => {
     process.env = originalEnv
   })
 
+  it('retains glossary keys matching JavaScript property names', () => {
+    const glossary = Object.fromEntries([['__proto__', '$TERM'], ['constructor', 'Constructor']])
+    const result = resolveEnvVars({ glossary }, [], { TERM: 'Prototype' })
+    expect(Object.entries(result.glossary)).toEqual([['__proto__', 'Prototype'], ['constructor', 'Constructor']])
+  })
+
   it('resolves $ENV_VAR string from environment', () => {
     process.env.MY_API_KEY = 'secret-123'
     expect(resolveEnvVars('$MY_API_KEY')).toBe('secret-123')

@@ -50,6 +50,9 @@ describe('new detectors on damaged answers', () => {
     ['Save', 'Speichern"'],
     ['Save', '"Speichern'],
     ['Save', '"Speichern" und "mehr"'],
+    ['Save your selections', 'Maße und Zahl. MASSE und Zahl'],
+    ['First select a folder. Then choose a file to upload', 'Ordner wählen'],
+    ['First select a folder. Then choose a file to upload.', 'Ordner wählen.   '],
     ['Yes good', 'Ja gut Ja gut'],
     ['one two three one two three', 'eins zwei drei eins zwei drei'],
     ['Save your changes before you leave the page.', ''],
@@ -65,5 +68,48 @@ describe('new detectors on damaged answers', () => {
   it('retries only certain hits at admission', () => {
     expect(run('admission', 'Deputy', 'Zástupce \\u0161éfa')).toEqual(['uxxxx:certain'])
     expect(run('admission', 'Save', '**Speichern**')).toEqual([])
+  })
+})
+
+describe('mixed authored and introduced escapes', () => {
+  it.each([
+    ['uxxxx', 'Example \\u00e9', 'Example \\u00e9 and \\u0161', 'escaped character "\\u0161" (š)'],
+    ['uxxxx', 'Example Deu0161tník', 'Example Deu0161tník und zu00e9ro', '"u00e9" looks like a lost escape of "é"'],
+    ['control', 'a\u0007b', 'a\u0007b\u001fc', 'control character U+001F'],
+    ['control', 'a\\nb', 'a\\nb\\tc', 'literal "\\t"'],
+    ['entity', 'a &amp;amp;', 'a &amp;amp; &amp;lt;', 'double-escaped entity "&amp;lt;"'],
+  ])('%s reports the first new sequence even after an authored one', (check, source, target, message) => {
+    const hits = runChecks('qa', { source: { raw: source, plain: source }, target: { raw: target, plain: target }, targetLocale: 'de', qa: {} })
+    expect(hits.find(hit => hit.check === check)?.message).toBe(message)
+  })
+})
+
+describe('diagnostics shown to reviewers', () => {
+  it.each([
+    ['control', 'Title', 'Zeile\nweiter', '"\\n" the source does not have', 'certain'],
+    ['control', 'Title', 'zwei  Wörter', 'doubled spaces', 'likely'],
+    ['uxxxx', 'Menu', 'Men\\u00fc', 'escaped character "\\u00fc" (ü)', 'certain'],
+    ['entity', 'And', 'Noch&nbsp;mehr', 'HTML entity "&nbsp;" the source does not have', 'likely'],
+    ['artefact', 'Save', 'Traduction：Speichern', 'a label before the translation', 'likely'],
+    ['artefact', 'Save', 'Speichern (formal)', 'a note in parentheses', 'likely'],
+    ['artefact', 'Save', ' «Speichern»  ', 'wrapped in «»', 'likely'],
+    ['artefact', 'Save', '**Speichern**', 'markdown formatting', 'likely'],
+    ['duplicate', 'Open', 'Weiter WEITER', '"Weiter WEITER" repeats a word', 'likely'],
+    ['duplicate', '—', 'Eins zwei drei. Eins zwei drei', 'the text is given twice', 'likely'],
+    ['truncation', ' Ready? Leave now! ', 'Bereit. Jetzt', 'the text ends mid-sentence; the source ends with a full stop', 'likely'],
+  ])('%s reports %s → %s', (check, source, target, message, certainty) => {
+    const hits = runChecks('qa', {
+      source: { raw: source, plain: source }, target: { raw: target, plain: target }, targetLocale: 'de', qa: {},
+    })
+    expect(hits.find(hit => hit.check === check)).toMatchObject({ message, certainty, disposition: 'report' })
+  })
+
+  it.each([
+    ['Translation: Save', 'Übersetzung: Speichern'],
+    [' “Save” ', '  “Speichern” '],
+    ['Save (formal)', 'Speichern (formel)'],
+    ['Save now', 'bereit! Und anschließend speichern'],
+  ])('preserves authored structure in %s → %s', (source, target) => {
+    expect(run('qa', source, target).filter(hit => /^(artefact|truncation):/.test(hit))).toEqual([])
   })
 })

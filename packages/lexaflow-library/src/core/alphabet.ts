@@ -78,9 +78,7 @@ const REGION_ABSENT: Record<string, string> = {
   'de-LI': 'ßẞ',
 }
 
-function absentLetters(locale: string, script: string): string {
-  const language = localeLanguage(locale)
-  const region = /[-_]([A-Za-z]{2})(?:[-_]|$)/.exec(locale)?.[1]?.toUpperCase()
+function absentLetters(language: string, script: string, region?: string): string {
   return (script === 'Cyrl' ? CYRILLIC_ABSENT[language] ?? '' : '') + (region === undefined ? '' : REGION_ABSENT[`${language}-${region}`] ?? '')
 }
 
@@ -107,11 +105,16 @@ function ownLetters(language: string, script: string | undefined): string | unde
 function outsidePattern(locale: string): RegExp | null {
   const cached = outsidePatterns.get(locale)
   if (cached !== undefined) return cached
-  const script = localeScript(locale) ?? ''
-  const own = ownLetters(localeLanguage(locale), script)
-  const absent = absentLetters(locale, script)
+  const script = localeScript(locale)
+  const language = localeLanguage(locale)
+  const own = ownLetters(language, script)
+  if (script === undefined || own === undefined) {
+    outsidePatterns.set(locale, null)
+    return null
+  }
+  const absent = absentLetters(language, script, new Intl.Locale(locale).region)
   const outside = `(?=[\\p{sc=Latn}\\p{sc=${script}}])[^${LATIN_BASE}${own}\\P{L}]`
-  const pattern = own === undefined ? null : new RegExp(absent === '' ? outside : `[${absent}]|${outside}`, 'u')
+  const pattern = new RegExp(absent === '' ? outside : `[${absent}]|${outside}`, 'u')
   outsidePatterns.set(locale, pattern)
   return pattern
 }
@@ -129,16 +132,17 @@ export function alphabetIssues(source: string, target: string, locale: string, a
   if (!outside.test(text)) return []
   const sourceText = source.normalize('NFC')
   const sourceWords = new Set([...sourceText.matchAll(WORD), ...sourceText.matchAll(TOKEN)].map(match => match[0].toLowerCase()))
-  const allowed = new Set(allow.map(entry => entry.normalize('NFC').toLowerCase()))
-  const allowedLetters = allow.join('').normalize('NFC')
+  const normalized = allow.map(entry => entry.normalize('NFC'))
+  const allowed = new Set(normalized.map(entry => entry.toLowerCase()))
+  const allowedLetters = new Set(normalized.join(''))
   const exempt = (word: string): boolean => sourceWords.has(word.toLowerCase()) || allowed.has(word.toLowerCase())
   const words = new Map<string, Set<string>>()
   for (const [token] of text.matchAll(TOKEN)) {
-    if (exempt(token)) continue
+    if (words.has(token) || exempt(token)) continue
     const letters = Array.from(token.matchAll(WORD), match => match[0])
       .filter(word => !exempt(word))
-      .flatMap(word => [...word].filter(char => outside.test(char) && !allowedLetters.includes(char)))
-    if (letters.length > 0) words.set(token, new Set([...(words.get(token) ?? []), ...letters]))
+      .flatMap(word => [...word].filter(char => outside.test(char) && !allowedLetters.has(char)))
+    if (letters.length > 0) words.set(token, new Set(letters))
   }
   if (words.size === 0) return []
   const quoted = [...words].map(([word, letters]) => `"${word}" (${[...letters].join(' ')})`).join(', ')

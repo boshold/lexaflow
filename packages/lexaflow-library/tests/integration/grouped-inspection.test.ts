@@ -145,6 +145,12 @@ describe('grouped inspection', () => {
     expect(qa.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'MESSAGE_SYNTAX_INVALID', key: 'plural' }), expect.objectContaining({ code: 'MESSAGE_EMPTY', key: 'text' })]))
     expect((await f.services.validate()).warnings).toEqual(expect.arrayContaining([expect.objectContaining({ rule: 'emptyValues', key: 'blank' })]))
   })
+  it('uses only i18next nesting syntax when detecting stored link cycles', async () => {
+    const messages = { a: 'Type @:b', b: 'Type @:a', c: '$t(d)', d: '$t(c)', e: '$t(a)' }
+    const f = await fixture(messages, messages, { outputFormat: 'i18next' })
+    const result = await f.services.validate()
+    expect(result.warnings.filter(issue => issue.rule === 'LINK_CYCLE').map(issue => issue.key).sort()).toEqual(['c', 'd'])
+  })
   it('preserves source diagnostics and treats static cycles/missing links as advisory', async () => {
     const f = await fixture({ a: '@:b', b: '@:a', missing: '@:external', blank: '' }, { a: '@:b', b: '@:a', missing: '@:external', blank: '' })
     const qa = await f.qa()

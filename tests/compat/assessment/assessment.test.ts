@@ -1,3 +1,4 @@
+import { prepareHumanReviews, ReleaseIdentitySchema, verifyGeneration } from './release.ts'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
@@ -263,5 +264,53 @@ describe('strict provenance, retained history and complete path gates', () => {
     await writeFile(recordPath, '{corrupt')
     await expect(store.read()).rejects.toThrow()
     expect(await readFile(recordPath, 'utf8')).toBe('{corrupt')
+  })
+})
+
+describe('0.10 release evidence', () => {
+  const identity = ReleaseIdentitySchema.parse({ commit: '1'.repeat(40), packageName: '@bosdev/lexaflow-library', packageVersion: '0.10.0', packageSha256: 'a'.repeat(64), provider: 'anthropic', model: 'claude-haiku-5-5', corpusHash: frozenLinguisticCorpusHash })
+  function generation() {
+    return { candidates: candidates().map(candidate => ({ ...candidate, version: identity.packageVersion })), provenance: identity }
+  }
+  it.each(['commit', 'packageSha256'] as const)('rejects missing %s', key => {
+    const input = generation()
+    expect(() => verifyGeneration(corpus, { ...input, provenance: { ...identity, [key]: undefined } }, identity)).toThrow()
+  })
+  it('rejects wrong package versions, old commits and repacked tarballs', () => {
+    const input = generation()
+    for (const field of [{ packageVersion: '0.9.1' }, { commit: '2'.repeat(40) }, { packageSha256: 'b'.repeat(64) }]) {
+      expect(() => verifyGeneration(corpus, { ...input, provenance: { ...identity, ...field } }, identity)).toThrow()
+    }
+    expect(() => verifyGeneration(corpus, { ...input, candidates: candidates() }, identity)).toThrow('identity mismatch')
+  })
+  it('requires every locale and fixture exactly once, even with different output bytes', () => {
+    const input = generation()
+    input.candidates.pop()
+    expect(() => verifyGeneration(corpus, input, identity)).toThrow()
+    input.candidates.push({ ...input.candidates[0]!, candidate: 'different' })
+    expect(() => verifyGeneration(corpus, input, identity)).toThrow('duplicate fixture')
+  })
+  it('rejects repeated and cross-build reviews before producing records for storage', () => {
+    const input = generation()
+    const { request, bindings } = verifyGeneration(corpus, input, identity)
+    const file = { reviewer: 'fixture', independent: true, assessments: [{ opaqueId: request.items[0]!.opaqueId, scores: { meaning: 5, terminology: 5, naturalness: 5 }, criticalErrors: [], rationale: 'Synthetic control' }] }
+    expect(() => prepareHumanReviews([file, file], bindings)).toThrow('duplicate')
+    const other = { ...identity, commit: '2'.repeat(40) }
+    const previous = verifyGeneration(corpus, { ...input, provenance: other }, other)
+    expect(() => prepareHumanReviews([file], previous.bindings)).toThrow('stale')
+  })
+  it('passes complete matching human evidence and independently gates each language', () => {
+    const input = generation()
+    const batch = verifyGeneration(corpus, input, identity)
+    const rows = batch.request.items.map(item => ({ opaqueId: item.opaqueId, scores: { meaning: 5, terminology: 5, naturalness: 5 }, criticalErrors: [], rationale: 'Synthetic control' }))
+    const score = (assessments: unknown[]) => {
+      const records = prepareHumanReviews([{ reviewer: 'fixture', independent: true, assessments }], batch.bindings)
+      const active = records.map(({ candidate, assessment }) => ({ key: resultKey(candidate), assessmentId: assessment.assessmentId }))
+      return evaluateLinguisticPaths(corpus, input.candidates, { records, active, adjudications: [] })
+    }
+    expect(score(rows).paths.every(path => path.status === 'human-reviewed' && path.linguisticGate === 'pass')).toBe(true)
+    expect(score(rows.slice(1)).linguisticGate).toBe('not-evaluated')
+    expect(score(rows.map(row => batch.bindings.get(row.opaqueId)?.locale === 'ja' ? { ...row, scores: { ...row.scores, naturalness: 3 } } : row)).linguisticGate).toBe('fail')
+    expect(score(rows.map((row, index) => index ? row : { ...row, criticalErrors: [{ code: 'wrong-action', reason: 'Synthetic control' }] })).linguisticGate).toBe('fail')
   })
 })

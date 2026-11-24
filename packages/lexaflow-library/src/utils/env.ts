@@ -1,3 +1,4 @@
+import type { TranslationAdapter } from '../types/adapter.js'
 import { ConfigError } from '../core/errors.js'
 
 export const ENV_REFERENCE = /^\$([A-Za-z_][A-Za-z0-9_]*)$/
@@ -7,8 +8,9 @@ function isPlainObject(value: object): boolean {
   return prototype === Object.prototype || prototype === null
 }
 
-function isCustomAdapter(value: object): boolean {
-  return typeof Reflect.get(value, 'translateBatch') === 'function'
+export function isCustomAdapter(value: unknown): value is TranslationAdapter {
+  return typeof value === 'object' && value !== null && typeof Reflect.get(value, 'name') === 'string'
+    && typeof Reflect.get(value, 'translateBatch') === 'function'
     && typeof Reflect.get(value, 'checkStatus') === 'function'
     && typeof Reflect.get(value, 'validateConfig') === 'function'
 }
@@ -48,11 +50,9 @@ function resolveEnvValue(value: unknown, path: readonly (string | number)[], env
   if (value !== null && typeof value === 'object') {
     if (!isPlainObject(value) || isCustomAdapter(value)) return value
 
-    const result: Record<string, unknown> = {}
-    for (const [key, item] of Object.entries(value)) {
-      result[key] = resolveEnvValue(item, [...path, key], env)
-    }
-    return result
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [
+      key, resolveEnvValue(item, [...path, key], env),
+    ]))
   }
 
   return value

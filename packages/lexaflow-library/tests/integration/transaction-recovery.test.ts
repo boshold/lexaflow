@@ -4,26 +4,26 @@ import { once } from 'node:events'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { build } from 'tsdown'
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { withWriteResources, writeResourceGuardPath } from '../../src/lock/coordinator.js'
 import { inspectPendingTransaction, recoverPendingTransaction } from '../../src/lock/recovery.js'
 import { commitGroupTransaction, transactionArtifactPath, transactionJournalPath, TransactionJournalSchema, withTransactionJournalMutation, type GroupTransactionPlan, type TransactionBarrier, type TransactionJournal } from '../../src/lock/transaction.js'
 import { emptyGroupLock, parseGroupLock, serializeGroupLock, withGroupTarget } from '../../src/lock/v8-codec.js'
 
 let root: string
-let bundleRoot: string
-let transactionUrl: string
+let bundleRoot: string | undefined
+let driver: Promise<string> | undefined
 const children: ChildProcess[] = []
 const hash = (bytes: string | Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 
-beforeAll(async () => {
+async function buildDriver(): Promise<string> {
+  const { build } = await import('tsdown')
   bundleRoot = await fs.mkdtemp(path.join(process.cwd(), '.recovery-driver-'))
   await build({ config: false, entry: [fileURLToPath(new URL('../../src/lock/transaction.ts', import.meta.url))],
     outDir: bundleRoot, format: 'esm', dts: false, fixedExtension: false, logLevel: 'silent' })
-  transactionUrl = pathToFileURL(path.join(bundleRoot, 'transaction.js')).href
-})
-afterAll(async () => { await fs.rm(bundleRoot, { recursive: true, force: true }) })
+  return pathToFileURL(path.join(bundleRoot, 'transaction.js')).href
+}
+afterAll(async () => { if (bundleRoot) await fs.rm(bundleRoot, { recursive: true, force: true }) })
 beforeEach(async () => { root = await fs.mkdtemp(path.join(process.cwd(), '.transaction-recovery-')) })
 afterEach(async () => {
   vi.restoreAllMocks()
@@ -90,13 +90,13 @@ async function interrupt(plan: GroupTransactionPlan, point: TransactionBarrier, 
     if (event === point && (point !== 'after-replace' || journal.resources.filter(resource => resource.replaced).length === replaced)) throw sentinel
   } })).rejects.toBe(sentinel)
 }
-function crashWriter(plan: GroupTransactionPlan, point: TransactionBarrier, replaced: number) {
+async function crashWriter(plan: GroupTransactionPlan, point: TransactionBarrier, replaced: number) {
   const serializablePlan = { ...plan, outputs: plan.outputs.map(output => {
     if (output.kind !== 'authoring') throw new Error('Child fixture expects authoring bytes')
     return output
   }) }
   const script = `
-    import { commitGroupTransaction } from ${JSON.stringify(transactionUrl)};
+    import { commitGroupTransaction } from ${JSON.stringify(await (driver ??= buildDriver()))};
     process.on('message', () => {});
     try {
       await commitGroupTransaction({ ...${JSON.stringify(serializablePlan)}, barrier: async (event, journal) => {
@@ -131,7 +131,7 @@ async function childCommitCode(file: string): Promise<string> {
   const script = `
     import { promises as fs } from 'node:fs';
     import { createHash } from 'node:crypto';
-    import { commitGroupTransaction } from ${JSON.stringify(transactionUrl)};
+    import { commitGroupTransaction } from ${JSON.stringify(await (driver ??= buildDriver()))};
     const file = ${JSON.stringify(file)};
     const before = await fs.readFile(file);
     try {
@@ -171,7 +171,8 @@ async function childCommitCode(file: string): Promise<string> {
   return result
 }
 
-async function killAtBarrier(writer: ReturnType<typeof crashWriter>) {
+async function killAtBarrier(pending: ReturnType<typeof crashWriter>) {
+  const writer = await pending
   await writer.ready
   const exited = once(writer.child, 'exit')
   writer.child.kill('SIGKILL')
@@ -432,7 +433,7 @@ describe('local process-crash transaction recovery', () => {
 
   it('classifies a live journal owner by matching guard tokens', async () => {
     const fixture = await projectFixture()
-    const child = crashWriter(fixture.plan, 'prepared', 0)
+    const child = await crashWriter(fixture.plan, 'prepared', 0)
     await child.ready
     expect((await inspectPendingTransaction(fixture.request))?.ownerStatus).toBe('guarded')
     const exited = once(child.child, 'exit')
@@ -888,9 +889,15 @@ describe('whole-lock merge transactions', () => {
   it('rejects non-advancing and unsafe revisions before journal or payload writes', async () => {
     const fixture = await mergeFixture()
     for (const revision of [4, 0, Number.MAX_SAFE_INTEGER + 1]) {
-      await expect(commitGroupTransaction({ ...fixture.plan, project: { ...fixture.plan.project!, mergeLock: {
+      const commit = commitGroupTransaction({ ...fixture.plan, project: { ...fixture.plan.project!, mergeLock: {
         ...fixture.merged, revision,
-      } } })).rejects.toBeInstanceOf(Error)
+      } } })
+      if (Number.isSafeInteger(revision)) {
+        await expect(commit).rejects.toMatchObject({ code: 'TRANSACTION_INVALID', file: fixture.lock,
+          message: expect.stringContaining('Merged revision must advance') })
+      } else {
+        await expect(commit).rejects.toMatchObject({ issues: expect.arrayContaining([expect.objectContaining({ path: ['revision'] })]) })
+      }
       expect(await fs.readFile(fixture.lock, 'utf8')).toBe(fixture.originalBytes)
       expect(await fs.readdir(root)).toEqual(['lexaflow.lock.json'])
     }
@@ -913,7 +920,8 @@ describe('whole-lock merge transactions', () => {
       { ...fixture.plan, locale: 'fr' },
       { ...fixture.plan, outputs: [outputPlan] },
       { ...fixture.plan, project: { ...fixture.plan.project!, patches: [] } },
-    ]) await expect(commitGroupTransaction(plan)).rejects.toMatchObject({ code: 'TRANSACTION_INVALID' })
+    ]) await expect(commitGroupTransaction(plan)).rejects.toMatchObject({ code: 'TRANSACTION_INVALID', file: fixture.lock,
+      message: expect.stringContaining('Whole-lock merges require a state-only project transaction') })
     expect(await fs.readdir(root)).toEqual(['lexaflow.lock.json'])
   })
 
@@ -937,7 +945,10 @@ describe('whole-lock merge transactions', () => {
     const journal = await readJournal(fixture.lock)
     await fs.writeFile(transactionJournalPath(fixture.lock), JSON.stringify({ ...journal, afterRevision: 902 }))
     const evidence = await captureEvidence(fixture.lock)
-    await expect(recoverPendingTransaction(fixture.request)).rejects.toMatchObject({ code: 'RECOVERY_CONFLICT' })
+    const stage = journal.resources.at(-1)!.stagedPath
+    await expect(recoverPendingTransaction(fixture.request)).rejects.toMatchObject({
+      code: 'RECOVERY_CONFLICT', paths: [stage], message: `RECOVERY_CONFLICT ${stage}: Lock revision does not match the journal`,
+    })
     expect(await captureEvidence(fixture.lock)).toEqual(evidence)
   })
 })

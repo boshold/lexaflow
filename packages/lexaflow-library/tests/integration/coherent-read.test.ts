@@ -75,7 +75,7 @@ describe('coherent read-only inspection', () => {
     await writeFile(lock, '{ "version":8, "revision":4, "groups":{} }\n')
     await writeFile(source, '{"hello":"Hallo {name}","opaque":{"$value":"漢字","$raw":true}}')
     await writeFile(output, '{"hello":42,"opaque":"漢字"}')
-    const config = { ...buildDefaultConfig(), adapter: { name: 'fixture', translate: factory }, sourceLocale: 'de', targetLocales: ['en'], outputDir: root }
+    const config = { ...buildDefaultConfig(), adapter: { name: 'fixture', translateBatch: factory, checkStatus: factory, validateConfig: factory }, sourceLocale: 'de', targetLocales: ['en'], outputDir: root }
     const before = await tree()
     const result = await readInspectionSnapshot({ ...request, config })
     expect(result.lock.status).toBe('current')

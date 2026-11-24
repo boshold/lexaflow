@@ -1,6 +1,6 @@
 # Migrating to 0.10
 
-0.10 changes the CLI and the config in no way. It removes names from the exports of `@bosdev/lexaflow-library`. Projects that only use the CLI, the Nuxt module, `defineConfig` or `createEngine` need no change.
+0.10 changes the CLI and the config in no way. It removes names from the exports of `@bosdev/lexaflow-library`. Projects that only use the CLI, the Nuxt module, `defineConfig` or `createEngine` need no source changes. If you use Claude Code or Codex, update the [optional subscription SDK](#subscription-sdks) alongside lexaflow.
 
 ## Renamed exports
 

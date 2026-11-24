@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { checkLocale, checkValue, flagTranslation, leftoverWordCounts } from '../../../src/core/qa.js'
+import { consistencyIndexForLocale, leftoverIndexForLocale, unchangedInOtherLocales, checkLocale, checkValue, flagTranslation, leftoverWordCounts } from '../../../src/core/qa.js'
 import { qaFindingFingerprint } from '../../../src/core/qa-baseline.js'
 import type { QaFinding } from '../../../src/types/qa.js'
 import type { QaValueContext } from '../../../src/core/qa.js'
@@ -57,6 +57,19 @@ describe('checkValue', () => {
       'placeholders: linked message @:common.date-format missing; linked message @:common.date extra',
     ])
     expect(checks('<b>Total</b> {sum}', 'Summe {sum}')).toEqual(['placeholders: tag <b> missing; tag </b> missing'])
+  })
+
+  it('checks only i18next nesting keys and excludes them from translation evidence', () => {
+    const context = ctx({ output: new I18nextEmitter().getInterpolationConfig() })
+    expect(checks('$t(account.address)', '$t(account.address)', context)).toEqual([])
+    expect(checks('$t(account.address)', '@:account.address', context))
+      .toContain('placeholders: linked message $t(account.address) missing')
+    expect(checks('Type @:alpha', 'Tippe @:beta', context)).toEqual([])
+  })
+
+  it('checks capitalization of cased letters outside the basic multilingual plane', () => {
+    expect(checks('𐐀𐐨', 'lowercase', ctx()).filter(line => line.startsWith('capitalization')))
+      .toEqual(['capitalization: starts with lower case, the source with upper case'])
   })
 
   it('placeholders: accepts reordered placeholders and source interpolation in another syntax', () => {
@@ -159,6 +172,42 @@ describe('checkValue', () => {
     it.each(PLURAL_FORMS_CASES)('$name: reported $report', ({ sourceLocale, source, targetLocale, target, pluralForms, report }) => {
       const found = forms(source, target, cldr(targetLocale, { sourceLocale, ...(pluralForms && { pluralForms }) }))
       expect(found.length > 0).toBe(report)
+    })
+
+    it('routes the French zero through an explicit override before checking the one form', () => {
+      const context = cldr('fr', { pluralForms: { fr: ['zero', 'one', 'other'] } })
+      expect(forms('{count} file | {count} files', 'Aucun | Un fichier | {count} fichiers', context)).toEqual([])
+    })
+
+    it('uses explicit labels in their recorded order, including localized count names', () => {
+      const source = '{qty} unit | {qty} units'
+      const context = cldr('en', {
+        entryIdentity: item => item.key,
+        countVariables: ['qty'],
+        targetCategories: id => id === 'orders.title' ? ['other', 'one'] : undefined,
+      })
+      expect(forms(source, '{qty} items | One item', context)).toEqual([])
+      expect(forms(source, 'Many files | {qty} entry', context)).toEqual(['plural-forms: form 1 (other) lacks {qty}'])
+      expect(forms(source, 'Many files | {qty} entry', { ...context, targetCategories: () => ['other'] })).toEqual([])
+    })
+
+    it('uses the source labels when deciding whether an omitted placeholder was already absent', () => {
+      const source = 'Entry | Entries {owner}'
+      const target = 'Eintrag | Einträge {owner}'
+      const context = cldr('de', { targetCategories: () => ['one', 'other'] })
+      expect(forms(source, target, { ...context, sourceCategories: () => ['one', 'other'] })).toEqual([])
+      expect(forms(source, target, { ...context, sourceCategories: () => ['other', 'one'] }))
+        .toEqual(['plural-forms: form 1 (one) lacks {owner}'])
+    })
+
+    it('distinguishes a dedicated zero from a recurring zero and honors named targets', () => {
+      const source = '{count} entry | {count} entries'
+      const labels: NonNullable<QaValueContext['targetCategories']> = () => ['zero', 'one', 'other']
+      const named = { targetCategories: labels, pipeExpectation: () => ({ forms: 3 }) }
+      expect(forms(source, 'None | One | {count} others', cldr('fr', named))).toEqual([])
+      expect(forms(source, 'None | {count} entry | {count} entries', cldr('lv', named)))
+        .toEqual(['plural-forms: form 1 (zero) lacks {count}'])
+      expect(forms(source, 'None | {count} entry | {count} entries', cldr('en', named))).toEqual([])
     })
 
     it('skips the length rule when the longest form is short', () => {
@@ -483,6 +532,12 @@ describe('flagTranslation: longest glossary key', () => {
 })
 
 describe('flagTranslation', () => {
+  it('treats i18next nesting as literal text for Vue flagged review', () => {
+    const context = { targetLocale: 'de', qa: {}, glossary: {} }
+    expect(flagTranslation('$t(Invoice)', '$t(Invoice)', { ...context, protectVueI18nSyntax: true }))
+      .toEqual([{ check: 'unchanged', message: 'same as the source' }])
+    expect(flagTranslation('$t(Invoice)', '$t(Invoice)', { ...context, protectVueI18nSyntax: false })).toEqual([])
+  })
   it('compares unchangedAllowlist with the detokenized source, so entries with placeholders match (#47)', () => {
     const source = '<x id="1">count</x> Dateien'
     const base = { targetLocale: 'es', glossary: {}, interpolation: { prefix: '{', suffix: '}' } }
@@ -761,5 +816,188 @@ describe('flagTranslation unchanged evidence', () => {
     const tc = { targetLocale: 'de', glossary: {}, qa: {} }
     expect(flagTranslation('Dashboard', 'Dashboard', tc, undefined, { id: 'a', unchangedElsewhere: () => ({ unchanged: 4, total: 5 }) })).toEqual([])
     expect(flagTranslation('Dashboard', 'Dashboard', tc, undefined, { id: 'a', unchangedElsewhere: () => ({ unchanged: 1, total: 5 }) })).toEqual([{ check: 'unchanged', message: 'same as the source' }])
+  })
+})
+
+
+describe('QA entry identity and selection', () => {
+  it('looks up opaque ids and excludes raw and missing peers from the consistency vote', () => {
+    const entries = ['a', 'b', 'c', 'd', 'e'].map(key => entry('Open folder', { key, isRaw: key === 'd' }))
+    const outputs = new Map([['a', 'Öffnen'], ['b', 'Öffnen'], ['c', 'Ansehen'], ['d', 'Ansehen']])
+    const context = ctx({ entryIdentity: item => item.key, qa: { inconsistent: { minOccurrences: 2 } } })
+    const index = consistencyIndexForLocale(entries, outputs, context)
+    expect(index.inconsistent('c', 'Ansehen')).toEqual({ translation: 'Öffnen', count: 2 })
+    const scoped = checkLocale(entries, outputs, context, new Set(['c', 'd', 'e']))
+    expect(scoped.checked).toBe(1)
+    expect(scoped.missing).toBe(1)
+    expect(scoped.findings).toContainEqual(expect.objectContaining({ id: 'c', key: 'c', check: 'inconsistent' }))
+    expect(unchangedInOtherLocales(entries[0]!, ['Open folder', 'Öffnen'], context)).toEqual({ unchanged: 1, total: 2 })
+  })
+
+  it('uses custom ids for authored blanks, maximum lengths and leftover lookup', () => {
+    const context = ctx({ entryIdentity: item => item.key, authoredBlankIds: new Set(['blank']),
+      maxLengthValues: id => id === 'bounded' ? [{ value: '1234', maxLength: 3 }] : [] })
+    expect(checkValue(entry('', { key: 'blank' }), '', context)).toEqual([])
+    expect(checkValue(entry('Go', { key: 'bounded' }), 'Los', context)).toContainEqual({ check: 'max-length', message: '4 characters, limit is 3' })
+    expect(checkValue(entry('Open'), '<b>Öffnen</b>', context)).toContainEqual({ check: 'placeholders', message: 'tag <b> extra; tag </b> extra' })
+    const source = entry('Lieferung bearbeiten', { key: 'edit' })
+    const index = leftoverIndexForLocale([source], new Map([['edit', 'Modifier la Lieferung']]), { ...context, sourceLocale: 'de', targetLocale: 'fr' })
+    expect(index.find(source.value, 'Modifier la Lieferung')).toEqual(['Lieferung'])
+  })
+})
+
+describe('QA report fields', () => {
+  it('preserves location metadata and does not count excluded peers', () => {
+    const items = [
+      entry('Open {name}', { key: 'personal', pluralForm: 'few', contextVariant: 'male' }),
+      entry('Go {name}', { key: 'shared' }),
+      entry('Missing', { key: 'pending' }),
+      entry('Raw', { key: 'raw', isRaw: true }),
+    ]
+    const context = ctx({ entryIdentity: item => item.key, qa: { severity: { placeholders: { de: 'warning' } } } })
+    const outputs = new Map([['personal', 'Öffnen'], ['shared', 'Los']])
+    const result = checkLocale(items, outputs, context, new Set(['personal', 'shared', 'raw']))
+    const base = { namespace: 'admin', locale: 'de', check: 'placeholders', severity: 'warning', message: 'placeholder {name} missing' }
+    expect(result).toStrictEqual({ checked: 2, missing: 0, findings: [
+      { ...base, id: 'personal', key: 'personal', pluralForm: 'few', contextVariant: 'male', source: 'Open {name}', target: 'Öffnen' },
+      { ...base, id: 'shared', key: 'shared', source: 'Go {name}', target: 'Los' },
+    ] })
+  })
+
+  it('uses provided evidence even when the reported subset cannot produce a majority', () => {
+    const context = ctx({ entryIdentity: item => item.key })
+    const records = ['other1', 'other2', 'other3', 'item'].map(key => entry('Open details', { key }))
+    const outputs = new Map([['other1', 'Details öffnen'], ['other2', 'Details öffnen'], ['other3', 'Details öffnen'], ['item', 'Details ansehen']])
+    const consistency = consistencyIndexForLocale(records, outputs, context)
+    const findings = checkLocale([records[3]!], outputs, { ...context, consistency }).findings
+    expect(findings.map(finding => [finding.check, finding.message])).toEqual([['inconsistent', 'same source is translated as "Details öffnen" in 3 other values']])
+  })
+
+  it('strips protected tokens before comparing unchanged values between locales', () => {
+    const sentence = entry("Open {'|'} details {user}")
+    const context = ctx()
+    expect(unchangedInOtherLocales(sentence, ["Open {'@'} details {person}", 'Öffne Details'], context))
+      .toEqual({ unchanged: 1, total: 2 })
+    expect(unchangedInOtherLocales(sentence, [], context)).toEqual({ unchanged: 0, total: 0 })
+  })
+
+  it('separates majority votes by context, gender and plural independently', () => {
+    const variants: Partial<TranslationEntry>[] = [{ context: 'verb' }, { pluralForm: 'few' }, { contextVariant: 'male' }]
+    for (const variant of variants) {
+      const items = ['a', 'b', 'c', 'd'].map(key => entry('Open', { key, ...(key === 'd' ? variant : {}) }))
+      const outputs = new Map([['a', 'Öffnen'], ['b', 'Öffnen'], ['c', 'Öffnen'], ['d', 'Offen']])
+      const index = consistencyIndexForLocale(items, outputs, ctx({ entryIdentity: item => item.key }))
+      expect(index.inconsistent('d', 'Offen')).toBeUndefined()
+    }
+  })
+})
+
+describe('QA multiset and text boundaries', () => {
+  it.each<[string, string, string[]]>([
+    ['{id} {id} {id}', '{id} {id}', []],
+    ['@:help @:help', '@:help @:help @:help', []],
+    ['<i><i>OK</i></i>', '<i>Gut</i>', ['placeholders: tag <i> missing; tag </i> missing']],
+  ])('checks repeated placeholders, links and markup in %s', (source, target, issue) => {
+    expect(checks(source, target).filter(line => line.startsWith('placeholders:'))).toEqual(issue)
+  })
+
+  it.each<[string, string, boolean]>([
+    ['ID field', 'adresse', false],
+    ['A field', 'adresse', true],
+    ['… «Address»', 'adresse', true],
+    ['@:help Address', 'adresse', false],
+  ])('finds the leading word in %s', (source, target, report) => {
+    expect(checkValue(entry(source), target, ctx()).some(finding => finding.check === 'capitalization')).toBe(report)
+  })
+
+  it('applies a one-form runtime limit to an explicitly counted message', () => {
+    const context = ctx({ entryIdentity: item => item.key, countMessages: new Set(['orders.title']), pipeExpectation: () => ({ forms: 1 }) })
+    expect(checks('A file', 'Datei | Dateien', context)).toContain('pipe-plurals: expected 1 plural form(s), got 2')
+  })
+
+  it('flags invented literal escapes if the output emitter has no escape rule', () => {
+    const { escapeLiteral: _escapeLiteral, ...output } = vue
+    expect(checks('A symbol', "Ein Zeichen {'@'}", ctx({ output }))).toContain("literal: literal {'@'} is not in the source")
+  })
+
+  it('reviews only eligible checks even when a QA-only warning is configured as an error', () => {
+    const context = ctx({ qa: { severity: { control: 'error' } } })
+    expect(checks('Save now', 'Jetzt  speichern', context)).toContain('control: doubled spaces')
+    expect(flagTranslation('Save now', 'Jetzt  speichern', context)).toEqual([])
+  })
+})
+
+describe('plural form comparisons', () => {
+  function issues(source: string, target: string, context: QaValueContext = ctx()): string[] {
+    return checkValue(entry(source), target, context).filter(finding => finding.check === 'plural-forms').map(finding => finding.message)
+  }
+
+  it.each([
+    ['One | Many', '{count} Ding | Dinge', 'form 2 (other) lacks {count}'],
+    ['None | One | Many', 'Keine | {count} Ding | Dinge', 'form 3 (other) lacks {count}'],
+    ['None | One | Many', '{count} Keine | Ein Ding | Dinge', 'form 3 (other) lacks {count}'],
+    ['None | One | Many', 'Keine | {first} und {last} | Dinge {first}', 'form 1 (zero) lacks {first}, {last}; form 3 (other) lacks {last}'],
+  ])('labels source-mode findings for %s / %s', (source, target, message) => {
+    expect(issues(source, target)).toEqual([message])
+  })
+
+  it('uses the locale categories for longer source-mode groups only when their count fits', () => {
+    const source = 'A | B | C | D'
+    const target = '{count} Vorm | {count} Vorm | Vorm | {count} Vorm'
+    expect(issues(source, target, ctx({ targetLocale: 'sl' }))).toEqual(['form 3 (few) lacks {count}'])
+    expect(issues(source, target, ctx({ targetLocale: 'de' }))).toEqual([])
+  })
+
+  it.each<[string, boolean]>([
+    ['abcdefghij | abc', true],
+    ['abcdefghi | abc', false],
+    ['abcdefghij | abcd', false],
+    ['abcde   fgh | abc', false],
+    ['abcde<b></b>fgh | abc', false],
+  ])('compares visible normalized length at the ten-character and ratio limits for %s', (target, report) => {
+    expect(issues('One file | Other files', target).length > 0).toBe(report)
+  })
+
+  it('compares added categories with source nonzero branches independently', () => {
+    const context = ctx({ sourceLocale: 'de', targetLocale: 'cs', pipePlurals: 'cldr' })
+    const target = 'Nic. Hotovo. | Jeden. Hotovo. | Některé. | Další. Hotovo.'
+    expect(issues('Keine. | Eine. Fertig. | Viele. Fertig.', target, context)).toEqual(['form 3 (few) has fewer sentences than form 1 (zero)'])
+    expect(issues('Keine. Fertig. | Eine. | Viele. Fertig.', target, context)).toEqual([])
+  })
+})
+
+describe('QA evidence selection', () => {
+  it('uses the same-source majority when only one of its consumers is enabled', () => {
+    const records = ['a', 'b', 'c', 'd'].map(key => entry('Dashboard', { key }))
+    const outputs = new Map([['a', 'Übersicht'], ['b', 'Übersicht'], ['c', 'Übersicht'], ['d', 'Dashboard']])
+    const context = ctx({ entryIdentity: item => item.key })
+    const report = (qa: QaValueContext['qa']) => checkLocale(records, outputs, { ...context, qa }, new Set(['d'])).findings
+    expect(report({ severity: { inconsistent: 'off' } }).map(finding => finding.message))
+      .toEqual(['same as the source; the same source is translated as "Übersicht" in 3 other values'])
+    expect(report({ severity: { unchanged: 'off' } }).map(finding => finding.message))
+      .toEqual(['same source is translated as "Übersicht" in 3 other values'])
+  })
+
+  it('respects a supplied leftover index when reporting a subset', () => {
+    const entries = [entry('Lieferung bearbeiten', { key: 'edit' }), entry('Paket', { key: 'parcel' })]
+    const context = ctx({ sourceLocale: 'de', targetLocale: 'fr', entryIdentity: item => item.key })
+    const outputs = new Map([['edit', 'Modifier la Lieferung'], ['parcel', 'Lieferung']])
+    const leftover = leftoverIndexForLocale(entries, outputs, context)
+    expect(checkLocale(entries.slice(0, 1), outputs, { ...context, leftover }).findings).toEqual([])
+  })
+
+  it('counts each stem once per finding, then ranks frequency and alphabetizes ties', () => {
+    const sample: QaFinding = { key: 'k', id: 'k', locale: 'fr', namespace: '', check: 'leftover', message: '', severity: 'info', source: '', target: '' }
+    const findings: QaFinding[] = [
+      { ...sample, words: ['Zebra', 'Lieferung', 'Lieferungen', 'Gabel'] },
+      { ...sample, words: ['Lieferung'] },
+      { ...sample, check: 'unchanged', words: ['Zebra'] },
+      sample,
+    ]
+    expect(leftoverWordCounts(findings, 'de')).toEqual([
+      { word: 'Lieferung', findings: 2, locales: ['fr'] },
+      { word: 'Gabel', findings: 1, locales: ['fr'] },
+      { word: 'Zebra', findings: 1, locales: ['fr'] },
+    ])
   })
 })

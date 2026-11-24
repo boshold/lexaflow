@@ -1,7 +1,8 @@
+import { localeLanguage } from '../../core/locale-language.js'
 import type { AiConfig, ReasoningLevel } from '../../types/config.js'
 import type { AiBatchItem } from './batcher.js'
 import type { RequestSpec } from './plan.js'
-import { answerFormFactor, formCategories } from './prompt.js'
+import { answerFormFactor, formCategories, type ResponseShape } from './prompt.js'
 import { PROVIDER_INFO } from './provider-info.js'
 import { responseSchemaJson } from './response.js'
 import { countTokens } from './tokens.js'
@@ -24,7 +25,8 @@ const LENGTH_RATIOS: Readonly<Record<string, number>> = {
 }
 
 export function lengthRatio(locale: string): number {
-  return LENGTH_RATIOS[locale.toLowerCase().split(/[-_]/)[0] ?? ''] ?? DEFAULT_LENGTH_RATIO
+  const language = localeLanguage(locale)
+  return Object.hasOwn(LENGTH_RATIOS, language) ? LENGTH_RATIOS[language]! : DEFAULT_LENGTH_RATIO
 }
 
 /** Share of reviewed items the review corrects, and the tokens of a correction's reason */
@@ -66,21 +68,28 @@ export interface PlannedTokens {
   outputTokens: number
 }
 
-/** Planned tokens of one request; the dry estimate and the per-request `maxCost` admission both use this */
-export async function plannedTokens(spec: RequestSpec, config: AiConfig, measures: Measures): Promise<PlannedTokens> {
+export async function plannedPrefix(
+  instructions: string, shape: ResponseShape, kind: 'translation' | 'review', config: AiConfig, measures: Measures,
+): Promise<Pick<PlannedTokens, 'instructionTokens' | 'prefixTokens'>> {
+  const [instructionTokens, schemaTokens] = await Promise.all([
+    measures.input(instructions), responseSchemaJson(kind, shape).then(measures.input),
+  ])
   const overhead = PROVIDER_INFO[config.provider].requestOverheadTokens ?? 0
+  return { instructionTokens, prefixTokens: instructionTokens + schemaTokens + overhead }
+}
+
+/** Planned tokens of one request; the dry estimate and the per-request maxCost admission both use this */
+export async function plannedTokens(spec: RequestSpec, config: AiConfig, measures: Measures): Promise<PlannedTokens> {
   const review = spec.kind === 'review' || spec.kind === 'flagged-review'
-  const [instructionTokens, payloadTokens, schemaTokens] = await Promise.all([
-    measures.input(spec.instructions),
+  const [prefix, payloadTokens] = await Promise.all([
+    plannedPrefix(spec.instructions, spec.shape, review ? 'review' : 'translation', config, measures),
     measures.input(spec.payload),
-    responseSchemaJson(review ? 'review' : 'translation', spec.shape).then(measures.input),
   ])
   const outputTokens = review
     ? await reviewOutputTokens(spec.items, spec.shape.plural, config, spec.targetLocale, measures.output)
     : await translationOutputTokens(spec.items, spec.shape.plural, spec.targetLocale, measures.output)
       + spec.items.length * REASONING_TOKENS_PER_ITEM[config.reasoning]
-  const prefixTokens = instructionTokens + schemaTokens + overhead
-  return { instructionTokens, prefixTokens, inputTokens: prefixTokens + payloadTokens, outputTokens }
+  return { ...prefix, inputTokens: prefix.prefixTokens + payloadTokens, outputTokens }
 }
 
 /** The answer text as the model writes it inside the JSON string: escapes included, quotes not */
@@ -97,11 +106,15 @@ function answerCopies(item: AiBatchItem, plural: boolean): number {
   return plural && formCategories(item) === undefined ? 2 : 1
 }
 
+function answerFields(item: AiBatchItem, plural: boolean) {
+  const forms = plural ? formCategories(item) ?? ['other'] : undefined
+  return { id: item.id, text: '', ...(forms && { forms: forms.map(category => ({ category, text: '' })) }) }
+}
+
 /** Answer items of a translation request; batches keep plural-shaped items apart, so plain items are answered once */
 export async function translationOutputTokens(items: readonly AiBatchItem[], plural: boolean, locale: string, measure: TokenCounter): Promise<number> {
   const tokens = await Promise.all(items.map(async (item) => {
-    const forms = plural ? formCategories(item) ?? ['other'] : undefined
-    const skeleton = await measure(`${JSON.stringify({ id: item.id, text: '', ...(forms && { forms: forms.map(category => ({ category, text: '' })) }) })},`)
+    const skeleton = await measure(`${JSON.stringify(answerFields(item, plural))},`)
     return skeleton + await answerTokens(item, locale, measure) * answerCopies(item, plural)
   }))
   return tokens.reduce((total, value) => total + value, 0) + await measure(JSON.stringify({ items: [] }))
@@ -115,7 +128,7 @@ export async function reviewOutputTokens(
   locale: string,
   measure: TokenCounter,
 ): Promise<number> {
-  const corrections = await Promise.all(items.map(async item => await measure(`${JSON.stringify({ id: item.id, text: '', reason: '' })},`)
+  const corrections = await Promise.all(items.map(async item => await measure(`${JSON.stringify({ ...answerFields(item, plural), reason: '' })},`)
     + await answerTokens(item, locale, measure) * answerCopies(item, plural) + REASON_TOKENS))
   return await reviewResponseOverhead(items.map(item => item.id), measure)
     + Math.ceil(corrections.reduce((total, value) => total + value, 0) * REVIEW_CORRECTION_RATE)

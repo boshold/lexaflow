@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AiAdapter } from '../../../../src/adapters/ai/adapter.js'
 import { lengthRatio, REASONING_TOKENS_PER_ITEM } from '../../../../src/adapters/ai/cost-model.js'
 import { estimateAiRequest, estimateAiReview, FLAGGED_REVIEW_SHARE, RETRY_BATCH_SIZE, RETRY_SECOND_ROUND_SHARE, RETRY_SHARE } from '../../../../src/adapters/ai/estimate.js'
+import { responseSchemaJson } from '../../../../src/adapters/ai/response.js'
+import { responseShape } from '../../../../src/adapters/ai/prompt.js'
 import { AiConfigSchema } from '../../../../src/adapters/ai/schema.js'
 import type { TranslateBatchRequest } from '../../../../src/types/adapter.js'
 import type { AiConfig, TranslationConfig } from '../../../../src/types/config.js'
@@ -254,3 +256,42 @@ function known(value: number | null | undefined): number {
   if (value === null || value === undefined) throw new Error('unknown token count')
   return value
 }
+
+describe('retry prefix estimates', () => {
+  it('includes the plural schema and cached instructions when every first-pass item is plural', async () => {
+    const texts: TranslateBatchRequest['texts'] = Array.from({ length: 200 }, (_, i) => ({
+      id: String(i), key: 'items' + i, value: 'One loan | Many loans ' + i,
+      pipePluralForms: 2, pipePluralCategories: ['one', 'other'],
+    }))
+    const options = { model: 'claude-haiku-5-5', config: config({ provider: 'anthropic', batchSize: 100, reasoning: 'none' }),
+      priceLookup: price }
+    const request = { sourceLocale: 'en', targetLocale: 'de', texts }
+    const count = (boost: number) => (text: string) => text.startsWith('1. Role') ? boost : 0
+    const low = await estimateAiRequest(request, { ...options, countTokens: count(0) })
+    const high = await estimateAiRequest(request, { ...options, countTokens: count(1000) })
+    const firstPass = await estimateAiRequest({ ...request, texts: texts.slice(0, 50) }, { ...options, countTokens: count(1000) })
+    const onePrefix = firstPass.inputTokens
+    const unboostedFirstPass = await estimateAiRequest({ ...request, texts: texts.slice(0, 50) }, { ...options, countTokens: count(0) })
+    if (high.inputTokens === null || low.inputTokens === null || onePrefix === null || unboostedFirstPass.inputTokens === null) throw new Error('Expected token counts for a priced model')
+    expect(high.requests).toBe(3)
+    expect(high.inputTokens - low.inputTokens).toBe(3 * (onePrefix - unboostedFirstPass.inputTokens))
+    expect(high.cacheReadTokens).toBe(2 * onePrefix)
+  })
+  it('measures the union of categories when retries collect items from different plural batches', async () => {
+    const texts: TranslateBatchRequest['texts'] = Array.from({ length: 200 }, (_, i) => ({
+      id: String(i), key: 'items' + i, value: 'Loan | Loans ' + i,
+      pipePluralForms: 2, pipePluralCategories: i < 100 ? ['one', 'other'] : ['few', 'many'],
+    }))
+    const measured = new Set<string>()
+    const result = await estimateAiRequest({ sourceLocale: 'en', targetLocale: 'ar', texts }, {
+      model: 'translation-model', config: config({ batchSize: 100 }), priceLookup: price,
+      countTokens(text) { measured.add(text); return 10 },
+    })
+    expect(result.requests).toBe(3)
+    for (const sample of [texts.slice(0, 1), texts.slice(-1), texts]) {
+      const shape = responseShape('translation', sample, 'ar')
+      expect(measured.has(await responseSchemaJson('translation', shape))).toBe(true)
+    }
+  })
+
+})

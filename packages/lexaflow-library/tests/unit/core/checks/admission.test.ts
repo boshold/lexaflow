@@ -80,6 +80,26 @@ describe('admitCandidate', () => {
     expect(admit(input, 'Mail a@b.test <x id="1">name</x>')).toEqual({ ok: true, value: 'Mail a@b.test {{name}}' })
   })
 
+  it('uses translation write guards by default for text hidden in a token', () => {
+    expect(admit(group('Open the folder'), 'Öffne <x id="1">東京</x>')).toMatchObject({ ok: false, code: 'MESSAGE_SCRIPT_INVALID' })
+  })
+
+  it.each([['vue-i18n', '{name}'], ['i18next', '{{  name  }}']] as const)('restores placeholder spacing from the source syntax of %s', (format, expected) => {
+    const input = group("Keep {'{{  name  }}'} {{name}}", 'de', config => { config.outputFormat = format })
+    const result = restoreMemberAnswer(input, input.members[0]!, '<x id="2">name</x>')
+    expect(result).toBe(expected)
+  })
+
+  it('checks visible quotes according to the output format', () => {
+    const literal = `{'"'}`
+    const source = `Insert ${literal}`
+    const vue = group(source)
+    expect(admit(vue, `Einfügen "<x id="1">${literal}</x>`)).toMatchObject({ ok: false, code: 'quotes' })
+    const i18next = group(source, 'de', config => { config.outputFormat = 'i18next' })
+    const candidate = `Einfügen ${literal}`
+    expect(admit(i18next, candidate)).toEqual({ ok: true, value: candidate })
+  })
+
   it('checks answered members of a plural group but runs the gate only once every member is answered', () => {
     const input = group({ $one: 'One file', $other: '{{count}} files' })
     const [one, other] = input.members

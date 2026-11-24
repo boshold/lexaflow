@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import type { Command } from 'commander'
 import { Writable } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createProgram } from '../../src/cli/index.js'
@@ -299,5 +301,37 @@ describe('option validation before side effects', () => {
     expect(await runReportedCommand(runtime.program, ['translate', '--json', '--batch-timeout', '10'], reporter, runtime.actionExit)).toBe(0)
     expect(engine.translate).toHaveBeenCalledWith(expect.objectContaining({ batchTimeoutMinutes: 10 }))
     expect(JSON.parse(stdout)).toMatchObject({ translated: 0 })
+  })
+})
+
+describe('command discovery without loading a project', () => {
+  const routes = ['translate', 'validate', 'status', 'adopt', 'qa', 'review', 'glossary', 'glossary suggest', 'lock', 'lock merge', 'lock merge-driver', 'lock setup-git', 'recover', 'provider', 'init', 'import']
+
+  it.each(routes)('shows usage and accepts help before required arguments for %s', async route => {
+    const test = harness()
+    expect(await test.run([...route.split(' '), '--help'])).toBe(0)
+    const { help } = test.json()
+    expect(help).toContain('Usage: lexaflow ' + route)
+    expect(help).toContain('--help')
+    expect(test.engineFactory).not.toHaveBeenCalled()
+  })
+
+  it('documents each registered option in the CLI reference', () => {
+    const reference = readFileSync(new URL('../../../../docs/cli.md', import.meta.url), 'utf8')
+    const documented = new Set(reference.match(/--[a-z][a-z-]*/g))
+    function check(command: Command): void {
+      for (const option of command.options) {
+        if (option.long) expect(documented, command.name()).toContain(option.long)
+      }
+      command.commands.forEach(check)
+    }
+    check(createProgram().program)
+  })
+
+  it('explains adapter and provider choices directly in translate help', async () => {
+    const test = harness()
+    expect(await test.run(['translate', '--help'])).toBe(0)
+    expect(test.json().help).toContain('Translation adapter: ai or deepl')
+    expect(test.json().help).toContain('anthropic')
   })
 })

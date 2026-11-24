@@ -1,10 +1,24 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `translate --prune` keeps old translations and lock entries when a replacement message fails. It can also replace a deeply nested namespace with one translated value.
+- Recovery checks staged bytes immediately before replacement and recognizes its own write lease regardless of JSON field order.
+- Vue linked messages can be reordered when a source link ends in punctuation. i18next translations must preserve the original nesting syntax.
+- QA catches newly introduced invalid escapes even when another escape is valid. Plural checks account for explicit zero branches.
+- Config validation catches fractional count settings, malformed custom adapters, duplicate plural categories and unknown path placeholders. Repeated target locales run once.
+- AI review receives gender variants. Cost estimates include plural review corrections and retry instructions for catalogs containing only plurals.
+- The AI adapter preserves distinct placeholders when a provider reuses a new token ID. Invalid usage measurements no longer erase saved estimates.
+- The CLI identifies Claude and OpenAI models correctly in usage reports when provider metadata is missing.
+- The Nuxt module skips watcher startup if the development server closes while provider setup is pending.
+
 ## 0.10.0
 
 ### Breaking
 
-- `@bosdev/lexaflow-library` exports 226 names instead of 289. Names that existed twice keep one spelling (`LexaflowEngine`, `TranslateOptions`, `TranslateResult`, `QaResult`, `ReviewRunResult`, `TranslationLock`, `parseLock`, ...; the `Group*` spellings are gone), and undocumented engine internals (`runPipeline`, `admitCandidate`, `tokenize`, `createWatcher`, ...) are no longer exported. The CLI, the config and the Nuxt module are unchanged. [`docs/migration-0.10.md`](docs/migration-0.10.md) lists every removed name and its replacement.
+- `@bosdev/lexaflow-library` exports 226 names instead of 289. Names that existed twice keep one spelling (`LexaflowEngine`, `TranslateOptions`, `TranslateResult`, `QaResult`, `ReviewRunResult`, `TranslationLock`, `parseLock`, ...; duplicate `Group*` aliases were removed), and undocumented engine internals (`runPipeline`, `admitCandidate`, `tokenize`, `createWatcher`, ...) are no longer exported. The CLI, the config and the Nuxt module are unchanged. [`docs/migration-0.10.md`](docs/migration-0.10.md) lists every removed name and its replacement.
 
 ### Added
 

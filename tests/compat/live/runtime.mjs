@@ -11,7 +11,7 @@ const warnings = []
 const original = console.warn
 console.warn = (...args) => warnings.push(String(args[0]))
 try {
- const i18n = createI18n({ legacy: false, locale: input.locale, fallbackLocale: false, pluralRules: pluralRulesFor([input.locale], undefined, { mode: 'source' }), messages: { [input.locale]: input.messages }, missingWarn: false, fallbackWarn: false })
+ const i18n = createI18n({ legacy: false, locale: input.locale, fallbackLocale: false, pluralRules: pluralRulesFor([input.locale], undefined, { mode: input.pipePlurals ?? 'source', decimals: 'last' }), messages: { [input.locale]: input.messages }, missingWarn: false, fallbackWarn: false })
  const values = input.cases.map(test => {
   if (test.api === 't') return i18n.global.t(test.key, test.arguments, ...(test.count === undefined ? [] : [test.count]))
   let value = i18n.global.tm(test.key)

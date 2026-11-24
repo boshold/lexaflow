@@ -2,6 +2,23 @@
 
 This page covers how to accept translations that already exist (`adopt`) and how to keep locales that people write.
 
+## Start from an existing catalog
+
+Suppose your app loads `i18n/locales/en.json` and `i18n/locales/de.json`. English is the source language. After [installing the CLI](../README.md#install), run `lexaflow init` through your package manager once. Set `sourceLocale` to `en`, `targetLocales` to `['de']`, and `outputDir` to `i18n/locales`. Keep the generated JSON source glob. Import the English runtime file into a new source catalog.
+
+```sh
+pnpm exec lexaflow import --format nuxt-i18n --input i18n/locales/en.json --output locales/source/messages.json --locale en
+```
+
+Remove the unused sample `locales/source/common.json` if it still contains only the starter messages. Inspect the German catalog and preview how much can be kept.
+
+```sh
+pnpm exec lexaflow status
+pnpm exec lexaflow adopt --locales de --dry
+```
+
+For human or mixed-origin German, apply `pnpm exec lexaflow adopt --locales de`. When English changes, the German baseline stays protected until you review it. For an entirely machine-translated catalog, preview and apply with `--origin machine` instead. The next incremental translation can refresh those values. Adoption updates the lock file and preserves the catalog bytes.
+
 ## Adopting existing translations
 
 Present output without a target lock state is untracked and protected by default. A changed tracked value is treated as a human edit. Incremental translation reports unresolved protected values instead of replacing them or silently declaring them current. Inspect the wording, then accept it explicitly:

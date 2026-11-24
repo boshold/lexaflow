@@ -68,6 +68,7 @@ const module: NuxtModule<NuxtLexaflowOptions> = defineNuxtModule<NuxtLexaflowOpt
             logger.error(`Translation watcher not started: ${error.message}`)
             return
           }
+          if (closing) return
           watchSession = await engine.watch()
           void watchSession.closed.catch(() => {
             logger.error('Translation watcher stopped after an error. Restart the development server to resume watching.')

@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process'
 import { Writable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
-import { Command } from 'commander'
+import { Command, CommanderError } from 'commander'
+import { toReportedError } from '../../src/cli/errors.js'
 import { describe, expect, it } from 'vitest'
 import {
   createJsonReporter,
@@ -258,4 +259,46 @@ process.exitCode = await runReportedCommand(program,[],reporter,()=>3)
     expect(stderr).toBe('')
     expect(exitCode).toBe(3)
   })
+})
+
+describe('command error diagnostics', () => {
+  it('keeps public error locations and bounds very long messages', () => {
+    const message = 'x'.repeat(4001)
+    const result = toReportedError({ name: 'ConfigError', code: 'BAD_SETTING', message, file: 'cfg.json', key: 'mode', locale: 'pl', line: 2, column: 8 })
+    expect(result).toEqual({ name: 'GroupCommandError', code: 'BAD_SETTING', exitCode: 2,
+      message: 'x'.repeat(4000) + '…', file: 'cfg.json', key: 'mode', locale: 'pl', line: 2, column: 8 })
+    expect(toReportedError({ name: 'UsageError' })).toMatchObject({ code: 'INVALID_OPTIONS', message: 'INVALID_OPTIONS' })
+    expect(toReportedError({ name: 'GroupCommandError', code: 'FAILED', exitCode: 3, message: 'Failed' }).exitCode).toBe(1)
+  })
+
+  it('keeps cause chains bounded and omits private values outside verbose mode', () => {
+    const err = new Error('outer', { cause: 'private cause' })
+    delete err.stack
+    expect(toReportedError(err, { verbose: true }).details).toEqual(['Error: outer', 'Caused by: private cause'])
+    err.cause = err
+    expect(toReportedError(err, { verbose: true }).details).toEqual(['Error: outer'])
+    expect(toReportedError(err).details).toBeUndefined()
+    expect(toReportedError({ name: 'WriteResourceError', code: 'LOCK_CONTENDED' }).code).toBe('INTERNAL_ERROR')
+    expect(toReportedError({ name: 'ExecutionCleanupError' })).toMatchObject({ code: 'CLEANUP_TIMEOUT', exitCode: 1 })
+    expect(toReportedError(new CommanderError(1, 'commander.invalidArgument', 'error: ')).message).toBe('Invalid command arguments.')
+  })
+})
+
+it('renders a location once and supplies column one when only a line is available', async () => {
+  for (const [extra, expected] of [
+    [{ file: 'config.json', line: 4 }, '\n  at config.json:4:1'],
+    [{ file: 'config.json', line: 4, column: 3 }, '\n  at config.json:4:3'],
+    [{ file: 'config.json', message: 'Inspect config.json' }, 'Inspect config.json'],
+  ] as const) {
+    const { reporter, stderr } = context(false)
+    await reporter.error({ name: 'GroupCommandError', code: 'CONFIG_INVALID', exitCode: 2, message: 'Invalid field', ...extra })
+    expect(stderr.text().trimEnd()).toContain(expected)
+    expect(stderr.text().match(/config\.json/g)).toHaveLength(1)
+  }
+})
+
+it('pretty-prints a terminal result when the command has no text summary', async () => {
+  const { reporter, stdout } = context(false)
+  await reporter.result({ missing: 2 })
+  expect(stdout.text()).toBe('{\n  "missing": 2\n}\n')
 })

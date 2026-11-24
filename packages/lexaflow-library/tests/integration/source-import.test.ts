@@ -3,8 +3,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { once } from 'node:events'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { build } from 'tsdown'
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { importRuntimeCatalog } from '../../src/core/source-import.js'
 import { parseSourceFile, serializeSourceFile } from '../../src/parsers/detect.js'
 import { transactionJournalPath, TransactionJournalSchema } from '../../src/lock/transaction.js'
@@ -17,15 +16,18 @@ import type { GroupImportOptions } from '../../src/types/group-engine.js'
 let root: string
 let input: string
 let output: string
-let bundleRoot: string
-let importUrl: string
+let bundleRoot: string | undefined
+let importDriver: Promise<string> | undefined
 const children: ChildProcess[] = []
-beforeAll(async () => {
+
+async function buildImportDriver(): Promise<string> {
+  const { build } = await import('tsdown')
   bundleRoot = await fs.mkdtemp(path.join(process.cwd(), '.source-import-driver-'))
   await build({ config: false, entry: [fileURLToPath(new URL('../../src/core/source-import.ts', import.meta.url))], outDir: bundleRoot, format: 'esm', dts: false, fixedExtension: false, logLevel: 'silent' })
-  importUrl = pathToFileURL(path.join(bundleRoot, 'source-import.js')).href
-})
-afterAll(async () => { await fs.rm(bundleRoot, { recursive: true, force: true }) })
+  return pathToFileURL(path.join(bundleRoot, 'source-import.js')).href
+}
+
+afterAll(async () => { if (bundleRoot) await fs.rm(bundleRoot, { recursive: true, force: true }) })
 beforeEach(async () => {
   root = await fs.mkdtemp(path.join(process.cwd(), '.source-import-'))
   input = path.join(root, 'runtime.json')
@@ -157,6 +159,7 @@ describe('standalone runtime catalog import', () => {
 
   it.each(['prepared', 'after-replace', 'committed'] as const)('restarts after SIGKILL at %s with destination-only recovery', async (point) => {
     await fs.writeFile(input, '{"hello":"Hello {name}"}')
+    const importUrl = await (importDriver ??= buildImportDriver())
     const script = `
       import { importRuntimeCatalog } from ${JSON.stringify(importUrl)};
       process.on('message', () => {});

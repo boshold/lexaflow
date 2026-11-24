@@ -46,6 +46,7 @@ describe('transaction journal schema', () => {
     const rebuild = { ...journal, lockRebuild: true, beforeRevision: null, afterRevision: 1 }
     expect(issues(rebuild)).toEqual([])
     expect(issues({ ...rebuild, afterRevision: 2 })).toEqual([transition])
+    expect(issues({ ...rebuild, beforeRevision: 7 })).toEqual([transition])
     expect(issues({ ...rebuild, resources: [resource('/project/de.json'), resource(lockPath, null)] })).toEqual([transition])
     expect(issues({ ...rebuild, projectLockPath: null, resources: [resource('/project/de.json')] })).toEqual([transition])
   })
@@ -80,5 +81,11 @@ describe('transaction journal schema', () => {
     expect(issues({ ...journal, state: 'prepared', resources: partly })).toEqual([phase])
     expect(issues({ ...journal, state: 'committed', resources: partly })).toEqual([phase])
     expect(issues({ ...journal, state: 'committed', resources: [resource('/project/de.json', before, true), resource(lockPath, before, true)] })).toEqual([])
+  })
+
+  it('returns validation issues when all journal resources are missing', () => {
+    for (const fields of [{}, { lockRebuild: true, beforeRevision: null, afterRevision: 1 }, { merge: true, locale: null }]) {
+      expect(TransactionJournalSchema.safeParse({ ...journal, ...fields, resources: [] }).success).toBe(false)
+    }
   })
 })

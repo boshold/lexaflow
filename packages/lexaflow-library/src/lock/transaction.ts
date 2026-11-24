@@ -7,10 +7,11 @@ import { mergeGroupedValues, parseGroupedDocument, readGroupedValue, serializeGr
 import type { RuntimeGroup } from '../types/runtime-group.js'
 import { SourcePathSchema, type SourcePath } from '../types/source-tree.js'
 import { assertWriteLease, canonicalWriteResource, withWriteResources, writeResourceGuardPath, type WriteLease } from './coordinator.js'
-import { emptyGroupLock, parseGroupLock, renderGroupLock, renderValidatedGroupLockPayload, serializeGroupLockPayload, withGroupTargets, withValidatedGroupTargets } from './v8-codec.js'
+import { emptyGroupLock, parseGroupLock, renderGroupLock, renderValidatedGroupLockPayload, serializeGroupLockPayload, withValidatedGroupTargets } from './v8-codec.js'
 import { GroupLockError } from './v8-errors.js'
 import { GroupHashSchema, GroupLockSchema, type GroupLock, type TargetState } from './v8-schema.js'
 import { hasCode } from '../utils/error-code.js'
+import { isObjectRecord, isPlainRecord } from '../utils/object.js'
 import { isPathPrefix } from '../utils/source-path.js'
 
 const AbsolutePathSchema = z.string().min(1).refine(value => path.isAbsolute(value) && path.resolve(value) === value)
@@ -39,10 +40,10 @@ export const TransactionJournalSchema = z.strictObject({
   resources: z.array(TransactionResourceSchema).min(1),
   owner: TransactionOwnerSchema,
 }).superRefine((journal, ctx) => {
-  const untrustedRebuild = journal.lockRebuild === true && journal.projectLockPath !== null
+  const untrustedRebuild = journal.lockRebuild === true
     && journal.beforeRevision === null && journal.afterRevision === 1
     && journal.resources.at(-1)?.beforeHash !== null
-  const mergeTransition = journal.merge === true && journal.projectLockPath !== null
+  const mergeTransition = journal.projectLockPath !== null
     && journal.lockRebuild === undefined && journal.locale === null && journal.resources.length === 1
     && journal.beforeRevision !== null && journal.afterRevision !== null && journal.afterRevision > journal.beforeRevision
     && (journal.resources[0]?.beforeHash !== null || journal.beforeRevision === 0)
@@ -191,44 +192,38 @@ function pruneRuntimeDocument(document: RuntimeValue, output: RuntimeTransaction
     const current = readGroupedValue(document, address)
     // Removing a scalar leaf that blocks a new nested message (`a` -> `a.b`) is allowed.
     const blockingLeaf = prune.kind === 'property' && current.present && current.blockedAt === undefined
-      && (typeof current.value !== 'object' || current.value === null)
+      && !isObjectRecord(current.value)
     const overlaps = output.groups.some(group => output.values.has(group.id)
-      && address.every((segment, index) => group.runtimeKey[index] === segment)
+      && isPathPrefix(address, group.runtimeKey)
       && (prune.kind === 'property' ? !blockingLeaf || group.runtimeKey.length === address.length : typeof group.runtimeKey[address.length] === 'number'
         && Number(group.runtimeKey[address.length]) >= prune.length))
     if (overlaps) throw new TransactionError('TRANSACTION_INVALID', output.snapshot.file, 'Pruned addresses cannot also receive values')
     if (prune.kind === 'array-tail') {
-      const observed = readGroupedValue(document, address)
       const length = z.number().int().nonnegative().parse(prune.length)
-      if (!observed.present || observed.blockedAt !== undefined || !Array.isArray(observed.value) || length > observed.value.length) {
+      if (current.blockedAt !== undefined || !Array.isArray(current.value) || length > current.value.length) {
         throw new TransactionError('TRANSACTION_INVALID', output.snapshot.file, 'Array prune requires a complete contiguous tail')
       }
-      observed.value.length = length
+      current.value.length = length
     } else {
       const key = address.at(-1)
       const parent = readGroupedValue(document, address.slice(0, -1))
-      if (typeof key !== 'string' || !parent.present || parent.blockedAt !== undefined
-        || parent.value === null || typeof parent.value !== 'object' || Array.isArray(parent.value)) {
+      if (typeof key !== 'string' || parent.blockedAt !== undefined || !isPlainRecord(parent.value)) {
         throw new TransactionError('TRANSACTION_INVALID', output.snapshot.file, 'Property prune requires an object parent; array indices cannot be removed')
       }
       delete parent.value[key]
       // A namespace emptied by the prune gives way to a new leaf at its path (`a.b` -> `a`)
       let path = address.slice(0, -1)
-      while (path.length > 0 && output.groups.some(group => output.values.has(group.id) && group.runtimeKey.length === path.length && isPathPrefix(path, group.runtimeKey))) {
+      while (path.length > 0 && output.groups.some(group => output.values.has(group.id) && isPathPrefix(group.runtimeKey, path))) {
         const empty = readGroupedValue(document, path)
         const holder = readGroupedValue(document, path.slice(0, -1))
         const last = path.at(-1)
-        if (typeof last !== 'string' || !isEmptyObject(empty.value) || holder.value === null || typeof holder.value !== 'object' || Array.isArray(holder.value)) break
+        if (typeof last !== 'string' || !isPlainRecord(empty.value) || Object.keys(empty.value).length !== 0 || !isPlainRecord(holder.value)) break
         delete holder.value[last]
         path = path.slice(0, -1)
       }
     }
   }
   return document
-}
-
-function isEmptyObject(value: unknown): boolean {
-  return typeof value === 'object' && value !== null && !Array.isArray(value) && Object.keys(value).length === 0
 }
 
 function withoutLocale(lock: GroupLock, locale: string): GroupLock {
@@ -244,9 +239,9 @@ export type RuntimeTransactionOutput = Extract<TransactionOutput, { kind: 'runti
 
 /** Applies prunes, then values, to a copy of the original runtime document. */
 export function renderRuntimeOutput(original: RuntimeValue | undefined, output: RuntimeTransactionOutput): RuntimeValue {
-  const existing = original === undefined
-    ? output.prunes?.length ? pruneRuntimeDocument({}, output) : undefined
-    : pruneRuntimeDocument(structuredClone(original), output)
+  const existing = output.prunes?.length
+    ? pruneRuntimeDocument(original === undefined ? {} : structuredClone(original), output)
+    : original
   return mergeGroupedValues(output.groups, output.values, {
     ...(existing === undefined ? {} : { existing }),
     ...(output.containers === undefined ? {} : { containers: output.containers }),
@@ -264,7 +259,8 @@ export async function commitGroupTransaction(plan: GroupTransactionPlan): Promis
   }
   z.string().min(1).nullable().parse(plan.locale)
   const outputPaths = await Promise.all(plan.outputs.map(output => canonicalWriteResource(output.snapshot.file)))
-  const lockPath = plan.project === null ? null : await canonicalWriteResource(plan.project.snapshot.file)
+  const project = plan.project === null ? null : { ...plan.project, canonicalPath: await canonicalWriteResource(plan.project.snapshot.file) }
+  const lockPath = project?.canonicalPath ?? null
   const resources = [...outputPaths, ...(lockPath === null ? [] : [lockPath])]
   const reserved = resources.find(isReservedTransactionResource)
   if (reserved !== undefined) throw new TransactionError('TRANSACTION_INVALID', reserved, 'Data and lock destinations cannot use reserved transaction artifact paths')
@@ -274,8 +270,7 @@ export async function commitGroupTransaction(plan: GroupTransactionPlan): Promis
   const anchor = lockPath ?? outputPaths[0]
   if (anchor === undefined) throw new TransactionError('TRANSACTION_INVALID', '', 'Missing transaction anchor')
   const journalPath = transactionJournalPath(anchor)
-  if (resources.includes(journalPath)
-    || (await Promise.all(plan.sources.map(source => canonicalWriteResource(source.file)))).includes(journalPath)) {
+  if ((await Promise.all(plan.sources.map(source => canonicalWriteResource(source.file)))).includes(journalPath)) {
     throw new TransactionError('TRANSACTION_INVALID', journalPath, 'Transaction journal cannot overlap an input or destination')
   }
   const commit = async (lease: WriteLease): Promise<GroupTransactionResult> => {
@@ -283,7 +278,7 @@ export async function commitGroupTransaction(plan: GroupTransactionPlan): Promis
       await assertWriteLease(lease, resources)
       const current = await Promise.all([
         ...plan.outputs.map(output => canonicalWriteResource(output.snapshot.file)),
-        ...(plan.project === null ? [] : [canonicalWriteResource(plan.project.snapshot.file)]),
+        ...(project === null ? [] : [canonicalWriteResource(project.snapshot.file)]),
       ])
       if (current.some((file, index) => file !== resources[index])) {
         throw new TransactionError('TRANSACTION_INVALID', '', 'A write resource alias changed after planning')
@@ -315,45 +310,45 @@ export async function commitGroupTransaction(plan: GroupTransactionPlan): Promis
     }
     let beforeRevision: number | null = null
     let afterRevision: number | null = null
-    if (plan.project !== null && lockPath !== null) {
-      const before = await compareSnapshot(plan.project.snapshot, 'LOCK_CHANGED')
-      z.literal(true).optional().parse(plan.project.resetLock)
+    if (project !== null) {
+      const before = await compareSnapshot(project.snapshot, 'LOCK_CHANGED')
+      z.literal(true).optional().parse(project.resetLock)
       let lock = emptyGroupLock()
       let trusted = true
       if (before !== null) {
-        try { lock = parseGroupLock(Buffer.from(before).toString('utf8'), lockPath) }
+        try { lock = parseGroupLock(Buffer.from(before).toString('utf8'), project.canonicalPath) }
         catch (cause) {
-          if (plan.project.resetLock !== true || !(cause instanceof GroupLockError)) throw cause
+          if (project.resetLock !== true || !(cause instanceof GroupLockError)) throw cause
           trusted = false
         }
       }
-      if ((trusted ? lock.revision : null) !== plan.project.expectedRevision) {
-        throw new TransactionError('LOCK_CHANGED', lockPath, 'Original project revision no longer matches')
+      if ((trusted ? lock.revision : null) !== project.expectedRevision) {
+        throw new TransactionError('LOCK_CHANGED', project.canonicalPath, 'Original project revision no longer matches')
       }
       beforeRevision = trusted ? lock.revision : null
-      if (plan.project.resetLock === true && trusted && plan.locale === null) {
-        throw new TransactionError('TRANSACTION_INVALID', lockPath, 'Resetting a readable lock requires a locale')
+      if (project.resetLock === true && trusted && plan.locale === null) {
+        throw new TransactionError('TRANSACTION_INVALID', project.canonicalPath, 'Resetting a readable lock requires a locale')
       }
       // A readable lock resets only the transaction locale; an unreadable one is replaced wholesale.
-      let next = plan.project.mergeLock !== undefined ? GroupLockSchema.parse(plan.project.mergeLock)
-        : plan.project.resetLock !== true ? lock
+      let next = project.mergeLock !== undefined ? GroupLockSchema.parse(project.mergeLock)
+        : project.resetLock !== true ? lock
           : trusted && plan.locale !== null ? withoutLocale(lock, plan.locale) : { ...emptyGroupLock(), revision: lock.revision }
-      const patches = plan.project.patches ?? []
+      const patches = project.patches ?? []
       if (patches.length > 0) {
         if (plan.locale === null || new Set(patches.map(patch => patch.id)).size !== patches.length) {
-          throw new TransactionError('TRANSACTION_INVALID', lockPath, 'Target patches require a locale and unique group IDs')
+          throw new TransactionError('TRANSACTION_INVALID', project.canonicalPath, 'Target patches require a locale and unique group IDs')
         }
-        next = plan.project.mergeLock === undefined ? withValidatedGroupTargets(next, plan.locale, patches) : withGroupTargets(next, plan.locale, patches)
+        next = withValidatedGroupTargets(next, plan.locale, patches)
       }
       const payload = serializeGroupLockPayload(next)
       const payloadChanged = payload !== renderValidatedGroupLockPayload(lock)
       if (!trusted || writes.length > 0 || payloadChanged) {
-        if (plan.project.mergeLock !== undefined && next.revision <= lock.revision) {
-          throw new TransactionError('TRANSACTION_INVALID', lockPath, 'Merged revision must advance the current project revision')
+        if (project.mergeLock !== undefined && next.revision <= lock.revision) {
+          throw new TransactionError('TRANSACTION_INVALID', project.canonicalPath, 'Merged revision must advance the current project revision')
         }
-        afterRevision = RevisionSchema.parse(plan.project.mergeLock === undefined ? lock.revision + 1 : next.revision)
+        afterRevision = RevisionSchema.parse(project.mergeLock === undefined ? lock.revision + 1 : next.revision)
         const after = renderGroupLock(afterRevision, payload)
-        writes.push({ file: lockPath, before, after })
+        writes.push({ file: project.canonicalPath, before, after })
       }
     }
     if (writes.length === 0) return { changed: false, revision: beforeRevision, journalPath: null }
@@ -361,8 +356,8 @@ export async function commitGroupTransaction(plan: GroupTransactionPlan): Promis
     const journal: TransactionJournal = {
       version: 1, id, locale: plan.locale, projectLockPath: lockPath, beforeRevision,
       afterRevision,
-      ...(plan.project?.resetLock === true ? { lockRebuild: true } : {}),
-      ...(plan.project?.mergeLock === undefined ? {} : { merge: true }),
+      ...(project?.resetLock === true ? { lockRebuild: true } : {}),
+      ...(project?.mergeLock === undefined ? {} : { merge: true }),
       state: 'prepared', owner: { ...lease.owner },
       resources: writes.map(write => ({
         path: write.file, beforeHash: write.before === null ? null : fingerprint(write.before), afterHash: fingerprint(write.after),
@@ -388,7 +383,7 @@ export async function commitGroupTransaction(plan: GroupTransactionPlan): Promis
       await validateLease()
       for (const source of plan.sources) await compareSnapshot(source, 'SOURCE_CHANGED')
       for (const output of plan.outputs) await compareSnapshot(output.snapshot, 'OUTPUT_CHANGED')
-      if (plan.project !== null) await compareSnapshot(plan.project.snapshot, 'LOCK_CHANGED')
+      if (project !== null) await compareSnapshot(project.snapshot, 'LOCK_CHANGED')
       await persistTransactionJournal(journalPath, journal)
       published = true
       await barrier('prepared')
@@ -403,9 +398,10 @@ export async function commitGroupTransaction(plan: GroupTransactionPlan): Promis
           const progress = journal.resources.find(entry => entry.path === file)
           await compareSnapshot({ file, hash: progress?.replaced ? progress.afterHash : output.snapshot.hash }, 'OUTPUT_CHANGED')
         }
-        if (plan.project !== null && lockPath !== null) {
-          await compareSnapshot({ file: lockPath, hash: plan.project.snapshot.hash }, 'LOCK_CHANGED')
+        if (project !== null) {
+          await compareSnapshot({ file: project.canonicalPath, hash: project.snapshot.hash }, 'LOCK_CHANGED')
         }
+        await compareSnapshot({ file: resource.stagedPath, hash: resource.afterHash }, 'RECOVERY_REQUIRED')
         await fs.rename(resource.stagedPath, resource.path)
         resource.replaced = true
         await persistTransactionJournal(journalPath, journal)

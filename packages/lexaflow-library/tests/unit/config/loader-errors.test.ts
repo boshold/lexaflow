@@ -23,6 +23,16 @@ async function loadError(cwd: string, configFile?: string): Promise<Error> {
 }
 
 describe('config load failures', () => {
+  it('rejects an unknown adapter during provider-free config loading', async () => {
+    const path = 'lexaflow.config.local.json'
+    const cwd = project({
+      'lexaflow.config.json': JSON.stringify({ outputFormat: 'i18next', sourceFiles: [], targetLocales: ['fr'] }),
+      [path]: JSON.stringify({ adapter: SECRET }),
+    })
+    const error = await loadError(cwd)
+    expect(error.message).toBe(`Invalid lexaflow config:\n  - adapter (${join(cwd, path)}): expected ai, deepl or a custom adapter object`)
+  })
+
   it('names the file and position of a TypeScript syntax error without source text', async () => {
     const cwd = project({ 'lexaflow.config.ts': `export default {\n  deepl: { apiKey: '${SECRET}' },\n  targetLocales: ['de' 'fr'],\n}\n` })
     const error = await loadError(cwd)

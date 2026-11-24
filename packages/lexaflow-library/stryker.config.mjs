@@ -7,6 +7,7 @@ export default {
   testRunner: 'vitest',
   vitest: { configFile: 'vitest.mutation.config.ts', related: false },
   coverageAnalysis: 'perTest',
+  ignorePatterns: ['coverage/**', 'reports/**'],
   // Module-level constants rerun every test per mutant: 10% of mutants, 70% of the run time
   ignoreStatic: true,
   mutate: [
@@ -23,11 +24,13 @@ export default {
     'src/lock/review-policy.ts',
     'src/adapters/ai/cost-model.ts',
     'src/adapters/ai/plan.ts',
+    'src/adapters/ai/prompt.ts',
     'src/adapters/ai/calibration.ts',
     'src/adapters/ai/verify.ts',
     'src/config/defaults.ts',
     'src/config/schema.ts',
   ],
+  dryRunTimeoutMinutes: 15,
   timeoutMS: 10_000,
   timeoutFactor: 2,
   concurrency: Math.max(1, availableParallelism() - 2),
@@ -41,6 +44,5 @@ export default {
   tempDirName: '../../.stryker-tmp',
   // TypeScript 7 has no JS API; a missing file skips Stryker's tsconfig rewrite
   tsconfigFile: 'tsconfig.stryker-skip.json',
-  // Full run scored 74.6% (2026-11); a drop below break fails the weekly job
-  thresholds: { high: 80, low: 60, break: 70 },
+  thresholds: { high: 90, low: 80, break: 90 },
 }

@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -103,6 +103,32 @@ describe('CalibrationStore', () => {
     expect((await store.load()).correction(key)).toBeUndefined()
   })
 
+  it('preserves recorded estimates across invalid measurements and restart', async () => {
+    const file = join(dir, CALIBRATION_FILE)
+    const store = new CalibrationStore(file, now)
+    await store.record([sample({ items: 300 })])
+    const before = (await store.load()).correction(key)
+    await store.record([
+      sample({ items: Infinity }), sample({ measuredInputTokens: NaN }),
+      sample({ measuredOutputTokens: -1 }), sample({ plannedInputTokens: Infinity }),
+      sample({ plannedOutputTokens: Infinity }),
+    ])
+    expect((await new CalibrationStore(file, now).load()).correction(key)).toEqual(before)
+  })
+
+  it('prefers a measured retry over related and cross-locale estimates', async () => {
+    const store = new CalibrationStore(join(dir, CALIBRATION_FILE), now)
+    await store.record([
+      sample({ items: 300 }),
+      sample({ kind: 'retry', locale: 'de', items: 200, measuredOutputTokens: 900 }),
+      sample({ kind: 'retry', locale: 'fr', items: 200, measuredOutputTokens: 1900 }),
+    ])
+    const view = await store.load()
+    expect(view.correction({ ...key, kind: 'retry' })?.output).toBeCloseTo(0.9)
+    expect(view.correction({ ...key, kind: 'retry', locale: 'pl' })?.output).toBeCloseTo(1.4)
+    expect(view.correction({ ...key, kind: 'review' })).toBeUndefined()
+  })
+
   it('fades runs older than the item memory', async () => {
     const store = new CalibrationStore(join(dir, CALIBRATION_FILE), now)
     await store.record([sample({ items: 6000, measuredOutputTokens: 1000 })])
@@ -116,5 +142,47 @@ describe('CalibrationStore', () => {
     const view = await store.load()
     expect(view.correction({ ...key, kind: 'retry' })).toMatchObject({ output: 1.5 })
     expect(view.correction({ ...key, kind: 'flagged-review' })).toMatchObject({ output: 2 })
+  })
+})
+
+describe('calibration persistence', () => {
+  it('weights input and output costs independently and reloads queued observations', async () => {
+    const file = join(dir, CALIBRATION_FILE)
+    const store = new CalibrationStore(file, now)
+    await Promise.all([
+      store.record([sample({ items: 300, plannedInputTokens: 200, plannedOutputTokens: 400, measuredInputTokens: 160, measuredOutputTokens: 500 })]),
+      store.record([sample({ items: 100, plannedInputTokens: 100, plannedOutputTokens: 30, measuredInputTokens: 150, measuredOutputTokens: 15 })]),
+    ])
+    const correction = (await new CalibrationStore(file, now).load()).correction(key)
+    const firstCost = (160 + 5 * 500) / (200 + 5 * 400)
+    const secondCost = (150 + 5 * 15) / (100 + 5 * 30)
+    const mean = (3 * firstCost + secondCost) / 4
+    const variance = (3 * (firstCost - mean) ** 2 + (secondCost - mean) ** 2) / 4
+    expect(correction?.spread).toBeCloseTo(Math.sqrt(variance) / mean, 10)
+    expect(correction?.input).toBeCloseTo(0.975)
+    expect(correction?.output).toBeCloseTo(1.0625)
+    expect(correction?.items).toBe(400)
+  })
+
+  it('maintains older variance proportionally when history fades', async () => {
+    const store = new CalibrationStore(join(dir, CALIBRATION_FILE), now)
+    await store.record([
+      sample({ items: 3000, measuredInputTokens: 1000, measuredOutputTokens: 1000 }),
+      sample({ items: 3000, measuredInputTokens: 2000, measuredOutputTokens: 2000 }),
+      sample({ items: 5000, measuredInputTokens: 1500, measuredOutputTokens: 1500 }),
+    ])
+    const correction = (await store.load()).correction(key)
+    expect(correction?.spread).toBeCloseTo(Math.sqrt(0.125) / 1.5, 10)
+  })
+
+  it('recovers after a failed persistence attempt', async () => {
+    const parent = join(dir, 'later-created')
+    const file = join(parent, CALIBRATION_FILE)
+    const store = new CalibrationStore(file, now)
+    await store.record([sample()])
+    expect(logs.warn).toHaveBeenCalledWith(expect.stringContaining(`Could not write ${file}:`))
+    await mkdir(parent)
+    await store.record([sample()])
+    expect((await new CalibrationStore(file).load()).correction(key)).toMatchObject({ items: 200, input: 1, output: 1.5 })
   })
 })

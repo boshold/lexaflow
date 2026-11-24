@@ -4,11 +4,11 @@ import type { CalibrationView, Correction } from './calibration.js'
 import type { AiConfig } from '../../types/config.js'
 import { buildBatches } from './batcher.js'
 import { effectiveTier, PROVIDER_INFO } from './provider-info.js'
-import type { AiBatch } from './batcher.js'
+import type { AiBatch, AiBatchItem } from './batcher.js'
 import { cacheMinimumTokens, promptCacheKey } from './prompt-cache.js'
-import type { InstructionOptions } from './prompt.js'
+import { responseShape, type InstructionOptions } from './prompt.js'
 import { countTokens } from './tokens.js'
-import { lengthRatio, measuresFor, plannedTokens, sumItemTokens } from './cost-model.js'
+import { lengthRatio, measuresFor, plannedPrefix, plannedTokens, sumItemTokens } from './cost-model.js'
 import type { Measures, TokenCounter } from './cost-model.js'
 import { RequestPlanner } from './plan.js'
 export { reviewResponseOverhead } from './cost-model.js'
@@ -225,14 +225,14 @@ async function estimateTranslations(
   const model = planner.models.translation
   const instructions = planner.instructionsFor(request.targetLocale).translation
   const responseWrapperTokens = await measures.output(JSON.stringify({ items: [] }))
-  let prefixTokens = 0
+  const prefixes = new Map<string, number>()
   let items = 0
   let itemInput = 0
   let itemOutput = 0
   for (const batch of batches) {
     const spec = planner.translation(batch, request)
     const tokens = await plannedTokens(spec, config, measures)
-    if (!spec.shape.plural) prefixTokens = tokens.prefixTokens
+    prefixes.set(spec.shape.name, tokens.prefixTokens)
     items += batch.items.length
     itemInput += tokens.inputTokens - tokens.prefixTokens
     itemOutput += tokens.outputTokens - responseWrapperTokens
@@ -245,35 +245,40 @@ async function estimateTranslations(
   if (items === 0) return requests
   // Retries: items whose answer failed verification, collected into requests of RETRY_BATCH_SIZE with the earlier attempt
   const retried = Math.floor(items * RETRY_SHARE)
-  for (let left = retried; left > 0; left -= RETRY_BATCH_SIZE) {
-    const size = Math.min(left, RETRY_BATCH_SIZE)
+  if (retried === 0) return requests
+  const sample = sampleEvenly(batches.flatMap(batch => batch.items), retried)
+  const addRetry = async (itemsToRetry: AiBatchItem[]) => {
+    const shape = responseShape('translation', itemsToRetry, request.targetLocale)
+    let prefixTokens = prefixes.get(shape.name)
+    if (prefixTokens === undefined) {
+      // Collected retries can combine plural categories from several first-pass batches.
+      prefixTokens = (await plannedPrefix(instructions, shape, 'translation', config, measures)).prefixTokens
+      prefixes.set(shape.name, prefixTokens)
+    }
+    const size = itemsToRetry.length
     const output = Math.ceil(itemOutput / items * size)
     requests.push({
       requests: 1,
-      prefix: { ...prefixOf(model, 'translation', instructions, prefixTokens), followUp: true },
+      prefix: { ...prefixOf(model, shape.name, instructions, prefixTokens), followUp: true },
       ...calibrator.apply({
         inputTokens: prefixTokens + Math.ceil(itemInput / items * size) + output + RETRY_PROBLEM_TOKENS * size,
         outputTokens: output + responseWrapperTokens,
       }, 'retry', model),
     })
   }
-  const single = { input: Math.ceil(itemInput / items), output: Math.ceil(itemOutput / items) }
-  for (let left = Math.floor(retried * RETRY_SECOND_ROUND_SHARE); left > 0; left--) {
-    requests.push({
-      requests: 1,
-      prefix: { ...prefixOf(model, 'translation', instructions, prefixTokens), followUp: true },
-      ...calibrator.apply({
-        inputTokens: prefixTokens + single.input + single.output + RETRY_PROBLEM_TOKENS,
-        outputTokens: single.output + responseWrapperTokens,
-      }, 'retry', model),
-    })
-  }
+  for (let start = 0; start < retried; start += RETRY_BATCH_SIZE) await addRetry(sample.slice(start, start + RETRY_BATCH_SIZE))
+  const secondRound = sampleEvenly(sample, Math.floor(retried * RETRY_SECOND_ROUND_SHARE))
+  for (const item of secondRound) await addRetry([item])
   return requests
 }
 
 /** `share` of the texts (rounded up), spread evenly */
 function flaggedSample<T>(texts: readonly T[], share: number): T[] {
   const count = Math.ceil(Number((texts.length * share).toFixed(6)))
+  return sampleEvenly(texts, count)
+}
+
+function sampleEvenly<T>(texts: readonly T[], count: number): T[] {
   return Array.from({ length: count }, (_, index) => texts[Math.floor(index * texts.length / count)]!)
 }
 

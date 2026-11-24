@@ -1,9 +1,8 @@
-import { z } from 'zod'
 import type { TranslateBatchRequest } from '../../types/adapter.js'
 import type { AiConfig, LexaflowConfig } from '../../types/config.js'
 import type { AiBatch, AiBatchItem } from './batcher.js'
 import { buildInstructions, buildReviewInstructions, buildReviewPayload, buildUserPayload, hasLocaleInstructions, responseShape } from './prompt.js'
-import type { InstructionOptions, ResponseShape } from './prompt.js'
+import type { InstructionOptions, ResponseShape, RetryContext } from './prompt.js'
 
 /** What a request is for; usage, estimate and calibration are kept per kind */
 export type RequestKind = 'translation' | 'retry' | 'review' | 'flagged-review'
@@ -19,10 +18,7 @@ export interface RequestSpec {
   items: AiBatchItem[]
 }
 
-export interface RetryContext {
-  previousAttempt?: string
-  problem: string
-}
+export type { RetryContext } from './prompt.js'
 
 interface LocaleInstructions {
   translation: string
@@ -37,38 +33,6 @@ type RequestScope = Pick<TranslateBatchRequest, 'sourceLocale' | 'targetLocale' 
 export function aiInstructionOptions(config: Pick<LexaflowConfig, 'outputFormat'> & { output?: { pipePlurals?: 'source' | 'cldr' } }): InstructionOptions {
   const vue = config.outputFormat === 'vue-i18n' || config.outputFormat === 'nuxt-i18n'
   return { pipePlurals: vue, pipePluralCategories: vue && config.output?.pipePlurals === 'cldr' }
-}
-
-function isRetryContext(context: RetryContext | ReadonlyMap<string, RetryContext>): context is RetryContext {
-  return 'problem' in context && typeof context.problem === 'string'
-}
-
-const RetryItemsPayloadSchema = z.looseObject({ items: z.array(z.looseObject({ id: z.string() })) })
-
-function retryPayload(prompt: string, context: RetryContext): string {
-  const parsed: unknown = JSON.parse(prompt)
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new Error('AI prompt payload must be an object')
-  return JSON.stringify({
-    ...parsed,
-    ...(context.previousAttempt !== undefined && { previousAttempt: context.previousAttempt }),
-    problem: context.problem,
-  })
-}
-
-/** Retry context per item of a collected retry request */
-function retryItemsPayload(prompt: string, contexts: ReadonlyMap<string, RetryContext>): string {
-  const parsed = RetryItemsPayloadSchema.parse(JSON.parse(prompt))
-  return JSON.stringify({
-    ...parsed,
-    items: parsed.items.map((item) => {
-      const context = contexts.get(item.id)
-      return context === undefined ? item : {
-        ...item,
-        ...(context.previousAttempt !== undefined && { previousAttempt: context.previousAttempt }),
-        problem: context.problem,
-      }
-    }),
-  })
 }
 
 export class RequestPlanner {
@@ -95,13 +59,12 @@ export class RequestPlanner {
 
   /** First-pass request of a batch, or with `context` a retry (one context, or one per item of a collected retry) */
   translation(batch: AiBatch, request: RequestScope, context?: RetryContext | ReadonlyMap<string, RetryContext>): RequestSpec {
-    const base = buildUserPayload(batch, { ...this.scope(request), config: this.config })
     return {
       kind: context === undefined ? 'translation' : 'retry',
       model: this.models.translation,
       targetLocale: request.targetLocale,
       instructions: this.instructionsFor(request.targetLocale).translation,
-      payload: context === undefined ? base : isRetryContext(context) ? retryPayload(base, context) : retryItemsPayload(base, context),
+      payload: buildUserPayload(batch, { ...this.scope(request), config: this.config }, context),
       shape: responseShape('translation', batch.items, request.targetLocale),
       items: batch.items,
     }

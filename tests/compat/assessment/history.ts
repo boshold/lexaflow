@@ -48,7 +48,8 @@ export function retainAdjudication(history: AssessmentHistory, input: Adjudicati
 }
 
 export class AssessmentStore {
-  constructor(readonly directory: string) {}
+  readonly directory: string
+  constructor(directory: string) { this.directory = directory }
   async read(): Promise<AssessmentHistory> {
     const records = await this.readDirectory('records', AssessmentRecordSchema)
     const adjudications = await this.readDirectory('adjudications', AdjudicationSchema)

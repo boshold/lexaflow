@@ -7,5 +7,6 @@
     "declarationMap": false,
     "rootDir": "../.."
   },
-  "include": ["src", "tests"]
+  "include": ["src", "tests"],
+  "exclude": ["tests/live/output"]
 }

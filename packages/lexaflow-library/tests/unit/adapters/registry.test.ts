@@ -10,7 +10,7 @@ vi.mock('deepl-node', () => ({
   }),
 }))
 
-import { resolveAdapter } from '../../../src/adapters/registry.js'
+import { adapterCapabilities, resolveAdapter } from '../../../src/adapters/registry.js'
 import { DeepLAdapter } from '../../../src/adapters/deepl/adapter.js'
 import { AiAdapter } from '../../../src/adapters/ai/adapter.js'
 import { RequestPlanner } from '../../../src/adapters/ai/plan.js'
@@ -60,8 +60,10 @@ describe('resolveAdapter', () => {
     expect(result.name).toBe('custom')
   })
 
-  it('unknown string throws', () => {
-    expect(() => resolveAdapter('unknown', minimalConfig)).toThrow('Unknown adapter')
+  it.each(['unknown', 'constructor', 'toString', '__proto__'])('rejects unregistered adapter %s', name => {
+    expect(() => resolveAdapter(name, minimalConfig)).toThrow(ConfigError)
+    expect(() => resolveAdapter(name, minimalConfig)).toThrow('Unknown adapter. Available: deepl, ai')
+    expect(adapterCapabilities(name)).toBeUndefined()
   })
 
   it('throws when deepl config missing', () => {

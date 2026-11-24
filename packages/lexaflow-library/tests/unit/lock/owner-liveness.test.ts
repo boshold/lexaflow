@@ -31,3 +31,34 @@ describe('ownerLiveness', () => {
     expect(ownerLiveness({ pid: 42 }, self, probe('yes'))).toBe('alive')
   })
 })
+
+describe('identity evidence before probing local PIDs', () => {
+  const neverProbe: ProcessProbe = {
+    exists() { throw new Error('unexpected PID lookup') },
+    startTicks() { throw new Error('unexpected process-start lookup') },
+  }
+
+  it.each([0, -1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1])('ignores invalid process id %s', pid => {
+    expect(ownerLiveness({ ...owner, pid }, self, neverProbe)).toBe('unknown')
+  })
+
+  it('never reclaims a guard from another machine when the hostname matches', () => {
+    const foreign = { ...owner, machineId: 'another-machine' }
+    for (const bootId of [undefined, owner.bootId, 'earlier-boot']) {
+      expect(ownerLiveness({ ...foreign, bootId }, self, neverProbe)).toBe('unknown')
+    }
+  })
+
+  it('leaves the guard in place when a live process has no readable start ticks', () => {
+    expect(ownerLiveness(owner, self, probe('yes'))).toBe('alive')
+    expect(ownerLiveness({ ...owner, processStart: undefined }, self, probe('yes', '999'))).toBe('alive')
+    expect(ownerLiveness({ ...owner, bootId: undefined }, self, probe('yes', '999'))).toBe('alive')
+  })
+})
+
+it('distinguishes missing local boot and machine evidence from proven mismatches', () => {
+  expect(ownerLiveness(owner, { ...self, machineId: undefined }, probe('no'))).toBe('dead')
+  expect(ownerLiveness(owner, { ...self, bootId: undefined }, probe('yes', '100'))).toBe('alive')
+  expect(ownerLiveness(owner, { ...self, machineId: undefined, bootId: 'other' }, probe('yes', '100'))).toBe('unknown')
+  expect(ownerLiveness({ ...owner, machineId: undefined }, { ...self, machineId: undefined, bootId: 'other' }, probe('no'))).toBe('unknown')
+})

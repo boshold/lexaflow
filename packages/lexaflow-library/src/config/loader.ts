@@ -338,6 +338,9 @@ export async function loadLexaflowConfigWithSources(options: LoadConfigOptions =
     aiProviderSelected: resolvedRest.adapter === 'ai' && options.requireAiProvider !== false,
     deeplKeyDeferred: options.requireAiProvider === false,
   })
+  if (typeof config.adapter === 'string' && config.adapter !== 'ai' && config.adapter !== 'deepl') {
+    throw new ConfigError(`Invalid lexaflow config:\n  - ${formatPath(['adapter'])}: expected ai, deepl or a custom adapter object`)
+  }
   const initialAi = structuredClone(config.ai)
   const initialDeeplKey = config.deepl?.apiKey
   const currentAi = (current: LexaflowConfig) => normalizeAiFileConfig(applyConfigEdits(mergedAi, initialAi, current.ai))

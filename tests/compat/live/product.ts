@@ -13,8 +13,12 @@ import { repositoryRoot } from '../../consumers/helpers/process.ts'
 import { type LinguisticCorpus, type LinguisticCorpusGroup } from '../assessment/corpus.ts'
 import { contextAdapterRegistry, fixtureContextFormat } from './fixture-context.ts'
 
+export const releaseGlossary = {
+  en: { Mappe: 'folder', Blatt: 'sheet', Papierpilot: 'Papierpilot' },
+  pl: { Mappe: 'folder', Blatt: 'arkusz', Papierpilot: 'Papierpilot' },
+  ja: { Mappe: 'フォルダー', Blatt: '用紙', Papierpilot: 'Papierpilot' },
+}
 export const liveWorkspace = join(repositoryRoot, 'tests/compat/workspaces/live')
-const liveRequire = createRequire(join(liveWorkspace, 'package.json'))
 const fixtureRequire = createRequire(join(repositoryRoot, 'tests/compat/workspaces/fixture/package.json'))
 const LexaflowModuleSchema = z.object({ createEngine: z.custom<typeof createEngine>(value => typeof value === 'function'), setLogLevel: z.custom<(level: number) => void>(value => typeof value === 'function'), AiAdapter: z.custom<typeof AiAdapter>(value => typeof value === 'function'), resolveProvider: z.custom<typeof resolveProvider>(value => typeof value === 'function') })
 const fixtureModuleSchema = z.object({ translate: z.custom<typeof translate>(value => typeof value === 'function'), loadConfig: z.custom<typeof loadConfig>(value => typeof value === 'function'), createDefaultRegistry: z.custom<typeof createDefaultRegistry>(value => typeof value === 'function') })
@@ -41,16 +45,18 @@ export function budgetClaudeModel(model: LanguageModelV4, nativeBudget: NativeBu
       async doStream() { throw new Error('LIVE_NATIVE_STREAM_UNSUPPORTED') },
     }
 }
-export async function runLexaflow(directory: string, corpus: LinguisticCorpus, provider: 'anthropic' | 'claude-code' | 'codex', model: string, key: string | undefined, signal: AbortSignal, deadlineAt: number, nativeBudget?: NativeBudget, probe = false): Promise<unknown> {
-  const library = LexaflowModuleSchema.parse(await import(pathToFileURL(liveRequire.resolve('@bosdev/lexaflow-library')).href))
+export async function runLexaflow(directory: string, corpus: LinguisticCorpus, provider: 'anthropic' | 'claude-code' | 'codex', model: string, key: string | undefined, signal: AbortSignal, deadlineAt: number, nativeBudget?: NativeBudget, probe = false, workspace = liveWorkspace, pipePlurals: 'source' | 'cldr' = 'source'): Promise<unknown> {
+  const library = LexaflowModuleSchema.parse(await import(pathToFileURL(createRequire(join(workspace, 'package.json')).resolve('@bosdev/lexaflow-library')).href))
   library.setLogLevel(-999)
   await mkdir(directory, { recursive: true, mode: 0o700 })
   const groups = probe ? corpus.groups.slice(0, 1) : corpus.groups
   await writeFile(join(directory, 'source.json'), JSON.stringify(sourceCatalog(groups, false), null, 2))
   await writeFile(join(directory, 'guidance.json'), JSON.stringify(groups.map(group => ({ fixtureId: group.fixtureId, context: group.context, glossary: group.glossary })), null, 2))
   const guidance = groups.map(group => `${group.fixtureId}: ${group.context}\n${Object.entries(group.glossary).map(([term, note]) => `${term}: ${note}`).join('\n')}`).join('\n\n')
-  const ai: AiConfig = { provider, model, ...(key === undefined ? {} : { apiKey: key }), tier: 'paid', review: false, reviewReasoning: 'none', temperature: 0.2, formality: 'default', formalityPerLocale: {}, glossary: {}, termNotes: {}, includeKeyContext: true, customInstructions: [`Frozen ID-keyed guidance (apply only to each named source group):\n${guidance}`], batchSize: 100, adaptiveBatch: false, reasoning: 'none', echoThreshold: 1 }
-  const translation: TranslationConfig = { mode: 'missing', retries: 0, concurrency: 1, humanEdits: 'preserve', failureMode: 'abort' }
+  const instructions = [`Frozen ID-keyed guidance (apply only to each named source group):\n${guidance}`]
+  if (pipePlurals === 'cldr') instructions.push('Check action labels, negation and whether each boundary is inclusive or exclusive. Express grammatical gender naturally without adding gender labels to the visible text.')
+  const ai: AiConfig = { provider, model, ...(key === undefined ? {} : { apiKey: key }), tier: 'paid', promptCache: workspace === liveWorkspace, review: pipePlurals === 'cldr', reviewModel: model, reviewReasoning: 'none', temperature: 0.2, formality: 'default', formalityPerLocale: {}, glossary: pipePlurals === 'cldr' ? releaseGlossary : {}, termNotes: {}, includeKeyContext: true, customInstructions: instructions, batchSize: 100, adaptiveBatch: false, reasoning: 'none', echoThreshold: 1 }
+  const translation: TranslationConfig = { mode: 'missing', retries: pipePlurals === 'cldr' ? 2 : 0, concurrency: 1, humanEdits: 'preserve', failureMode: pipePlurals === 'cldr' ? 'continue' : 'abort' }
   let adapter: 'ai' | InstanceType<typeof AiAdapter> = 'ai'
   if (provider !== 'anthropic') {
     if (provider !== 'claude-code' || nativeBudget === undefined) throw new Error('LIVE_NATIVE_ADMISSION_DENIED')
@@ -61,7 +67,7 @@ export async function runLexaflow(directory: string, corpus: LinguisticCorpus, p
   }
   const engine = library.createEngine({
     sourceLocale: corpus.sourceLocale, sourceFiles: ['source.json'], targetLocales: probe ? ['en'] : [...corpus.targetLocales], outputDir: 'output', outputFormat: 'vue-i18n',
-    adapter, interpolation: { prefix: '{', suffix: '}' },
+    adapter, output: { pipePlurals }, interpolation: { prefix: '{', suffix: '}' },
     ai, translation,
   }, { cwd: directory })
   return engine.translate({ mode: 'missing', signal, deadlineAt, shutdownTimeoutMs: 3000 })

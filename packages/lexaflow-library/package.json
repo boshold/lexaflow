@@ -1,6 +1,14 @@
 {
   "name": "@bosdev/lexaflow-library",
-  "version": "0.10.0",
+  "version": "0.10.1",
+  "description": "Configure lexaflow and translate i18n catalogs from Node.js.",
+  "license": "MIT",
+  "homepage": "https://github.com/kboshold/lexaflow/blob/main/docs/library.md",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kboshold/lexaflow.git",
+    "directory": "packages/lexaflow-library"
+  },
   "type": "module",
   "engines": {
     "node": "^22.22.0 || ^24.11.0 || >=26.0.0"

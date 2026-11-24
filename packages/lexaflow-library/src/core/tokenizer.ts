@@ -25,7 +25,8 @@ export interface TokenizeOptions {
   protectVueI18nSyntax?: boolean
 }
 
-const TOKEN_PATTERN = /<x id="(\d+)">([^<]+)<\/x>/g
+export const I18NEXT_LINK_PATTERN = /\$t\(([^)]+)\)/g
+export const TOKEN_PATTERN = /<x id="(\d+)">([^<]+)<\/x>/g
 const VARIABLE_NAME = /^\w+$/
 const VUE_LITERAL = String.raw`\{'(?:[^'\\]|\\.)*'\}`
 // Key segments allow `-` (`@:common.date-format`); a trailing `.` ends the sentence, not the key
@@ -219,8 +220,7 @@ export function detectLinkedMessages(value: string): LinkedMessage[] {
   const messages: LinkedMessage[] = []
 
   // i18next: $t(key.path)
-  const i18nextPattern = /\$t\(([^)]+)\)/g
-  for (const match of value.matchAll(i18nextPattern)) {
+  for (const match of value.matchAll(I18NEXT_LINK_PATTERN)) {
     messages.push({ type: 'i18next', raw: match[0], key: match[1]! })
   }
 

@@ -5,6 +5,7 @@ export default defineConfig({
     include: ['tests/consumers/*.test.ts'],
     exclude: ['tests/consumers/.work/**'],
     passWithNoTests: false,
+    reporters: ['verbose'],
     fileParallelism: false,
     maxWorkers: 1,
     testTimeout: 90_000,

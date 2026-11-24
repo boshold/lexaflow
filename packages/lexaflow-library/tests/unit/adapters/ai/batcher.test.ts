@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { z } from 'zod'
 import { buildBatches } from '../../../../src/adapters/ai/batcher.js'
 import type { AiRequestText } from '../../../../src/adapters/ai/batcher.js'
 import { responseShape } from '../../../../src/adapters/ai/prompt.js'
@@ -97,4 +98,27 @@ describe('buildBatches', () => {
 
     expect(roundTrip).toEqual(requestIds)
   })
+})
+
+it('measures each final id once, remeasuring only when a token limit changes it', async () => {
+  const measured: string[] = []
+  const batches = await buildBatches(['a', 'b', 'c', 'd'].map(id => text(id)), {
+    batchSize: 3, maxTokens: 4, countTokens(serialized) {
+      const item = z.object({ id: z.string(), key: z.string() }).parse(JSON.parse(serialized))
+      measured.push(item.key + '/' + item.id)
+      return Number(item.id)
+    },
+  })
+  expect(batches.map(batch => batch.items.map(item => item.key))).toEqual([['key.a', 'key.b'], ['key.c', 'key.d']])
+  expect(measured).toEqual(['key.a/1', 'key.b/2', 'key.c/3', 'key.c/1', 'key.d/2'])
+})
+
+it('keeps generated and authored plural instructions in separate batch items', async () => {
+  const fields = { value: 'Count', pluralForm: 'few' } as const
+  const batches = await buildBatches([text('authored', fields), text('generated', { ...fields, generated: true })], {
+    batchSize: 10, maxTokens: 1000, countTokens: () => 1,
+  })
+  expect(batches[0]?.items.map(item => [item.key, item.generated])).toEqual([
+    ['key.authored', undefined], ['key.generated', true],
+  ])
 })

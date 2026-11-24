@@ -8,6 +8,7 @@ export default defineConfig({
       include: ['src/**/*.ts'],
       reporter: ['text-summary', 'lcov'],
       reportOnFailure: true,
+      thresholds: { statements: 90, branches: 90, functions: 90, lines: 90 },
     },
   },
 })

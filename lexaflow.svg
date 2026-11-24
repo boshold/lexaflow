@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2048" height="682" viewBox="0 0 2048 682" role="img" aria-labelledby="title">
+  <title id="title">LexaFlow</title>
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2=".25" y2="1">
+      <stop stop-color="#b58bf6"/>
+      <stop offset="1" stop-color="#8655e5"/>
+    </linearGradient>
+    <linearGradient id="front-tile" x1="0" y1="0" x2=".65" y2="1">
+      <stop stop-color="#dac0ff"/>
+      <stop offset="1" stop-color="#af83f8"/>
+    </linearGradient>
+    <linearGradient id="flow" gradientUnits="userSpaceOnUse" x1="0" y1="237" x2="0" y2="402">
+      <stop stop-color="#c399f7"/>
+      <stop offset="1" stop-color="#8c50f2"/>
+    </linearGradient>
+    <linearGradient id="w-gradient" gradientUnits="userSpaceOnUse" x1="1450" y1="351" x2="1818" y2="288">
+      <stop stop-color="#a674f5"/>
+      <stop offset=".35" stop-color="#9852f1"/>
+      <stop offset=".61" stop-color="#bc56ee"/>
+      <stop offset=".81" stop-color="#f386f4"/>
+      <stop offset=".92" stop-color="#ffacf8"/>
+      <stop offset="1" stop-color="#f386f4" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="tip-light" gradientUnits="userSpaceOnUse" x1="1669" x2="1830">
+      <stop stop-color="#e24ef3" stop-opacity="0"/>
+      <stop offset=".59" stop-color="#f872f7" stop-opacity=".85"/>
+      <stop offset="1" stop-color="#ea63f1" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="tip-glow" filterUnits="userSpaceOnUse" x="1640" y="230" width="220" height="154" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="11"/>
+    </filter>
+  </defs>
+
+  <rect id="background" width="2048" height="682" fill="#0c1121"/>
+  <g id="logo" transform="translate(19 0)">
+    <g id="translation-icon">
+      <rect x="177" y="198" width="224" height="224" rx="47" fill="url(#tile)"/>
+      <g fill="#0c1121">
+        <rect x="234" y="256" width="120" height="19" rx="2"/>
+        <rect x="284" y="236" width="20" height="26" rx="2"/>
+        <path d="M252 272 H272 C284 311 312 333 354 349 Q357 350 355 353 L348 365 Q347 367 344 366 C295 348 265 318 252 272 Z"/>
+        <path d="M316 272 H337 C326 318 299 346 245 366 Q242 367 241 365 L234 353 Q232 350 236 349 C281 333 307 310 316 272 Z"/>
+      </g>
+      <rect x="329" y="287" width="205" height="205" rx="44" fill="url(#front-tile)"/>
+      <path fill="#0c1121" fill-rule="evenodd" transform="translate(-3 -5)" d="M424 341 H444 Q447 341 448 344 L490 445 Q491 448 488 448 H470 Q467 448 466 445 L458 425 H411 L403 445 Q402 448 399 448 H380 Q377 448 378 445 L420 344 Q421 341 424 341 Z M419 406 H450 L435 366 Q434 364 433 366 Z"/>
+    </g>
+
+    <g id="lexa" fill="#fff">
+      <path d="M614 243 H644 Q647 243 647 246 V365 H719 Q722 365 722 368 V393 Q722 396 719 396 H614 Q611 396 611 393 V246 Q611 243 614 243 Z"/>
+      <path fill-rule="evenodd" d="M848 337 Q848 342 847 347 H760 C764 362 777 370 793 370 C803 370 812 367 820 360 Q821 359 823 361 L838 377 Q840 379 838 381 C827 392 810 398 791 398 C752 398 725 373 725 338 C725 303 752 277 788 277 C823 277 848 301 848 337 Z M760 327 H816 C813 312 803 303 788 303 C773 303 763 312 760 327 Z"/>
+      <path d="M853 279 H884 Q887 279 889 282 L911 313 L935 282 Q937 279 940 279 H969 Q974 279 971 283 L930 336 L973 392 Q975 396 971 396 H940 Q937 396 935 393 L911 359 L886 393 Q884 396 881 396 H851 Q847 396 850 392 L892 337 L851 283 Q848 279 853 279 Z"/>
+      <path fill-rule="evenodd" d="M1033 277 C1070 277 1090 296 1090 328 V393 Q1090 396 1087 396 H1060 Q1057 396 1057 393 V382 C1050 392 1038 398 1021 398 C995 398 978 384 978 362 C978 340 995 327 1028 327 H1055 V323 C1055 310 1046 304 1030 304 C1017 304 1005 308 998 314 Q996 316 994 313 L984 295 Q983 293 986 291 C999 282 1016 277 1033 277 Z M1055 347 H1031 C1018 347 1011 351 1011 361 C1011 369 1018 375 1030 375 C1043 375 1052 369 1055 360 Z"/>
+    </g>
+
+    <g id="flow-lettering" fill="url(#flow)">
+      <path d="M1134 241 H1235 Q1239 241 1238 245 L1234 267 Q1234 270 1230 270 H1160 L1153 308 H1216 Q1220 308 1219 312 L1215 333 Q1215 336 1211 336 H1149 L1140 392 Q1140 396 1136 396 H1109 Q1105 396 1105 392 L1129 245 Q1130 241 1134 241 Z"/>
+      <path d="M1261 233 H1287 Q1291 233 1291 237 L1263 392 Q1263 396 1259 396 H1233 Q1229 396 1230 392 L1257 237 Q1258 233 1261 233 Z"/>
+      <path id="letter-o" fill-rule="evenodd" d="
+        M 1355 277
+        C 1390 277 1416 300 1416 332
+        C 1416 369 1385 398 1345 398
+        C 1310 398 1286 375 1286 344
+        C 1286 306 1316 277 1355 277 Z
+        M 1354 305
+        C 1335 305 1319 322 1319 342
+        C 1319 359 1331 370 1348 370
+        C 1368 370 1383 353 1383 333
+        C 1383 317 1372 305 1354 305 Z"/>
+      <path id="w-glow" d="M1669 338 C1711 282 1748 274 1776 287 C1800 298 1814 317 1830 317"
+        fill="none" stroke="url(#tip-light)" stroke-width="24" filter="url(#tip-glow)"/>
+      <path id="letter-w" fill="url(#w-gradient)" d="
+        M 1415 285
+        C 1421 277 1434 276 1442 282
+        C 1457 293 1461 326 1473 354
+        C 1477 364 1482 367 1488 356
+        C 1500 334 1514 294 1534 286
+        C 1554 278 1569 289 1578 311
+        C 1587 333 1594 365 1609 368
+        C 1629 372 1651 334 1674 310
+        C 1701 281 1726 269 1750 269
+        C 1784 269 1807 304 1833 318
+        C 1801 316 1774 288 1751 289
+        C 1729 290 1710 303 1687 330
+        C 1663 358 1645 400 1609 400
+        C 1578 400 1564 372 1553 339
+        C 1548 323 1545 316 1541 317
+        C 1534 319 1526 343 1512 368
+        C 1502 386 1493 398 1478 398
+        C 1454 398 1443 376 1435 348
+        C 1429 327 1427 307 1418 302
+        C 1411 297 1410 291 1415 285 Z"/>
+    </g>
+  </g>
+</svg>

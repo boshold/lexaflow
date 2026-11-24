@@ -11,6 +11,7 @@ pnpm lint        # oxlint in every package
 pnpm build       # build every package (tsdown)
 pnpm typecheck   # packages, tests, consumer and compat suites
 pnpm test:ci     # unit and integration tests plus the compat suite
+pnpm test:coverage  # statements, branches, functions and lines for each package
 ```
 
 `pnpm test:ci` loads `tests/setup/offline.mjs`. It refuses live tests and blocks TCP connections except to loopback ports a test declares in `LEXAFLOW_TEST_LOOPBACK_PORTS`, so the suite makes no provider calls. CI runs `pnpm build` before the tests.
@@ -35,9 +36,9 @@ Setting only one of them is an error. The scripts also need `bash`, `ps` and `ss
 
 ## Mutation testing
 
-`pnpm test:mutation` runs [Stryker](https://stryker-mutator.io) over the library core: the checks, the message gate, `qa`, the lock coordinator, transactions and recovery, the cost model and the config defaults (the list is in `packages/lexaflow-library/stryker.config.mjs`). It changes the code in small ways and reports the changes no test notices. A full run takes about 30 minutes and writes `packages/lexaflow-library/reports/mutation/index.html`.
+Run `pnpm test:mutation` for all three packages. The library suite mutates translation checks, message validation, lock recovery, AI planning, cost estimates, and config. It skips mutations that Stryker classifies as static. The CLI suite mutates command option schemas and log level selection, including static definitions. The Nuxt suite mutates the full module. Each package lists its scope in `stryker.config.mjs`.
 
-The run is not part of pull request CI. The `Mutation` workflow runs it every Monday and on demand, uploads the report, and fails when the score drops below 70% (74.6% in November 2026). If a run crashes, delete `.stryker-tmp` in the repo root before running the tests again.
+Node 26 CI requires 90% statement, branch, function and line coverage in each package. Mutation tests run weekly, on demand, and before publication. Each suite must detect at least 90% of scorable mutants. Open `reports/mutation/index.html` inside any package to inspect surviving mutations and uncovered code.
 
 ## Release validation
 
@@ -64,3 +65,23 @@ The tested Nuxt 4.5.1 CLI uses `@nuxt/cli` 3.37.0 and Listhen 1.10.1, whose SIGI
 Subscription runners currently require POSIX process groups on Linux or macOS; Windows fails before native startup. Both use an empty temporary working directory and exclude API keys, Node startup code and ambient proxy/CA overrides from child environments. Claude disables user/project setting sources, hooks, plugins, skills, MCP and ordinary tools, while retaining the SDK's structured-output helper. It verifies subscription account information before sending the prompt. Codex starts in the temporary directory with a temporary `HOME` and `CODEX_HOME`; only `auth.json` links to the configured vendor auth location. This requires file-backed Codex authentication; keyring-only logins are unsupported and fail authentication rather than falling back to API access. For a keyring-only setup, configure the vendor option `cli_auth_credentials_store = "file"` and sign in explicitly with `codex login` before rerunning Lexaflow. Lexaflow never extracts keyring credentials or runs login automatically. Its read-only sandbox disables tool network access and web search; the subscription service still needs network access. The login method is forced to ChatGPT. Unexpected tool events abort the batch.
 
 Lexaflow owns the native process handles and POSIX groups. Shutdown sends SIGTERM, escalates to SIGKILL within the original shutdown interval, and awaits native exit. Codex uses the pinned SDK's public executable override through a temporary byte bridge; cleanup also observes that bridge's exit. Controlled fake executables under the actual pinned SDKs test startup settings, cancellation, failures and noncooperative children without vendor generation. These tests do not certify every vendor configuration. Managed administrator settings/hooks, processes that detach from the owned group and uninterruptible OS processes remain outside this boundary. Claude can use its vendor auth/config storage; Codex auth refresh can reach the linked auth file. Vendor diagnostics and managed state outside the working directory may persist. This is not a universal OS sandbox or a zero-persistence mode. Recheck these controls and process tests on each SDK upgrade.
+
+## Release checks for 0.10.1
+
+Run the release workflow with `bump=patch` and `dry-run=true` on the candidate commit. Check the proposed version is 0.10.1. The installed consumer suite exercises the README against local tarballs. After publishing, repeat the install and credential-free quick start in a clean consumer repository with read access to all three packages before announcing the release.
+
+### Human translation review
+
+Use Node 26 and the clean, versioned patch release checkout. Retain its commit and the exact tarballs used to prepare the consumers. Generate and score from this same checkout. Build the packages, then prepare the installed consumers and Nuxt runtime as described above. The release-quality runner uses the installed library and the frozen 24-group German corpus. It generates English, Polish and Japanese with Anthropic Haiku, with glossary guidance, temperature 0.2, prompt caching off and a second Haiku pass to review wording. The release run uses CLDR pipe plurals, both Vue runtime profiles and a separate $10 Haiku ledger that stops admitting requests at $8. Set `ANTHROPIC_API_KEY` and set `LEXAFLOW_RELEASE_BUDGET_USD=10` only after the release owner approves that allowance.
+
+```sh
+node tests/compat/live/release-quality.ts generate
+```
+
+The command prints the run directory after both runtime profiles pass. Give each independent reviewer their target language file and the [scoring rubric](../tests/compat/assessment/prompts/lexaflow-linguistic-v1.md). Keep generation metadata with the release owner. Each reviewer returns one JSON object with their identifier in `reviewer`, `independent: true`, and an `assessments` array. Each row carries the supplied `opaqueId`, integer scores from 1 to 5 for `meaning`, `terminology`, and `naturalness` under `scores`, a short `rationale`, and `criticalErrors` (an empty array or objects with a rubric `code` and `reason`).
+
+```sh
+node tests/compat/live/release-quality.ts score "$RUN_DIR" en-review.json pl-review.json ja-review.json
+```
+
+Archive the generation record, reviewer responses, assessment history and per-language score report with the candidate commit. Each language needs all 24 human assessments, meaning and terminology scores of at least 4, naturalness of at least 3 per group and 4 on average, and zero unresolved critical errors. The scorer checks the commit, package version and tarball hash against the prepared consumer before it imports reviews. Review item IDs are scoped to that release and candidate output. Submit partial reviews across calls. Each invocation checks all input files before saving ratings. The score report includes the verified release identity and exits nonzero until all three languages pass. The release also requires 95/100 across the 72 human ratings, weighting meaning, terminology and naturalness equally. After a correction, regenerate and assess the final candidate bytes before publishing.

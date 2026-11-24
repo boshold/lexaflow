@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { totalEstimate, type AdapterEstimate, type AdapterUsage, type TranslateResult } from '@bosdev/lexaflow-library'
-import { formatEntryId, renderAcceptedEchoes, renderBatchEstimate, renderBatchRun, renderBatchSizeChanges, renderCollapsedForms, renderDroppedForms, renderRepairedEncoding, renderReviewFlagged, renderBudgetLine, renderEstimate, renderPendingGroups, renderStop, renderUsage, stopExitCode } from '../../src/cli/report.js'
+import { formatEntryId, renderAcceptedEchoes, renderBatchEstimate, renderBatchRun, renderBatchSizeChanges, renderCollapsedForms, renderDroppedForms, renderRepairedEncoding, renderReviewFlagged, renderBudgetLine, renderEstimate, renderPendingGroups, renderStop, renderUsage, reportContext, stopExitCode } from '../../src/cli/report.js'
 import { translationResult } from '../helpers/group-engine.js'
 
 const usage = (overrides: Partial<AdapterUsage> = {}): AdapterUsage => ({
@@ -331,5 +331,31 @@ describe('Message Batches reports', () => {
       .toBe('Batch: 4 request(s) resumed, 2 answered from results, 2 result(s) no longer needed, batch cost $0.00 for all billed results (in the total), $0.21 counted by an earlier run')
     expect(renderStop(translationResult({ stopped: { reason: 'batch', message: 'Batch msgbatch_1 still running after 60 min', pending: 3 }, pending: 3 })))
       .toBe('Stopped: Batch msgbatch_1 still running after 60 min. 0 translated, 3 pending.')
+  })
+})
+
+
+describe('usage reports with incomplete provider metadata', () => {
+  it('distinguishes unknown prices from free work in ranges and batch estimates', () => {
+    const total = estimate({ range: { low: null, high: null, mid: null, calibrated: true } })
+    expect(renderEstimate({ perLocale: {}, total }, { provider: 'other', tier: 'paid' }))
+      .toContain('Range total: unknown (unknown–unknown, calibrated from 0 items)')
+    for (const [price, batchPrice] of [[null, 1], [1, null]] as const) {
+      const rendered = renderBatchEstimate(estimate({ requests: 3, paidEquivalentUsd: price, batch: { requests: 2, paidEquivalentUsd: batchPrice } }))
+      expect(rendered).toContain('synchronous follow-ups 1 request(s) n/a')
+    }
+    const counts = { succeeded: 0, errored: 0, canceled: 0, expired: 0, dropped: 0, unused: 0 }
+    expect(renderBatchRun(translationResult({ batch: { counts, costUsd: null, submitted: 0, resumed: 0, replayable: 0 } }))).toBeUndefined()
+    expect(renderBatchRun(translationResult({ batch: { counts, costUsd: null, submitted: 1, resumed: 0, replayable: 0 } }))).toContain('batch cost n/a')
+  })
+
+  it('infers bare and namespaced models and respects the observed billing tier', () => {
+    expect(reportContext(undefined, 'mistral-large', 'subscription')).toEqual({ provider: 'mistral', tier: 'subscription' })
+    expect(reportContext(undefined, 'custom/model', undefined)).toEqual({ provider: 'custom', tier: 'free' })
+    expect(reportContext(undefined, 'claude-haiku-5-5', undefined)).toEqual({ provider: 'anthropic', tier: 'paid' })
+    expect(reportContext(undefined, 'claude-haiku-5-5', 'subscription').provider).toBe('claude-code')
+    expect(reportContext(undefined, 'o3', 'paid').provider).toBe('openai')
+    expect(reportContext(undefined, 'gpt-6-luna', 'subscription').provider).toBe('codex')
+    expect(renderStop(translationResult())).toBe('')
   })
 })

@@ -17,7 +17,10 @@ export default defineConfig({
     include: [
       'tests/unit/**/*.test.ts',
       // The lock core is tested on the file system here; the unit suite barely reaches it
-      ...['lock-coordinator', 'group-transaction', 'transaction-recovery', 'recovery-scope', 'coherent-read', 'guard-liveness']
+      ...['lock-coordinator', 'group-transaction', 'transaction-recovery', 'recovery-scope', 'coherent-read', 'guard-liveness',
+        'leftover-fixture', 'grouped-review', 'term-notes', 'fused-links',
+        'output-path-pattern', 'leaf-to-namespace', 'estimate-calibration-fixture', 'count-label-upgrade', 'pending-groups',
+        'group-lock-merge', 'source-import', 'plural-edge-whitespace', 'reset-lock-scope', 'write-failure-isolation', 'plural-profile-runtime']
         .map(name => `tests/integration/${name}.test.ts`),
     ],
     exclude: [...configDefaults.exclude, 'tests/live/**', 'tests/unit/core/encoding-sweep.test.ts'],

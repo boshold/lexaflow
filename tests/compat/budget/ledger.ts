@@ -24,8 +24,10 @@ function cellFilename(cellId: string): string { return `${createHash('sha256').u
 export class BudgetStore {
   readonly directory: string
   readonly ledgerId: string
-  constructor(directory = validationStateDirectory, ledgerId = 'lexaflow-validation-2026-11') {
+  readonly authorizedUsd: 10 | 20
+  constructor(directory = validationStateDirectory, ledgerId = 'lexaflow-validation-2026-11', authorizedUsd: 10 | 20 = 20) {
     IdentifierSchema.parse(ledgerId)
+    this.authorizedUsd = authorizedUsd
     this.ledgerId = ledgerId
     this.directory = resolve(directory)
   }
@@ -39,7 +41,7 @@ export class BudgetStore {
       if (files.some(name => name !== 'ledger.json.lexaflow-write' && !/^ledger\.json\.lexaflow-write\.[0-9a-f-]{36}\.stage$/.test(name))) throw new BudgetError('BUDGET_AMBIGUOUS_INITIALIZATION')
       await durableJson(join(this.directory, 'identity.json'), { version: 1, ledgerId: this.ledgerId }, true)
       await syncDirectory(this.directory)
-      const ledger = SharedBudgetLedgerSchema.parse({ version: 1, ledgerId: this.ledgerId, authorizedUsd: 20, admissionUsd: 18, reserveUsd: 2, entries: [] })
+      const ledger = SharedBudgetLedgerSchema.parse({ version: 1, ledgerId: this.ledgerId, authorizedUsd: this.authorizedUsd, admissionUsd: this.authorizedUsd - 2, reserveUsd: 2, entries: [] })
       await mkdir(join(this.directory, 'cells'), { mode: 0o700 })
       await this.writeUnlocked(ledger)
       return ledger
@@ -49,7 +51,7 @@ export class BudgetStore {
     try {
       const identity = LedgerIdentitySchema.parse(JSON.parse(await readFile(join(this.directory, 'identity.json'), 'utf8')))
       const ledger = SharedBudgetLedgerSchema.parse(JSON.parse(await readFile(join(this.directory, 'ledger.json'), 'utf8')))
-      if (identity.ledgerId !== this.ledgerId || ledger.ledgerId !== this.ledgerId) throw new BudgetError('BUDGET_IDENTITY_MISMATCH')
+      if (ledger.authorizedUsd !== this.authorizedUsd || identity.ledgerId !== this.ledgerId || ledger.ledgerId !== this.ledgerId) throw new BudgetError('BUDGET_IDENTITY_MISMATCH')
       const files = await readdir(this.directory)
       if (files.some(name => name.startsWith('pending-'))) throw new BudgetError('BUDGET_AMBIGUOUS_WRITE')
       const cells = await this.cellsUnlocked()
@@ -84,7 +86,7 @@ export class BudgetStore {
       await operation(ledger, cellId => this.cellUnlocked(cellId))
       SharedBudgetLedgerSchema.parse(ledger)
       if (ledger.entries.slice(before.entries.length).some(entry => entry.state !== 'reserved' || entry.knownChargedUsd !== 0)) throw new BudgetError('BUDGET_HISTORY_CHANGED')
-      if (ledger.ledgerId !== before.ledgerId || ledger.entries.length < before.entries.length) throw new BudgetError('BUDGET_HISTORY_CHANGED')
+      if (ledger.authorizedUsd !== before.authorizedUsd || ledger.ledgerId !== before.ledgerId || ledger.entries.length < before.entries.length) throw new BudgetError('BUDGET_HISTORY_CHANGED')
       for (const [index, previous] of before.entries.entries()) {
         const current = ledger.entries[index]
         if (current === undefined) throw new BudgetError('BUDGET_HISTORY_CHANGED')
@@ -102,7 +104,7 @@ export class BudgetStore {
     const cells: BudgetCell[] = []
     for (const name of await readdir(join(this.directory, 'cells'))) {
       const cell = CellSchema.parse(JSON.parse(await readFile(join(this.directory, 'cells', name), 'utf8')))
-      if (name !== cellFilename(cell.cellId) || cells.some(row => row.cellId === cell.cellId || (row.tool === cell.tool && row.provider === cell.provider && row.model === cell.model))) throw new BudgetError('BUDGET_CELL_CORRUPT')
+      if (name !== cellFilename(cell.cellId) || cells.some(row => row.cellId === cell.cellId || (this.ledgerId !== 'release-haiku' && row.tool === cell.tool && row.provider === cell.provider && row.model === cell.model))) throw new BudgetError('BUDGET_CELL_CORRUPT')
       cells.push(cell)
     }
     return cells
@@ -125,7 +127,7 @@ export class BudgetStore {
         if (cell.tool !== desired.tool || cell.provider !== desired.provider || cell.model !== desired.model || cell.maxRequests !== desired.maxRequests) throw new BudgetError('BUDGET_CELL_IDENTITY_MISMATCH')
         return cell
       } catch (error) { if (!missing(error)) throw error }
-      if ((await this.cellsUnlocked()).some(cell => cell.tool === desired.tool && cell.provider === desired.provider && cell.model === desired.model)) throw new BudgetError('BUDGET_CELL_ALIAS_REFUSED')
+      if (this.ledgerId !== 'release-haiku' && (await this.cellsUnlocked()).some(cell => cell.tool === desired.tool && cell.provider === desired.provider && cell.model === desired.model)) throw new BudgetError('BUDGET_CELL_ALIAS_REFUSED')
       await durableJson(join(this.directory, 'cells', cellFilename(desired.cellId)), desired, true)
       await syncDirectory(join(this.directory, 'cells'))
       return desired

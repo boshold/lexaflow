@@ -1,6 +1,17 @@
 # CI translation
 
-Use separate translation jobs to fill absent messages. Both recipes preserve every present target value, including English in the dedicated run. The templates in [examples/ci](../examples/ci/) are inactive; this repository's tests use deterministic fake providers and make no paid translation calls.
+## Check translations on pull requests
+
+Commit the scoped registry settings from [Install](../README.md#install). Grant the consumer repository read access to the GitHub packages. In your trusted workflow, grant `contents: read` and `packages: read` and set `NODE_AUTH_TOKEN: ${{ github.token }}` on the frozen install step. Use the Node and pnpm versions pinned by your project.
+
+After installation, run these steps without provider credentials:
+
+```sh
+pnpm exec lexaflow qa
+pnpm exec lexaflow translate --check
+```
+
+QA reports invalid output. The completeness check exits 3 when translations are pending and 0 when current. To generate missing translations in CI, adapt the [trusted workflow templates](../examples/ci/).
 
 ## Configure the consumer
 

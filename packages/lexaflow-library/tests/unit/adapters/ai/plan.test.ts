@@ -49,3 +49,19 @@ describe('RequestPlanner', () => {
     expect(flagged.instructions).not.toBe(review.instructions)
   })
 })
+
+it('reuses shared instructions and caches a separate set for each configured locale', () => {
+  expect(planner.instructionsFor('de')).toBe(planner.instructionsFor('fr'))
+  const localized = new RequestPlanner({ ...config, customInstructions: {
+    de: ['Use German terminology'], fr: ['Use French terminology'],
+  } }, {}, { translation: 'translator', review: 'reviewer' })
+  const german = localized.instructionsFor('de')
+  const french = localized.instructionsFor('fr')
+  expect(localized.instructionsFor('de')).toBe(german)
+  expect(french).not.toBe(german)
+  for (const text of Object.values(german)) {
+    expect(text).toContain('Use German terminology')
+    expect(text).not.toContain('Use French terminology')
+  }
+  expect(localized.translation(batch, { ...scope, targetLocale: 'fr' }).instructions).toContain('Use French terminology')
+})

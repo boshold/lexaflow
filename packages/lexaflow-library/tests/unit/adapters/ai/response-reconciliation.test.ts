@@ -49,6 +49,15 @@ describe('provider response identities', () => {
     expect(rows.unknown).toEqual(['other'])
   })
 
+  it('keeps an id refused after a third model row and reports each unknown id once', () => {
+    const ids = ['unknown', '1', '', '1', '2', 'unknown', '1', '']
+    const result = reconcileRows(['1', '2', '3'], ids.map((id, index) => ({ id, text: 'row ' + index })))
+    expect([...result.accepted]).toEqual([['2', { id: '2', text: 'row 4' }]])
+    expect([...result.refused]).toEqual([['1', 'duplicate id in model output']])
+    expect(result.missing).toEqual(['3'])
+    expect(result.unknown).toEqual(['unknown', ''])
+  })
+
   it('withholds an ambiguous row while retaining an unrelated valid translation', async () => {
     const { adapter } = fixture([{ json: { items: [{ id: '1', text: 'Einstellungen öffnen' }, { id: '1', text: 'Einstellungen starten' }, { id: '2', text: 'Einstellungen schließen' }] } }])
     const result = await adapter.translateBatch(request)

@@ -95,7 +95,7 @@ function lettersPattern(letters: readonly string[]): string {
 
 function stemPattern(letters: readonly string[], rule: StemRule): string {
   if (letters.length <= SHORT_TERM) return `${lettersPattern(letters)}\\p{L}{0,${DEFAULT_ADDED}}`
-  const stemLength = letters.length > rule.minStem ? Math.max(rule.minStem, letters.length - rule.dropped) : letters.length
+  const stemLength = Math.min(letters.length, Math.max(rule.minStem, letters.length - rule.dropped))
   const dropped = letters.length - stemLength
   return `${lettersPattern(letters.slice(0, stemLength))}\\p{L}{0,${dropped + rule.added}}`
 }

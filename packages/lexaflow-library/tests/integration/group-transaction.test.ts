@@ -5,10 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { buildDefaultConfig } from '../../src/config/defaults.js'
 import { buildRuntimeGroups } from '../../src/core/runtime-groups.js'
 import { buildSourceCatalog } from '../../src/core/source-catalog.js'
-import { emitGroupedDocument } from '../../src/emitters/grouped.js'
+import { emitGroupedDocument, type RuntimeValue } from '../../src/emitters/grouped.js'
 import { withWriteResources, writeResourceGuardPath, type WriteLease } from '../../src/lock/coordinator.js'
 import { emptyGroupLock, parseGroupLock, serializeGroupLock, withGroupTarget } from '../../src/lock/v8-codec.js'
-import { commitGroupTransaction, transactionJournalPath, TransactionJournalSchema } from '../../src/lock/transaction.js'
+import { commitGroupTransaction, renderRuntimeOutput, transactionJournalPath, TransactionJournalSchema, type TransactionPrune, type RuntimeTransactionOutput } from '../../src/lock/transaction.js'
 import type { TargetState } from '../../src/lock/v8-schema.js'
 import { createGroupId } from '../../src/utils/identity.js'
 
@@ -193,6 +193,19 @@ describe('recoverable grouped transactions', () => {
     await expect(fs.readFile(transactionJournalPath(lock))).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
+  it('commits a changed output beside an unchanged output with no journal entry', async () => {
+    const { plan, output, lock } = await fixture()
+    const unchanged = path.join(root, 'fr.json')
+    await fs.writeFile(unchanged, 'original')
+    const selected = { kind: 'authoring', snapshot: await snapshot(unchanged), bytes: 'original' } as const
+    const prepared: string[] = []
+    expect(await commitGroupTransaction({ ...plan, outputs: [...plan.outputs, selected], barrier: (point, journal) => {
+      if (point === 'prepared') prepared.push(...journal.resources.map(resource => resource.path))
+    } })).toMatchObject({ changed: true, revision: 1 })
+    expect(prepared).toEqual([output, lock])
+    expect(await fs.readFile(unchanged, 'utf8')).toBe('original')
+  })
+
   it('writes a real runtime value change and advances revision despite noncanonical original formatting', async () => {
     const { plan, lock, output } = await fixture()
     await fs.writeFile(output, '{"greeting":"Old"}')
@@ -319,6 +332,43 @@ describe('recoverable grouped transactions', () => {
     await expect(fs.readFile(transactionJournalPath(lock))).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
+  it('preserves a journal stage owned by another writer after an exclusive-create collision', async () => {
+    const { file, plan } = await standalone('original', 'replacement')
+    const journal = transactionJournalPath(file)
+    const open = fs.open.bind(fs)
+    let foreignStage = ''
+    const fault = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+      const target = String(args[0])
+      if (target.startsWith(journal + '.') && target.endsWith('.stage')) {
+        foreignStage = target
+        await fs.writeFile(target, 'foreign bytes', { flag: 'wx' })
+      }
+      return open(...args)
+    })
+    try { await expect(commitGroupTransaction(plan)).rejects.toMatchObject({ code: 'EEXIST' }) }
+    finally { fault.mockRestore() }
+    expect(await fs.readFile(foreignStage, 'utf8')).toBe('foreign bytes')
+    expect(await fs.readFile(file, 'utf8')).toBe('original')
+    expect((await fs.readdir(root)).sort()).toEqual([path.basename(file), path.basename(foreignStage)].sort())
+  })
+
+  it('preserves an existing journal when the preflight read fails', async () => {
+    const { file, plan } = await standalone('original', 'replacement')
+    const journal = transactionJournalPath(file)
+    await fs.writeFile(journal, 'interrupted transaction')
+    const read = fs.readFile.bind(fs)
+    const fault = Object.assign(new Error('Journal read failed'), { code: 'EIO' })
+    const monitor = vi.spyOn(fs, 'readFile').mockImplementation(async (...args) => {
+      if (args[0] === journal) throw fault
+      return read(...args)
+    })
+    try { await expect(commitGroupTransaction(plan)).rejects.toBe(fault) }
+    finally { monitor.mockRestore() }
+    expect(await fs.readFile(file, 'utf8')).toBe('original')
+    expect(await fs.readFile(journal, 'utf8')).toBe('interrupted transaction')
+    await expect(commitGroupTransaction(plan)).rejects.toMatchObject({ code: 'RECOVERY_REQUIRED', file: journal })
+  })
+
   it('retains journal, prior bytes and stages after replacement interruption', async () => {
     const { plan, output, lock } = await fixture()
     const before = '{"greeting":"Old"}\n'
@@ -368,6 +418,15 @@ describe('recoverable grouped transactions', () => {
     await expect(fs.readFile(lock)).rejects.toMatchObject({ code: 'ENOENT' })
     await commitGroupTransaction({ ...plan, outputs: [{ kind: 'runtime', snapshot: captured, groups, values: new Map([[second.id, 'Second'], [third.id, 'Third']]) }] })
     expect(JSON.parse(await fs.readFile(output, 'utf8'))).toEqual({ list: ['Existing', 'Second', 'Third'] })
+  })
+
+  it('creates a missing locale output even when pruning an absent orphan key', async () => {
+    const { plan, output } = await fixture()
+    const target = plan.outputs[0]
+    if (target?.kind !== 'runtime') throw new Error('Missing runtime output')
+    expect(await commitGroupTransaction({ ...plan, outputs: [{ ...target, prunes: [{ kind: 'property', path: ['obsolete'] }] }] }))
+      .toMatchObject({ changed: true, revision: 1 })
+    expect(JSON.parse(await fs.readFile(output, 'utf8'))).toEqual({ greeting: 'Hello' })
   })
 
   it('prunes a whole orphan property while preserving unrelated values', async () => {
@@ -466,4 +525,161 @@ describe('group transaction runtime', () => {
     expect(total).toBeLessThan(20_000)
     console.info(`group transaction: 6 locales over 5,000 groups in ${Math.round(total)} ms (${elapsed.map(Math.round).join(', ')})`)
   }, 60_000)
+})
+
+describe('transaction preflight', () => {
+  it('requires one authoring output for a standalone transaction', async () => {
+    const { plan, file } = await standalone()
+    const output = { kind: 'authoring', snapshot: await snapshot(file), bytes: 'updated' } as const
+    for (const invalid of [
+      { ...plan, locale: 'de' }, { ...plan, outputs: [] }, { ...plan, outputs: [output, output] },
+      { ...plan, outputs: [{ kind: 'runtime', snapshot: output.snapshot, groups: [], values: new Map<string, string>() } as const] },
+    ]) {
+      await expect(commitGroupTransaction(invalid)).rejects.toMatchObject({
+        code: 'TRANSACTION_INVALID', file: '', message: 'TRANSACTION_INVALID : Standalone import requires exactly one authoring destination',
+      })
+    }
+    expect(await fs.readdir(root)).toEqual([])
+  })
+
+  it('rejects runtime groups belonging to another file or locale before writing', async () => {
+    const { plan, groups, output, lock } = await fixture({ greeting: 'Hallo', farewell: 'Tschüss' })
+    const [valid, group] = groups
+    if (!valid || !group) throw new Error('Missing runtime groups')
+    for (const wrong of [{ ...group, outputPath: lock }, { ...group, locale: 'fr' }]) {
+      await expect(commitGroupTransaction({ ...plan, outputs: [{ kind: 'runtime', snapshot: await snapshot(output),
+        groups: [valid, wrong], values: new Map([[group.id, 'Updated']]) }] })).rejects.toMatchObject({
+        file: output, code: 'TRANSACTION_INVALID', message: `TRANSACTION_INVALID ${output}: Runtime groups must match the output and selected locale`,
+      })
+    }
+    expect(await fs.readdir(root)).toEqual(['de.json'])
+  })
+
+  it('requires distinct destinations and reserves the journal against source inputs', async () => {
+    const { plan, output, lock } = await fixture()
+    const journal = transactionJournalPath(lock)
+    await expect(commitGroupTransaction({ ...plan, outputs: [...plan.outputs, ...plan.outputs] })).rejects.toMatchObject({
+      code: 'TRANSACTION_INVALID', file: '', message: 'TRANSACTION_INVALID : Output and project lock resources must be distinct',
+    })
+    await expect(commitGroupTransaction({ ...plan, sources: [await snapshot(journal)] })).rejects.toMatchObject({
+      code: 'TRANSACTION_INVALID', file: journal, message: `TRANSACTION_INVALID ${journal}: Transaction journal cannot overlap an input or destination`,
+    })
+    await expect(fs.readFile(output)).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(fs.readFile(lock)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('copies binary authoring data and preserves its exact bytes', async () => {
+    const { plan, file } = await standalone()
+    const bytes = Uint8Array.from([0, 0x7f, 0xff])
+    await commitGroupTransaction({ ...plan, outputs: [{ kind: 'authoring', snapshot: await snapshot(file), bytes }] })
+    expect(await fs.readFile(file)).toEqual(Buffer.from(bytes))
+    expect((await commitGroupTransaction({ ...plan, outputs: [{ kind: 'authoring', snapshot: await snapshot(file), bytes }] })).changed).toBe(false)
+  })
+})
+
+
+describe('runtime pruning', () => {
+  it('checks each typed prune path and leaves the input document intact on failure', async () => {
+    const { output, groups } = await fixture({ catalog: { title: 'Title' }, list: ['One', 'Two'] })
+    const values = new Map(groups.map(group => [group.id, 'Translated']))
+    const props = { kind: 'runtime', snapshot: await snapshot(output), groups, values } as const
+    const conflict = 'Pruned addresses cannot also receive values'
+    const array = 'Array prune requires a complete contiguous tail'
+    const property = 'Property prune requires an object parent; array indices cannot be removed'
+    const cases: [RuntimeValue, TransactionPrune, string][] = [
+      [{ catalog: { title: 'saved' } }, { kind: 'property', path: ['catalog'] }, conflict],
+      [{ catalog: { title: 'saved' } }, { kind: 'property', path: ['catalog', 'title'] }, conflict],
+      [{ old: null }, { kind: 'property', path: ['old', 'child'] }, property],
+      [{ old: ['text'] }, { kind: 'property', path: ['old', 0] }, property],
+      [{ old: ['text'] }, { kind: 'property', path: ['old', 'child'] }, property],
+      [{}, { kind: 'property', path: ['missing', 'child'] }, property],
+      [{}, { kind: 'array-tail', path: ['old'], length: 0 }, array],
+      [{ old: [] }, { kind: 'array-tail', path: ['old', 'child'], length: 0 }, array],
+      [{ old: {} }, { kind: 'array-tail', path: ['old'], length: 0 }, array],
+      [{ old: ['x'] }, { kind: 'array-tail', path: ['old'], length: 2 }, array],
+      [{ list: ['one', 'two'] }, { kind: 'array-tail', path: ['list'], length: 1 }, conflict],
+    ]
+    for (const [document, prune, reason] of cases) {
+      const saved = structuredClone(document)
+      expect(() => renderRuntimeOutput(document, { ...props, prunes: [prune] })).toThrow(`TRANSACTION_INVALID ${output}: ${reason}`)
+      expect(document).toEqual(saved)
+    }
+  })
+
+  it('removes empty ancestors only for incoming scalar replacements and keeps unrelated branches', async () => {
+    const { output, groups } = await fixture({ tile: 'Tile' })
+    const original = { tile: { summary: { title: 'Title', sub: 'Sub' } }, foo: { bar: 'old' }, stay: {} }
+    const options: RuntimeTransactionOutput = { kind: 'runtime', snapshot: await snapshot(output), groups,
+      values: new Map(groups.map(group => [group.id, 'New'])), prunes: [
+        { kind: 'property', path: ['foo', 'bar'] }, { kind: 'property', path: ['tile', 'summary', 'title'] },
+        { kind: 'property', path: ['tile', 'summary', 'sub'] },
+      ] }
+    expect(renderRuntimeOutput(original, options)).toEqual({ tile: 'New', foo: {}, stay: {} })
+    expect(renderRuntimeOutput(original, { ...options, values: new Map() })).toEqual({ tile: { summary: {} }, foo: {}, stay: {} })
+    expect(original.tile.summary).toEqual({ title: 'Title', sub: 'Sub' })
+    expect(() => renderRuntimeOutput(original, { ...options, prunes: options.prunes!.slice(0, 2) })).toThrow('Replacing a container requires an explicit complete shape plan')
+  })
+
+  it('allows an overlapping ancestor prune only for an actual blocking leaf', async () => {
+    const { output, groups } = await fixture({ catalog: { item: { label: 'Title' } } })
+    const opts: RuntimeTransactionOutput = { kind: 'runtime', snapshot: await snapshot(output), groups,
+      values: new Map(groups.map(group => [group.id, 'New'])), prunes: [{ kind: 'property', path: ['catalog', 'item'] }] }
+    expect(renderRuntimeOutput({ catalog: { item: 'Old label' } }, opts)).toEqual({ catalog: { item: { label: 'New' } } })
+    for (const invalid of [{ catalog: {} }, { catalog: 'Old' }]) {
+      expect(() => renderRuntimeOutput(invalid, opts)).toThrow('Pruned addresses cannot also receive values')
+    }
+  })
+
+  it('allows a selected group before the tail boundary and ignores unselected writes beyond it', async () => {
+    const { output, groups } = await fixture({ items: ['one', 'two'] })
+    const first = groups.find(group => group.runtimeKey[1] === 0)!
+    const before = { items: ['old first', 'old second'] }
+    const rendered = renderRuntimeOutput(before, { kind: 'runtime', snapshot: await snapshot(output), groups,
+      values: new Map([[first.id, 'new first']]), prunes: [{ kind: 'array-tail', path: ['items'], length: 1 }] })
+    expect(rendered).toEqual({ items: ['new first'] })
+    expect(before.items).toEqual(['old first', 'old second'])
+  })
+})
+
+it('keeps the destination and journal when staged bytes change before replacement', async () => {
+  const { file, plan } = await standalone('original', 'replacement')
+  await expect(commitGroupTransaction({ ...plan, barrier: async (point, journal) => {
+    if (point === 'before-replace') await fs.writeFile(journal.resources[0]!.stagedPath, 'changed after staging')
+  } })).rejects.toMatchObject({ code: 'RECOVERY_REQUIRED' })
+  expect(await fs.readFile(file, 'utf8')).toBe('original')
+  const journal = await readJournal(file)
+  expect(journal.resources[0]).toMatchObject({ replaced: false, afterHash: hash('replacement') })
+  expect(await fs.readFile(journal.resources[0]!.backupPath!, 'utf8')).toBe('original')
+})
+
+it('renders selected values and empty containers without mutating the input', async () => {
+  const { output, groups } = await fixture({ greeting: 'Hallo' })
+  const original = { greeting: 'Before', nested: { items: ['Old'] } }
+  const options: RuntimeTransactionOutput = {
+    kind: 'runtime', snapshot: await snapshot(output), groups, values: new Map([[groups[0]!.id, 'After']]),
+    containers: [{ path: ['empty'], kind: 'array' }],
+  }
+  expect(renderRuntimeOutput(original, options)).toEqual({ greeting: 'After', nested: { items: ['Old'] }, empty: [] })
+  expect(original).toEqual({ greeting: 'Before', nested: { items: ['Old'] } })
+  expect(renderRuntimeOutput(undefined, options)).toEqual({ greeting: 'After', empty: [] })
+})
+
+it('stops a staged write when the output alias moves to another file', async () => {
+  const { plan, output, lock } = await fixture()
+  const alias = path.join(root, 'selected.json')
+  const other = path.join(root, 'other.json')
+  await fs.writeFile(output, '{}')
+  await fs.writeFile(other, 'untouched')
+  await fs.symlink(output, alias)
+  const request = { ...plan, outputs: [{ kind: 'authoring', snapshot: await snapshot(alias), bytes: 'replacement' } as const] }
+  await expect(commitGroupTransaction({ ...request, barrier: async point => {
+    if (point !== 'staged') return
+    await fs.unlink(alias)
+    await fs.symlink(other, alias)
+  } })).rejects.toMatchObject({ name: 'TransactionError', code: 'TRANSACTION_INVALID', file: '',
+    message: 'TRANSACTION_INVALID : A write resource alias changed after planning' })
+  expect(await fs.readFile(output, 'utf8')).toBe('{}')
+  expect(await fs.readFile(alias, 'utf8')).toBe('untouched')
+  await expect(fs.readFile(lock)).rejects.toMatchObject({ code: 'ENOENT' })
+  expect(await fs.readdir(root)).toEqual(['de.json', 'en.json', 'other.json', 'selected.json'])
 })

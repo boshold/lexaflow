@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { joinForms, textAdmission, verifyItem } from '../../../../src/adapters/ai/verify.js'
+import { firstRefusal, joinForms, textAdmission, verifyItem } from '../../../../src/adapters/ai/verify.js'
 import type { TextChecks, VerifyItemInput } from '../../../../src/adapters/ai/verify.js'
+import type { AdmissionResult } from '../../../../src/core/checks/admission.js'
 import type { EchoOptions } from '../../../../src/core/echo.js'
 import type { ResolvedPluralProfile } from '../../../../src/core/plural-profile.js'
 import type { InterpolationConfig } from '../../../../src/types/config.js'
@@ -549,5 +550,249 @@ describe('AI translation verifier encoding and script checks', () => {
 
   it('accepts a word that mixes Latin and Cyrillic letters', () => {
     expect(failures('Chest AxBxC', 'Сундук ЛxМxН', checks('ru'))).toEqual([])
+  })
+})
+
+describe('plural verifier diagnostics', () => {
+  it('repairs names per occurrence and reports each missing or extra link once per occurrence', () => {
+    const a = '<x id="11">first</x>'
+    const b = '<x id="11">second</x>'
+    const corrupted = '<x id="11">wrong</x>'
+    expect(verify(a + b, corrupted + corrupted)).toEqual({ ok: true, text: a + b })
+    expect(verify('Open $t(nav) $t(nav) $t(nav)', 'Voir $t(nav) $t(help)')).toEqual({
+      ok: false, failures: [
+        { code: 'linked_message', reason: 'linked message $t(nav) missing' },
+        { code: 'linked_message', reason: 'linked message $t(nav) missing' },
+        { code: 'linked_message', reason: 'linked message $t(help) extra' },
+      ],
+    })
+  })
+
+  it('reports swapped raw links and literals for both affected plural forms', () => {
+    const result = verifyItem({ source: "Open $t(nav) {'@'} | Open $t(help) {'#'}",
+      translation: "Voir $t(help) {'#'} | Voir $t(nav) {'@'}", interpolation,
+      pipePluralForms: 2, protectVueI18nSyntax: true })
+    expect(result).toEqual({ ok: false, failures: [
+      { code: 'linked_message', reason: 'linked message $t(nav) missing' },
+      { code: 'linked_message', reason: 'linked message $t(help) extra' },
+      { code: 'literal', reason: "literal {'@'} missing" },
+      { code: 'literal', reason: "literal {'#'} extra" },
+      { code: 'linked_message', reason: 'linked message $t(help) missing' },
+      { code: 'linked_message', reason: 'linked message $t(nav) extra' },
+      { code: 'literal', reason: "literal {'#'} missing" },
+      { code: 'literal', reason: "literal {'@'} extra" },
+    ] })
+  })
+
+  it('orders named forms by target category and explains malformed answers', () => {
+    expect(joinForms([{ category: 'other', text: 'many' }, { category: 'few', text: 'some' },
+      { category: 'one', text: 'single' }], ['one', 'other'], false)).toEqual({ text: 'single | many', dropped: true })
+    const cases: [ModelForms, string][] = [
+      [[], 'no forms list'],
+      [[{ category: 'one', text: 'a' }], 'category other missing'],
+      [[{ category: 'few', text: 'a' }], 'category few is not a category of the target language'],
+      [[{ category: 'other', text: 'a' }, { category: 'other', text: 'b' }], 'category other twice'],
+      [[{ category: 'other', text: ' ' }], 'a form is empty'],
+      [[{ category: 'other', text: 'a | b' }], 'a form contains "|"; give each form its own entry'],
+    ]
+    for (const [forms, problem] of cases) {
+      expect(joinForms(forms, ['one', 'other'], true)).toEqual({ failure: { code: 'plural_forms',
+        reason: `plural forms: ${problem}; return one forms entry for each category (one | other), or one entry other for every count` } })
+    }
+  })
+})
+
+describe('renumbered model placeholders', () => {
+  const first = '<x id="1">name</x>'
+  const second = '<x id="2">date</x>'
+  const source = first + second
+
+  it('repairs each occurrence when a model reuses a new id', () => {
+    const result = verifyItem({ source, interpolation, pipePluralCategories: ['one', 'other'],
+      translation: '<x id="9">name</x><x id="9">date</x>' })
+    expect(result).toEqual({ ok: true, text: first + second })
+  })
+
+  it('rejects an invented name even when it shares a renumbered id with a known name', () => {
+    const unknown = '<x id="9">madeUp</x>'
+    const result = verifyItem({ source, interpolation, pipePluralCategories: ['one', 'other'],
+      translation: '<x id="9">name</x>' + unknown + second })
+    expect(result).toEqual({ ok: false, failures: [{ code: 'tag_extra', reason: `placeholder ${unknown} extra` }] })
+  })
+})
+
+describe('plural profile boundaries', () => {
+  const invalid = { ok: false, failures: [{ code: 'plural_forms', reason: 'plural source does not match its resolved render profile' }] }
+  const base = { source: 'Item', translation: 'Artikel', interpolation, pluralProfile: englishProfile }
+
+  it.each([0, -1, 1.5, 8])('rejects invalid profile size %s', forms => {
+    expect(verifyItem({ ...base, pluralProfile: { ...englishProfile, forms } })).toEqual(invalid)
+  })
+
+  it.each([-1, 0.5, 2])('rejects invalid scalar form index %s', pluralFormIndex => {
+    expect(verifyItem({ ...base, pluralFormIndex })).toEqual(invalid)
+  })
+
+  it('accepts the smallest and largest supported profiles and refuses an unmapped expansion', () => {
+    for (const forms of [1, 7]) {
+      const translation = Array.from({ length: forms }, (_, index) => 'Zahl ' + index).join(' | ')
+      expect(verifyItem({ ...base, countMessage: true, translation, pluralProfile: { ...englishProfile, forms } })).toEqual({ ok: true, text: translation })
+    }
+    expect(verifyItem(base)).toEqual(invalid)
+    expect(verifyItem({ ...base, source: 'Single | Multiple', pluralFormIndex: 0 })).toEqual(invalid)
+    for (const index of [-1, 0.5, 2]) {
+      expect(verifyItem({ ...base, source: 'Single | Multiple', translation: 'Ein | Ein paar | Viele',
+        pluralProfile: { ...englishProfile, forms: 3, sourceFormIndices: [0, index, 1] } })).toEqual(invalid)
+    }
+  })
+
+  it('enforces the source occurrence range independently for every target form', () => {
+    const token = '<x id="10">place</x>'
+    const source = 'One ' + token.repeat(2) + ' | Several ' + token.repeat(3)
+    for (const count of [0, 1, 2, 3, 4, 5]) {
+      const translation = 'Ein ' + token.repeat(2) + ' | Einige ' + token.repeat(count) + ' | Viele ' + token.repeat(3)
+      const result = verifyItem({ source, interpolation, translation, pipePluralForms: 3, pipePluralCategories: ['one', 'few', 'many'] })
+      const missing = count < 2
+      const surplus = count > 3
+      const difference = missing ? 2 - count : count - 3
+      expect(result).toEqual(missing || surplus ? {
+        ok: false,
+        failures: Array.from({ length: difference }, () => ({
+          code: missing ? 'tag_missing' : 'tag_extra', reason: `placeholder ${token} ${missing ? 'missing' : 'extra'}`,
+        })),
+      } : { ok: true, text: translation })
+    }
+  })
+
+  it('reports exact per-slot differences, including names present only in another form', () => {
+    const person = '<x id="11">name</x>'
+    const place = '<x id="12">place</x>'
+    const result = verifyItem({ source: person.repeat(2) + ' | ' + place, translation: place.repeat(2) + ' | ' + place, interpolation, pipePluralForms: 2 })
+    expect(result).toEqual({ ok: false, failures: [
+      { code: 'tag_missing', reason: `placeholder ${person} missing` },
+      { code: 'tag_missing', reason: `placeholder ${person} missing` },
+      { code: 'tag_extra', reason: `placeholder ${place} extra` },
+      { code: 'tag_extra', reason: `placeholder ${place} extra` },
+    ] })
+  })
+})
+
+describe('multi-form answer repair', () => {
+  const base: VerifyItemInput = {
+    source: 'Shelf | Shelves', translation: '', interpolation,
+    forms: [{ category: 'one', text: 'Das BÃ¼cherregal' }, { category: 'other', text: 'Mehrere Regale' }],
+    formCategories: ['one', 'other'], textChecks: { targetLocale: 'de', encoding: true, invisible: true, script: true, allow: [] },
+  }
+
+  it('repairs only affected forms, strips invisible characters and verifies the joined correction', () => {
+    expect(verifyItem(admitted({ ...base, forms: [
+      { category: 'other', text: 'Mehrere\u200b Regale' }, { category: 'one', text: 'Das BÃ¼cherregal' },
+    ] }))).toEqual({ ok: true, text: 'Das Bücherregal | Mehrere Regale', repairedEncoding: true })
+  })
+
+  it('retains the original refusal if the repaired text fails admission', () => {
+    const calls: string[] = []
+    const result = verifyItem({ ...base, admit(text) {
+      calls.push(text)
+      const code = text.includes('Ã') ? 'encoding' : 'quotes'
+      return { ok: false, code, reason: code, disposition: 'retry', failures: [{ code, reason: code, disposition: 'retry' }] }
+    } })
+    expect(result).toEqual({ ok: false, failures: [{ code: 'encoding', reason: 'encoding' }] })
+    expect(calls).toEqual(['Das BÃ¼cherregal | Mehrere Regale', 'Das Bücherregal | Mehrere Regale'])
+  })
+})
+
+describe('verification retry feedback', () => {
+  it('returns the first requested refusal across deduplicated members', () => {
+    const first: AdmissionResult = { ok: false, code: 'script', disposition: 'retry', reason: 'letter', failures: [] }
+    const second: AdmissionResult = { ok: false, code: 'SOURCE_MESSAGE_INVALID', disposition: 'block', reason: 'source', failures: [] }
+    const results = new Map<string, AdmissionResult>([['second', second], ['first', first], ['ok', { ok: true }]])
+    expect(firstRefusal(results, ['absent', 'ok', 'first', 'second'])).toBe(first)
+    expect(firstRefusal(results, ['second', 'first'])).toBe(second)
+    expect(firstRefusal(results, ['ok', 'absent'])).toEqual({ ok: true })
+  })
+
+  it('retains every admission failure in one retry instruction', () => {
+    const quote = 'quotes: ends with ", which the source does not; the quotes are unpaired; keep double quotes in pairs and add none the source does not have'
+    const script = 'script: letters of a script de does not use (梨); write the text in the script of de'
+    expect(textAdmission('A pear', 'Birne 梨"', 'de', {})).toEqual({
+      ok: false, code: 'quotes', disposition: 'retry', reason: quote + '; ' + script,
+      failures: [{ code: 'quotes', reason: quote, disposition: 'retry' }, { code: 'script', reason: script, disposition: 'retry' }],
+    })
+  })
+
+  it('distinguishes a wrong form count with and without an explicit count limit', () => {
+    const source = 'Source | Sources'
+    expect(verifyItem({ source, translation: 'Einzel', pluralProfile: englishProfile, interpolation })).toEqual({
+      ok: false, failures: [{ code: 'plural_forms', reason: 'plural source does not match its resolved render profile' }],
+    })
+    expect(verifyItem({ source, translation: 'A | B | C', countMessage: true, acceptOneForm: true,
+      pipePluralForms: 2, pipePluralCategories: ['one', 'other'], interpolation })).toEqual({
+      ok: false, failures: [{ code: 'plural_forms', reason: 'plural forms: expected 1 or 2 forms (one | other) separated by " | ", got 3' }],
+    })
+    expect(verifyItem({ source, translation: 'A', formCategories: ['one', 'other'], interpolation })).toEqual({
+      ok: false, failures: [{ code: 'plural_forms', reason: 'plural forms: no forms list; return one forms entry for each category (one | other)' }],
+    })
+  })
+
+  it('leaves translated raw literals unprotected only when the calling format permits them', () => {
+    const source = 'One | Other'
+    const translation = "Une {'hi'} | Autres {'a\\'b'}"
+    expect(verifyItem({ source, translation, pipePluralForms: 2, interpolation })).toEqual({ ok: true, text: translation })
+    expect(verifyItem({ source, translation, pipePluralForms: 2, protectVueI18nSyntax: true, interpolation })).toEqual({
+      ok: false, failures: [{ code: 'literal', reason: "literal {'hi'} extra" }, { code: 'literal', reason: "literal {'a\\'b'} extra" }],
+    })
+  })
+
+  it('keeps protected count-like names strict even when the caller lists them as count variables', () => {
+    for (const name of ['count!', '@count']) {
+      const tag = `<x id="13">${name}</x>`
+      expect(verifyItem({ source: tag, translation: 'Eins', pluralFormIndex: 0, pluralProfile: englishProfile,
+        countVariables: [name], interpolation })).toEqual({ ok: false, failures: [{ code: 'tag_missing', reason: `placeholder ${tag} missing` }] })
+    }
+  })
+})
+
+describe('scalar versus projected placeholders', () => {
+  const name = '<x id="1">name</x>'
+  const renumbered = '<x id="21">name</x>'
+  const field = { source: name, translation: renumbered, pluralFormIndex: 0, pluralProfile: englishProfile, interpolation }
+
+  it('remaps a scalar id only for a target with explicit CLDR categories', () => {
+    expect(verifyItem(field)).toEqual({ ok: false, failures: [{ code: 'tag_extra', reason: `placeholder ${renumbered} extra` }] })
+    expect(verifyItem({ ...field, pipePluralCategories: ['one', 'other'] })).toEqual({ ok: true, text: name })
+  })
+
+  it('keeps ordinary one-form messages strict when profile metadata is absent', () => {
+    expect(verifyItem({ source: name, translation: renumbered, interpolation, pipePluralForms: 1, pluralFormIndex: 0 })).toEqual({
+      ok: false, failures: [
+        { code: 'tag_missing', reason: `placeholder ${name} missing` },
+        { code: 'tag_extra', reason: `placeholder ${renumbered} extra` },
+      ],
+    })
+  })
+
+  it('allows a count cloned from another form once only and only for CLDR rendering', () => {
+    const count = '<x id="2">count</x>'
+    const input = { source: name + ' | ' + name + count, translation: name + count + ' | ' + name + count,
+      pluralProfile: englishProfile, interpolation, countVariables: ['count'] }
+    expect(verifyItem(input)).toEqual({ ok: true, text: input.translation })
+    expect(verifyItem({ ...input, translation: name + count + count + ' | ' + name + count })).toEqual({
+      ok: false, failures: Array.from({ length: 2 }, () => ({ code: 'tag_extra', reason: `placeholder ${count} extra` })),
+    })
+    expect(verifyItem({ ...input, pluralProfile: { ...englishProfile, mode: 'source' } })).toEqual({
+      ok: false, failures: [{ code: 'tag_extra', reason: `placeholder ${count} extra` }],
+    })
+  })
+
+  it('enforces lengths on rendered placeholders and trims only the separator whitespace', () => {
+    const source = name + ' | ' + name
+    const translation = name + '  |   ' + name + '!'
+    expect(verifyItem({ source, translation, pipePluralForms: 2, interpolation, maxLength: 8 })).toEqual({
+      ok: false, failures: [{ code: 'max_length', reason: 'text is 9 characters, limit is 8' }],
+    })
+    expect(verifyItem({ source: name, translation: ' ' + name, interpolation, maxLength: 8 })).toEqual({
+      ok: false, failures: [{ code: 'max_length', reason: 'text is 9 characters, limit is 8' }],
+    })
   })
 })

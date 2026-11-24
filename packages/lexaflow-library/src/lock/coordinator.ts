@@ -85,6 +85,7 @@ export function ownerLiveness(owner: OwnerIdentity & { readonly pid: number }, s
   const { pid } = owner
   if (!Number.isSafeInteger(pid) || pid <= 0) return 'unknown'
   if (owner.hostname !== undefined && owner.hostname !== self.hostname) return 'unknown'
+  if (owner.machineId !== undefined && self.machineId !== undefined && owner.machineId !== self.machineId) return 'unknown'
   if (owner.pidNamespace !== undefined && owner.pidNamespace !== self.pidNamespace) return 'unknown'
   const sameBoot = owner.bootId === undefined || self.bootId === undefined || owner.bootId === self.bootId
   if (!sameBoot) return owner.machineId !== undefined && owner.machineId === self.machineId ? 'dead' : 'unknown'
@@ -314,9 +315,8 @@ export async function withWriteResources<T>(
   async function releaseAll(): Promise<void> {
     const cleanup = await Promise.allSettled(releases.reverse().map(release => release()))
     const failure = cleanup.find(result => result.status === 'rejected')
-    if (failure?.status === 'rejected') throw failure.reason
+    if (failure) throw failure.reason
   }
-  let result: T
   try {
     for (const resource of canonical) {
       if (control.signal?.aborted) throw new WriteResourceError(canonical, 'Write acquisition cancelled')
@@ -349,13 +349,7 @@ export async function withWriteResources<T>(
     if (control.signal?.aborted) throw new WriteResourceError(canonical, 'Write acquisition cancelled')
     const lease: WriteLease = { resources: canonical, owner }
     activeLeases.set(lease, { resources: [...canonical], owner: { ...owner }, record })
-    try { result = await operation(lease) }
+    try { return await operation(lease) }
     finally { activeLeases.delete(lease) }
-  } catch (error) {
-    // A release failure wins over the original error
-    await releaseAll()
-    throw error
-  }
-  await releaseAll()
-  return result
+  } finally { await releaseAll() }
 }

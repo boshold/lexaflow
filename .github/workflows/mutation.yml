@@ -1,11 +1,12 @@
 name: Mutation
 
-# Weekly Stryker run over the library core; not part of PR CI.
+# Run the package mutation suites weekly and before publishing.
 
 on:
   schedule:
     - cron: "0 3 * * 1"
   workflow_dispatch:
+  workflow_call:
 
 concurrency:
   group: mutation
@@ -17,6 +18,10 @@ permissions:
 
 jobs:
   mutation:
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [lexaflow-library, lexaflow, lexaflow-nuxt]
     runs-on: vega-ubuntu-2404
     timeout-minutes: 120
     env:
@@ -39,15 +44,19 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ github.token }}
 
+      - name: Build library for package imports
+        if: matrix.package != 'lexaflow-library'
+        run: pnpm --filter @bosdev/lexaflow-library build
+
       - name: Mutation tests
-        run: pnpm test:mutation
+        run: pnpm --filter @bosdev/${{ matrix.package }} test:mutation
 
       - name: Upload report
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: mutation-report
+          name: mutation-report-${{ matrix.package }}
           path: |
-            packages/lexaflow-library/reports/mutation/index.html
-            packages/lexaflow-library/reports/mutation/mutation.json
+            packages/${{ matrix.package }}/reports/mutation/index.html
+            packages/${{ matrix.package }}/reports/mutation/mutation.json
           if-no-files-found: warn

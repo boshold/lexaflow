@@ -30,7 +30,9 @@ export async function inspectGrouped(context: GroupedInspectionContext, mode: In
   for (const source of snapshot.sources) for (const entry of source.catalog.entries) if (entry.value === '') sourceDiagnostics.push({ code: 'SOURCE_VALUE_EMPTY', severity: 'warning', locale: config.sourceLocale, key: entry.key, message: 'Source value is empty' })
   const keysByLocale = new Map(config.targetLocales.map(locale => [locale, groups.filter(candidate => candidate.present && (candidate.locale === locale || (config.validation.linkFallbackLocales[locale] ?? []).includes(candidate.locale))).map(candidate => candidate.runtimeKey)]))
   const linkTargets = new Map(groups.map(group => [JSON.stringify([group.locale, group.runtimeKey.map(String).join('.')]), group]))
-  const edges = groups.flatMap(group => detectLinkedMessages(group.observedValue ?? '').flatMap(link => {
+  const format = config.outputFormat === 'i18next' ? 'i18next' : 'vue-i18n'
+  const linksByGroup = new Map(groups.map(group => [group, detectLinkedMessages(group.observedValue ?? '').filter(link => link.type === format)]))
+  const edges = [...linksByGroup].flatMap(([group, links]) => links.flatMap(link => {
     const target = linkTargets.get(JSON.stringify([group.locale, link.key]))
     return target ? [{ from: JSON.stringify([group.locale, group.runtimeKey]), to: JSON.stringify([target.locale, target.runtimeKey]), token: link.raw }] : []
   }))
@@ -46,9 +48,9 @@ export async function inspectGrouped(context: GroupedInspectionContext, mode: In
   }
   for (const output of snapshot.outputs) {
     output.diagnostics = output.diagnostics.filter(diagnostic => !diagnostic.code.startsWith('LINK_'))
-    for (const { present: _present, valid: _valid, observedValue, observedHash: _hash, ...group } of output.groups) {
-      if (observedValue === undefined || detectLinkedMessages(observedValue).length === 0) continue
-      output.diagnostics.push(...validateCandidateGroup(group, observedValue, {
+    for (const group of output.groups) {
+      if (group.observedValue === undefined || !linksByGroup.get(group)?.length) continue
+      output.diagnostics.push(...validateCandidateGroup(group, group.observedValue, {
         producer: 'existing', htmlMessages: config.validation.htmlMessages, linkSnapshot: linkSnapshotFor(group.locale),
       }).diagnostics.filter(diagnostic => diagnostic.code.startsWith('LINK_')))
     }

@@ -704,6 +704,16 @@ describe('AiAdapter', () => {
     expect(result.reviewFlagged).toEqual({ flagged: 2, total: 4 })
   })
 
+  it.each([true, false])('honors output syntax for inline review of $t() text (Vue=%s)', async protectVueI18nSyntax => {
+    const value = '$t(Invoice)'
+    const model = scriptedModel([output(value)])
+    const reviewModel = scriptedModel([{ json: { confirmedIds: ['1'], corrections: [] } }])
+    const adapter = new AiAdapter(config('google', { review: 'flagged' }), translation, { model, reviewModel, protectVueI18nSyntax })
+    const result = await adapter.translateBatch(request([value]))
+    expect(result.reviewFlagged).toEqual({ flagged: protectVueI18nSyntax ? 1 : 0, total: 1 })
+    expect(reviewModel.doGenerateCalls).toHaveLength(protectVueI18nSyntax ? 1 : 0)
+  })
+
   it('review flagged: a shorter glossary key inside a longer key does not flag', async () => {
     const model = scriptedModel([output('Ampel prüfen', 'Lampe einschalten')])
     const reviewModel = scriptedModel([corrections('Licht einschalten')])

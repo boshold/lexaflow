@@ -86,10 +86,20 @@ describe('term patterns', () => {
     { text: 'Rachunek zapłacony', term: 'zapłacić', locale: 'pl', found: true },
     { text: 'Посилку доставлено', term: 'доставити', locale: 'uk', found: true },
     { text: 'Посылка потеряна', term: 'доставить', locale: 'ru', found: false },
+    { text: 'Достану посылку', term: 'доставить', locale: 'ru', found: false },
     { text: 'Deštník vrácen', term: 'vrátit', locale: 'en', found: false },
     { text: 'Byl jednou', term: 'bít', locale: 'cs', found: false },
   ])('a Slavic infinitive matches its participles: $term in "$text" ($locale)', ({ text, term, locale, found }) => {
     expect(containsInflected(text, term, locale)).toBe(found)
+  })
+
+  it.each([
+    ['ru', 'кот', 'КТ'],
+    ['ru', 'мост', 'мот'],
+    ['ru', 'линия', 'линя'],
+    ['cs', 'vrátit', 'vránu'],
+  ])('keeps required letters in %s term %s', (locale, term, unrelated) => {
+    expect(containsInflected(unrelated, term, locale)).toBe(false)
   })
 
   it.each([
@@ -106,7 +116,7 @@ describe('term form patterns', () => {
 
   it.each([
     ['Das Rathaus und das Haus', '*haus', ['Rathaus']],
-    ['Rathaus, Rat und Rate', 'Rat*', ['Rathaus', 'Rat', 'Rate']],
+    ['Rathaus, Rat, Rate und Rente', 'Rat*', ['Rathaus', 'Rat', 'Rate']],
     ['Rat und Rate und Raten', 'Rat', ['Rat']],
     ['Konto und Kontos', 'Konto', ['Konto', 'Kontos']],
     ['Kontos öffnen', 'Konto öffnen', ['Kontos öffnen']],
@@ -114,9 +124,39 @@ describe('term form patterns', () => {
     expect(matches(text, form)).toEqual(expected)
   })
 
+  it('treats a standalone asterisk as punctuation', () => {
+    expect(termFormSpans('key * value', '*', 'de')).toEqual([{ start: 4, end: 5 }])
+  })
+
   it('reports spans and has no pattern for an empty form', () => {
     expect(termFormSpans('Das Rathaus', '*haus', 'de')).toEqual([{ start: 4, end: 11 }])
     expect(termFormPattern('  ', 'de')).toBeNull()
     expect(termFormSpans('Text', '', 'de')).toEqual([])
+  })
+})
+
+describe('glossary pattern boundaries', () => {
+  it('matches escaped punctuation literally across every occurrence', () => {
+    const glossary = { ' C++ ': ' C++ ', ' ': ' ', '.NET': '.NET', Java: 'Kaffee' }
+    const patterns = identityTermPatterns(glossary, (term, translation) => term === translation)
+    const text = 'C++ c++ XC++ C+ C++7 .NET X.NET _C++'
+    expect(patterns.map(pattern => [...text.matchAll(pattern)].map(match => match[0])))
+      .toEqual([['C++', 'c++'], ['.NET']])
+  })
+
+  it('treats whitespace runs as a single separator in a term note', () => {
+    const text = 'Kontos  öffnen; Konto\töffnen'
+    expect(termFormSpans(text, '  Konto   öffnen  ', 'de')).toEqual([
+      { start: 0, end: 14 }, { start: 16, end: 28 },
+    ])
+    expect(containsInflected(text, '  Konto   öffnen  ', 'de')).toBe(true)
+    expect(containsInflected(text, '  ', 'de')).toBe(false)
+  })
+
+  it('uses the short-term suffix limit, including for agglutinative languages', () => {
+    expect(containsInflected('gölabc', 'göl', 'tr')).toBe(true)
+    expect(containsInflected('gölabcd', 'göl', 'tr')).toBe(false)
+    expect(containsInflected('kurtabcdefgh', 'kurt', 'tr')).toBe(true)
+    expect(containsInflected('kurtabcdefghi', 'kurt', 'tr')).toBe(false)
   })
 })

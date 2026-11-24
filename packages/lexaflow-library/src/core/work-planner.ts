@@ -307,7 +307,7 @@ export function planMessageWork(snapshot: MessageWorkSnapshot, groups: readonly 
       const overlapping = groups.filter(group => canonical(snapshot, group.outputPath) === resource && (isPathPrefix(group.runtimeKey, orphan.path) || isPathPrefix(orphan.path, group.runtimeKey)))
       if (overlapping.length > 0 && !overlapping.every(group => unblocked.has(pair(group)))) continue
       const numeric = orphan.path.findIndex(segment => typeof segment === 'number')
-      if (numeric < 0) plan.prunes.push({ file: orphan.file, prune: { kind: 'property', path: orphan.path }, groups: [orphan], required: [] })
+      if (numeric < 0) plan.prunes.push({ file: orphan.file, prune: { kind: 'property', path: orphan.path }, groups: [orphan], required: overlapping.map(({ id, locale }) => ({ id, locale })) })
       else {
         const path = orphan.path.slice(0, numeric)
         const key = JSON.stringify([resource, path])

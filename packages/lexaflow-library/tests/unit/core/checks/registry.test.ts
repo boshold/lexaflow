@@ -76,3 +76,38 @@ describe('check registry', () => {
     expect(runChecks('qa', encodingOff).map(hit => hit.check)).toContain('alphabet')
   })
 })
+
+describe('actionable check results', () => {
+  it('reports every missing glossary translation with the instruction for retry', () => {
+    const findings = runChecks('qa', {
+      ...input('Open account settings', 'Menü öffnen'), glossary: { de: { account: 'Konto', settings: 'Einstellungen' } },
+    })
+    expect(findings.find(hit => hit.check === 'glossary')).toEqual({
+      check: 'glossary', disposition: 'report', certainty: 'certain',
+      message: '"account" should be "Konto"; "settings" should be "Einstellungen"', retryHint: 'use the glossary terms',
+      reason: 'glossary: "account" should be "Konto"; "settings" should be "Einstellungen"; use the glossary terms',
+    })
+  })
+
+  it('uses stored bytes for QA and token-free text for admission when comparing encoding damage', () => {
+    const broken = 'Hallo \uFFFD'
+    const base = input('Hello', broken)
+    const qaOnly = { ...base, source: { plain: broken, raw: 'Hello' } }
+    const admissionOnly = { ...base, source: { raw: broken, plain: 'Hello' } }
+    const encoding = (stage: 'qa' | 'admission', sample: CheckInput) =>
+      runChecks(stage, sample).filter(hit => hit.check === 'encoding').map(hit => hit.retryHint)
+    expect(encoding('qa', qaOnly)).toEqual(['write every character as proper Unicode text'])
+    expect(encoding('admission', qaOnly)).toEqual([])
+    expect(encoding('qa', admissionOnly)).toEqual([])
+    expect(encoding('admission', admissionOnly)).toEqual(['write every character as proper Unicode text'])
+  })
+
+  it('includes a corrective action and omits unset severity for ordinary QA findings', () => {
+    const result = runChecks('qa', input('abcdefghij', 'ab'))
+    expect(result).toEqual([{
+      check: 'length', certainty: 'certain', disposition: 'report', message: 'length ratio 0.20 outside 0.3 to 3',
+      retryHint: 'translate the whole text and nothing more', reason: 'length: length ratio 0.20 outside 0.3 to 3; translate the whole text and nothing more',
+    }])
+    expect(result[0]).not.toHaveProperty('severity')
+  })
+})

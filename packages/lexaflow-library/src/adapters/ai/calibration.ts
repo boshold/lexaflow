@@ -49,6 +49,14 @@ export interface Correction {
   items: number
 }
 
+const SampleCountsSchema = z.object({
+  items: z.number().int().positive(),
+  plannedInputTokens: z.number().positive(),
+  plannedOutputTokens: z.number().positive(),
+  measuredInputTokens: z.number().nonnegative(),
+  measuredOutputTokens: z.number().nonnegative(),
+})
+
 const MeanSchema = z.object({ weight: z.number().nonnegative(), mean: z.number().nonnegative(), s: z.number().nonnegative() })
 const EntrySchema = z.object({
   items: z.number().nonnegative(),
@@ -118,7 +126,7 @@ export class CalibrationStore {
 
   /** Each sample is one call's requests of one key */
   async record(samples: readonly CalibrationSample[]): Promise<void> {
-    const usable = samples.filter(sample => sample.items > 0 && sample.plannedInputTokens > 0 && sample.plannedOutputTokens > 0)
+    const usable = samples.filter(sample => SampleCountsSchema.safeParse(sample).success)
     if (usable.length === 0) return
     const data = await (this.data ??= this.read())
     const updatedAt = new Date(this.now()).toISOString()
