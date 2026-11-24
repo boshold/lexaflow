@@ -63,6 +63,35 @@ describe('batch state files', () => {
     expect(await readFile(invalidFile, 'utf8')).toBe(content)
   })
 
+  it.each([
+    { customId: '' }, { customId: 'a'.repeat(65) }, { customId: '/valid-id' }, { customId: 'valid-id/' },
+    { items: [] }, { items: ['g0123456789abcdef'] }, { items: ['0123456789abcdefg'] },
+  ])('rejects malformed request coordinates without overwriting the last receipt (%j)', async requestOverride => {
+    await writeBatchState(file, state)
+    const original = await readFile(file, 'utf8')
+    const invalid = {
+      ...state,
+      batches: [{ ...submittingBatch, requests: submittingBatch.requests.map(request => ({ ...request, ...requestOverride })) }],
+    }
+    await expect(writeBatchState(file, invalid)).rejects.toThrow()
+    expect(await readFile(file, 'utf8')).toBe(original)
+  })
+
+  it('round-trips a receipt containing multiple requests and item hashes', async () => {
+    const submitted = {
+      ...state,
+      batches: [{
+        ...submittingBatch, status: 'ended', id: 'batch-1', counted: true,
+        requests: [
+          { customId: 'a', locale: 'de', bodyHash: 'de-body', items: ['0123456789abcdef', 'fedcba9876543210'] },
+          { customId: 'b'.repeat(64), locale: 'fr', bodyHash: 'fr-body', items: ['0011223344556677'] },
+        ],
+      }],
+    } satisfies BatchState
+    await writeBatchState(file, submitted)
+    expect(await readBatchState(file)).toEqual(submitted)
+  })
+
   it('propagates filesystem failures when a path component is a regular file', async () => {
     const parent = join(directory, 'regular-file')
     await writeFile(parent, 'keep me')

@@ -97,6 +97,15 @@ describe('sumEstimate', () => {
     expect(sumEstimate(sync, sync)).not.toHaveProperty('batch')
   })
 
+  it('keeps a measured batch estimate in either operand', () => {
+    const batch = estimate({ batch: { requests: 3, paidEquivalentUsd: 0.25 } })
+    const sync = estimate()
+    expect(sumEstimate(batch, sync).batch).toEqual(batch.batch)
+    expect(sumEstimate(sync, batch).batch).toEqual(batch.batch)
+    expect(sumEstimate(batch, estimate({ batch: { requests: 2, paidEquivalentUsd: 0.5 } })).batch)
+      .toEqual({ requests: 5, paidEquivalentUsd: 0.75 })
+  })
+
   it('keeps an uncalibrated range and propagates unknown bounds', () => {
     const calibrated = estimate({ range: { low: null, mid: 0.5, high: 1, calibrated: true, calibrationItems: 20 } })
     const generic = estimate({ range: { low: 0.25, mid: 1, high: 2, calibrated: false } })
@@ -144,6 +153,62 @@ describe('usage evidence', () => {
     expect(getErrorUsage(failure)).toEqual(usage({ attempts: [{ observations: [{ ...observation, outputTokens: 5 }], kind: 'retry' }] }))
     expect(getErrorUsage('Failed before dispatch')).toBeUndefined()
     expect(getErrorUsage(null)).toBeUndefined()
+  })
+
+  it('publishes a deeply immutable failure snapshot to other package instances', () => {
+    const key = Symbol.for('@bosdev/lexaflow/adapter-error-usage')
+    const cause = new Error('deadline')
+    const original = new RangeError('budget exhausted', { cause })
+    const observation = { inputTokens: 1, outputTokens: 2, costUsd: null, paidEquivalentUsd: null, pricingModel: 'fixture' }
+    const evidence = usage({ attempts: [{ observations: [observation] }] })
+    const failure = withUsage(original, evidence)
+    expect(failure).toBeInstanceOf(RangeError)
+    expect(failure).not.toBe(original)
+    expect(failure.cause).toBe(cause)
+    expect(Object.getOwnPropertyDescriptor(original, key)).toBeUndefined()
+    for (const value of [evidence, evidence.attempts, evidence.attempts?.[0], evidence.attempts?.[0]?.observations, observation]) {
+      expect(Object.isFrozen(value)).toBe(false)
+    }
+    const raw = Object.getOwnPropertyDescriptor(failure, key)
+    expect(raw).toEqual({ value: evidence, writable: false, enumerable: false, configurable: true })
+    const snapshot: unknown = raw?.value
+    const attempts = snapshot && typeof snapshot === 'object' && 'attempts' in snapshot ? snapshot.attempts : undefined
+    const attempt: unknown = Array.isArray(attempts) ? attempts[0] : undefined
+    const observations = attempt && typeof attempt === 'object' && 'observations' in attempt ? attempt.observations : undefined
+    const firstObservation: unknown = Array.isArray(observations) ? observations[0] : undefined
+    for (const value of [snapshot, attempts, attempt, observations, firstObservation]) {
+      expect(value).toBeTypeOf('object')
+      expect(Object.isFrozen(value)).toBe(true)
+    }
+    expect(getErrorUsage(original)).toBeUndefined()
+    expect(getErrorUsage(withUsage(original, usage()))).toEqual(usage())
+  })
+
+  it.each([
+    { billing: 'free', kind: 'translation' },
+    { billing: 'paid', kind: 'retry' },
+    { billing: 'subscription', kind: 'review' },
+    { billing: undefined, kind: 'flagged-review' },
+  ] satisfies { billing: AdapterUsage['billing']; kind: NonNullable<AdapterUsage['attempts']>[number]['kind'] }[])(
+    'preserves all observation fields for $kind with $billing billing', ({ billing, kind }) => {
+      const evidence = usage({ billing, attempts: [{ kind, observations: [{
+        inputTokens: 11, outputTokens: 3, cacheReadTokens: 2, noCacheTokens: 4,
+        cacheWriteTokens: 5, cacheWrite5mTokens: 2, cacheWrite1hTokens: 3,
+        costUsd: null, paidEquivalentUsd: 0.25, model: 'served-model', pricingModel: 'priced-model',
+      }] }] })
+      const error = withUsage(new Error('Provider error'), evidence)
+      expect(getErrorUsage(error)).toEqual(evidence)
+    },
+  )
+
+  it.each([
+    { requests: -1 }, { requests: 1.5 }, { billing: 'unknown' },
+    { attempts: [{ observations: [], kind: 'unknown' }] },
+  ])('ignores invalid failure evidence from a different package instance (%j)', badFields => {
+    const error = Object.defineProperty(new Error('Provider error'), Symbol.for('@bosdev/lexaflow/adapter-error-usage'), {
+      value: { ...usage(), ...badFields },
+    })
+    expect(getErrorUsage(error)).toBeUndefined()
   })
 
   it('tracks the current usage of the original operation without guessing missing spend', async () => {

@@ -1,11 +1,11 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { once } from 'node:events'
+import { getEventListeners, once } from 'node:events'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { assertWriteLease, canonicalWriteResource, withWriteResources, writeResourceGuardPath } from '../../src/lock/coordinator'
+import { assertWriteLease, canonicalResourceCache, canonicalWriteResource, withWriteResources, writeResourceGuardPath } from '../../src/lock/coordinator'
 
 const moduleUrl = pathToFileURL(fileURLToPath(new URL('../../src/lock/coordinator.ts', import.meta.url))).href
 let root: string
@@ -180,6 +180,33 @@ describe('local write resource coordination', () => {
     await expect(withWriteResources([a], async () => 'released')).resolves.toBe('released')
   })
 
+  it('reuses a canonical result within one planning pass and resolves a new pass afresh', async () => {
+    const alias = path.join(root, 'alias')
+    const first = path.join(root, 'first')
+    const second = path.join(root, 'second')
+    await Promise.all([fs.writeFile(first, ''), fs.writeFile(second, '')])
+    await fs.symlink(first, alias)
+    const canonicalize = canonicalResourceCache()
+    await expect(canonicalize(alias)).resolves.toBe(first)
+    await fs.unlink(alias)
+    await fs.symlink(second, alias)
+    await expect(canonicalize(alias)).resolves.toBe(first)
+    await expect(canonicalResourceCache()(alias)).resolves.toBe(second)
+  })
+
+  it('acquires canonical files in the same order for either caller order', async () => {
+    const a = path.join(root, 'a')
+    const b = path.join(root, 'b')
+    const rename = vi.spyOn(fs, 'rename')
+    for (const resources of [[a, b], [b, a]]) {
+      rename.mockClear()
+      await withWriteResources(resources, async lease => {
+        expect(lease.resources).toEqual([a, b])
+        expect(rename.mock.calls.map(([, guard]) => guard)).toEqual([a, b].map(writeResourceGuardPath))
+      })
+    }
+  })
+
   it('orders reversed child resource lists and permits independent child writers', async () => {
     const a = path.join(root, 'a')
     const b = path.join(root, 'b')
@@ -258,6 +285,47 @@ describe('local write resource coordination', () => {
     expect(await fs.readdir(guard)).toEqual([filename])
     await expect(withWriteResources([resource], async () => 'retried')).resolves.toBe('retried')
     expect(await fs.readdir(root)).toEqual([])
+  })
+
+  it.each(['ENOENT', 'EIO'])('distinguishes a vanished guard from a directory read fault (%s)', async code => {
+    const resource = path.join(root, 'messages.json')
+    const guard = writeResourceGuardPath(resource)
+    await fs.mkdir(guard)
+    await fs.writeFile(path.join(guard, 'unknown'), '')
+    const error = Object.assign(new Error(code), { code })
+    vi.spyOn(fs, 'readdir').mockImplementationOnce(async () => {
+      if (code === 'ENOENT') await fs.rm(guard, { recursive: true })
+      throw error
+    })
+    const acquisition = withWriteResources([resource], async () => 'acquired', { pollIntervalMs: 1 })
+    if (code === 'EIO') {
+      await expect(acquisition).rejects.toBe(error)
+      expect(await fs.readdir(guard)).toEqual(['unknown'])
+    } else {
+      await expect(acquisition).resolves.toBe('acquired')
+      expect(await fs.readdir(root)).toEqual([])
+    }
+  })
+
+  it.each(['ENOENT', 'EIO'])('distinguishes a concurrent reclaim from an unlink fault (%s)', async code => {
+    const resource = path.join(root, 'messages.json')
+    const guard = writeResourceGuardPath(resource)
+    const owner = path.join(guard, await deadOwner(resource))
+    const unlink = fs.unlink.bind(fs)
+    const error = Object.assign(new Error(code), { code })
+    const remove = vi.spyOn(fs, 'unlink').mockImplementationOnce(async target => {
+      if (code === 'ENOENT') await unlink(target)
+      throw error
+    })
+    const acquisition = withWriteResources([resource], async () => 'acquired', { pollIntervalMs: 1 })
+    if (code === 'EIO') {
+      await expect(acquisition).rejects.toBe(error)
+      expect(await fs.readdir(guard)).toEqual([path.basename(owner)])
+    } else {
+      await expect(acquisition).resolves.toBe('acquired')
+      expect(await fs.readdir(root)).toEqual([])
+    }
+    expect(remove).toHaveBeenCalledWith(owner)
   })
 
   it('recovers guards left by an actual crashed writer', async () => {
@@ -359,6 +427,43 @@ describe('local write resource coordination', () => {
     expect(operation).not.toHaveBeenCalled()
     expect(await fs.readdir(root)).toEqual([])
     expect(await withWriteResources([file], operation)).toBe('acquired')
+  })
+
+  it('does not publish a staged guard if cancellation arrives before rename', async () => {
+    const resource = path.join(root, 'data')
+    const abort = new AbortController()
+    const write = fs.writeFile.bind(fs)
+    vi.spyOn(fs, 'writeFile').mockImplementationOnce(async (...args) => {
+      await write(...args)
+      abort.abort()
+    })
+    const rename = vi.spyOn(fs, 'rename')
+    const operation = vi.fn(async () => 'acquired')
+    await expect(withWriteResources([resource], operation, { signal: abort.signal })).rejects.toMatchObject({
+      code: 'LOCK_CONTENDED', message: `Write acquisition cancelled: ${resource}`,
+    })
+    expect(rename).not.toHaveBeenCalled()
+    expect(operation).not.toHaveBeenCalled()
+    expect(await fs.readdir(root)).toEqual([])
+  })
+
+  it('settles cancellation that arrives during listener registration and removes the listener', async () => {
+    const resource = path.join(root, 'data')
+    const guard = writeResourceGuardPath(resource)
+    await fs.mkdir(guard)
+    await fs.writeFile(path.join(guard, 'unknown'), '')
+    const abort = new AbortController()
+    const addListener = abort.signal.addEventListener.bind(abort.signal)
+    vi.spyOn(abort.signal, 'addEventListener').mockImplementationOnce((...args) => {
+      abort.abort()
+      addListener(...args)
+    })
+    const onWait = vi.fn()
+    await expect(withWriteResources([resource], async () => 'acquired', {
+      signal: abort.signal, timeoutMs: 1_000, pollIntervalMs: 1, onWait,
+    })).rejects.toMatchObject({ code: 'LOCK_CONTENDED', message: `Write acquisition cancelled: ${resource}` })
+    expect(onWait).toHaveBeenCalledExactlyOnceWith(resource)
+    expect(getEventListeners(abort.signal, 'abort')).toEqual([])
   })
 
   it('does not remove a replaced token or altered ownership record on release', async () => {

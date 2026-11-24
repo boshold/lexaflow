@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { BatchApiError, type BatchClient, type BatchRequestInput } from '../../../../src/adapters/ai/batch-client.js'
+import { BatchApiError, type BatchClient, type BatchInfo, type BatchRequestInput } from '../../../../src/adapters/ai/batch-client.js'
 import { BatchRunner, batchCustomId, batchItemHash, endpointHash } from '../../../../src/adapters/ai/batch-runner.js'
 import type { CapturedRequest } from '../../../../src/adapters/ai/batch-runner.js'
 import { BatchStateError, readBatchState, writeBatchState } from '../../../../src/core/batch-state.js'
@@ -114,6 +114,9 @@ describe('BatchRunner', () => {
     expect(state).toMatchObject({ version: 1, provider: 'anthropic', model: 'claude-sonnet-5-5', endpointHash: endpointHash(ENDPOINT),
       batches: [{ id: 'msgbatch_1', status: 'ended', requests: [{ locale: 'fr' }, { locale: 'fr' }, { locale: 'fr' }] }] })
     expect(logs).toContain('Batch msgbatch_1: 0/3 done, 0 errored, 0 min')
+    expect(logs).toContain('Submitted batch msgbatch_1 with 3 request(s)')
+    expect(logs).toContain('Batch msgbatch_1 ended: 3 succeeded, 0 errored, 0 expired, 0 canceled')
+    expect(logs.some(log => log.includes('translated synchronously'))).toBe(false)
   })
 
   it('resumes a batch whose create answer was lost, by request count and creation window, without submitting again', async () => {
@@ -126,6 +129,7 @@ describe('BatchRunner', () => {
     const result = await run(instance, captured(2))
     expect(client.calls.filter(call => call === 'create')).toHaveLength(1)
     expect(logs).toContain('Adopted batch msgbatch_1')
+    expect(logs).toContain('Resuming recorded batch (id pending)')
     expect(result).toMatchObject({ submitted: 0, resumed: 2 })
     expect(result.replays.size).toBe(2)
   })
@@ -136,7 +140,10 @@ describe('BatchRunner', () => {
     await expect(run(runner(client).instance, captured(2))).rejects.toThrow('fetch failed')
     client.afterCreate = undefined
     await client.create(captured(2).map(item => ({ custom_id: item.customId, params: item.params })))
-    await expect(run(runner(client).instance, captured(2))).rejects.toMatchObject({ name: 'BatchStateError', code: 'BATCH_ADOPT_AMBIGUOUS', message: expect.stringContaining('several') })
+    await expect(run(runner(client).instance, captured(2))).rejects.toMatchObject({
+      name: 'BatchStateError', code: 'BATCH_ADOPT_AMBIGUOUS',
+      message: expect.stringContaining('Found several batches that may be the submitted one (msgbatch_2, msgbatch_1)'),
+    })
     const result = await run(runner(client).instance, captured(2), { adopt: 'msgbatch_2' })
     expect(result.replays.size).toBe(2)
     expect((await readBatchState(stateFile))?.batches[0]?.id).toBe('msgbatch_2')
@@ -170,6 +177,52 @@ describe('BatchRunner', () => {
     expect(pages).toEqual([{ limit: 100 }, { limit: 100, afterId: 'msgbatch_2' }])
     expect(resumed).toMatchObject({ submitted: 0, resumed: 2 })
     expect(resumed.replays.size).toBe(2)
+  })
+
+  it('never adopts a batch already recorded for another request', async () => {
+    const client = new FakeBatches()
+    const original = captured(1)
+    await run(runner(client).instance, original)
+    const state = await readBatchState(stateFile)
+    if (!state) throw new Error('expected recorded batch')
+    const pending = captured(1, 'de')
+    const lost = await client.create(pending.map(item => ({ custom_id: item.customId, params: item.params })))
+    await writeBatchState(stateFile, { ...state, batches: [...state.batches, {
+      id: null, status: 'submitting', submittedAt: client.createdAt,
+      requests: pending.map(({ customId, locale, bodyHash, items }) => ({ customId, locale, bodyHash, items })),
+    }] })
+    const { instance, logs } = runner(client)
+    const resumed = await run(instance, [...original, ...pending], { adopt: 'msgbatch_1' })
+    expect(resumed.replays.size).toBe(2)
+    expect((await readBatchState(stateFile))?.batches.map(({ id }) => id)).toEqual(['msgbatch_1', lost.id])
+    expect(logs).toContain('Resuming recorded batch msgbatch_1, (id pending)')
+    expect(logs.some(log => log.includes('translated synchronously'))).toBe(false)
+  })
+
+  it.each([
+    { name: 'past the creation window', oldest: '2026-11-19T09:49:59.999Z', cursor: true, pages: 1 },
+    { name: 'without a continuation cursor', oldest: '2026-11-19T09:50:00.000Z', cursor: false, pages: 1 },
+    { name: 'at the ten-page search limit', oldest: '2026-11-19T09:50:00.000Z', cursor: true, pages: 10 },
+  ])('stops searching $name', async ({ oldest, cursor, pages }) => {
+    const client = new FakeBatches()
+    const requests = captured(2)
+    client.afterCreate = () => { throw new Error('lost create response') }
+    await expect(run(runner(client).instance, requests)).rejects.toThrow('lost create response')
+    const seen: Array<Parameters<BatchClient['list']>[0]> = []
+    const newer: BatchInfo = {
+      id: 'unrelated-new',
+      created_at: '2026-11-19T10:00:00.000Z',
+      processing_status: 'in_progress',
+      request_counts: { processing: 1, succeeded: 0, errored: 0, expired: 0, canceled: 0 },
+    }
+    const list: BatchClient['list'] = async page => {
+      seen.push(page)
+      if (seen.length > pages) throw new Error('adoption search requested an unexpected page')
+      return { data: [newer, { ...newer, id: 'unrelated-old', created_at: oldest }], hasMore: true, ...(cursor && { lastId: String(seen.length) }) }
+    }
+    Object.assign(client, { list })
+    await expect(run(runner(client).instance, requests)).rejects.toMatchObject({ code: 'BATCH_ADOPT_AMBIGUOUS', message: expect.stringContaining('not found') })
+    expect(seen).toEqual(Array.from({ length: pages }, (_, index) => ({ limit: 100, ...(index > 0 && { afterId: String(index) }) })))
   })
 
   it('keeps the record when the run is cancelled while polling, and the next run resumes it', async () => {
@@ -224,7 +277,7 @@ describe('BatchRunner', () => {
     const client = new FakeBatches()
     const [first, second] = captured(2)
     if (!first || !second) throw new Error('expected two captured requests')
-    await run(runner(client).instance, [first, second])
+    await run(runner(client).instance, [{ ...first, items: [...first.items, batchItemHash('already written')] }, second])
     const sameBodyOtherLocale = { ...first, locale: 'de', requestKey: 'other-locale' }
     const changedBody = { ...first, bodyHash: 'b'.repeat(64), requestKey: 'changed-body' }
     const { instance, logs } = runner(client)
@@ -263,6 +316,12 @@ describe('BatchRunner', () => {
     expect(client.calls.filter(call => call === 'create')).toHaveLength(1)
   })
 
+  it('applies results when the observed batch cost equals the cap', async () => {
+    const result = await run(runner(new FakeBatches()).instance, captured(1), { maxCostUsd: 0.0015 })
+    expect(result.costUsd).toBe(0.0015)
+    expect(result.stopped).toBeUndefined()
+  })
+
   it('removes the record when create is refused and keeps it when the answer is unknown', async () => {
     const client = new FakeBatches()
     client.create = async () => { throw new BatchApiError(400, 'invalid request') }
@@ -297,16 +356,30 @@ describe('BatchRunner', () => {
     client.pollsBeforeEnd = 100
     const clock = fakeClock()
     await run(runner(client, clock).instance, captured(2), { timeoutMs: 60_000 })
-    client.batches.get('msgbatch_1')!.polls = 1
+    client.batches.get('msgbatch_1')!.polls = 2
     const message = await runner(client, clock).instance.cancel('cancel', DAY)
     expect(client.calls).toContain('cancel msgbatch_1')
-    expect(message).toContain('Batch ended')
+    expect(message).toMatch(/^Cancel requested for batch msgbatch_1; Batch ended;/)
     expect((await readBatchState(stateFile))?.batches[0]?.status).toBe('ended')
     const resumed = await run(runner(client, clock).instance, captured(2))
     expect(resumed.counts.canceled).toBe(2)
     expect(resumed.replays.size).toBe(0)
     expect(await runner(client, clock).instance.cancel('discard', DAY)).toContain('discarded')
+    expect(client.calls.filter(call => call === 'cancel msgbatch_1')).toHaveLength(1)
     expect(await readBatchState(stateFile)).toBeUndefined()
+  })
+
+  it('keeps a still-canceling batch available for a later attempt', async () => {
+    const client = new FakeBatches()
+    client.pollsBeforeEnd = 100
+    const clock = fakeClock()
+    const { instance } = runner(client, clock)
+    await run(instance, captured(2), { timeoutMs: 0 })
+    await expect(instance.cancel('discard', 30_000)).rejects.toMatchObject({
+      code: 'BATCH_OPEN', message: 'Batch msgbatch_1 is still canceling; rerun the command later',
+    })
+    expect(clock.slept).toEqual([30_000])
+    expect((await readBatchState(stateFile))?.batches[0]).toMatchObject({ id: 'msgbatch_1', status: 'canceling' })
   })
 
   it('stops when the recorded results expired instead of paying again silently', async () => {
@@ -375,14 +448,14 @@ describe('BatchRunner', () => {
     expect(client.calls.some(call => call.includes('msgbatch_9'))).toBe(false)
   })
 
-  it('adopts only within 10 minutes of the submission', async () => {
+  it.each(['2026-11-19T09:50:00.000Z', '2026-11-19T10:10:00.000Z'])('includes the submission window boundary %s', async (createdAt) => {
     const client = new FakeBatches()
     client.createdAt = '2026-11-19T10:11:00.000Z'
     client.afterCreate = () => { throw new Error('connection reset') }
     await expect(run(runner(client).instance, captured(2))).rejects.toThrow('connection reset')
     client.afterCreate = undefined
     await expect(run(runner(client).instance, captured(2))).rejects.toMatchObject({ code: 'BATCH_ADOPT_AMBIGUOUS', message: expect.stringContaining('not found') })
-    client.batches.get('msgbatch_1')!.info.created_at = '2026-11-19T09:51:00.000Z'
+    client.batches.get('msgbatch_1')!.info.created_at = createdAt
     expect((await run(runner(client).instance, captured(2))).replays.size).toBe(2)
   })
 

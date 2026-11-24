@@ -495,6 +495,14 @@ describe('per-form gate diagnostics', () => {
     const fixture = group('A |   | B', config => { config.outputFormat = 'i18next' })
     expect(validateCandidateGroup(fixture, 'Un | | Deux', {})).toEqual({ accepted: true, value: 'Un | | Deux', diagnostics: [] })
   })
+
+  it('reports an empty output for an authored blank i18next plural branch', () => {
+    const fixture = group({ $other: '' }, config => { config.outputFormat = 'i18next' })
+    const result = validateCandidateGroup(fixture, '', { producer: 'existing' })
+    expect(result.accepted).toBe(false)
+    expect(codes(result)).toEqual(['SOURCE_MESSAGE_INVALID', 'MESSAGE_EMPTY'])
+    expect(validateCandidateGroup(group('', config => { config.outputFormat = 'i18next' }), '', { producer: 'existing' }).accepted).toBe(true)
+  })
 })
 
 describe('runtime message gate regressions', () => {

@@ -55,6 +55,22 @@ describe('LexaflowConfigSchema — edge cases', () => {
     expect(config.targetLocales).toEqual(['fr', 'de', 'de-CH'])
   })
 
+  it('keeps per-locale link fallback order while dropping repeated locale names', () => {
+    const validation = { linkFallbackLocales: { fr: ['en', 'de', 'en', 'fr-CA', 'de'], 'de-CH': [] } }
+    const config = LexaflowConfigSchema.parse({ ...minimalConfig, validation })
+    expect(config.validation.linkFallbackLocales).toEqual({ fr: ['en', 'de', 'fr-CA'], 'de-CH': [] })
+  })
+
+  it.each([
+    { outputFormat: 'nuxt-i18n', htmlMessages: undefined, expected: 'reject' },
+    { outputFormat: 'nuxt-i18n', htmlMessages: 'allow', expected: 'allow' },
+    { outputFormat: 'vue-i18n', htmlMessages: 'reject', expected: 'reject' },
+    { outputFormat: 'i18next', htmlMessages: undefined, expected: 'allow' },
+  ])('honors HTML policy for $outputFormat with $htmlMessages', ({ outputFormat, htmlMessages, expected }) => {
+    const config = LexaflowConfigSchema.parse({ ...minimalConfig, outputFormat, validation: { htmlMessages } })
+    expect(config.validation.htmlMessages).toBe(expected)
+  })
+
   it('rejects targetLocales with non-string elements', () => {
     const result = LexaflowConfigSchema.safeParse({
       ...minimalConfig,

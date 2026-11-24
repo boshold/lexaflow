@@ -16,6 +16,17 @@ const batch = (pipePluralCategories?: Array<'one' | 'few' | 'many' | 'other'>): 
 })
 
 describe('plannedTokens', () => {
+  it('charges the reading envelope and reasoning per requested reading', async () => {
+    const request = planner.review(batch(), scope, new Map(), true)
+    const measures = measuresFor(config, text => text.length)
+    const reasoning = { ...config, reviewReasoning: 'medium' } as const
+    const noReadings = await plannedTokens({ ...request, readingCount: 0 }, reasoning, measures)
+    const three = await plannedTokens({ ...request, readingCount: 3 }, reasoning, measures)
+    expect(noReadings.outputTokens).toBe(await measures.output('{"readings":[]}'))
+    expect(three.outputTokens - noReadings.outputTokens).toBe(3 * (48 + REASONING_TOKENS_PER_ITEM.medium))
+    expect(three.inputTokens).toBe(noReadings.inputTokens)
+  })
+
   it('budgets the counterexample when a reviewed candidate introduces a critical constraint', async () => {
     const item = { id: '1', key: 'notice', value: 'Save' }
     const estimate = (translation: string) => reviewOutputTokens([item], false, { reviewReasoning: 'none', reviewMeaning: true }, 'de', text => text.length, new Map([['1', translation]]))

@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { composeGroupEngine, GroupEngineError } from '../../src/api/group-engine.js'
+import { ExecutionStoppedError } from '../../src/core/execution-control.js'
 import { createGroupedTranslationService, runGroupedPipeline, type GroupedPipelineContext } from '../../src/core/grouped-pipeline.js'
 import { parseGroupLock } from '../../src/lock/v8-codec.js'
 import type { TranslationAdapter, TranslateBatchRequest, TranslateBatchResult } from '../../src/types/adapter.js'
@@ -100,6 +101,72 @@ describe('internal grouped translation pipeline', () => {
     expect(await runGroupedPipeline(f.context)).toMatchObject({ translated: 2, pending: 0 })
     expect(f.createAdapter).not.toHaveBeenCalled()
     expect(await f.read()).toEqual({ blank: ' \n ', raw: 'Brand {name}' })
+  })
+
+  it('sends exact i18next variants without Vue fields and admits answers by known member ID', async () => {
+    const f = await fixture({
+      count: { $context: 'Loan counter', $example: '2 files', $note: 'Keep it short', $maxLength: 24,
+        '$female.$one': 'File', '$female.$other': '{{count}} files' },
+      plain: 'Open | close',
+      raw: { $raw: true, $value: 'Brand' },
+    }, { outputFormat: 'i18next', targetLocales: ['pl'] })
+    const deadlineAt = Date.now() + 60_000
+    f.respond(request => {
+      const plain = request.texts.find(item => item.key === 'plain')
+      if (!plain || !request.admit) throw new Error('Missing plain request or admission callback')
+      expect([...request.admit(new Map([['unrequested', 'Ignored'], [plain.id, 'Open | close']]), 'translation').keys()])
+        .toEqual([plain.id])
+      return { translations: request.texts.map(text => ({ id: text.id, translatedValue: text.value })) }
+    })
+    const result = await runGroupedPipeline(f.context, { deadlineAt, shutdownTimeoutMs: 240 })
+    expect(result.errors).toEqual([])
+    expect(f.calls).toHaveLength(1)
+    const request = f.calls[0]!
+    expect(request).toMatchObject({ sourceLocale: 'en', targetLocale: 'pl', skipReview: false, deadlineAt, shutdownTimeoutMs: 240 })
+    expect(request.signal).toBeInstanceOf(AbortSignal)
+    expect(request).not.toHaveProperty('batch')
+    expect(new Set(request.texts.map(text => text.id)).size).toBe(request.texts.length)
+    const metadata = { key: 'count', context: 'Loan counter', example: '2 files', note: 'Keep it short', maxLength: 24, contextVariant: 'female' }
+    const pluralText = '<x id="1">count</x> files'
+    expect(request.texts.map(({ id: _id, ...text }) => text)).toEqual(expect.arrayContaining([
+      { ...metadata, value: pluralText, pluralForm: 'few', generated: true },
+      { ...metadata, value: pluralText, pluralForm: 'many', generated: true },
+      { ...metadata, value: 'File', pluralForm: 'one' },
+      { ...metadata, value: pluralText, pluralForm: 'other' },
+      { key: 'plain', value: 'Open | close' },
+    ]))
+    expect(request.texts).toHaveLength(5)
+    expect(Object.keys(request.texts.find(text => text.key === 'plain') ?? {}).toSorted()).toEqual(['id', 'key', 'value'])
+    expect(request.targetPluralForms?.toSorted()).toEqual(['few', 'many', 'one', 'other'])
+  })
+
+  it('passes count profiles to the adapter without turning plain messages into count messages', async () => {
+    const f = await fixture({
+      plain: 'Open',
+      count: { $value: '{{amount}} files', $countMessage: true },
+      plural: { $one: 'One file', $other: '{{amount}} files' },
+    }, { output: { pipePlurals: 'cldr', countVariables: ['amount'] } })
+    f.respond(request => {
+      const count = request.texts.find(item => item.key === 'count')
+      if (!count || !request.admit) throw new Error('Missing count request or admission callback')
+      const accepted = request.admit(new Map([[count.id, count.value]]), 'review').get(count.id)
+      expect(accepted).toEqual({ ok: true, value: '{amount} files' })
+      return { translations: request.texts.map(text => ({ id: text.id, translatedValue: text.value })) }
+    })
+    expect(await runGroupedPipeline(f.context)).toMatchObject({ translated: 3, pending: 0, failed: 0 })
+    const request = f.calls[0]!
+    const plain = request.texts.find(text => text.key === 'plain')
+    expect(plain).toMatchObject({ value: 'Open', pipePluralForms: 1, countVariables: ['amount'] })
+    expect(plain).not.toHaveProperty('countMessage')
+    expect(plain).not.toHaveProperty('pipePluralCategories')
+    const count = request.texts.find(text => text.key === 'count')
+    expect(count).toMatchObject({ value: '<x id="1">amount</x> files', countMessage: true, countVariables: ['amount'],
+      pipePluralForms: 2, pipePluralCategories: ['one', 'other'], pluralProfile: { locale: 'de', categories: ['one', 'other'] } })
+    expect(request.texts.filter(text => text.key === 'plural').map(text => [text.pluralForm, text.pluralFormIndex])).toEqual([
+      ['one', 0], ['other', 1],
+    ])
+    for (const plural of request.texts.filter(text => text.key === 'plural')) expect(plural).not.toHaveProperty('pipePluralForms')
+    expect(request.targetPluralForms).toEqual(['one', 'other'])
   })
 
   it.each(['Broken {', 'Broken }', 'Broken @:', "Broken {'unclosed}"])(
@@ -199,6 +266,31 @@ describe('internal grouped translation pipeline', () => {
     expect(await readFile(join(f.cwd, 'out/fr.json'), 'utf8')).toBe(edited)
   })
 
+  it.each(['typed output conflict', 'filesystem error', 'generic error'] as const)('isolates a locale transaction on %s', async cause => {
+    const f = await fixture({ hello: 'Hello' }, { targetLocales: ['de', 'fr'] })
+    const german = join(f.cwd, 'out/de.json')
+    const lockFile = join(f.cwd, '.lexaflow-lock.json')
+    const edited = '{"hello":"Concurrent edit"}'
+    const result = await runGroupedPipeline({ ...f.context, transactionBarrier: async (point, journal) => {
+      if (point !== 'staged' || journal.locale !== 'de') return
+      if (cause === 'typed output conflict') await writeFile(german, edited)
+      else if (cause === 'filesystem error') throw Object.assign(new Error('Permission denied'), { path: german })
+      else throw new Error('Publication refused')
+    } })
+    const code = cause === 'typed output conflict' ? 'OUTPUT_CHANGED' : 'WRITE_FAILED'
+    const message = cause === 'typed output conflict' ? 'OUTPUT_CHANGED'
+      : cause === 'filesystem error' ? 'Locale de not written: Permission denied' : 'Locale de not written: Publication refused'
+    expect(result).toMatchObject({ translated: 1, failed: 1, pending: 1, toTranslate: 1, sourceFilesWritten: 1,
+      errors: [{ key: 'hello', locale: 'de', error: code }] })
+    expect(result.diagnostics).toContainEqual({ code, file: cause === 'generic error' ? lockFile : german,
+      locale: 'de', severity: 'error', message })
+    expect(await f.read('out/fr.json')).toEqual({ hello: 'DE Hello' })
+    expect(await f.read('out/en.json')).toEqual({ hello: 'Hello' })
+    if (cause === 'typed output conflict') expect(await readFile(german, 'utf8')).toBe(edited)
+    else await expect(readFile(german)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(Object.keys((await f.lock()).groups['["",["hello"]]']?.targets ?? {})).toEqual(['fr'])
+  })
+
   it('handwritten acceptance preserves exact output bytes and invalid present values without state', async () => {
     const f = await fixture({ good: 'Hello', bad: 'Hello {{name}}', absent: 'Missing' }, { handWrittenLocales: ['de'] })
     await runGroupedPipeline(f.context, { keys: 'absent' })
@@ -275,6 +367,32 @@ describe('internal grouped translation pipeline', () => {
     await expect(readFile(join(f.cwd, 'out/de.json'))).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
+  it.each(['source', 'config'] as const)('filters stale work after a concurrent %s edit', async changed => {
+    const f = await fixture({ hello: 'Hello' }, { sourceFiles: ['source.json', 'other.json'] })
+    const source = join(f.cwd, 'source.json')
+    const config = join(f.cwd, 'settings.json')
+    await writeFile(config, '{}')
+    await writeFile(join(f.cwd, 'other.json'), '{"goodbye":"Goodbye"}')
+    const context = { ...f.context, configFiles: [config],
+      sources: [...f.context.sources, { file: 'other.json', namespace: '' }] }
+    const changedFile = changed === 'source' ? source : config
+    const changedValue = changed === 'source' ? '{"hello":"Changed"}' : '{"changed":true}'
+    f.respond(async request => {
+      await writeFile(changedFile, changedValue)
+      return { translations: request.texts.map(text => ({ id: text.id, translatedValue: `DE ${text.value}` })) }
+    })
+    const result = await runGroupedPipeline(context)
+    expect(result).toMatchObject({ translated: changed === 'source' ? 1 : 0, failed: changed === 'source' ? 1 : 2, sourceFilesWritten: 0 })
+    expect(result.diagnostics).toContainEqual({ code: 'SOURCE_CHANGED', file: changedFile, severity: 'error',
+      message: 'Planning input changed during translation' })
+    for (const error of result.errors) expect(error).toMatchObject({ locale: 'de', error: 'SOURCE_CHANGED' })
+    expect(result.errors.map(error => error.key).toSorted()).toEqual(changed === 'source' ? ['hello'] : ['goodbye', 'hello'])
+    expect(await readFile(changedFile, 'utf8')).toBe(changedValue)
+    await expect(readFile(join(f.cwd, 'out/en.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+    if (changed === 'source') expect(await f.read()).toEqual({ goodbye: 'DE Goodbye' })
+    else await expect(readFile(join(f.cwd, 'out/de.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
   it('holds the same lock lease throughout provider work and releases all guards', async () => {
     const f = await fixture({ hello: 'Hello' })
     f.respond(async request => {
@@ -325,11 +443,15 @@ describe('internal grouped translation pipeline', () => {
   })
 
   it('custom adapters cannot bypass final placeholder, encoding or script rejection', async () => {
-    const f = await fixture({ broken: 'Hello {{name}}', encoding: 'Hello', script: 'Hello', valid: 'World' })
+    const f = await fixture({ broken: 'Hello {{name}} {{place}}', encoding: 'Hello', script: 'Hello', valid: 'World' },
+      { validation: { htmlMessages: 'allow' } })
     f.respond(request => ({ translations: request.texts.map(text => ({ id: text.id,
-      translatedValue: text.key === 'broken' ? 'Hallo' : text.key === 'encoding' ? 'Das ist fÃ¼r die Ãœbersicht und GrÃ¶ÃŸe' : text.key === 'script' ? '漢字の文章' : 'Welt' })) }))
+      translatedValue: text.key === 'broken' ? '<b>Hallo</b>' : text.key === 'encoding' ? 'Das ist fÃ¼r die Ãœbersicht und GrÃ¶ÃŸe' : text.key === 'script' ? '漢字の文章' : 'Welt' })) }))
     const result = await runGroupedPipeline(f.context)
     expect(result).toMatchObject({ translated: 1, failed: 3, pending: 3 })
+    expect(result.errors.find(error => error.key === 'broken')).toEqual({ key: 'broken', locale: 'de',
+      error: 'Refused by the write gate: Placeholder name requires multiplicity 1, received 0; Placeholder place requires multiplicity 1, received 0' })
+    expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: 'HTML_MESSAGE_ALLOWED', key: 'broken', severity: 'warning' }))
     expect(await f.read()).toEqual({ valid: 'Welt' })
   })
 
@@ -523,6 +645,31 @@ describe('internal grouped translation pipeline', () => {
     expect(await runGroupedPipeline(f.context)).toMatchObject({ translated: kind === 'target' ? 1 : 0, pending: 0, failed: 0, toTranslate: 0 })
   })
 
+  it.each(['source-change', 'plain-error', 'published'] as const)('preserves translated work when a source artifact fails at %s', async failure => {
+    const f = await fixture({ hello: 'Hello' })
+    const source = join(f.cwd, 'source.json')
+    const artifact = join(f.cwd, 'out/en.json')
+    const lockFile = join(f.cwd, '.lexaflow-lock.json')
+    const result = await runGroupedPipeline({ ...f.context, transactionBarrier: async (point, journal) => {
+      if (journal.locale !== null) return
+      if (point === 'staged' && failure === 'source-change') await writeFile(source, '{"hello":"New source"}')
+      if (point === 'staged' && failure === 'plain-error') throw new Error('Injected source artifact failure')
+      if (point === 'prepared' && failure === 'published') throw new Error('Interrupted source artifact transaction')
+    } })
+    expect(result).toMatchObject({ translated: 1, failed: 0, pending: 0, sourceFilesWritten: 0, errors: [] })
+    expect(result.diagnostics).toContainEqual(expect.objectContaining(failure === 'source-change'
+      ? { code: 'SOURCE_CHANGED', file: source, severity: 'error' }
+      : failure === 'plain-error'
+        ? { code: 'WRITE_FAILED', file: artifact, severity: 'error', message: 'Source artifact not written: Injected source artifact failure' }
+        : { code: 'RECOVERY_REQUIRED', file: lockFile, severity: 'error', message: 'Source artifact transaction requires recovery' }))
+    expect(await f.read()).toEqual({ hello: 'DE Hello' })
+    await expect(readFile(artifact)).rejects.toMatchObject({ code: 'ENOENT' })
+    if (failure === 'published') await expect(runGroupedPipeline(f.context, { check: true })).rejects.toMatchObject({ code: 'RECOVERY_REQUIRED' })
+    const retry = await runGroupedPipeline(f.context)
+    expect(retry).toMatchObject({ translated: failure === 'source-change' ? 1 : 0, pending: 0, failed: 0 })
+    expect(await f.read('out/en.json')).toEqual({ hello: failure === 'source-change' ? 'New source' : 'Hello' })
+  })
+
   it.each(['target', 'source'] as const)('accounts durable %s writes when transaction cleanup fails', async kind => {
     const f = await fixture({ hello: 'Hello' }, { targetLocales: ['de', 'fr'] })
     let failCleanup = false
@@ -558,6 +705,20 @@ describe('internal grouped translation pipeline', () => {
     expect(result.errors[0]?.error).toBe('Adapter request failed or returned an invalid response')
   })
 
+  it.each(['missing factory', 'unavailable adapter'] as const)('stops before dispatch on %s', async reason => {
+    const f = await fixture({ hello: 'Hello' })
+    const context = reason === 'missing factory' ? { ...f.context, createAdapter: undefined } : f.context
+    vi.mocked(f.adapter.checkStatus).mockResolvedValue({ available: false })
+    await expect(runGroupedPipeline(context)).rejects.toThrow(reason === 'missing factory'
+      ? 'Eligible translation work requires an adapter factory' : 'Translation adapter unavailable')
+    expect(f.adapter.translateBatch).not.toHaveBeenCalled()
+    expect(f.adapter.checkStatus).toHaveBeenCalledTimes(reason === 'missing factory' ? 0 : 1)
+    expect((await readdir(f.cwd)).toSorted()).toEqual(['out', 'source.json'])
+    expect(await readdir(join(f.cwd, 'out'))).toEqual([])
+    vi.mocked(f.adapter.checkStatus).mockResolvedValue({ available: true })
+    expect(await runGroupedPipeline(f.context)).toMatchObject({ translated: 1, pending: 0, failed: 0 })
+  })
+
   it('retains available usage even when the response item boundary is invalid', async () => {
     const f = await fixture({ hello: 'Hello' })
     f.respond(() => ({ translations: [{ id: 'unknown', translatedValue: 'Hallo' }], usage: {
@@ -565,6 +726,54 @@ describe('internal grouped translation pipeline', () => {
     } }))
     const result = await runGroupedPipeline(f.context)
     expect(result).toMatchObject({ translated: 0, failed: 1, usage: { total: { requests: 1, inputTokens: 8, outputTokens: 3 } } })
+  })
+
+  it.each(['reported', 'failed-unpriced', 'failed-free', 'success-unpriced'] as const)('preserves provider cost evidence when needed (%s)', async scenario => {
+    const f = await fixture({ hello: 'Hello' })
+    const pendingReceipt = join(f.cwd, '.lexaflow-lock.json.lexaflow-provider-pending')
+    const failed = scenario === 'failed-unpriced' || scenario === 'failed-free'
+    const uncertain = scenario === 'reported' || scenario === 'failed-unpriced'
+    f.respond(request => ({
+      translations: failed ? [] : request.texts.map(text => ({ id: text.id, translatedValue: 'Hallo' })),
+      ...(failed ? { errors: request.texts.map(text => ({ id: text.id, error: 'Upstream refusal' })) } : {}),
+      ...(scenario === 'reported' ? { unknownProviderCost: true } : {}),
+      usage: { requests: 1, inputTokens: null, outputTokens: null, model: 'fake',
+        costUsd: scenario === 'failed-free' ? 0 : null, paidEquivalentUsd: null },
+    }))
+    const first = await runGroupedPipeline(f.context)
+    expect(first).toMatchObject({ translated: failed ? 0 : 1, failed: failed ? 1 : 0 })
+    const costWarning = first.diagnostics.find(issue => issue.code === 'PROVIDER_COST_UNKNOWN')
+    if (uncertain) {
+      expect(costWarning).toMatchObject({ severity: 'warning', message: expect.stringContaining('recover --acknowledge-provider-cost') })
+      expect(await readFile(pendingReceipt, 'utf8')).toBe('')
+    } else {
+      expect(costWarning).toBeUndefined()
+      await expect(readFile(pendingReceipt)).rejects.toMatchObject({ code: 'ENOENT' })
+    }
+    await writeFile(join(f.cwd, 'source.json'), '{"hello":"Changed"}')
+    const second = await runGroupedPipeline(f.context)
+    expect(f.calls).toHaveLength(uncertain ? 1 : 2)
+    expect(second.diagnostics.some(issue => issue.code === 'PROVIDER_COST_UNKNOWN' && issue.severity === 'error')).toBe(uncertain)
+  })
+
+  it.each(['duplicate', 'unknown'] as const)('withholds ambiguous provider answers (%s)', async invalid => {
+    const f = await fixture({ hello: 'Hello', other: 'Other' })
+    f.respond(request => {
+      const hello = request.texts.find(text => text.key === 'hello')
+      if (!hello) throw new Error('Missing hello request')
+      return {
+        translations: request.texts.map(text => ({ id: text.id, translatedValue: `DE ${text.value}` })),
+        unresolvedMeaning: [{ id: invalid === 'duplicate' ? hello.id : 'unrequested', reason: 'permission' }],
+      }
+    })
+    const result = await runGroupedPipeline(f.context)
+    expect(result).toMatchObject({ translated: invalid === 'duplicate' ? 1 : 0, pending: invalid === 'duplicate' ? 1 : 2,
+      failed: invalid === 'duplicate' ? 1 : 2, toTranslate: invalid === 'duplicate' ? 1 : 2 })
+    expect(result.diagnostics.some(diagnostic => diagnostic.code === 'MEANING_UNRESOLVED')).toBe(false)
+    expect(result.errors).toEqual((invalid === 'duplicate' ? ['hello'] : ['hello', 'other'])
+      .map(key => ({ key, locale: 'de', error: 'Invalid, duplicate or missing response member ID' })))
+    if (invalid === 'duplicate') expect(await f.read()).toEqual({ other: 'DE Other' })
+    else await expect(readFile(join(f.cwd, 'out/de.json'))).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
   it('maps/deduplicates committed echo member IDs to runtime group IDs and preserves adapter metadata', async () => {
@@ -584,10 +793,42 @@ describe('internal grouped translation pipeline', () => {
     })
   })
 
+  it('reports form and encoding repair counts for each locale that supplied them', async () => {
+    const f = await fixture({ hello: 'Hello' }, { targetLocales: ['de', 'fr', 'it'] })
+    f.respond(request => ({
+      translations: request.texts.map(text => ({ id: text.id, translatedValue: `${request.targetLocale} Hello` })),
+      ...(request.targetLocale === 'de' ? { collapsedForms: 1, droppedForms: 2, repairedEncoding: 3 } : {}),
+      ...(request.targetLocale === 'it' ? { collapsedForms: 4, droppedForms: 5, repairedEncoding: 6 } : {}),
+    }))
+    const result = await runGroupedPipeline(f.context)
+    expect(result.translated).toBe(3)
+    expect(result.collapsedForms).toEqual({ de: 1, it: 4 })
+    expect(result.droppedForms).toEqual({ de: 2, it: 5 })
+    expect(result.repairedEncoding).toEqual({ de: 3, it: 6 })
+  })
+
+  it.each(['complete', 'partial'] as const)('records only checks shared by every plural member (%s)', async report => {
+    const f = await fixture({
+      count: { $one: 'One file', $other: 'More files' },
+      raw: { $raw: true, $value: 'Brand' },
+    }, { targetLocales: ['de', 'fr'], handWrittenLocales: ['fr'], ai: { provider: 'google', review: 'flagged' } })
+    f.respond(request => ({
+      translations: request.texts.map(text => ({ id: text.id, translatedValue: `Translated ${text.value}` })),
+      reviewAccepted: request.texts.filter(text => text.pluralForm === 'one' || report === 'complete')
+        .map(text => ({ id: text.id, checks: text.pluralForm === 'one' ? ['glossary', 'leftover'] : ['glossary'] })),
+    }))
+    expect(await runGroupedPipeline(f.context)).toMatchObject({ translated: 4, failed: 0, pending: 0 })
+    expect(f.calls.map(call => [call.targetLocale, call.skipReview])).toEqual([['de', false], ['fr', true]])
+    const targets = (await f.lock()).groups['["",["count"]]']?.targets
+    expect(targets?.de?.reviewed?.checks).toEqual(report === 'complete' ? ['glossary'] : undefined)
+    expect(targets?.fr?.reviewed).toBeUndefined()
+    expect((await f.lock()).groups['["",["raw"]]']?.targets.de?.reviewed).toBeUndefined()
+  })
+
   it('preserves count-only echo metadata for fully committed standalone requests', async () => {
-    const f = await fixture({ hello: 'Hello' })
-    f.respond(request => ({ translations: request.texts.map(text => ({ id: text.id, translatedValue: 'Hallo' })), acceptedEchoes: 1 }))
-    expect(await runGroupedPipeline(f.context)).toMatchObject({ translated: 1, acceptedEchoes: { de: 1 } })
+    const f = await fixture({ hello: 'Hello', raw: { $raw: true, $value: 'Brand' } }, { targetLocales: ['de', 'fr'] })
+    f.respond(request => ({ translations: request.texts.map(text => ({ id: text.id, translatedValue: `${request.targetLocale} Hello` })), acceptedEchoes: 10 }))
+    expect(await runGroupedPipeline(f.context)).toMatchObject({ translated: 4, acceptedEchoes: { de: 1, fr: 1 } })
   })
 
   it('omits uncertain count-only echo telemetry when member rows compose plural groups', async () => {
@@ -648,6 +889,21 @@ describe('internal grouped translation pipeline', () => {
     expect(f.calls.map(call => call.targetLocale)).toEqual(['de'])
     if (reason === 'cancel') expect(result.cancelled).toBe(true)
     else expect(result.errors.map(error => error.locale)).toEqual(['de'])
+  })
+
+  it.each(['CANCELLED', 'DEADLINE_EXCEEDED'] as const)('preserves finished locale work when a dispatched adapter reports %s', async code => {
+    const f = await fixture({ hello: 'Hello' }, { targetLocales: ['de', 'fr', 'it'] })
+    f.respond(request => {
+      if (request.targetLocale === 'fr') throw new ExecutionStoppedError(code)
+      return { translations: request.texts.map(text => ({ id: text.id, translatedValue: 'Hallo' })) }
+    })
+    const result = await runGroupedPipeline(f.context)
+    expect(result).toMatchObject({ translated: 1, failed: 0, pending: 2, toTranslate: 2, errors: [], sourceFilesWritten: 0 })
+    expect(result.cancelled).toBe(code === 'CANCELLED' ? true : undefined)
+    expect(result.deadlineExceeded).toBe(code === 'DEADLINE_EXCEEDED' ? true : undefined)
+    expect(f.calls.map(request => request.targetLocale)).toEqual(['de', 'fr'])
+    expect(await f.read()).toEqual({ hello: 'Hallo' })
+    expect(await readdir(join(f.cwd, 'out'))).toEqual(['de.json'])
   })
 
   it('keeps shared batch term notes scoped through real adapter generation, retry and review', async () => {

@@ -93,6 +93,41 @@ describe('recovery evidence', () => {
     expect(await inspectPendingTransaction(scope)).toMatchObject({ outcome: 'after' })
   })
 
+  it('refuses a journal replaced with identical bytes between stat and open', async () => {
+    const { scope, journalPath } = await fixture('old', 'new', 'old', 'prepared')
+    const original = await readFile(journalPath)
+    const replacement = join(root, 'replacement-journal')
+    await writeFile(replacement, original)
+    const openFile = fs.open.bind(fs)
+    const open = vi.spyOn(fs, 'open').mockImplementationOnce(async (...args) => {
+      await fs.rename(replacement, journalPath)
+      return openFile(...args)
+    })
+    try {
+      await expect(inspectPendingTransaction(scope)).rejects.toMatchObject({
+        code: 'RECOVERY_CONFLICT', paths: [journalPath],
+        message: `RECOVERY_CONFLICT ${journalPath}: Recovery evidence changed while opening`,
+      })
+    } finally { open.mockRestore() }
+    expect(await readFile(journalPath)).toEqual(original)
+    expect(await inspectPendingTransaction(scope)).toMatchObject({ outcome: 'after' })
+  })
+
+  it('reports unreadable and misnamed guard records as unknown ownership', async () => {
+    const { file, journal, scope } = await fixture('old', 'new', 'old', 'prepared')
+    const guard = writeResourceGuardPath(file)
+    const unknown = { guards: [{ resource: file, owner: null, state: 'unknown' }] }
+    await writeFile(guard, JSON.stringify(journal.owner))
+    expect(await inspectPendingTransaction(scope)).toMatchObject(unknown)
+    await rm(guard)
+    await mkdir(guard)
+    const record = join(guard, 'foreign.owner')
+    await writeFile(record, JSON.stringify(journal.owner))
+    expect(await inspectPendingTransaction(scope)).toMatchObject(unknown)
+    await writeFile(record, '{')
+    expect(await inspectPendingTransaction(scope)).toMatchObject(unknown)
+  })
+
   it('closes the journal handle when snapshot reading fails', async () => {
     const { scope, journalPath } = await fixture('old', 'new', 'old', 'prepared')
     const writeOnly = await fs.open(journalPath, constants.O_WRONLY)

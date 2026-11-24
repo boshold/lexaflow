@@ -40,6 +40,16 @@ describe('unknown config keys', () => {
     })
   })
 
+  it('suggests a one-edit correction for a short key without guessing across two edits', () => {
+    expect(inspectConfigKeys({ source: { pat: 'accepted', pahtt: 'ignored' } })).toEqual({
+      config: { source: {} },
+      warnings: [
+        { rule: 'CONFIG_UNKNOWN_KEY', key: 'source.pat', message: 'Unknown config key. Did you mean "path"?' },
+        { rule: 'CONFIG_UNKNOWN_KEY', key: 'source.pahtt', message: 'Unknown config key.' },
+      ],
+    })
+  })
+
   it.each([null, 5, ['outputDir']])('leaves invalid root values for schema validation', input => {
     expect(inspectConfigKeys(input)).toEqual({ config: input, warnings: [] })
   })

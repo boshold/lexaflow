@@ -84,6 +84,19 @@ describe('admitCandidate', () => {
     expect(admit(group('Open the folder'), 'Öffne <x id="1">東京</x>')).toMatchObject({ ok: false, code: 'MESSAGE_SCRIPT_INVALID' })
   })
 
+  it('keeps the review script policy after restoring tokens', () => {
+    const input = group('Open the folder')
+    const answer = 'Öffne <x id="1">東京</x>'
+    expect(admit(input, answer, { producer: 'review', qa: { severity: { script: 'off' } } })).toEqual({ ok: true, value: 'Öffne 東京' })
+    expect(admit(input, answer, { producer: 'review' })).toMatchObject({ ok: false, code: 'MESSAGE_SCRIPT_INVALID' })
+  })
+
+  it('admits HTML with an explicit allow policy and a write gate advisory', () => {
+    const input = group('Hello')
+    expect(admit(input, '<b>Hallo</b>', { htmlMessages: 'allow' })).toEqual({ ok: true, value: '<b>Hallo</b>' })
+    expect(admit(input, '<b>Hallo</b>', { htmlMessages: 'reject' })).toMatchObject({ ok: false, code: 'HTML_MESSAGE_REJECTED' })
+  })
+
   it.each([['vue-i18n', '{name}'], ['i18next', '{{  name  }}']] as const)('restores placeholder spacing from the source syntax of %s', (format, expected) => {
     const input = group("Keep {'{{  name  }}'} {{name}}", 'de', config => { config.outputFormat = format })
     const result = restoreMemberAnswer(input, input.members[0]!, '<x id="2">name</x>')

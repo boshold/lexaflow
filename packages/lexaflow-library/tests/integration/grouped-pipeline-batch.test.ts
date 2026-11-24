@@ -51,6 +51,28 @@ async function recordBatch(stateFile: string): Promise<void> {
 }
 
 describe('grouped pipeline with Message Batches', () => {
+  it('does not create empty batches for raw and blank output', async () => {
+    const f = await fixture()
+    await writeFile(join(f.cwd, 'source.json'), JSON.stringify({ blank: ' ', raw: { $raw: true, $value: 'Brand' } }))
+    const result = await runGroupedPipeline(f.context, { batch: true, batchAdopt: 'msgbatch_not_needed' })
+    expect(result).toMatchObject({ translated: 4, pending: 0, failed: 0, sourceFilesWritten: 1 })
+    expect(result.batch).toBeUndefined()
+    expect(f.context.createAdapter).not.toHaveBeenCalled()
+    expect(f.order).toEqual([])
+    expect(JSON.parse(await readFile(join(f.cwd, 'out/fr.json'), 'utf8'))).toEqual({ blank: ' ', raw: 'Brand' })
+  })
+
+  it.each(['batch', 'cancel'] as const)('rejects %s with a non-Anthropic provider without provider work', async action => {
+    const f = await fixture({ ai: { provider: 'google' } })
+    const options = action === 'batch' ? { batch: true } : { batchAction: action }
+    await expect(runGroupedPipeline(f.context, options)).rejects.toMatchObject({
+      code: 'BATCH_UNSUPPORTED', file: f.stateFile, message: 'Message Batches need ai.provider anthropic',
+    })
+    expect(f.context.createAdapter).not.toHaveBeenCalled()
+    expect(f.order).toEqual([])
+    expect(await runGroupedPipeline(f.context, { ...options, check: true })).toMatchObject({ pending: 4, translated: 0 })
+  })
+
   it.each([false, true])('retains interruption evidence only when a synchronous follow-up dispatched (%s)', async synchronous => {
     const f = await fixture()
     const abort = new AbortController()

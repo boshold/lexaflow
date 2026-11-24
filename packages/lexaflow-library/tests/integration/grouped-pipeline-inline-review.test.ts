@@ -61,6 +61,19 @@ const reviewPayload = (model: ReturnType<typeof scriptedModel>) => model.doGener
 const editId = createEntryId({ namespace: 'common', key: 'edit' })
 const editGroup = createGroupId('common', ['edit'])
 
+async function requestForEdit(f: Awaited<ReturnType<typeof fixture>>, locale = 'en', force = false) {
+  const translateBatch = vi.fn(async (request: TranslateBatchRequest) => ({
+    translations: request.texts.map(text => ({ id: text.id, translatedValue: 'Edit delivery' })),
+  }))
+  const adapter: TranslationAdapter = { name: 'evidence-fixture', validateConfig() {}, checkStatus: async () => ({ available: true }), translateBatch }
+  const result = await runGroupedPipeline({ ...f.context, adapter }, { locales: [locale], keys: 'edit', force })
+  expect(result).toMatchObject({ translated: 1, failed: 0 })
+  expect(translateBatch).toHaveBeenCalledTimes(1)
+  const request = translateBatch.mock.calls[0]?.[0]
+  if (request === undefined) throw new Error('Expected inline review request')
+  return request
+}
+
 describe('inline flagged review in the grouped pipeline', () => {
   it('reviews leftover info findings and writes verified corrections with the real AI adapter', async () => {
     const f = await fixture()
@@ -121,6 +134,80 @@ describe('inline flagged review in the grouped pipeline', () => {
     expect(adapter.requests[0]?.unchangedElsewhere?.(editId)).toEqual({ unchanged: 2, total: 2 })
     expect(adapter.reviewModel.doGenerateCalls).toHaveLength(0)
     expect(await f.values('fr')).toEqual({ edit: source })
+  })
+
+  it('splits observed plural evidence by member and handles collapsed and invalid outputs', async () => {
+    const f = await fixture({ edit: 'Lieferung bearbeiten', amount: { $one: 'Ein Betrag', $other: 'Viele Beträge' } }, {
+      outputFormat: 'vue-i18n', targetLocales: ['en', 'es', 'fr', 'it', 'pl', 'de-AT'],
+    })
+    await f.write('en', { amount: 'Own single | Own multiple' })
+    await f.write('es', { amount: 'Un importe  |  Varios importes' })
+    await f.write('fr', { amount: 'Même montant' })
+    await f.write('it', { amount: 'Uno | Due | Tre' })
+    await f.write('de-AT', { amount: 'Ein Betrag | Viele Beträge' })
+
+    const request = await requestForEdit(f)
+    const one = createEntryId({ namespace: 'common', key: 'amount', pluralForm: 'one' })
+    const other = createEntryId({ namespace: 'common', key: 'amount', pluralForm: 'other' })
+    expect(request.leftover?.otherTargets?.(one)).toEqual(['Un importe', 'Même montant'])
+    expect(request.leftover?.otherTargets?.(other)).toEqual(['Varios importes', 'Même montant'])
+    expect(request.unchangedElsewhere?.(one)).toEqual({ unchanged: 0, total: 2 })
+    expect(request.unchangedElsewhere?.(other)).toEqual({ unchanged: 0, total: 2 })
+    expect(request.leftover?.otherTargets?.('unknown')).toEqual([])
+    expect(request.unchangedElsewhere?.('unknown')).toEqual({ unchanged: 0, total: 0 })
+    expect(request.reviewedChecks?.('unknown', 'Any value')).toEqual(new Set())
+    expect(request.reviewedChecks?.(other, 'Invalid plural memory')).toEqual(new Set())
+  })
+
+  it('disables leftover evidence when source and target share a language', async () => {
+    const f = await fixture({ edit: 'Lieferung bearbeiten' }, { targetLocales: ['de-AT', 'en'] })
+    await f.write('en', { edit: 'Edit delivery' })
+    const request = await requestForEdit(f, 'de-AT')
+    expect(request.leftover).toBeUndefined()
+    expect(request.consistency).toBeDefined()
+    expect(request.unchangedElsewhere?.(editId)).toEqual({ unchanged: 0, total: 1 })
+  })
+
+  it.each([
+    { outputFormat: 'vue-i18n', reference: 'Lieferung {name} bearbeiten @:common.status' },
+    { outputFormat: 'i18next', reference: 'Lieferung {{name}} bearbeiten $t(common.status)' },
+  ])('normalizes $outputFormat output syntax when comparing evidence', async ({ outputFormat, reference }) => {
+    const link = outputFormat === 'i18next' ? '$t(common.status)' : '@:common.status'
+    const f = await fixture({
+      edit: 'Lieferung bearbeiten',
+      label: `Lieferung {{name}} bearbeiten ${link}`,
+    }, { outputFormat, targetLocales: ['en', 'fr'] })
+    await f.write('fr', { label: reference })
+    const request = await requestForEdit(f)
+    const label = createEntryId({ namespace: 'common', key: 'label' })
+    expect(request.unchangedElsewhere?.(label)).toEqual({ unchanged: 1, total: 1 })
+  })
+
+  it('reuses review checks for HTML explicitly allowed by the Nuxt output policy', async () => {
+    const f = await fixture({ edit: 'Lieferung bearbeiten' }, { outputFormat: 'nuxt-i18n', validation: { htmlMessages: 'allow' } })
+    const html = '<strong>Edit Lieferung</strong>'
+    const adapter: TranslationAdapter = { name: 'html-evidence-fixture', validateConfig() {}, checkStatus: async () => ({ available: true }),
+      translateBatch: async request => ({
+        translations: request.texts.map(text => ({ id: text.id, translatedValue: html })),
+        reviewAccepted: [{ id: editId, checks: ['leftover'] }],
+      }),
+    }
+    expect(await runGroupedPipeline({ ...f.context, adapter })).toMatchObject({ translated: 1, failed: 0 })
+    expect((await f.lock()).groups[editGroup]?.targets.en?.reviewed?.checks).toEqual(['leftover'])
+    const request = await requestForEdit(f, 'en', true)
+    expect(request.reviewedChecks?.(editId, html)).toEqual(new Set(['leftover']))
+  })
+
+  it.each([
+    { inconsistent: 'off', unchanged: 'info' },
+    { inconsistent: 'warning', unchanged: 'off' },
+    { inconsistent: 'off', unchanged: 'off' },
+  ])('offers only the evidence enabled by inconsistent=$inconsistent and unchanged=$unchanged', async ({ inconsistent, unchanged }) => {
+    const f = await fixture({ edit: 'Lieferung bearbeiten' }, { qa: { severity: { leftover: 'off', inconsistent, unchanged } } })
+    const request = await requestForEdit(f)
+    expect(request.leftover).toBeUndefined()
+    expect(request.consistency !== undefined).toBe(inconsistent !== 'off' || unchanged !== 'off')
+    expect(request.unchangedElsewhere !== undefined).toBe(unchanged !== 'off')
   })
 
   it.each([true, false, 'off', 'handwritten'] as const)('does not build flagged review evidence when disabled: %s', async mode => {

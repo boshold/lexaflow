@@ -568,6 +568,19 @@ describe('transaction preflight', () => {
     await expect(fs.readFile(lock)).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
+  it('reserves provider receipt paths for both direct and nested writes', async () => {
+    const receipt = path.join(root, 'messages.lexaflow-provider-pending')
+    for (const file of [receipt, path.join(receipt, 'nested.json')]) {
+      await expect(commitGroupTransaction({ locale: null, sources: [], project: null,
+        outputs: [{ kind: 'authoring', snapshot: await snapshot(file), bytes: '{}' }],
+      })).rejects.toMatchObject({
+        code: 'TRANSACTION_INVALID', file,
+        message: `TRANSACTION_INVALID ${file}: Data and lock destinations cannot use reserved transaction artifact paths`,
+      })
+    }
+    expect(await fs.readdir(root)).toEqual([])
+  })
+
   it('copies binary authoring data and preserves its exact bytes', async () => {
     const { plan, file } = await standalone()
     const bytes = Uint8Array.from([0, 0x7f, 0xff])
@@ -682,4 +695,44 @@ it('stops a staged write when the output alias moves to another file', async () 
   expect(await fs.readFile(alias, 'utf8')).toBe('untouched')
   await expect(fs.readFile(lock)).rejects.toMatchObject({ code: 'ENOENT' })
   expect(await fs.readdir(root)).toEqual(['de.json', 'en.json', 'other.json', 'selected.json'])
+})
+
+it('stops a staged write when the project lock alias moves to an identical lock', async () => {
+  const { plan, output, lock } = await fixture()
+  const alias = path.join(root, 'selected-lock.json')
+  const other = path.join(root, 'other-lock.json')
+  const original = serializeGroupLock(emptyGroupLock())
+  await Promise.all([fs.writeFile(lock, original), fs.writeFile(other, original)])
+  await fs.symlink(lock, alias)
+  await expect(commitGroupTransaction({ ...plan, project: { snapshot: await snapshot(alias), expectedRevision: 0 },
+    barrier: async point => {
+      if (point !== 'staged') return
+      await fs.unlink(alias)
+      await fs.symlink(other, alias)
+    },
+  })).rejects.toMatchObject({ code: 'TRANSACTION_INVALID', message: 'TRANSACTION_INVALID : A write resource alias changed after planning' })
+  await expect(fs.readFile(output)).rejects.toMatchObject({ code: 'ENOENT' })
+  expect(await fs.readFile(lock, 'utf8')).toBe(original)
+  expect(await fs.readFile(alias, 'utf8')).toBe(original)
+  expect((await fs.readdir(root)).sort()).toEqual(['de.json', 'lexaflow.lock.json', 'other-lock.json', 'selected-lock.json'])
+})
+
+it('reports the committed revision and journal before cleanup and skips no-op receipts', async () => {
+  const { plan, output, lock } = await fixture()
+  const onCommitted = vi.fn()
+  const journalPath = transactionJournalPath(lock)
+  const receipt = { changed: true, revision: 1, journalPath }
+  const result = await commitGroupTransaction({ ...plan, onCommitted, barrier: async point => {
+    if (point !== 'committed') return
+    expect((await readJournal(lock)).state).toBe('committed')
+    expect(onCommitted).toHaveBeenCalledExactlyOnceWith(receipt)
+  } })
+  expect(result).toEqual(receipt)
+  await expect(fs.readFile(journalPath)).rejects.toMatchObject({ code: 'ENOENT' })
+  const current = plan.outputs[0]
+  if (!current) throw new Error('Missing fixture output')
+  expect(await commitGroupTransaction({ ...plan, outputs: [{ ...current, snapshot: await snapshot(output) }],
+    project: { snapshot: await snapshot(lock), expectedRevision: 1 }, onCommitted,
+  })).toEqual({ changed: false, revision: 1, journalPath: null })
+  expect(onCommitted).toHaveBeenCalledTimes(1)
 })

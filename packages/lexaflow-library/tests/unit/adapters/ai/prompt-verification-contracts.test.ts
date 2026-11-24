@@ -43,6 +43,19 @@ it('includes review rules for the affected locale and flags only the identified 
   expect(buildReviewInstructions(config)).toContain('Check each flag')
 })
 
+it('requests meaning verification only for a present constraint and when enabled', () => {
+  const items: AiBatchItem[] = [
+    { id: 'deadline', key: 'notice', value: 'Submit by 08:05.' },
+    { id: 'plain', key: 'save', value: 'Save' },
+  ]
+  const schema = z.object({ items: z.array(z.object({ id: z.string(), checkMeaning: z.string().optional() })) })
+  const read = (reviewMeaning: boolean) => schema.parse(JSON.parse(buildReviewPayload(
+    { items, idMap: new Map() }, { ...context, config: { ...config, reviewMeaning } }, new Map(),
+  ))).items
+  expect(read(true)).toEqual([{ id: 'deadline', checkMeaning: 'deadline' }, { id: 'plain' }])
+  expect(read(false)).toEqual([{ id: 'deadline' }, { id: 'plain' }])
+})
+
 it('authorizes only count placeholders in the source branch mapped to a singleton target form', () => {
   const profile: ResolvedPluralProfile = {
     mode: 'cldr', locale: 'ar', decimals: 'cldr', forms: 6, leadingZero: true,

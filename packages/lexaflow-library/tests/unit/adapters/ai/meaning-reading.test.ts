@@ -12,6 +12,8 @@ const friday: Facts = { ...optional, boundary: 'inclusive-end', endpoint: 'frida
 const before: Facts = { ...friday, boundary: 'exclusive-end' }
 const lead: Facts = { ...optional, actor: 'lead', scope: 'exclusive' }
 const member: Facts = { ...optional, actor: 'member', scope: 'unrestricted' }
+const exception: Facts = { ...optional, condition: 'when-false', effect: 'occurs' }
+const prevented: Facts = { ...optional, effect: 'prevented' }
 const article = z.array(z.object({ id: z.string(), locale: z.string(), text: z.string(), focus: z.string() }).strict())
 
 const cases = [
@@ -97,7 +99,8 @@ describe('independent readings of reviewed claims', () => {
     const item = { id: '1', key: 'x', value: 'Nur der Eigentümer darf teilen.' }
     const translation = 'Only the owner may share.'
     const plan = readingPlan([{ item, translation, proposal: translation }, { item: { ...item, id: '2' }, translation }], 'de', 'en', 'test', false)!
-    expect(article.parse(JSON.parse(plan.spec.payload))).toHaveLength(2)
+    expect(plan.spec).toMatchObject({ kind: 'review', shape: { name: 'meaning-reading', plural: false }, readingCount: 2 })
+    expect(article.parse(JSON.parse(plan.spec.payload)).map(row => row.focus)).toEqual(['permission', 'permission'])
     expect(plan.references[0]?.original).toBe(plan.references[1]?.original)
   })
 
@@ -106,10 +109,11 @@ describe('independent readings of reviewed claims', () => {
     const number = { item: { id: '2', key: 'limit', value: 'At least five tickets.' }, translation: 'Co najmniej pięć biletów.' }
     const proposal = { item: { ...plain.item, id: '3' }, translation: plain.translation, proposal: 'Tylko jeśli zapisano zmiany.' }
     const zero = { item: { id: '4', key: 'items', value: 'No folders | One folder | {count} folders', pipePluralCategories: ['zero', 'one', 'other'] }, translation: 'Brak folderów | Jeden folder | {count} folderów' }
+    const deadline = { item: { ...zero.item, id: '5', value: 'Submit by 09:15.' }, translation: 'Złóż do 09:15.' }
     expect(readingPlan([plain, number], 'en', 'pl', 'test', false)).toBeUndefined()
-    const plan = readingPlan([plain, number, proposal, zero], 'en', 'pl', 'test', true)!
+    const plan = readingPlan([plain, number, proposal, zero, deadline], 'en', 'pl', 'test', true)!
     const rows = article.parse(JSON.parse(plan.spec.payload))
-    expect(plan.spec).toMatchObject({ kind: 'flagged-review', model: 'test', targetLocale: 'pl', items: [proposal.item, zero.item], readingCount: 5 })
+    expect(plan.spec).toMatchObject({ kind: 'flagged-review', model: 'test', targetLocale: 'pl', items: [proposal.item, zero.item, deadline.item], readingCount: 7 })
     expect(rows.map(({ id }) => id)).toEqual(rows.map(({ id }) => id).sort())
     expect(rows.every(({ id }) => /^[a-f0-9]{12}$/.test(id))).toBe(true)
     expect(rows.map(({ locale, text, focus }) => ({ locale, text, focus }))).toEqual(expect.arrayContaining([
@@ -118,6 +122,8 @@ describe('independent readings of reviewed claims', () => {
       { locale: 'pl', text: proposal.proposal, focus: 'exception' },
       { locale: 'en', text: zero.item.value, focus: 'zero-branch' },
       { locale: 'pl', text: zero.translation, focus: 'zero-branch' },
+      { locale: 'en', text: deadline.item.value, focus: 'deadline' },
+      { locale: 'pl', text: deadline.translation, focus: 'deadline' },
     ]))
   })
 
@@ -137,19 +143,48 @@ describe('independent readings of reviewed claims', () => {
   })
 
   it.each([
-    ['permission', 'Only the owner may delete.', 'Nur der Eigentümer darf löschen.', lead, { ...lead, actor: ' LEAD ' }, true],
+    ['permission', 'Only the owner may delete.', 'Nur der Eigentümer darf löschen.', { ...lead, actor: ' OWNER ' }, { ...lead, actor: ' owner ' }, true],
     ['permission', 'Only the owner may delete.', 'Nur der Eigentümer darf löschen.', lead, { ...lead, modality: 'required' }, false],
     ['permission', 'Only the owner may delete.', 'Nur der Eigentümer darf löschen.', { ...lead, actor: 'unclear' }, { ...lead, actor: 'unclear' }, false],
     ['permission', 'Only the owner may delete.', 'Nur der Eigentümer darf löschen.', { ...lead, scope: 'unclear' }, { ...lead, scope: 'unclear' }, false],
-    ['deadline', 'The offer is valid through Friday.', 'Das Angebot ist bis Freitag gültig.', friday, { ...friday, endpoint: ' FRIDAY ' }, true],
+    ['permission', 'Only the owner may delete.', 'Nur der Eigentümer darf löschen.', { ...lead, actor: ' ' }, { ...lead, actor: '' }, false],
+    ['permission', 'Only the owner may delete.', 'Nur der Eigentümer darf löschen.', { ...lead, modality: 'unclear' }, { ...lead, modality: 'unclear' }, false],
+    ['permission', 'Only the owner may delete.', 'Nur der Eigentümer darf löschen.', lead, { ...lead, scope: 'included' }, false],
+    ['permission', 'Only the owner may delete.', 'Nur der Eigentümer darf löschen.', lead, { ...lead, actor: 'owner' }, false],
+    ['deadline', 'The offer is valid through Friday.', 'Das Angebot ist bis Freitag gültig.', { ...friday, endpoint: ' FRIDAY ' }, { ...friday, endpoint: ' FRIDAY ' }, true],
     ['deadline', 'The offer is valid through Friday.', 'Das Angebot ist bis Freitag gültig.', { ...friday, endpoint: ' ' }, { ...friday, endpoint: '' }, false],
-    ['negation', 'No folders remain.', 'Es sind keine Ordner übrig.', { ...optional, effect: 'prevented' }, { ...optional, effect: 'prevented' }, true],
-    ['negation', 'No folders remain.', 'Es sind keine Ordner übrig.', { ...optional, effect: 'prevented' }, { ...optional, effect: 'prevented', condition: 'when-false' }, false],
+    ['deadline', 'The offer is valid through Friday.', 'Das Angebot ist bis Freitag gültig.', { ...friday, boundary: 'unclear' }, { ...friday, boundary: 'unclear' }, false],
+    ['deadline', 'The offer is valid through Friday.', 'Das Angebot ist bis Freitag gültig.', { ...friday, boundary: 'none' }, { ...friday, boundary: 'none' }, false],
+    ['deadline', 'The offer is valid through Friday.', 'Das Angebot ist bis Samstag gültig.', friday, { ...friday, endpoint: 'saturday' }, false],
+    ['exception', 'The folder is visible unless archived.', 'Der Ordner ist sichtbar, außer wenn er archiviert ist.', exception, exception, true],
+    ['exception', 'The folder is visible unless archived.', 'Der Ordner ist sichtbar, außer wenn er archiviert ist.', { ...exception, condition: 'none' }, { ...exception, condition: 'none' }, false],
+    ['exception', 'The folder is visible unless archived.', 'Der Ordner ist sichtbar, außer wenn er archiviert ist.', { ...exception, condition: 'unclear' }, { ...exception, condition: 'unclear' }, false],
+    ['exception', 'The folder is visible unless archived.', 'Der Ordner ist sichtbar, außer wenn er archiviert ist.', { ...exception, effect: 'unclear' }, { ...exception, effect: 'unclear' }, false],
+    ['exception', 'The folder is visible unless archived.', 'Der Ordner ist sichtbar, außer wenn er archiviert ist.', exception, { ...exception, effect: 'prevented' }, false],
+    ['negation', 'No folders remain.', 'Es sind keine Ordner übrig.', prevented, prevented, true],
+    ['negation', 'No folders remain.', 'Es sind keine Ordner übrig.', prevented, { ...prevented, condition: 'when-false' }, false],
+    ['negation', 'No folders remain.', 'Es sind keine Ordner übrig.', { ...prevented, effect: 'none' }, { ...prevented, effect: 'none' }, false],
+    ['negation', 'No folders remain.', 'Es sind keine Ordner übrig.', { ...prevented, effect: 'unclear' }, { ...prevented, effect: 'unclear' }, false],
+    ['negation', 'No folders remain.', 'Es sind keine Ordner übrig.', { ...prevented, condition: 'unclear' }, { ...prevented, condition: 'unclear' }, false],
   ] as const)('requires equivalent facts for %s from %s', (facet, value, translation, sourceFacts, targetFacts, matches) => {
     const plan = readingPlan([{ item: { id: '1', key: 'claim', value }, translation }], 'en', 'de', 'test', false)!
     const { source, original } = plan.references[0]!
     expect(readingDecisions(plan, { readings: [{ ...sourceFacts, id: source }, { ...targetFacts, id: original }] })).toEqual([
       { id: '1', facet, originalMatches: matches, proposalMatches: false, explicitStatus: false },
+    ])
+  })
+
+  it.each([
+    { effect: 'operation-succeeded', value: 'No errors occurred.', translation: 'Keine Fehler aufgetreten.' },
+    { effect: 'nonzero-items', value: 'The queue is not empty | One folder | {count} folders', translation: 'Die Warteschlange ist nicht leer | Ein Ordner | {count} Ordner', pipePluralCategories: ['zero', 'one', 'other'] },
+  ] satisfies Array<{ effect: Facts['effect']; value: string; translation: string; pipePluralCategories?: AiBatchItem['pipePluralCategories'] }>)('recognizes a clear $effect reading', ({ effect, value, translation, pipePluralCategories }) => {
+    const plan = readingPlan([{ item: { id: '1', key: 'status', value, ...(pipePluralCategories && { pipePluralCategories }) }, translation }], 'en', 'de', 'test', false)!
+    const { source, original } = plan.references[0]!
+    expect(readingDecisions(plan, { readings: [{ ...optional, effect, id: source }, { ...optional, effect, id: original }] })).toEqual([
+      { id: '1', facet: 'negation', originalMatches: true, proposalMatches: false, explicitStatus: true },
+    ])
+    expect(readingDecisions(plan, { readings: [{ ...optional, effect, id: original }] })).toEqual([
+      { id: '1', facet: 'negation', originalMatches: false, proposalMatches: false, explicitStatus: false },
     ])
   })
 })

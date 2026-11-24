@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { ZodError } from 'zod'
 import { buildSourceCatalog } from '../../../src/core/source-catalog.js'
 import { buildRuntimeGroups, groupInputHash } from '../../../src/core/runtime-groups.js'
 import { QA_CHECKS } from '../../../src/types/qa.js'
@@ -163,11 +164,19 @@ describe('group review policy', () => {
     expect([...acceptedGroupChecks(TargetStateSchema.parse(wrongMemory), context)]).toEqual([])
   })
 
+  it('stores earlier and later checks in one stable order without duplicates', () => {
+    const before = withAcceptedGroupChecks(target, context, ['script', 'glossary'])
+    const after = withAcceptedGroupChecks(before, context, ['script', 'encoding'])
+    expect(after.reviewed?.checks).toEqual(['encoding', 'glossary', 'script'])
+    expect(before.reviewed?.checks).toEqual(['glossary', 'script'])
+  })
+
   it('validates policy settings instead of hashing malformed values', () => {
     for (const ratio of [0, -1, 2]) expect(() => reviewPolicyHash({ qa: { pluralForms: { minLengthRatio: ratio } } })).toThrow()
     expect(() => reviewPolicyHash({ glossary: { term: 1 } })).toThrow()
     expect(() => reviewPolicyHash({ glossary: ['term', 'Begriff'] })).toThrow()
     expect(() => reviewPolicyHash({ glossary: new Map([['term', 'Begriff']]) })).toThrow()
+    expect(() => reviewPolicyHash({ glossary: null })).toThrow(ZodError)
     expect(reviewPolicyHash({ glossary: Object.create(null) })).toBe(reviewPolicyHash({}))
   })
 

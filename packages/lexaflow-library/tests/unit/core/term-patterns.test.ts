@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { containsInflected, identityTermPatterns, inflectedTermPattern, termFormPattern, termFormSpans, wholeTermPattern } from '../../../src/core/term-patterns.js'
 import { containsWholeTerm, filterGlossary } from '../../../src/adapters/ai/glossary.js'
 import { detectEcho } from '../../../src/core/echo.js'
@@ -158,5 +158,24 @@ describe('glossary pattern boundaries', () => {
     expect(containsInflected('gölabcd', 'göl', 'tr')).toBe(false)
     expect(containsInflected('kurtabcdefgh', 'kurt', 'tr')).toBe(true)
     expect(containsInflected('kurtabcdefghi', 'kurt', 'tr')).toBe(false)
+  })
+
+  it('recognizes a Russian participle without allowing its nonalternating stem consonant to change', () => {
+    expect(containsInflected('Заменённый модуль', 'заменить', 'ru')).toBe(true)
+    expect(containsInflected('Замеченный модуль', 'заменить', 'ru')).toBe(false)
+  })
+
+  it.each(['whole term', 'term form'] as const)('bounds the %s pattern cache over a large glossary', async kind => {
+    vi.resetModules()
+    const { wholeTermPattern, termFormPattern } = await import('../../../src/core/term-patterns.js')
+    const build = kind === 'whole term' ? wholeTermPattern : (form: string) => termFormPattern(form, 'de')
+    const first = build('entry')
+    for (let index = 1; index < 10_000; index++) build(`term${index}`)
+    expect(build('entry')).toBe(first)
+    build('overflow')
+    const refreshed = build('entry')
+    expect(refreshed).not.toBe(first)
+    expect(refreshed).toEqual(first)
+    expect(build('entry')).toBe(refreshed)
   })
 })

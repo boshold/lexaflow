@@ -130,6 +130,29 @@ describe('grouped pipeline budget and retained engine contracts', () => {
     expect((await runGroupedPipeline(plain.context, { dry: true, maxCost: 1 })).stopped).toBeUndefined()
   })
 
+  it('admits an estimate exactly at the configured cost cap', async () => {
+    const f = await fixture(undefined, { targetLocales: ['de'] })
+    f.estimateOffline.mockResolvedValue(estimate({
+      range: { low: 0.5, mid: 0.7, high: 1, calibrated: false },
+    }))
+    const result = await runGroupedPipeline(f.context, { maxCost: 1 })
+    expect(result.stopped).toBeUndefined()
+    expect(result.translated).toBe(1)
+    expect(f.calls[0]?.budget).toEqual({ maxCostUsd: 1, spentUsd: 0 })
+  })
+
+  it('warns for an unpriced subscription estimate alongside a priced API locale', async () => {
+    const f = await fixture()
+    f.estimateOffline.mockImplementation(async request => request.targetLocale === 'de'
+      ? estimate({ billing: 'paid' })
+      : estimate({ billing: 'subscription', costUsd: 0, paidEquivalentUsd: null }))
+    const result = await runGroupedPipeline(f.context, { dry: true, maxCost: 1 })
+    expect(result.stopped).toBeUndefined()
+    expect(result.estimate?.total.paidEquivalentUsd).toBeNull()
+    expect(logs.warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('continuing (subscription run)'))
+    expect(f.createAdapter).not.toHaveBeenCalled()
+  })
+
   it('the grouped pipeline keeps unpriced supplied subscription estimates advisory during dry runs', async () => {
     const f = await fixture(undefined, { targetLocales: ['de'] })
     f.adapter.estimate = vi.fn(async () => estimate({ costUsd: 0, paidEquivalentUsd: null, billing: 'subscription' }))

@@ -964,9 +964,42 @@ describe('plural form comparisons', () => {
     expect(issues('Keine. | Eine. Fertig. | Viele. Fertig.', target, context)).toEqual(['form 3 (few) has fewer sentences than form 1 (zero)'])
     expect(issues('Keine. Fertig. | Eine. | Viele. Fertig.', target, context)).toEqual([])
   })
+
+  it('looks for content lost between Vue plural branches while treating i18next pipes as text', () => {
+    const source = 'One file. Saved. | Other files. Saved.'
+    const target = 'Datei. Gespeichert. | Dateien.'
+    expect(issues(source, target)).toEqual(['form 2 (other) has fewer sentences than form 1 (one)'])
+    expect(issues(source, target, ctx({ output: new I18nextEmitter().getInterpolationConfig() }))).toEqual([])
+  })
+
+  it('counts visible sentences through inline markup and ignores empty fragments after punctuation', () => {
+    const source = 'One file. Saved. | Other files. Saved.'
+    expect(issues(source, '<b>Datei.</b>Gespeichert. | Dateien.')).toEqual([
+      'form 2 (other) has fewer sentences than form 1 (one)',
+    ])
+    expect(issues(source, 'Datei. Gespeichert. | Dateien. Gespeichert')).toEqual([])
+  })
+
+  it('does not draw per-form conclusions when the plural structure already needs repair', () => {
+    const source = 'One file. Saved. | Other files. Saved.'
+    const target = 'Keine. | Datei. Gespeichert. | Dateien.'
+    const findings = checkValue(entry(source), target, ctx()).map(finding => finding.check)
+    expect(findings).toContain('pipe-plurals')
+    expect(findings).not.toContain('plural-forms')
+  })
 })
 
 describe('QA evidence selection', () => {
+  it('parses cached locale values using the selected runtime link syntax', () => {
+    const source = [entry('Open @:help', { key: 'vue' }), entry('Open $t(help)', { key: 'i18next' })]
+    const outputs = new Map([['vue', 'Öffne @:other'], ['i18next', 'Öffne $t(other)']])
+    const reports = (output: QaValueContext['output']) =>
+      checkLocale(source, outputs, ctx({ output, entryIdentity: item => item.key })).findings
+        .filter(item => item.check === 'placeholders').map(item => item.id)
+    expect(reports(vue)).toEqual(['vue'])
+    expect(reports(new I18nextEmitter().getInterpolationConfig())).toEqual(['i18next'])
+  })
+
   it('uses the same-source majority when only one of its consumers is enabled', () => {
     const records = ['a', 'b', 'c', 'd'].map(key => entry('Dashboard', { key }))
     const outputs = new Map([['a', 'Übersicht'], ['b', 'Übersicht'], ['c', 'Übersicht'], ['d', 'Dashboard']])
