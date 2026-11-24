@@ -1,6 +1,6 @@
 {
   "name": "@bosdev/lexaflow-nuxt",
-  "version": "0.11.0",
+  "version": "0.11.1",
   "description": "Validate and generate translations during Nuxt development and builds.",
   "license": "MIT",
   "homepage": "https://github.com/kboshold/lexaflow/blob/main/docs/nuxt.md",
