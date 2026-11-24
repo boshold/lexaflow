@@ -100,4 +100,56 @@ describe('independent readings of reviewed claims', () => {
     expect(article.parse(JSON.parse(plan.spec.payload))).toHaveLength(2)
     expect(plan.references[0]?.original).toBe(plan.references[1]?.original)
   })
+
+  it('requests only sensitive readings, including a sensitive proposal and the zero branch', () => {
+    const plain = { item: { id: '1', key: 'save', value: 'Save changes.' }, translation: 'Zapisz zmiany.' }
+    const number = { item: { id: '2', key: 'limit', value: 'At least five tickets.' }, translation: 'Co najmniej pięć biletów.' }
+    const proposal = { item: { ...plain.item, id: '3' }, translation: plain.translation, proposal: 'Tylko jeśli zapisano zmiany.' }
+    const zero = { item: { id: '4', key: 'items', value: 'No folders | One folder | {count} folders', pipePluralCategories: ['zero', 'one', 'other'] }, translation: 'Brak folderów | Jeden folder | {count} folderów' }
+    expect(readingPlan([plain, number], 'en', 'pl', 'test', false)).toBeUndefined()
+    const plan = readingPlan([plain, number, proposal, zero], 'en', 'pl', 'test', true)!
+    const rows = article.parse(JSON.parse(plan.spec.payload))
+    expect(plan.spec).toMatchObject({ kind: 'flagged-review', model: 'test', targetLocale: 'pl', items: [proposal.item, zero.item], readingCount: 5 })
+    expect(rows.map(({ id }) => id)).toEqual(rows.map(({ id }) => id).sort())
+    expect(rows.every(({ id }) => /^[a-f0-9]{12}$/.test(id))).toBe(true)
+    expect(rows.map(({ locale, text, focus }) => ({ locale, text, focus }))).toEqual(expect.arrayContaining([
+      { locale: 'en', text: plain.item.value, focus: 'exception' },
+      { locale: 'pl', text: plain.translation, focus: 'exception' },
+      { locale: 'pl', text: proposal.proposal, focus: 'exception' },
+      { locale: 'en', text: zero.item.value, focus: 'zero-branch' },
+      { locale: 'pl', text: zero.translation, focus: 'zero-branch' },
+    ]))
+  })
+
+  it('does not trust duplicate readings or let a deadline proposal override an explicit boundary', () => {
+    const item = { id: '1', key: 'submit', value: 'Submit by 08:05.' }
+    const plan = readingPlan([{ item, translation: 'Bis 08:05 einreichen.', proposal: 'Vor 08:05 einreichen.' }], 'en', 'de', 'test', false)!
+    const { source, original, proposal } = plan.references[0]!
+    if (proposal === undefined) throw new Error('expected a proposal reference')
+    const facts: Facts = { ...friday, endpoint: '08:05' }
+    const rows = [{ ...facts, id: source }, { ...facts, id: original }, { ...facts, id: proposal }]
+    expect(readingDecisions(plan, { readings: rows })).toEqual([
+      { id: '1', facet: 'deadline', originalMatches: true, proposalMatches: false, explicitStatus: false },
+    ])
+    expect(readingDecisions(plan, { readings: [...rows, rows[1]!] })).toEqual([
+      { id: '1', facet: 'deadline', originalMatches: false, proposalMatches: false, explicitStatus: false },
+    ])
+  })
+
+  it.each([
+    ['permission', 'Only the owner may delete.', 'Nur der Eigentümer darf löschen.', lead, { ...lead, actor: ' LEAD ' }, true],
+    ['permission', 'Only the owner may delete.', 'Nur der Eigentümer darf löschen.', lead, { ...lead, modality: 'required' }, false],
+    ['permission', 'Only the owner may delete.', 'Nur der Eigentümer darf löschen.', { ...lead, actor: 'unclear' }, { ...lead, actor: 'unclear' }, false],
+    ['permission', 'Only the owner may delete.', 'Nur der Eigentümer darf löschen.', { ...lead, scope: 'unclear' }, { ...lead, scope: 'unclear' }, false],
+    ['deadline', 'The offer is valid through Friday.', 'Das Angebot ist bis Freitag gültig.', friday, { ...friday, endpoint: ' FRIDAY ' }, true],
+    ['deadline', 'The offer is valid through Friday.', 'Das Angebot ist bis Freitag gültig.', { ...friday, endpoint: ' ' }, { ...friday, endpoint: '' }, false],
+    ['negation', 'No folders remain.', 'Es sind keine Ordner übrig.', { ...optional, effect: 'prevented' }, { ...optional, effect: 'prevented' }, true],
+    ['negation', 'No folders remain.', 'Es sind keine Ordner übrig.', { ...optional, effect: 'prevented' }, { ...optional, effect: 'prevented', condition: 'when-false' }, false],
+  ] as const)('requires equivalent facts for %s from %s', (facet, value, translation, sourceFacts, targetFacts, matches) => {
+    const plan = readingPlan([{ item: { id: '1', key: 'claim', value }, translation }], 'en', 'de', 'test', false)!
+    const { source, original } = plan.references[0]!
+    expect(readingDecisions(plan, { readings: [{ ...sourceFacts, id: source }, { ...targetFacts, id: original }] })).toEqual([
+      { id: '1', facet, originalMatches: matches, proposalMatches: false, explicitStatus: false },
+    ])
+  })
 })

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { conflictingMeaning, meaningConstraint } from '../../../../src/adapters/ai/meaning.js'
+import { compareExplicitDeadline, conflictingMeaning, meaningConstraint } from '../../../../src/adapters/ai/meaning.js'
 
 describe('review meaning constraints', () => {
   it.each([
@@ -19,6 +19,49 @@ describe('review meaning constraints', () => {
     ['en', 'Submit by 29:15.', 'de', 'Vor 29:15 einreichen.', false],
   ] as const)('%s %s / %s %s', (sourceLocale, source, targetLocale, target, expected) => {
     expect(conflictingMeaning(source, target, sourceLocale, targetLocale)).toBe(expected ? 'deadline' : undefined)
+  })
+
+  it.each([
+    ['Submit before 00:00.', 'Submit before 0:00.', true],
+    ['Submit by 23:59.', 'Submit no later than 23:59.', true],
+    ['Submit by 08:05.', 'Submit before 08:05.', false],
+    ['Submit by 08:05.', 'Submit by 08:06.', undefined],
+    ['Submit by 08:05.', 'Submit by 09:05.', undefined],
+    ['Submit by 08:05.', 'Submit by 08:05 PM.', undefined],
+    ['Submit by 08:05.', 'Submit by 08:05 a.m.', undefined],
+    ['Submit by 08:05.', 'Submit not before 08:05.', undefined],
+    ['Submit by 08:05.', 'Submit by 08:05 or 09:15.', undefined],
+    ['Submit by 24:00.', 'Submit by 24:00.', undefined],
+    ['Submit by 08:60.', 'Submit by 08:60.', undefined],
+    ['Submit by 008:05.', 'Submit by 008:05.', undefined],
+    ['Submit by 08:059.', 'Submit by 08:059.', undefined],
+  ] as const)('compares exact deadlines %s / %s', (source, target, expected) => {
+    expect(compareExplicitDeadline(source, target, 'en', 'en')).toBe(expected)
+  })
+
+  it.each([
+    ['Die Datei ist kleiner als drei MB.', 'Plik ma co najwyżej 3 MB.', 'numeric-boundary'],
+    ['At most 5 tickets.', '５枚を超える場合', 'numeric-boundary'],
+    ['More than 5 tickets.', '５枚を超える場合', undefined],
+    ['At least 5 tickets.', '５枚未満', 'numeric-boundary'],
+    ['Less than 5 tickets.', '５枚以下', 'numeric-boundary'],
+    ['More than 5 tickets.', 'No more than 5 tickets.', 'numeric-boundary'],
+    ['At least 1 ticket.', 'Fewer than 1.5 tickets.', undefined],
+    ['At least 1 ticket.', 'Fewer than 1,5 tickets.', undefined],
+    ['At least 5 tickets.', 'Not more than 5 tickets.', undefined],
+    ['At least 5 tickets.', 'Fewer than five tickets. Ask support.', undefined],
+    ['At least 5 tickets.', 'More than five tickets and at most six tickets.', undefined],
+    ['At least 5 tickets.', 'Fewer than several tickets.', undefined],
+    ['At least 9007199254740992 tickets.', 'Fewer than 9007199254740992 tickets.', undefined],
+    ['The server sends the file.', 'The server does not send the file.', 'negation'],
+    ['The server does not send the file.', 'The server sends the file.', 'negation'],
+    ['The server sends the file.', 'The server sends a file.', undefined],
+    ['The server sends the file.', 'Nobody sends the file.', undefined],
+    ['The server sends the file.', 'The server does not send the file unless archived.', undefined],
+    ['The server sends the file.', 'The server does not send the file, but stores it.', undefined],
+    ['The server sends the file.', 'The server does not send the file. It saves a copy.', undefined],
+  ] as const)('only reports explicit quantity or outcome conflicts for %s / %s', (source, target, expected) => {
+    expect(conflictingMeaning(source, target, 'en', 'en')).toBe(expected)
   })
 
   it.each([

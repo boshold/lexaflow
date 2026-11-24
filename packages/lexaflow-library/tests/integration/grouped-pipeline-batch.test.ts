@@ -154,10 +154,49 @@ describe('grouped pipeline with Message Batches', () => {
   it('discards a recorded batch through the adapter without translating', async () => {
     const f = await fixture()
     await recordBatch(f.stateFile)
-    const result = await runGroupedPipeline(f.context, { batchAction: 'discard' })
-    expect(f.batch.cancel).toHaveBeenCalledWith(expect.objectContaining({ stateFile: f.stateFile, mode: 'discard' }))
+    const result = await runGroupedPipeline(f.context, {
+      batchAction: 'discard', batchAdopt: 'msgbatch_adopted', batchTimeoutMinutes: 0.5, shutdownTimeoutMs: 250,
+    })
+    expect(f.batch.cancel).toHaveBeenCalledWith(expect.objectContaining({
+      stateFile: f.stateFile, mode: 'discard', adopt: 'msgbatch_adopted', timeoutMs: 30_000, shutdownTimeoutMs: 250,
+    }))
     expect(f.adapter.translateBatch).not.toHaveBeenCalled()
     expect(result.batch?.message).toBe('Batch record discarded')
+  })
+
+  it('reports a batch cancellation with no record without constructing the adapter', async () => {
+    const f = await fixture()
+    const result = await runGroupedPipeline(f.context, { batchAction: 'cancel' })
+    expect(result.batch).toEqual({
+      ...prepared({ submitted: 0, replayable: 0, costUsd: 0 }),
+      counts: { succeeded: 0, errored: 0, canceled: 0, expired: 0, dropped: 0, unused: 0 },
+      message: 'No recorded batch',
+    })
+    expect(result.translated).toBe(0)
+    expect(f.context.createAdapter).not.toHaveBeenCalled()
+  })
+
+  it('rejects dry batch cancellation and leaves the recorded state untouched', async () => {
+    const f = await fixture()
+    await recordBatch(f.stateFile)
+    const before = await readFile(f.stateFile, 'utf8')
+    await expect(runGroupedPipeline(f.context, { dry: true, batchAction: 'cancel' })).rejects.toMatchObject({
+      code: 'BATCH_UNSUPPORTED', message: '--batch-cancel and --batch-discard cannot run with --dry', file: f.stateFile,
+    })
+    expect(f.context.createAdapter).not.toHaveBeenCalled()
+    expect(await readFile(f.stateFile, 'utf8')).toBe(before)
+  })
+
+  it('does not discard the recorded state through an adapter without batch support', async () => {
+    const f = await fixture()
+    await recordBatch(f.stateFile)
+    const before = await readFile(f.stateFile, 'utf8')
+    const adapter = { ...f.adapter, batch: undefined }
+    await expect(runGroupedPipeline({ ...f.context, adapter }, { batchAction: 'discard' })).rejects.toMatchObject({
+      code: 'BATCH_UNSUPPORTED', message: 'Message Batches need ai.provider anthropic', file: f.stateFile,
+    })
+    expect(adapter.translateBatch).not.toHaveBeenCalled()
+    expect(await readFile(f.stateFile, 'utf8')).toBe(before)
   })
 
   it.each(['abort', 'continue'] as const)('does not settle a locale whose translation threw (failureMode %s)', async failureMode => {

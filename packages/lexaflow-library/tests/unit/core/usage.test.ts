@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { sumEstimate, sumUsage, totalEstimate } from '../../../src/core/usage.js'
+import { getErrorUsage, getOperationUsage, priorSpend, sumEstimate, sumUsage, totalEstimate, trackOperationUsage, withUsage } from '../../../src/core/usage.js'
 import type { AdapterEstimate, AdapterUsage } from '../../../src/types/adapter.js'
 
 function usage(overrides: Partial<AdapterUsage> = {}): AdapterUsage {
@@ -32,6 +32,78 @@ describe('sumUsage', () => {
   it('omits billing when neither side has one', () => {
     expect(sumUsage(usage(), usage())).not.toHaveProperty('billing')
   })
+
+  it('adds measured totals and preserves the order of attempts', () => {
+    const translation = { observations: [], kind: 'translation' } satisfies NonNullable<AdapterUsage['attempts']>[number]
+    const review = { observations: [], kind: 'review' } satisfies NonNullable<AdapterUsage['attempts']>[number]
+    const first = usage({ inputTokens: 20, outputTokens: 7, cacheReadTokens: 3, costUsd: 0.25, paidEquivalentUsd: 0.5, attempts: [translation] })
+    const second = usage({ inputTokens: 15, outputTokens: 3, cacheReadTokens: 2, costUsd: 1, paidEquivalentUsd: 2, attempts: [review] })
+    expect(sumUsage(first, second)).toEqual(usage({
+      requests: 2, inputTokens: 35, outputTokens: 10, cacheReadTokens: 5,
+      costUsd: 1.25, paidEquivalentUsd: 2.5, attempts: [translation, review],
+    }))
+    expect(sumUsage(usage(), second).attempts).toEqual([review])
+    expect(sumUsage(first, usage()).attempts).toEqual([translation])
+  })
+
+  it('treats a zero-request entry as neutral for cache evidence, model and billing', () => {
+    const empty = usage({ requests: 0, inputTokens: 0, outputTokens: 0, paidEquivalentUsd: 0, model: 'empty', billing: 'paid' })
+    const measured = usage({ cacheReadTokens: 3, billing: 'subscription' })
+    for (const [first, second] of [[empty, measured], [measured, empty]] as const) {
+      expect(sumUsage(first, second)).toEqual(measured)
+      expect(sumEstimate(first, second)).toEqual(measured)
+    }
+  })
+
+  it('distinguishes absent cache evidence from unmeasured cache reads on a real request', () => {
+    const measured = usage({ cacheReadTokens: 4 })
+    for (const missing of [usage(), usage({ cacheReadTokens: null })]) {
+      expect(sumUsage(measured, missing).cacheReadTokens).toBeNull()
+      expect(sumUsage(missing, measured).cacheReadTokens).toBeNull()
+    }
+    expect(sumUsage(usage(), usage())).not.toHaveProperty('cacheReadTokens')
+  })
+
+  it.each([
+    { first: 'free', second: 'paid', expected: 'paid' },
+    { first: 'free', second: 'subscription', expected: undefined },
+    { first: undefined, second: 'subscription', expected: undefined },
+    { first: 'free', second: 'free', expected: 'free' },
+  ] satisfies { first: AdapterUsage['billing']; second: AdapterUsage['billing']; expected: AdapterUsage['billing'] }[])(
+    'combines billing modes $first and $second symmetrically', ({ first, second, expected }) => {
+      for (const [left, right] of [[first, second], [second, first]]) {
+        const sum = sumUsage(usage({ billing: left }), usage({ billing: right }))
+        if (expected === undefined) expect(sum).not.toHaveProperty('billing')
+        else expect(sum.billing).toBe(expected)
+      }
+    },
+  )
+})
+
+describe('sumEstimate', () => {
+  it('adds numerical fields and preserves mixed models', () => {
+    const first = estimate({ requests: 3, inputTokens: 30, outputTokens: 14, costUsd: 0.25, paidEquivalentUsd: 0.5 })
+    const second = estimate({ cacheReadTokens: 2, costUsd: 1, paidEquivalentUsd: 2, model: 'other' })
+    expect(sumEstimate(first, second)).toEqual(estimate({
+      requests: 4, inputTokens: 40, outputTokens: 19, cacheReadTokens: 2, costUsd: 1.25, paidEquivalentUsd: 2.5, model: 'multiple',
+    }))
+  })
+
+  it('propagates unknown prices without dropping a batch share', () => {
+    const batch = estimate({ costUsd: null, paidEquivalentUsd: null, batch: { requests: 1, paidEquivalentUsd: null } })
+    const sync = estimate({ costUsd: 1 })
+    expect(sumEstimate(batch, sync)).toEqual(estimate({ requests: 2, inputTokens: 20, outputTokens: 10, costUsd: null, paidEquivalentUsd: null, batch: batch.batch }))
+    expect(sumEstimate(sync, batch)).toEqual(sumEstimate(batch, sync))
+    expect(sumEstimate(sync, sync)).not.toHaveProperty('batch')
+  })
+
+  it('keeps an uncalibrated range and propagates unknown bounds', () => {
+    const calibrated = estimate({ range: { low: null, mid: 0.5, high: 1, calibrated: true, calibrationItems: 20 } })
+    const generic = estimate({ range: { low: 0.25, mid: 1, high: 2, calibrated: false } })
+    expect(sumEstimate(calibrated, generic).range).toEqual({ low: null, mid: 1.5, high: 3, calibrated: false })
+    expect(sumEstimate(generic, calibrated).range).toEqual(sumEstimate(calibrated, generic).range)
+    expect(sumEstimate(estimate(), calibrated)).not.toHaveProperty('range')
+  })
 })
 
 describe('totalEstimate', () => {
@@ -57,5 +129,37 @@ describe('totalEstimate', () => {
     expect(totalEstimate([only])).not.toBe(only)
     expect(totalEstimate([only])?.batch).not.toBe(only.batch)
     expect(totalEstimate([])).toBeUndefined()
+  })
+})
+
+describe('usage evidence', () => {
+  it('keeps a failure snapshot separate from the mutable usage input', () => {
+    const observation = { inputTokens: 10, outputTokens: 5, cacheReadTokens: 4, model: 'actual', pricingModel: 'fixture', costUsd: 1, paidEquivalentUsd: 2 }
+    const attempt = { observations: [observation], kind: 'retry' } satisfies NonNullable<AdapterUsage['attempts']>[number]
+    const originalUsage = usage({ attempts: [attempt] })
+    const failure = withUsage('Failed after dispatch', originalUsage)
+    observation.outputTokens = 15
+    originalUsage.attempts?.push(attempt)
+    expect(failure.message).toBe('Failed after dispatch')
+    expect(getErrorUsage(failure)).toEqual(usage({ attempts: [{ observations: [{ ...observation, outputTokens: 5 }], kind: 'retry' }] }))
+    expect(getErrorUsage('Failed before dispatch')).toBeUndefined()
+    expect(getErrorUsage(null)).toBeUndefined()
+  })
+
+  it('tracks the current usage of the original operation without guessing missing spend', async () => {
+    const operation = Promise.resolve('finished')
+    let snapshot: AdapterUsage | undefined
+    expect(getOperationUsage(undefined)).toBeUndefined()
+    expect(getOperationUsage(operation)).toBeUndefined()
+    expect(trackOperationUsage(operation, () => snapshot)).toBe(operation)
+    expect(getOperationUsage(operation)).toBeUndefined()
+    expect(priorSpend(undefined)).toBe(0)
+    snapshot = usage({ requests: 0, paidEquivalentUsd: null })
+    expect(priorSpend(getOperationUsage(operation))).toBe(0)
+    snapshot = usage({ paidEquivalentUsd: null })
+    expect(priorSpend(getOperationUsage(operation))).toBeNull()
+    snapshot = usage({ paidEquivalentUsd: 0.25 })
+    expect(priorSpend(getOperationUsage(operation))).toBe(0.25)
+    await expect(operation).resolves.toBe('finished')
   })
 })

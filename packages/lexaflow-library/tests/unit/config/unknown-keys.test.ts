@@ -26,4 +26,21 @@ describe('unknown config keys', () => {
       { rule: 'CONFIG_UNKNOWN_KEY', key: 'output.sortKyes', message: 'Unknown config key. Did you mean "sortKeys"?' },
     ])
   })
+
+  it('uses the source file in diagnostics and leaves ambiguous corrections open', () => {
+    const file = '/project/lexaflow.config.json'
+    const input = { output: { SORTKEYS: false }, interpolation: { pxffix: '[[' }, OutputDri: 'translations' }
+    expect(inspectConfigKeys(input, file)).toEqual({
+      config: { output: {}, interpolation: {} },
+      warnings: [
+        { rule: 'CONFIG_UNKNOWN_KEY', file, key: 'output.SORTKEYS', message: 'Unknown config key. Did you mean "sortKeys"?' },
+        { rule: 'CONFIG_UNKNOWN_KEY', file, key: 'interpolation.pxffix', message: 'Unknown config key.' },
+        { rule: 'CONFIG_UNKNOWN_KEY', file, key: 'OutputDri', message: 'Unknown config key. Did you mean "outputDir"?' },
+      ],
+    })
+  })
+
+  it.each([null, 5, ['outputDir']])('leaves invalid root values for schema validation', input => {
+    expect(inspectConfigKeys(input)).toEqual({ config: input, warnings: [] })
+  })
 })

@@ -5,7 +5,7 @@ import { z } from 'zod'
 import { afterEach, describe, expect, it } from 'vitest'
 import { runGroupedPipeline } from '../../src/core/grouped-pipeline.js'
 import { inspectGroupedProviderCost, inspectGroupedRecovery, recoverGroupedTransaction } from '../../src/index.js'
-import { withWriteResources } from '../../src/lock/coordinator.js'
+import { canonicalWriteResource, withWriteResources } from '../../src/lock/coordinator.js'
 import { cleanupProjects, project } from './project-fixture.js'
 
 afterEach(cleanupProjects)
@@ -90,6 +90,37 @@ describe('recovery outside the current config scope', () => {
     expect(await recoverGroupedTransaction({ config, cwd: f.cwd })).toMatchObject({ recovered: true, outcome: 'after' })
     expect(await inspectGroupedRecovery({ config, cwd: f.cwd })).toBeNull()
     expect(await recoverGroupedTransaction({ config, cwd: f.cwd })).toMatchObject({ recovered: false, outcome: 'none' })
+    expect(await f.read('fr')).toEqual({ hello: 'FR Hello' })
+  })
+
+  it('preserves the journal and provider receipt when explicit recovery is cancelled waiting for an output', async () => {
+    const f = await interrupted()
+    const scope = { config: { ...f.config, targetLocales: ['de'] }, cwd: f.cwd }
+    const receipt = `${f.lockFile}.lexaflow-provider-pending`
+    await writeFile(receipt, '')
+    const pending = await inspectGroupedRecovery(scope)
+    expect(pending).toMatchObject({ outcome: 'after', journal: { locale: 'fr' } })
+    const abort = new AbortController()
+    const output = await canonicalWriteResource(join(f.cwd, 'out', 'fr.json'))
+
+    await withWriteResources([output], async () => {
+      const resourcesWaitedFor: string[] = []
+      await expect(recoverGroupedTransaction(scope, {
+        acknowledgeProviderCost: true, signal: abort.signal, timeoutMs: 0,
+        onWait: resource => {
+          resourcesWaitedFor.push(resource)
+          abort.abort()
+        },
+      })).rejects.toThrow('Write acquisition cancelled')
+      expect(resourcesWaitedFor).toEqual([output])
+    })
+    expect(await inspectGroupedRecovery(scope)).toEqual(pending)
+    expect(await inspectGroupedProviderCost(scope)).toBe(true)
+    expect(await recoverGroupedTransaction(scope, { acknowledgeProviderCost: true })).toMatchObject({
+      recovered: true, outcome: 'after', providerCost: 'acknowledged',
+    })
+    expect(await inspectGroupedRecovery(scope)).toBeNull()
+    expect(await inspectGroupedProviderCost(scope)).toBe(false)
     expect(await f.read('fr')).toEqual({ hello: 'FR Hello' })
   })
 
