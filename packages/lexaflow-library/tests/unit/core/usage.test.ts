@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { getErrorUsage, getOperationUsage, priorSpend, sumEstimate, sumUsage, totalEstimate, trackOperationUsage, withUsage } from '../../../src/core/usage.js'
 import type { AdapterEstimate, AdapterUsage } from '../../../src/types/adapter.js'
 
@@ -190,25 +190,29 @@ describe('usage evidence', () => {
     { billing: 'subscription', kind: 'review' },
     { billing: undefined, kind: 'flagged-review' },
   ] satisfies { billing: AdapterUsage['billing']; kind: NonNullable<AdapterUsage['attempts']>[number]['kind'] }[])(
-    'preserves all observation fields for $kind with $billing billing', ({ billing, kind }) => {
+    'preserves all observation fields for $kind with $billing billing', async ({ billing, kind }) => {
       const evidence = usage({ billing, attempts: [{ kind, observations: [{
         inputTokens: 11, outputTokens: 3, cacheReadTokens: 2, noCacheTokens: 4,
         cacheWriteTokens: 5, cacheWrite5mTokens: 2, cacheWrite1hTokens: 3,
         costUsd: null, paidEquivalentUsd: 0.25, model: 'served-model', pricingModel: 'priced-model',
       }] }] })
       const error = withUsage(new Error('Provider error'), evidence)
-      expect(getErrorUsage(error)).toEqual(evidence)
+      vi.resetModules()
+      const reader = await import('../../../src/core/usage.js')
+      expect(reader.getErrorUsage(error)).toEqual(evidence)
     },
   )
 
   it.each([
     { requests: -1 }, { requests: 1.5 }, { billing: 'unknown' },
     { attempts: [{ observations: [], kind: 'unknown' }] },
-  ])('ignores invalid failure evidence from a different package instance (%j)', badFields => {
+  ])('ignores invalid failure evidence from a different package instance (%j)', async badFields => {
     const error = Object.defineProperty(new Error('Provider error'), Symbol.for('@bosdev/lexaflow/adapter-error-usage'), {
       value: { ...usage(), ...badFields },
     })
-    expect(getErrorUsage(error)).toBeUndefined()
+    vi.resetModules()
+    const reader = await import('../../../src/core/usage.js')
+    expect(reader.getErrorUsage(error)).toBeUndefined()
   })
 
   it('tracks the current usage of the original operation without guessing missing spend', async () => {

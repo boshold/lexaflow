@@ -20,7 +20,7 @@ export default defineConfig({
       ...['lock-coordinator', 'group-transaction', 'transaction-recovery', 'recovery-scope', 'coherent-read', 'guard-liveness',
         'grouped-pipeline', 'grouped-pipeline-inline-review', 'grouped-pipeline-budget', 'grouped-provider-setup',
         'grouped-adopt', 'grouped-public-engine', 'ai-usage-accounting',
-        'ai-adapter-engine', 'adopt-origin-machine', 'batch-retry', 'count-message-hints', 'execution-control', 'hand-written-origin',
+        'ai-adapter-engine', 'batch-retry', 'count-message-hints', 'execution-control', 'hand-written-origin',
         'grouped-pipeline-batch-resume', 'grouped-pipeline-batch', 'leftover-fixture', 'grouped-review', 'term-notes', 'fused-links',
         'output-path-pattern', 'leaf-to-namespace', 'estimate-calibration-fixture', 'count-label-upgrade', 'pending-groups',
         'group-lock-merge', 'source-import', 'plural-edge-whitespace', 'reset-lock-scope', 'write-failure-isolation', 'plural-profile-runtime']
