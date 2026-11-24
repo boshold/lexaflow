@@ -104,9 +104,13 @@ describe('grouped pipeline with Message Batches', () => {
     // per locale: 2 requests, 1 in the batch at $0.50, 1 synchronous follow-up at $0.20
     const context: GroupedPipelineContext = { ...f.context, estimateOffline: async () => ({ requests: 2, inputTokens: 100, outputTokens: 10, cacheReadTokens: 5,
       costUsd: 0.7, paidEquivalentUsd: 0.7, model: 'anthropic/claude-sonnet-5-5', billing: 'paid', batch: { requests: 1, paidEquivalentUsd: 0.5 } }) }
-    const result = await runGroupedPipeline(context, { batch: true, maxCost: 10 })
+    const deadlineAt = Date.now() + 30_000
+    const result = await runGroupedPipeline(context, {
+      batch: true, maxCost: 10, batchAdopt: 'msgbatch_adopted', batchTimeoutMinutes: 0.5, deadlineAt, shutdownTimeoutMs: 250,
+    })
     expect(result.estimate?.total).toMatchObject({ requests: 4, cacheReadTokens: 10, batch: { requests: 2, paidEquivalentUsd: 1 } })
     const request = vi.mocked(f.batch.prepare).mock.calls[0]![0]
+    expect(request).toMatchObject({ adopt: 'msgbatch_adopted', maxCostUsd: 10, timeoutMs: 30_000, deadlineAt, shutdownTimeoutMs: 250 })
     expect(request.followUpUsd).toBeCloseTo(0.4, 10)
     expect(request.batchRequestUsd).toBeCloseTo(0.5, 10)
   })
@@ -132,16 +136,18 @@ describe('grouped pipeline with Message Batches', () => {
     expect(f.order.at(-1)).toBe('finish de,fr')
   })
 
-  it('keeps the record of a locale stopped by budget with values still pending', async () => {
+  it.each([undefined, 2])('keeps the record of a locale stopped by budget with values pending (not reviewed %s)', async notReviewed => {
     const f = await fixture()
     vi.mocked(f.adapter.translateBatch).mockImplementation(async request => {
       f.order.push(`translate ${request.targetLocale}`)
       const texts = request.targetLocale === 'fr' ? request.texts.slice(0, 1) : request.texts
       return { translations: texts.map(text => ({ id: text.id, translatedValue: `${request.targetLocale} ${text.value}` })),
-        ...(request.targetLocale === 'fr' && { aborted: { reason: 'budget' as const, message: 'budget reached' } }) }
+        ...(request.targetLocale === 'fr' && { aborted: { reason: 'budget' as const, message: 'budget reached', notReviewed } }) }
     })
     const result = await runGroupedPipeline(f.context, { batch: true })
-    expect(result).toMatchObject({ translated: 3, pending: 1, failed: 0, stopped: { reason: 'budget', message: 'Translation stopped by budget' } })
+    const message = notReviewed === undefined ? 'Translation stopped by budget'
+      : 'Translation stopped by budget in the flagged review of fr: 2 item(s) not reviewed; unresolved groups remain pending'
+    expect(result).toMatchObject({ translated: 3, pending: 1, failed: 0, stopped: { reason: 'budget', message, pending: 1 } })
     expect(f.order.at(-1)).toBe('finish de')
   })
 

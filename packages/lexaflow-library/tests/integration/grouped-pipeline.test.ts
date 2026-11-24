@@ -496,6 +496,33 @@ describe('internal grouped translation pipeline', () => {
     expect(await f.read('out/de/first.json')).toEqual({ first: kind === 'source' ? 'DE First' : 'External target' })
   })
 
+  it('withholds a changed empty source namespace while unrelated artifacts and translations commit', async () => {
+    const f = await fixture({ sections: {} }, { output: { namespaceMode: 'separate' } })
+    const editedSource = join(f.cwd, 'source.json')
+    const textSource = join(f.cwd, 'text.json')
+    const emptyArtifact = join(f.cwd, 'out/en/empty.json')
+    await writeFile(join(f.cwd, 'extras.json'), '{"extras":[]}')
+    await writeFile(textSource, '{"title":"Title"}')
+    const context = { ...f.context, sources: [
+      { file: 'source.json', namespace: 'empty' }, { file: 'extras.json', namespace: 'empty' }, { file: 'text.json', namespace: 'text' },
+    ] }
+    await runGroupedPipeline(context)
+    const previous = await readFile(emptyArtifact)
+    await writeFile(editedSource, '{"planned":{}}')
+    await writeFile(textSource, '{"title":"New title"}')
+    f.respond(async request => {
+      await writeFile(editedSource, '{"concurrent":{}}')
+      return { translations: request.texts.map(text => ({ id: text.id, translatedValue: 'Neuer Titel' })) }
+    })
+
+    const result = await runGroupedPipeline(context)
+    expect(result).toMatchObject({ translated: 1, failed: 0, pending: 0, sourceFilesWritten: 1 })
+    expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: 'SOURCE_CHANGED', file: editedSource }))
+    expect(await readFile(emptyArtifact)).toEqual(previous)
+    expect(await f.read('out/en/text.json')).toEqual({ title: 'New title' })
+    expect(await f.read('out/de/text.json')).toEqual({ title: 'Neuer Titel' })
+  })
+
   it('canonical aliases coalesce distinct leaves into one output and retain both on rerun', async () => {
     const f = await fixture({ first: 'First' }, { output: { namespaceMode: 'separate' } })
     await writeFile(join(f.cwd, 'second.json'), '{"second":"Second"}')

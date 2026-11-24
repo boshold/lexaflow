@@ -207,16 +207,20 @@ describe('estimateAiRequest', () => {
     expect(anthropic.outputTokens).toBe(3 * (18 + 23) + 2 * 18)
   })
 
-  it('estimates through the adapter without model or fetch calls', async () => {
+  it('estimates a literal marker offline and respects a budget below its request cost', async () => {
     const model = scriptedModel([])
     const fetch = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('network disabled'))
     const adapter = new AiAdapter(config(), translation, { model, priceLookup: price })
+    const input = { ...request(), texts: [{ id: 'app::marker', key: 'marker', value: 'Hello <|endoftext|>!' }] }
 
-    const result = await adapter.estimate(request())
+    const result = await adapter.estimate(input)
 
-    expect(result.requests).toBeGreaterThan(0)
+    expect(result.requests).toBe(1)
     expect(result.inputTokens).toBeGreaterThan(0)
     expect(result.outputTokens).toBeGreaterThan(0)
+    expect(result.paidEquivalentUsd).toBeGreaterThan(0)
+    await expect(adapter.translateBatch({ ...input, budget: { maxCostUsd: 1e-9, spentUsd: 0 } }))
+      .resolves.toMatchObject({ translations: [], aborted: { reason: 'budget' } })
     expect(model.doGenerateCalls).toHaveLength(0)
     expect(fetch).not.toHaveBeenCalled()
   })

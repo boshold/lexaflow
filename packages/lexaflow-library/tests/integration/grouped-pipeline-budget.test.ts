@@ -55,7 +55,11 @@ describe('grouped pipeline budget and retained engine contracts', () => {
     expect(f.createAdapter).not.toHaveBeenCalled()
   })
 
-  it.each(['paid', 'subscription'] as const)('handles unknown prior %s spend without losing thrown usage', async billing => {
+  it.each([
+    { billing: 'paid', maxCost: 3 },
+    { billing: 'subscription', maxCost: 3 },
+    { billing: 'subscription', maxCost: undefined },
+  ] as const)('handles unknown prior $billing spend with maxCost=$maxCost', async ({ billing, maxCost }) => {
     const f = await fixture(undefined, { translation: { failureMode: 'continue' } })
     f.adapter.translateBatch = vi.fn<TranslationAdapter['translateBatch']>(async request => {
       if (request.targetLocale === 'de') throw withUsage(new Error('Failed after dispatch'), {
@@ -63,11 +67,16 @@ describe('grouped pipeline budget and retained engine contracts', () => {
       })
       return { translations: request.texts.map(text => ({ id: text.id, translatedValue: 'Bonjour' })), usage: { requests: 1, inputTokens: 5, outputTokens: 2, costUsd: billing === 'subscription' ? 0 : 0.1, paidEquivalentUsd: 0.1, model: 'test-model', billing } }
     })
-    const result = await runGroupedPipeline(f.context, { maxCost: 3 })
+    const result = await runGroupedPipeline(f.context, { maxCost })
     expect(result.usage?.perLocale.de).toMatchObject({ requests: 1, inputTokens: null, outputTokens: 2 })
     expect(result.usage?.total).toMatchObject({ requests: billing === 'paid' ? 1 : 2, inputTokens: null, paidEquivalentUsd: null })
     expect(f.adapter.translateBatch).toHaveBeenCalledTimes(billing === 'paid' ? 1 : 2)
-    expect(result.stopped?.reason).toBe(billing === 'paid' ? 'budget' : undefined)
+    const unknownSpend = 'Cannot enforce maxCost: previous usage is unknown'
+    if (billing === 'paid') expect(result.stopped).toMatchObject({ reason: 'budget', message: unknownSpend })
+    else expect(result.stopped).toBeUndefined()
+    const warn = billing === 'subscription' && maxCost !== undefined
+    expect(logs.warn.mock.calls).toEqual(warn ? [[`${unknownSpend}; continuing (subscription run)`]] : [])
+    if (warn) expect(f.adapter.translateBatch).toHaveBeenCalledWith(expect.objectContaining({ targetLocale: 'fr', budget: { maxCostUsd: maxCost, spentUsd: 0 } }))
   })
 
   it.each([

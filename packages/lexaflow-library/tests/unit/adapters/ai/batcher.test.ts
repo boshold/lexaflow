@@ -91,6 +91,15 @@ describe('buildBatches', () => {
     expect(batches).toHaveLength(2)
   })
 
+  it('enforces the real token cap for literal markers and Japanese text', async () => {
+    const texts = [text('a', { value: 'Hello <|endoftext|>!' }), text('b', { value: 'こんにちは世界' })]
+    const groups = async (maxTokens: number) => (await buildBatches(texts, { batchSize: 10, maxTokens }))
+      .map(batch => batch.items.map(item => item.key))
+
+    expect(await groups(37)).toEqual([['key.a', 'key.b']])
+    expect(await groups(36)).toEqual([['key.a'], ['key.b']])
+  })
+
   it('maps every short id back to all request ids', async () => {
     const requestIds = ['one', 'two', 'three']
     const batches = await buildBatches(requestIds.map(id => text(id)), { batchSize: 2, maxTokens: 1_000 })

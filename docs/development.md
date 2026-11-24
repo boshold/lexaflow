@@ -73,9 +73,16 @@ Subscription runners currently require POSIX process groups on Linux or macOS; W
 
 Lexaflow owns the native process handles and POSIX groups. Shutdown sends SIGTERM, escalates to SIGKILL within the original shutdown interval, and awaits native exit. Codex uses the pinned SDK's public executable override through a temporary byte bridge; cleanup also observes that bridge's exit. Controlled fake executables under the actual pinned SDKs test startup settings, cancellation, failures and noncooperative children without vendor generation. These tests do not certify every vendor configuration. Managed administrator settings/hooks, processes that detach from the owned group and uninterruptible OS processes remain outside this boundary. Claude can use its vendor auth/config storage; Codex auth refresh can reach the linked auth file. Vendor diagnostics and managed state outside the working directory may persist. This is not a universal OS sandbox or a zero-persistence mode. Recheck these controls and process tests on each SDK upgrade.
 
-## Release checks for 0.11.0
+## Release checks
 
-Run the release workflow with `bump=minor` and `dry-run=true` on the candidate commit. Check the proposed version is 0.11.0. Archive the mutation reports and installed platform smoke results from that run. The installed consumer suite exercises the README against local tarballs. After publishing, repeat the install and credential-free quick start in a clean consumer repository with read access to all three packages before announcing the release.
+Dispatch the release workflow on `main` with `bump=patch` for a patch release. Use `dry-run=true` to preview a release. Keep the mutation reports and Windows smoke results from the release run. After publication, verify all three versions on the npm registry and run the README quick start in a clean project.
+
+If the build passed and publishing failed, retry the publish job within seven days to reuse the original tarballs. Use the `databaseId` of the `release / publish` job.
+
+```sh
+gh run view RUN_ID --json jobs --jq '.jobs[] | {name, databaseId}'
+gh run rerun RUN_ID --job PUBLISH_JOB_ID
+```
 
 ### Human translation review
 
@@ -127,6 +134,6 @@ node programs/catalog-benchmark.mjs
 
 The recording adapter reports calls and values with zero provider fees. The report includes wall time per scenario and peak memory for the process. On Linux with Node 26.13.1, the published 0.10.1 baseline took 4.19 seconds for 6,000 target values, 2.38 seconds for an unchanged run, and 2.80 seconds after changing one key. The corresponding request counts were 3, 0, and 3. Compare timings on the same runner.
 
-## Tokenizer peer warning
+## Token counting
 
-The published 0.10.1 dependency graph pairs `ai-tokenizer@1.0.7` with `ai@7.0.179`. The tokenizer declares an optional `ai@^5` peer for its SDK integration. LexaFlow imports its standalone tokenizer and the `o200k_base` encoding. If pnpm reports this specific warning, run the offline token-count tests with `pnpm --filter @bosdev/lexaflow-library exec vitest run tests/unit/adapters/ai/tokens.test.ts` in the repository to check known counts and the fallback.
+LexaFlow uses the `o200k_base` encoding for offline cost estimates. Run `pnpm --filter @bosdev/lexaflow-library exec vitest run tests/unit/adapters/ai/tokens.test.ts` to check known counts and the fallback.

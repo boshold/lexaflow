@@ -17,6 +17,24 @@ assert.deepEqual(optionValues.AI_PROVIDER_NAMES, library.AI_PROVIDER_NAMES)
 assert.deepEqual(optionValues.REVIEW_CHECKS, library.REVIEW_CHECKS)
 library.setLogLevel(-999)
 
+const estimateAdapter = library.resolveAdapter('ai', library.LexaflowConfigSchema.parse({
+  sourceLocale: 'en', targetLocales: ['de'], sourceFiles: ['source.en.json'], outputFormat: 'vue-i18n',
+  ai: { provider: 'openai', model: 'gpt-4o-mini', apiKey: 'offline-test-key', review: false },
+}))
+const estimate = value => estimateAdapter.estimate({
+  sourceLocale: 'en', targetLocale: 'de', texts: [{ id: 'estimate', key: 'estimate', value }],
+})
+const [compactEstimate, spacedEstimate] = await Promise.all([
+  estimate('a'.repeat(192)), estimate('a '.repeat(96)),
+])
+assert.equal(compactEstimate.requests, 1)
+assert.equal(spacedEstimate.requests, 1)
+for (const key of ['inputTokens', 'outputTokens']) {
+  assert.equal(typeof compactEstimate[key], 'number')
+  assert.equal(typeof spacedEstimate[key], 'number')
+  assert.ok(spacedEstimate[key] > compactEstimate[key])
+}
+
 const source = { greeting: 'Welcome back', menu: ['Open settings', 'Close settings'] }
 const expected = { greeting: 'Willkommen zurück', menu: ['Einstellungen öffnen', 'Einstellungen schließen'] }
 const translations = new Map([

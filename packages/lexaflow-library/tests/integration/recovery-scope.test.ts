@@ -2,8 +2,9 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { runGroupedPipeline } from '../../src/core/grouped-pipeline.js'
+import { createProviderReceipt, providerReceiptSuffix } from '../../src/core/provider-receipt.js'
 import { inspectGroupedProviderCost, inspectGroupedRecovery, recoverGroupedTransaction } from '../../src/index.js'
 import { canonicalWriteResource, withWriteResources } from '../../src/lock/coordinator.js'
 import { cleanupProjects, project } from './project-fixture.js'
@@ -47,6 +48,36 @@ describe('recovery outside the current config scope', () => {
     await writeFile(receipt, 'User data')
     await expect(recoverGroupedTransaction(scope, { acknowledgeProviderCost: true })).rejects.toThrow('Unexpected file')
     expect(await readFile(receipt, 'utf8')).toBe('User data')
+  })
+
+  it('blocks mixed paid work before adapter setup but allows explicitly selected local values', async () => {
+    const f = await project({ localBlank: ' ', localRaw: { $raw: true, $value: 'Brand' }, paid: 'Charge' }, { de: {} })
+    const scope = { cwd: f.cwd, config: f.config }
+    const createAdapter = vi.fn(() => f.adapter)
+    const context = { ...f.context, createAdapter }
+    await createProviderReceipt(f.lockFile)
+    const output = join(f.cwd, 'out/de.json')
+    const before = await readFile(output)
+
+    const blocked = await runGroupedPipeline(context)
+    expect(blocked).toMatchObject({ translated: 0, pending: 3, failed: 0, sourceFilesWritten: 0,
+      diagnostics: [{ code: 'PROVIDER_COST_UNKNOWN', severity: 'error' }] })
+    expect(createAdapter).not.toHaveBeenCalled()
+    expect(await readFile(output)).toEqual(before)
+    await expect(readFile(f.lockFile)).rejects.toMatchObject({ code: 'ENOENT' })
+
+    const local = await runGroupedPipeline(context, { keys: 'local*' })
+    expect(local).toMatchObject({ translated: 2, pending: 0, failed: 0,
+      diagnostics: [{ code: 'PROVIDER_COST_UNKNOWN', severity: 'warning' }] })
+    expect(createAdapter).not.toHaveBeenCalled()
+    expect(await f.read()).toEqual({ localBlank: ' ', localRaw: 'Brand' })
+    expect(await readFile(f.lockFile + providerReceiptSuffix, 'utf8')).toBe('')
+
+    expect(await recoverGroupedTransaction(scope, { acknowledgeProviderCost: true })).toMatchObject({ providerCost: 'acknowledged' })
+    expect(await runGroupedPipeline(context)).toMatchObject({ translated: 1, pending: 0, failed: 0 })
+    expect(f.calls.map(request => request.texts.map(text => text.value))).toEqual([['Charge']])
+    expect(await f.read()).toEqual({ localBlank: ' ', localRaw: 'Brand', paid: 'DE Charge' })
+    expect(await inspectGroupedProviderCost(scope)).toBe(false)
   })
 
   it.each(['cancel', 'disconnect', 'deadline'] as const)('blocks replay when a dispatched request loses settlement on %s', async mode => {

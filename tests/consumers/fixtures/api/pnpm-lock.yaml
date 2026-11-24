@@ -279,8 +279,8 @@ packages:
     engines: {node: '>=22'}
 
   '@bosdev/lexaflow-library@file:../artifacts/library.tgz':
-    resolution: {integrity: sha512-H7grFxYeDbHVJuazvCYuhgAq7KNbZn6OkP4PiqOY+GWgdctWoBWllmAf5ckTIqK+co3B6NHI9dqAZ+Sp3v93rw==, tarball: file:../artifacts/library.tgz}
-    version: 0.9.1
+    resolution: {integrity: sha512-U45q3cp13zm+y94TaeLbVYdTIEv8LbYqoBggsKEB1PGE07+sPe4RwQdF+GqUiCSGptOY4NlAXlfr/k4TMu0vNw==, tarball: file:../artifacts/library.tgz}
+    version: 0.11.0
     engines: {node: ^22.22.0 || ^24.11.0 || >=26.0.0}
     peerDependencies:
       '@anthropic-ai/claude-agent-sdk': ~0.3.330
@@ -292,15 +292,15 @@ packages:
         optional: true
 
   '@bosdev/lexaflow-nuxt@file:../artifacts/nuxt.tgz':
-    resolution: {integrity: sha512-lWEuEAO/ML73LnyXnqpOPtC75wrNbsL5WZ4/Dt2qrFy8NzYpvcMuKFpCApaTSrRHxw5VVJyzq0QBLBdl+QaD0w==, tarball: file:../artifacts/nuxt.tgz}
-    version: 0.9.1
+    resolution: {integrity: sha512-xt0JBM2iv8/pREezpAyGuWj7ruLKKUsWVjkoqEqjFYUzekOOsAYxkkCGia3Jla2Y7+/Z4Fiz7wDPx30tgyaEsA==, tarball: file:../artifacts/nuxt.tgz}
+    version: 0.11.0
     engines: {node: ^22.22.0 || ^24.11.0 || >=26.0.0}
     peerDependencies:
       nuxt: ^4.0.0
 
   '@bosdev/lexaflow@file:../artifacts/cli.tgz':
-    resolution: {integrity: sha512-w+9KQTwdSI4huduuWi8DE5tEvYa2aGkkNP6oNr0l2KlDwOJ4aXZuK27dBffs1/dSgd2paM/Bi9s7AL/3ZHzmgg==, tarball: file:../artifacts/cli.tgz}
-    version: 0.9.1
+    resolution: {integrity: sha512-7jzM2wz8lhn5P5biZuCUW7ZipzKAwkc1qcrnqUQ1hGDismRvfTn7Taef7pxeLOGrXIaVsG0T4mBJqpaMTh0j6w==, tarball: file:../artifacts/cli.tgz}
+    version: 0.11.0
     engines: {node: ^22.22.0 || ^24.11.0 || >=26.0.0}
     hasBin: true
 
@@ -498,14 +498,6 @@ packages:
     resolution: {integrity: sha512-RZNwNclF7+MS/8bDg70amg32dyeZGZxiDuQmZxKLAlQjr3jGyLx+4Kkk58UO7D2QdgFIQCovuSuZESne6RG6XQ==}
     engines: {node: '>= 6.0.0'}
 
-  ai-tokenizer@1.0.7:
-    resolution: {integrity: sha512-y6nB1HHJPX+Np8B9ITqD5m3fHtJ16oIyOhZs2lxa9QpGOWKXSpG4N1h2MEizl/EcaF0SPHfhcBNvPjg0ukF3+A==}
-    peerDependencies:
-      ai: ^5.0.0
-    peerDependenciesMeta:
-      ai:
-        optional: true
-
   ai@7.0.179:
     resolution: {integrity: sha512-WT2ad3qEQPLne/5RDE/utNMSKYUuNpnGkI46AO/6Lv+IbEJ3kRwbatLX3HNfk25Y7N8LpdqOcSnMLcdw11VyIQ==}
     engines: {node: '>=22'}
@@ -657,6 +649,9 @@ packages:
   gopd@1.2.0:
     resolution: {integrity: sha512-ZUKRh6/kUFoAiTAtTYPZJ3hw9wNxx+BIBOijnlG9PnrJsCcSjs1wyyD6vJpaYtgnzDrKYRSqf3OO6Rfa93xsRg==}
     engines: {node: '>= 0.4'}
+
+  gpt-tokenizer@4.1.2:
+    resolution: {integrity: sha512-5GwcLcZd6IqCdrGTTPcoKqbJk8cCWHHsoTHR/uQGZKT29CFcnJEg69qisGbKesQpzxRq9yQO4lBgsaZ8SawcGQ==}
 
   has-symbols@1.1.0:
     resolution: {integrity: sha512-1cDNdwJ2Jaohmb3sg4OmKaMBwuC48sYni5HUw2DvsC8LjGTLK9h+eb1X6RyuOHe4hT0ULCW68iomhjUoKUqlPQ==}
@@ -860,12 +855,12 @@ snapshots:
       '@pydantic/genai-prices': 0.2.5
       '@types/json-schema': 7.0.15
       ai: 7.0.179(zod@4.6.7)
-      ai-tokenizer: 1.0.7(ai@7.0.179(zod@4.6.7))
       c12: 3.3.4
       chokidar: 6.0.0
       consola: 3.4.2
       deepl-node: 1.29.0(debug@4.4.3)
       defu: 6.1.7
+      gpt-tokenizer: 4.1.2
       json5: 2.2.3
       picomatch: 4.0.7
       yaml: 2.9.1
@@ -1042,10 +1037,6 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  ai-tokenizer@1.0.7(ai@7.0.179(zod@4.6.7)):
-    optionalDependencies:
-      ai: 7.0.179(zod@4.6.7)
-
   ai@7.0.179(zod@4.6.7):
     dependencies:
       '@ai-sdk/gateway': 4.0.152(zod@4.6.7)
@@ -1202,6 +1193,8 @@ snapshots:
   giget@3.3.1: {}
 
   gopd@1.2.0: {}
+
+  gpt-tokenizer@4.1.2: {}
 
   has-symbols@1.1.0: {}
 

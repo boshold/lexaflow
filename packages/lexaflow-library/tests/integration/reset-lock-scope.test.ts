@@ -1,7 +1,10 @@
-import { writeFile } from 'node:fs/promises'
+import { readFile, readdir, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { ExecutionStoppedError } from '../../src/core/execution-control.js'
 import { adoptGroupedOutputs } from '../../src/core/grouped-adopt.js'
 import { runGroupedPipeline } from '../../src/core/grouped-pipeline.js'
+import { providerReceiptSuffix } from '../../src/core/provider-receipt.js'
 import { cleanupProjects, project } from './project-fixture.js'
 
 afterEach(cleanupProjects)
@@ -52,5 +55,40 @@ describe('--reset-lock is scoped to the selected locales', () => {
     expect(result.diagnostics.map(diagnostic => diagnostic.code)).not.toContain('WRITE_FAILED')
     expect(await f.read('de')).toEqual({ hello: 'DE Hello' })
     expect((await f.lock()).groups[hello]?.targets.de?.origin).toBe('machine')
+  })
+
+  it.each(['CANCELLED', 'DEADLINE_EXCEEDED'] as const)('preserves the readable lock and skips pruning after a partial %s run', async code => {
+    const f = await project({ hello: 'Hello', obsolete: 'Old' }, { de: {}, fr: {}, es: {} })
+    await runGroupedPipeline(f.context)
+    const before = await f.lock()
+    const outputFiles = ['en', 'fr', 'es'].map(locale => join(f.cwd, 'out', `${locale}.json`))
+    const outputBytes = await Promise.all(outputFiles.map(file => readFile(file)))
+    await f.writeSource({ hello: 'Updated' })
+    f.calls.length = 0
+    f.respond(request => {
+      if (request.targetLocale === 'fr') throw new ExecutionStoppedError(code)
+      return { translations: request.texts.map(({ id }) => ({ id, translatedValue: 'DE Updated' })) }
+    })
+
+    const stopped = await runGroupedPipeline(f.context, { resetLock: true, prune: true, humanEdits: 'replace', locales: ['de', 'fr'] })
+    expect(stopped).toMatchObject({ translated: 1, pending: 1, failed: 0, sourceFilesWritten: 0 })
+    expect(stopped.cancelled).toBe(code === 'CANCELLED' ? true : undefined)
+    expect(stopped.deadlineExceeded).toBe(code === 'DEADLINE_EXCEEDED' ? true : undefined)
+    expect(f.calls.map(request => [request.targetLocale, request.texts.map(text => text.value)])).toEqual([
+      ['de', ['Updated']], ['fr', ['Updated']],
+    ])
+    expect(await f.read()).toEqual({ hello: 'DE Updated', obsolete: 'DE Old' })
+    expect(await Promise.all(outputFiles.map(file => readFile(file)))).toEqual(outputBytes)
+    const lock = await f.lock()
+    expect(lock.revision).toBe(before.revision + 1)
+    expect(lock.groups['["",["obsolete"]]']).toEqual(before.groups['["",["obsolete"]]'])
+    const target = lock.groups[hello]?.targets.de
+    expect(target?.origin).toBe('machine')
+    expect(target?.inputHash).not.toBe(before.groups[hello]?.targets.de?.inputHash)
+    expect(lock.groups[hello]?.targets).toEqual({ ...before.groups[hello]?.targets, de: target })
+    expect(stopped.diagnostics).toContainEqual(expect.objectContaining({ code: 'PROVIDER_COST_UNKNOWN', severity: 'warning' }))
+    expect(await readFile(f.lockFile + providerReceiptSuffix, 'utf8')).toBe('')
+    expect((await readdir(f.cwd)).sort()).toEqual(['.lexaflow-lock.json', `.lexaflow-lock.json${providerReceiptSuffix}`, 'out', 'source.json'])
+    expect((await readdir(join(f.cwd, 'out'))).sort()).toEqual(['de.json', 'en.json', 'es.json', 'fr.json'])
   })
 })
