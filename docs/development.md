@@ -44,8 +44,8 @@ Node 26 CI requires 90% statement, branch, function and line coverage in each pa
 
 | Surface | Runtime or platform | Evidence to use |
 | --- | --- | --- |
-| CLI and library | Linux within the declared Node 22, 24 and 26+ engine ranges | CI on 22, 24 and 26, exact minimum versions, packed consumers, ESM/CJS imports and declaration checks |
-| CLI and library | Windows and macOS on Node 26 | Per-release platform smoke job for candidate tarball installation, starter preview and upgrade from a 0.10.1 lock |
+| CLI and library | Linux with Node 26, plus 22.22.0 and 24.11.0 for releases | Packed consumers, ESM/CJS imports and declaration checks |
+| CLI and library | Windows on Node 26 | Per-release smoke test for package installation, starter preview and upgrade from a 0.10.1 lock |
 | Nuxt | Pinned Nuxt 4 consumer on Linux | Build, SSR, browser hydration, lazy loading and shutdown tests |
 | Anthropic API | Haiku, German source with English, Polish and Japanese targets | Candidate generation record, semantic challenge results and independent language assessments |
 | OpenAI, Google, Mistral, DeepL | API adapters | Offline adapter and request-contract tests. Live output quality needs separate provider evidence. |
