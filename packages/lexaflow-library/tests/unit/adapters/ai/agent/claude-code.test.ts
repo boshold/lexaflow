@@ -254,7 +254,9 @@ describe('claude-code runner run()', () => {
     ])
   })
 
-  it('passes the lockdown options', async () => {
+  it.each([undefined, '/synthetic/xdg'])('passes the lockdown options with XDG_CONFIG_HOME=%s', async (configHome) => {
+    vi.stubEnv('CLAUDE_CONFIG_DIR', undefined)
+    vi.stubEnv('XDG_CONFIG_HOME', configHome)
     sdk.messages = [successResult()]
     await createClaudeCodeRunner().run(request())
     const call = sdk.calls[0]
@@ -297,7 +299,9 @@ describe('claude-code runner run()', () => {
       'LANG',
       'MAX_STRUCTURED_OUTPUT_RETRIES',
       'PATH',
+      ...(configHome === undefined ? [] : ['XDG_CONFIG_HOME']),
     ])
+    expect(env.XDG_CONFIG_HOME).toBe(configHome)
   })
 
   it.each([
