@@ -1,5 +1,5 @@
 {
   "extends": "./tsconfig.json",
   "include": ["*.ts", "adapters/*.ts", "budget/**/*.ts", "assessment/**/*.ts"],
-  "exclude": [".work", "workspaces", "artifacts", "live", "correctness.test.ts", "live-product-integration.test.ts", "legacy-live-entrypoints.test.ts", "live-orchestration.test.ts"]
+  "exclude": [".work", "workspaces", "artifacts", "live", "correctness.test.ts"]
 }

@@ -1,11 +1,12 @@
 name: CLI and library platform smoke
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
   workflow_call:
 
 permissions:
   contents: read
-  packages: read
 
 jobs:
   installed:
@@ -21,11 +22,7 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: '26'
-          registry-url: https://registry.npmjs.org
-          scope: '@bosdev'
       - name: Build and pack the candidate
-        env:
-          NODE_AUTH_TOKEN: ${{ github.token }}
         run: |
           pnpm install --frozen-lockfile
           pnpm build
@@ -34,13 +31,11 @@ jobs:
           (cd packages/lexaflow && pnpm pack --pack-destination ../../tests/consumers/.work/platform/artifacts)
       - name: Install in a standalone consumer
         working-directory: tests/consumers/.work/platform
-        env:
-          NODE_AUTH_TOKEN: ${{ github.token }}
         run: |
           library=(artifacts/bosdev-lexaflow-library-*.tgz)
           cli=(artifacts/bosdev-lexaflow-[0-9]*.tgz)
           echo '{"private":true,"type":"module"}' > package.json
-          printf "packages: []\noverrides:\n  '@bosdev/lexaflow-library': 'file:%s'\n" "${library[0]}" > pnpm-workspace.yaml
+          printf "packages: []\nminimumReleaseAge: 10080\noverrides:\n  '@bosdev/lexaflow-library': 'file:%s'\n" "${library[0]}" > pnpm-workspace.yaml
           pnpm add "./${library[0]}" "./${cli[0]}"
       - name: Check the installed CLI and upgraded engine
         working-directory: tests/consumers/.work/platform

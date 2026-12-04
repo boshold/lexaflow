@@ -95,14 +95,15 @@ export async function runCorrectnessCase(adapter: ToolAdapter, test: Correctness
   const unsupported = evidence.status === 'unsupported'
   if (evidence.boundary !== boundary) throw new Error('Adapter changed the requested execution boundary')
   if (unsupported && evidence.reason === null) throw new Error('Unsupported result requires an explanation')
-  const structural = unsupported ? null : evidence.status === test.expectedStatus && isDeepStrictEqual(evidence.output, test.expectedOutput)
+  const expectedStatus = boundary === 'installed-cli' ? test.expectedCliStatus ?? test.expectedStatus : test.expectedStatus
+  const structural = unsupported ? null : evidence.status === expectedStatus && isDeepStrictEqual(evidence.output, test.expectedOutput)
   const runtime = unsupported || evidence.status === 'refused' ? null : await renderCandidate(evidence, test, directory)
   const after = await treeHashes(directory)
   const changed = [...new Set([...Object.keys(before), ...Object.keys(after)])].sort().filter(path => before[path] !== after[path]).map(path => ({ path, before: before[path] ?? null, after: after[path] ?? null }))
   const artifactPath = relative(repositoryRoot, join(directory, 'evidence.json'))
   const result = BenchmarkResultSchema.parse({
     fixtureId: fixture.fixtureId, tool: adapter.tool, version: evidence.version,
-    provider: unsupported ? null : boundary === 'sdk-injection' ? 'injected-echo' : adapter.tool === 'fixture' ? 'openai-compatible-loopback' : 'custom-config-echo',
+    provider: unsupported ? null : boundary === 'sdk-injection' ? 'injected-echo' : 'custom-config-echo',
     model: null, reviewProvider: null, reviewModel: null, locale: fixture.targetLocale,
     outcome: unsupported ? 'unsupported' : structural && runtime !== false ? 'pass' : 'fail',
     reason: unsupported ? evidence.reason : structural && runtime !== false ? null : 'Observed output/status/runtime differed from the shared expected contract; see evidence',

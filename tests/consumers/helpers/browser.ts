@@ -49,7 +49,7 @@ export class ConsumerBrowser {
   }
 
   static async create(): Promise<ConsumerBrowser> {
-    const runtime = process.env.LEXAFLOW_OWNED_TestRunner_RUNTIME
+    const runtime = process.env.LEXAFLOW_CONSUMER_RUNTIME
     assert.ok(runtime)
     await validateRuntime(runtime)
     const tools = BrowserTools.parse(JSON.parse(await readFile(join(workRoot, 'browser-tools.json'), 'utf8')))

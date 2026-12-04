@@ -9,3 +9,5 @@ peerDependencyRules:
 # Pulled in by the nuxt peer dependency; its postinstall is not needed.
 allowBuilds:
   esbuild: false
+
+minimumReleaseAge: 10080

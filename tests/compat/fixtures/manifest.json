@@ -66,12 +66,7 @@
         "P01-T06"
       ],
       "evidenceStatus": "planned",
-      "compatibility": {
-        "fixture": {
-          "mapping": "neutral-adapter",
-          "reason": "Lexaflow metadata DSL is not a native Vue resource. Convert values/render forms and report guidance fields without an equivalent as unsupported; never drop them silently."
-        }
-      },
+      "compatibility": {},
       "liveCallsAllowed": false
     },
     {
@@ -104,12 +99,7 @@
         "P01-T03"
       ],
       "evidenceStatus": "planned",
-      "compatibility": {
-        "fixture": {
-          "mapping": "neutral-adapter",
-          "reason": "Read JSON5/YAML through neutral parsing for Vue JSON input. This does not establish native JSON5 support or format-preserving parity."
-        }
-      },
+      "compatibility": {},
       "liveCallsAllowed": false
     },
     {
@@ -143,12 +133,7 @@
         "P05-T04"
       ],
       "evidenceStatus": "baseline-covered-subset",
-      "compatibility": {
-        "fixture": {
-          "mapping": "direct",
-          "reason": "fixture Vue adapter tests cover single-brace/list/repeated placeholders, linked strings and bare pipes. Actual installed rendering and parser-profile outcomes remain unrun."
-        }
-      },
+      "compatibility": {},
       "liveCallsAllowed": false
     },
     {
@@ -177,12 +162,7 @@
         "P05-T02"
       ],
       "evidenceStatus": "baseline-covered-subset",
-      "compatibility": {
-        "fixture": {
-          "mapping": "neutral-adapter",
-          "reason": "Compare semantic inputs/outcomes without copying either tool state format."
-        }
-      },
+      "compatibility": {},
       "liveCallsAllowed": false
     },
     {
@@ -209,12 +189,7 @@
         "P01-T03"
       ],
       "evidenceStatus": "planned",
-      "compatibility": {
-        "fixture": {
-          "mapping": "neutral-adapter",
-          "reason": "Compare semantic inputs/outcomes without copying either tool state format."
-        }
-      },
+      "compatibility": {},
       "liveCallsAllowed": false
     },
     {
@@ -249,12 +224,7 @@
         "P03-T07"
       ],
       "evidenceStatus": "planned",
-      "compatibility": {
-        "fixture": {
-          "mapping": "neutral-adapter",
-          "reason": "Compare semantic inputs/outcomes without copying either tool state format."
-        }
-      },
+      "compatibility": {},
       "liveCallsAllowed": false
     },
     {
@@ -284,12 +254,7 @@
         "P05-T04"
       ],
       "evidenceStatus": "planned",
-      "compatibility": {
-        "fixture": {
-          "mapping": "neutral-adapter",
-          "reason": "Compare semantic inputs/outcomes without copying either tool state format."
-        }
-      },
+      "compatibility": {},
       "liveCallsAllowed": false
     },
     {
@@ -318,12 +283,7 @@
         "P04-T05"
       ],
       "evidenceStatus": "planned",
-      "compatibility": {
-        "fixture": {
-          "mapping": "neutral-adapter",
-          "reason": "Compare semantic inputs/outcomes without copying either tool state format."
-        }
-      },
+      "compatibility": {},
       "liveCallsAllowed": false
     },
     {
@@ -358,12 +318,7 @@
         "P04-T04"
       ],
       "evidenceStatus": "planned",
-      "compatibility": {
-        "fixture": {
-          "mapping": "neutral-adapter",
-          "reason": "Compare semantic inputs/outcomes without copying either tool state format."
-        }
-      },
+      "compatibility": {},
       "liveCallsAllowed": false
     },
     {
@@ -394,12 +349,7 @@
         "P03-T05"
       ],
       "evidenceStatus": "planned",
-      "compatibility": {
-        "fixture": {
-          "mapping": "neutral-adapter",
-          "reason": "Compare observable acceptance/protection behavior. Exact Lexaflow QA IDs, review memory and glossary modes require explicit unsupported accounting where no equivalent exists."
-        }
-      },
+      "compatibility": {},
       "liveCallsAllowed": false
     },
     {
@@ -431,12 +381,7 @@
         "P05-T04"
       ],
       "evidenceStatus": "planned",
-      "compatibility": {
-        "fixture": {
-          "mapping": "neutral-adapter",
-          "reason": "Compare semantic inputs/outcomes without copying either tool state format."
-        }
-      },
+      "compatibility": {},
       "liveCallsAllowed": false
     },
     {
@@ -461,12 +406,7 @@
         "P01-T06"
       ],
       "evidenceStatus": "reproduced-defect",
-      "compatibility": {
-        "fixture": {
-          "mapping": "unsupported",
-          "reason": "Historical Lexaflow-specific helper observations are evidence, not a comparative tool result. Compare the corrected semantic cases C01/C05/C07 instead."
-        }
-      },
+      "compatibility": {},
       "liveCallsAllowed": false
     },
     {
@@ -499,12 +439,7 @@
         "P03-T08"
       ],
       "evidenceStatus": "baseline-covered-subset",
-      "compatibility": {
-        "fixture": {
-          "mapping": "unsupported",
-          "reason": "No equivalent locale-level automatic acceptance policy has been established. Preserve the observable values and report unsupported policy rather than inventing a mapping."
-        }
-      },
+      "compatibility": {},
       "liveCallsAllowed": false
     }
   ]

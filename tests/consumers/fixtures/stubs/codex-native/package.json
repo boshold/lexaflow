@@ -7,10 +7,6 @@
     "./bin/codex.js": "./bin/codex.js",
     "./package.json": "./package.json"
   },
-  "bin": {
-    "codex": "./bin/codex.js"
-  },
-  "files": [
-    "bin"
-  ]
+  "bin": { "codex": "./bin/codex.js" },
+  "files": ["bin"]
 }

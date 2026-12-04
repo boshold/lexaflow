@@ -4,7 +4,7 @@ import { expect, it, onTestFinished } from 'vitest'
 import { z } from 'zod'
 import { currentNuxtConsumer, nuxtWorkspace } from './helpers/nuxt.ts'
 import { hash } from './helpers/packages.ts'
-import { consumerEnvironment, repositoryRoot, runProcess, setupEnvironment, type ProcessResult } from './helpers/process.ts'
+import { consumerEnvironment, repositoryRoot, runProcess, type ProcessResult } from './helpers/process.ts'
 
 function output(result: ProcessResult): unknown {
   expect(result.code, result.stderr || result.stdout).toBe(0)
@@ -26,14 +26,7 @@ it('runs the README quick start with packed packages and no provider credentials
   }
   const git = await runProcess('git', ['init', '--quiet'], { cwd })
   expect(git.code, git.stderr).toBe(0)
-  const registryConfig = z.string().min(1).parse(readme.split('```ini\n')[1]?.split('\n```')[0])
-  await writeFile(join(cwd, '.npmrc'), registryConfig)
-  await writeFile(join(cwd, 'pnpm-workspace.yaml'), 'packages: []\n')
-  const registry = await runProcess('pnpm', ['config', 'get', '@bosdev:registry'], {
-    cwd, env: { ...setupEnvironment(), NODE_AUTH_TOKEN: 'offline-example' },
-  })
-  expect(registry.code, registry.stderr).toBe(0)
-  expect(new URL(registry.stdout.trim()).href).toBe('https://registry.npmjs.org/')
+  expect(readme).toContain('pnpm add -D @bosdev/lexaflow @bosdev/lexaflow-library')
   const initialized = await run(['init'])
   expect(initialized.code, initialized.stderr).toBe(0)
   expect((await run(['validate'])).code).toBe(0)

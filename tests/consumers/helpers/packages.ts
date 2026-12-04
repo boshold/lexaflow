@@ -118,7 +118,7 @@ export async function prepareConsumers(): Promise<SetupEvidence> {
     await mkdir(workspace, { recursive: true })
     await cp(join(template, 'package.json'), join(workspace, 'package.json'))
     await cp(join(template, 'pnpm-workspace.yaml'), join(workspace, 'pnpm-workspace.yaml'))
-    await writeFile(join(workspace, '.npmrc'), 'registry=https://registry.npmjs.org/\n@bosdev:registry=https://registry.npmjs.org/\nmanage-package-manager-versions=false\n')
+    await writeFile(join(workspace, '.npmrc'), 'registry=https://registry.npmjs.org/\nmanage-package-manager-versions=false\n')
     await cp(join(consumersRoot, 'programs'), join(workspace, 'programs'), { recursive: true })
     await cp(join(consumersRoot, 'isolation.mjs'), join(workspace, 'isolation.mjs'))
     const baseline = await readFile(join(template, 'pnpm-lock.yaml'), 'utf8')

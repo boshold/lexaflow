@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.12.0
 
 ### Added
 
@@ -9,6 +9,7 @@
 
 ### Changed
 
+- First npm release under `@bosdev`.
 - After an interrupted provider request, `recover --dry-run` reports possible charges. Check provider usage before allowing another request with `recover --acknowledge-provider-cost`.
 - CLI help and version lookup load without starting the translation runtime.
 
@@ -337,7 +338,7 @@ These entries are retained from the previous changelog. They describe earlier ch
 - Type change for readers of `QaConfig`: `unchangedAllowlist` and `leftover.ignore` are now `LocaleList`; use `localeListFor(list, locale)`. Configs that pass a plain list keep working.
 - Node.js 22 now requires 22.22 or newer (chokidar 6). Node.js 24.11+ and 26 are unchanged.
 - Updated all dependencies, including chokidar 6 and @pydantic/genai-prices 0.2.
-- The packages are now `@bosdev/lexaflow`, `@bosdev/lexaflow-library` and `@bosdev/lexaflow-nuxt`, published to the npm registry. Update imports and the Nuxt `modules` entry. The CLI command is still `lexaflow`.
+- The packages are now `@bosdev/lexaflow`, `@bosdev/lexaflow-library` and `@bosdev/lexaflow-nuxt`. Update imports and the Nuxt `modules` entry. The CLI command is still `lexaflow`.
 - Adapter results now join request items by `id`. Custom adapters should return `id`; a unique runtime `key` still works for one minor release and logs a deprecation warning.
 - Lock files migrate from version 2 to version 3. Plural and variant keys are translated once after migration, then tracked per form.
 - Only identifier-shaped strings such as `$API_KEY` are environment references. Other strings beginning with `$` stay literal. Start a literal identifier-shaped value with `$$`, for example `$$HOME` becomes `$HOME`.

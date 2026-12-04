@@ -2,7 +2,7 @@
 
 ## Check translations on pull requests
 
-Commit the scoped registry settings from [Install](../README.md#install). Grant the consumer repository read access to the GitHub packages. In your trusted workflow, grant `contents: read` and `packages: read` and set `NODE_AUTH_TOKEN: ${{ github.token }}` on the frozen install step. Use the Node and pnpm versions pinned by your project.
+Use the Node and pnpm versions pinned by your project. Run `pnpm install --frozen-lockfile` before translating.
 
 After installation, run these steps without provider credentials:
 
@@ -96,13 +96,13 @@ These checks are offline and write nothing. Missing checks test absence plus man
 
 ## Run this repository's installed gates
 
-Prepare frozen installed fixtures and browser tooling with network access, then execute the owned TestRunner gates offline:
+Prepare frozen installed fixtures and browser tooling with network access, then run the packed consumer suite offline:
 
 ```sh
 pnpm test:consumer:prepare
 pnpm test:consumer:ci
 ```
 
-Preparation pins agent-browser 0.41.1 and Chrome 153.0.8010.12, verifies the browser archive hash, and installs Ubuntu Linux x64 browser dependencies. You can supply explicit absolute `LEXAFLOW_AGENT_BROWSER` and `LEXAFLOW_CHROME` paths instead. Execution downloads nothing and uses synthetic credential homes. Isolate runner hosts using TCP ports 49171, 49172 and 24678; a private daemon runtime alone does not isolate those ports.
+Preparation pins agent-browser 0.41.1 and Chrome 153.0.8010.12, verifies the browser archive hash, and installs Ubuntu Linux x64 browser dependencies. You can supply explicit absolute `LEXAFLOW_AGENT_BROWSER` and `LEXAFLOW_CHROME` paths instead. Execution downloads nothing and uses synthetic credential homes. The tests need TCP ports 49171, 49172 and 24678 free.
 
 Recipe tests run the installed CLI with the real config loader, engine, emitters, JSON reporter and persistence. A fixture-only Node hook replaces the provider factory with a deterministic adapter, so provider selection flags are exercised without authentication or API transport. Tests cover missing-only preservation, separate incremental replacement, partial stop capture and inactive workflow syntax. They do not validate hosted credential delivery or perform a remote artifact upload.

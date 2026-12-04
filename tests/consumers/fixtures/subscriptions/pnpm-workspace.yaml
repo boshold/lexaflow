@@ -5,3 +5,5 @@ overrides:
   "@anthropic-ai/claude-agent-sdk": "file:../artifacts/claude.tgz"
   "@openai/codex-sdk": "file:../artifacts/codex.tgz"
   "@openai/codex": "file:../artifacts/codex-native.tgz"
+
+minimumReleaseAge: 10080

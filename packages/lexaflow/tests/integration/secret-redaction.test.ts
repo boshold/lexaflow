@@ -10,7 +10,7 @@ import { createJsonReporter, runReportedCommand } from '../../src/cli/json-repor
 import type { GroupedCommandDependencies } from '../../src/cli/grouped-commands.js'
 
 const ENV_SECRET = 'env-planted-secret-0123456789'
-const CONFIG_SECRET = 'sk' + '-config-planted-secret-0123456789'
+const CONFIG_SECRET = ['sk', 'config-planted-secret-0123456789'].join('-')
 const dirs: string[] = []
 afterEach(async () => { vi.unstubAllEnvs(); for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true }) })
 

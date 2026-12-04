@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { delimiter, dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -10,7 +9,6 @@ const libraryRoot = join(repositoryRoot, 'packages/lexaflow-library')
 const vitest = join(dirname(fileURLToPath(import.meta.resolve('vitest/package.json'))), 'vitest.mjs')
 const reason = 'LEGACY_LIVE_DISABLED'
 const sentinel = 'lexaflow-no-real-credentials-sentinel'
-const ToolsSchema = z.object({ executable: z.string(), executableHash: z.string(), packageFile: z.string(), packageHash: z.string(), version: z.literal('12.23.0') }).strict()
 const EventsSchema = z.array(z.enum(['socket', 'fetch', 'provider-import']))
 let directory: string
 let manager: string
@@ -45,11 +43,7 @@ beforeAll(async () => {
   await writeFile(join(directory, 'sentinel-guard.mjs'), preload)
   await writeFile(join(directory, 'sentinel.env'), `ANTHROPIC_API_KEY=${sentinel}\n`)
   await writeFile(join(directory, 'direct.config.ts'), `export default { root: ${JSON.stringify(libraryRoot)}, test: { include: ['tests/live/*.live.test.ts'], fileParallelism: false, maxWorkers: 1, passWithNoTests: false } }\n`)
-  const tools = ToolsSchema.parse(JSON.parse(await readFile(join(repositoryRoot, 'tests/consumers/.work/TestRunner-tools.json'), 'utf8')))
-  expect(createHash('sha256').update(await readFile(tools.executable)).digest('hex')).toBe(tools.executableHash)
-  expect(createHash('sha256').update(await readFile(tools.packageFile)).digest('hex')).toBe(tools.packageHash)
-  expect(z.object({ name: z.literal('pnpm'), version: z.literal('12.23.0') }).parse(JSON.parse(await readFile(tools.packageFile, 'utf8'))).version).toBe('12.23.0')
-  manager = tools.executable
+  manager = process.env.npm_execpath ?? 'pnpm'
   environment = {
     PATH: [bin, process.env.PATH].filter(value => value !== undefined).join(delimiter),
     HOME: home, CODEX_HOME: join(home, '.codex'), CLAUDE_CONFIG_DIR: join(home, '.claude'),

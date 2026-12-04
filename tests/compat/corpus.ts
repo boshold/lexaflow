@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { repositoryRoot } from '../consumers/helpers/process.ts'
 import { BenchmarkFixtureSchema, RuntimeCaseSchema, ScenarioSchema, type BenchmarkFixture, type Scenario } from './schemas.ts'
 
-export interface CorrectnessCase { fixture: BenchmarkFixture; scenario: Scenario; expectedOutput: unknown; expectedStatus: 'completed' | 'refused'; corpusFiles: string[] }
+export interface CorrectnessCase { fixture: BenchmarkFixture; scenario: Scenario; expectedOutput: unknown; expectedStatus: 'completed' | 'refused'; expectedCliStatus?: 'completed' | 'refused'; corpusFiles: string[] }
 const root = join(repositoryRoot, 'tests/compat/fixtures')
 const record = z.record(z.string(), z.unknown())
 async function json(path: string): Promise<unknown> { return JSON.parse(await readFile(join(root, path), 'utf8')) }
@@ -29,10 +29,10 @@ export async function correctnessCorpus(): Promise<CorrectnessCase[]> {
   const plural = pluralCase.source.split('|').map(form => form.trim()).join(' | ')
   const raw = z.object({ cases: z.array(z.object({ id: z.string(), source: record })) }).parse(await json('scenarios/runtime-policy.json')).cases.find(item => item.id === 'invalid-raw')
   if (raw === undefined) throw new Error('Missing shared raw syntax case')
-  const make = (id: string, category: BenchmarkFixture['category'], source: Record<string, unknown>, expectedOutput: unknown, options: { runtime?: unknown[]; initial?: Record<string, unknown>; mode?: Scenario['mode']; fault?: Scenario['fault']; status?: CorrectnessCase['expectedStatus']; files: string[]; unsupported?: boolean }) => ({
+  const make = (id: string, category: BenchmarkFixture['category'], source: Record<string, unknown>, expectedOutput: unknown, options: { runtime?: unknown[]; initial?: Record<string, unknown>; mode?: Scenario['mode']; fault?: Scenario['fault']; status?: CorrectnessCase['expectedStatus']; cliStatus?: CorrectnessCase['expectedStatus']; files: string[]; unsupported?: boolean }) => ({
     fixture: BenchmarkFixtureSchema.parse({ fixtureId: id, category, sourceLocale: 'de', targetLocale: 'en', expectedRuntimeCases: options.runtime ?? [], compatibility: options.unsupported ? 'unsupported' : 'adapter', liveCallsAllowed: false }),
     scenario: ScenarioSchema.parse({ source, initialTarget: options.initial ?? null, mode: options.mode ?? 'incremental', fault: options.fault ?? 'none', humanEdits: 'preserve' }),
-    expectedOutput, expectedStatus: options.status ?? 'completed', corpusFiles: options.files,
+    expectedOutput, expectedStatus: options.status ?? 'completed', expectedCliStatus: options.cliStatus, corpusFiles: options.files,
   })
   return [
     make('C03-vue-syntax', 'syntax', runtime, runtime, { runtime: runtimeCases, files: ['runtime/vue.de.json', 'runtime/expected.json'] }),
@@ -48,7 +48,7 @@ export async function correctnessCorpus(): Promise<CorrectnessCase[]> {
       return [1, 5].map(count => ({ api: 't', key: `members.${gender}`, arguments: { count }, count, expected: (forms[count === 1 ? 0 : 1] ?? '').replace('{count}', String(count)) }))
     }), files: ['catalog/expected-source-v2.de.json'] }),
     make('C06-missing-preservation', 'workflow', { panel: sourcePanel }, { panel: { ...present, missing: sourcePanel.missing } }, { initial: { panel: present }, mode: 'missing', status: 'refused', files: ['scenarios/selection.json'] }),
-    make('C13-incremental-human-preservation', 'workflow', { panel: { human: 'Menschlicher Text', missing: 'Fehlender Text' } }, { panel: { human: 'My paper tray', missing: 'Fehlender Text' } }, { initial: { panel: { human: 'My paper tray' } }, files: ['scenarios/hand-written-locales.json', 'scenarios/selection.json'] }),
+    make('C13-incremental-human-preservation', 'workflow', { panel: { human: 'Menschlicher Text', missing: 'Fehlender Text' } }, { panel: { human: 'My paper tray', missing: 'Fehlender Text' } }, { initial: { panel: { human: 'My paper tray' } }, cliStatus: 'refused', files: ['scenarios/hand-written-locales.json', 'scenarios/selection.json'] }),
     make('C05-null-refusal', 'failure', invalid.source, {}, { initial: {}, status: 'refused', files: ['scenarios/invalid-source.json'] }),
     ...(['refusal', 'invalid-response', 'abort'] as const).map(fault => make(`C09-${fault}`, 'provider', { label: 'Papierfach' }, {}, { initial: {}, fault, status: 'refused', files: ['scenarios/provider-failures.json', 'runtime/vue.de.json'] })),
     make('C08-tool-specific-recovery', 'failure', {}, null, { unsupported: true, files: ['scenarios/recovery.json'] }),

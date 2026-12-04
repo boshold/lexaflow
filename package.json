@@ -11,6 +11,7 @@
     "typecheck:tests": "pnpm -r --no-bail typecheck:tests",
     "test": "pnpm -r test",
     "test:coverage": "NODE_OPTIONS=\"--import=$PWD/tests/setup/offline.mjs\" pnpm -r --no-bail test:coverage",
+    "test:mutation": "pnpm --filter @bosdev/lexaflow-library test:mutation && pnpm --filter @bosdev/lexaflow-library build && pnpm --filter @bosdev/lexaflow --filter @bosdev/lexaflow-nuxt --workspace-concurrency=1 --no-bail test:mutation",
     "lint": "pnpm -r lint",
     "build": "pnpm -r build",
     "test:consumer": "vitest run --config tests/consumers/vitest.config.ts",

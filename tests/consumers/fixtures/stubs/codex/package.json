@@ -7,9 +7,7 @@
     ".": "./index.mjs",
     "./package.json": "./package.json"
   },
-  "files": [
-    "index.mjs"
-  ],
+  "files": ["index.mjs"],
   "dependencies": {
     "@openai/codex": "0.171.0"
   }

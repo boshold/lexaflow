@@ -6,16 +6,14 @@ The installed Lexaflow Nuxt module is enabled with provider opt-ins off by defau
 
 ## Setup and execution
 
-Build products and prepare their frozen tarballs using the registered `setup:consumer` task, then run:
+Prepare and run the packed consumer suite from the repository root.
 
 ```sh
-PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN=false PNPM_CONFIG_MANAGE_PACKAGE_MANAGER_VERSIONS=false pnpm exec node tests/consumers/nuxt/setup.ts
-PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN=false PNPM_CONFIG_MANAGE_PACKAGE_MANAGER_VERSIONS=false pnpm exec node tests/consumers/nuxt/run.ts
+pnpm test:consumer:prepare
+pnpm test:consumer:ci
 ```
 
-Setup installs the committed graph with `--frozen-lockfile`; only current local tarball integrity changes. The outer runner hosts the registered consumer task in an owned private TestRunner runtime. It starts the named loopback SSR service and proves application/session/daemon cleanup. No `TestRunner up` command, production credential, vendor generation or external test request is used. Direct Vitest invocation needs this owned service context.
-
-The pnpm flags matter with a synthetic HOME: pnpm 12's default pre-run verification can try installing dependencies even during `exec`. Test execution uses the prepared pinned executable and disables that repair path; dependency identities are checked explicitly instead.
+Preparation uses the frozen lockfile and replaces local tarballs with the current build. The suite blocks external Node network requests and starts the Nuxt servers on loopback.
 
 ## Runtime cases
 

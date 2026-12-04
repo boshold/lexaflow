@@ -12,7 +12,8 @@ import { evaluateLinguisticPaths } from '../assessment/aggregate.ts'
 import { BudgetStore, validationStateDirectory } from '../budget/ledger.ts'
 import { budgetSummary } from '../budget/schema.ts'
 import { loadValidationCredentials } from '../credentials.ts'
-import { collectCandidates, liveArtifactRoot, releaseDispatch, sameTreeShape } from './orchestrator.ts'
+import { requireLiveOptIn } from '../live-policy.ts'
+import { collectCandidates, liveArtifactRoot, releaseDispatch, sameTreeShape } from './release-support.ts'
 import { readTarget, releaseGlossary, runLexaflow } from './product.ts'
 import { releaseTrace } from './release-trace.ts'
 import { liveModels, withBudgetedAnthropic, type HttpAttempt } from './transport.ts'
@@ -38,6 +39,8 @@ async function currentReleaseIdentity() {
 }
 
 async function generate() {
+  requireLiveOptIn(process.env)
+  if (process.env.LEXAFLOW_VALIDATION_CORPUS_SHA256 !== frozenLinguisticCorpusHash) throw new Error('LIVE_CORPUS_APPROVAL_REQUIRED')
   assert.equal(process.env.LEXAFLOW_RELEASE_BUDGET_USD, '10', 'Release generation requires a $10 allowance')
   const key = (await loadValidationCredentials()).anthropicApiKey()
   const identity = await currentReleaseIdentity()
@@ -66,7 +69,7 @@ async function generate() {
     await trace.write(path)
     const incomplete = []
     for (const { locale, directory } of locales) {
-      const target = await readTarget(directory, 'lexaflow', locale)
+      const target = await readTarget(directory, locale)
       for (const group of corpus.groups) {
         if (!sameTreeShape(group.source, target?.[group.fixtureId])) incomplete.push({ locale, fixtureId: group.fixtureId })
       }

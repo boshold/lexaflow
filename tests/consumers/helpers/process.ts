@@ -22,9 +22,11 @@ export interface ProcessOptions {
   timeoutMs?: number
   maxOutputBytes?: number
   logFile?: string
+  signal?: AbortSignal
 }
 
 export async function runProcess(command: string, args: string[], options: ProcessOptions): Promise<ProcessResult> {
+  options.signal?.throwIfAborted()
   return await new Promise((resolveResult, reject) => {
     const child = spawn(command, args, { cwd: options.cwd, env: options.env, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] })
     const stdout: Buffer[] = []
@@ -42,6 +44,9 @@ export async function runProcess(command: string, args: string[], options: Proce
       signal('SIGTERM')
       escalation ??= setTimeout(() => signal('SIGKILL'), 200)
     }
+    const abort = (): void => stop(new Error('Consumer process interrupted', { cause: options.signal?.reason }))
+    options.signal?.addEventListener('abort', abort, { once: true })
+    if (options.signal?.aborted) abort()
     const timer = setTimeout(() => stop(new Error(`Consumer process exceeded ${options.timeoutMs ?? 60_000}ms`)), options.timeoutMs ?? 60_000)
     const collect = (chunks: Buffer[]) => (chunk: Buffer): void => {
       const available = limit - bytes
@@ -54,6 +59,7 @@ export async function runProcess(command: string, args: string[], options: Proce
     child.once('error', error => { failure = new Error('Consumer process could not start', { cause: error }) })
     child.once('close', (code, signal) => {
       clearTimeout(timer)
+      options.signal?.removeEventListener('abort', abort)
       const drain = async (): Promise<void> => {
         if (process.platform === 'win32' || child.pid === undefined) return
         const pid = child.pid

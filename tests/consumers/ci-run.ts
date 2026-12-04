@@ -9,7 +9,7 @@ const evidence = join(repositoryRoot, 'tests/consumers/evidence')
 await rm(evidence, { recursive: true, force: true })
 await mkdir(evidence, { recursive: true })
 await mkdir(workRoot, { recursive: true })
-for (const file of ['consumer.log', 'ci-recipes-evidence.json', 'nuxt-service-status.log', 'nuxt-dev-service.log', 'nuxt-ssr-service.log', 'nuxt-TestRunner-daemon.log', 'nuxt/build.log', 'nuxt/browser-build.log']) await rm(join(workRoot, file), { force: true })
+for (const file of ['consumer.log', 'ci-recipes-evidence.json', 'nuxt-service-status.log', 'nuxt-dev-service.log', 'nuxt-ssr-service.log', 'nuxt/build.log', 'nuxt/browser-build.log']) await rm(join(workRoot, file), { force: true })
 let failure: unknown
 try {
   const [major = 0, minor = 0, patch = 0] = process.versions.node.split('.').map(Number)

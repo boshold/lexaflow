@@ -4,7 +4,6 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import { assertInstalledProduct, currentConsumers, externalGraphHash, hash, prepareLock } from './packages.ts'
 import { consumersRoot, runProcess, setupEnvironment, workRoot } from './process.ts'
-import { prepareNuxtServiceTools } from './nuxt-services.ts'
 
 export const nuxtWorkspace = join(workRoot, 'nuxt')
 export const nuxtTemplate = join(consumersRoot, 'nuxt')
@@ -12,7 +11,6 @@ const Evidence = z.object({ externalGraphHash: z.string(), lockHash: z.string(),
 const templateFiles = ['package.json', 'pnpm-workspace.yaml', 'nuxt.config.ts', 'lexaflow.config.ts', 'fixture-data.mjs', 'lifecycle-adapter.mjs', 'lifecycle-probe.mjs', 'parser-oracle.mjs', 'graph-probe.mjs', 'i18n/i18n.config.ts', 'app/pages/index.vue', 'i18n/source/common.de.json5', 'i18n/source/workshop.de.json5', 'i18n/source/account.de.json5']
 
 export async function prepareNuxtConsumer(): Promise<void> {
-  await prepareNuxtServiceTools()
   const setup = await currentConsumers()
   await mkdir(nuxtWorkspace, { recursive: true })
   await cp(join(consumersRoot, 'isolation.mjs'), join(nuxtWorkspace, 'isolation.mjs'))
@@ -23,7 +21,7 @@ export async function prepareNuxtConsumer(): Promise<void> {
     await cp(join(nuxtTemplate, file), target)
     templateHashes[file] = hash(await readFile(target))
   }
-  await writeFile(join(nuxtWorkspace, '.npmrc'), 'registry=https://registry.npmjs.org/\n@bosdev:registry=https://registry.npmjs.org/\nmanage-package-manager-versions=false\n')
+  await writeFile(join(nuxtWorkspace, '.npmrc'), 'registry=https://registry.npmjs.org/\nmanage-package-manager-versions=false\n')
   const baseline = await readFile(join(nuxtTemplate, 'pnpm-lock.yaml'), 'utf8')
   await writeFile(join(nuxtWorkspace, 'pnpm-lock.yaml'), prepareLock(baseline, setup.artifacts))
   const installed = await runProcess('pnpm', ['install', '--frozen-lockfile', '--ignore-scripts', '--store-dir', join(workRoot, 'store')], { cwd: nuxtWorkspace, env: setupEnvironment(), timeoutMs: 240_000 })

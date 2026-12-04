@@ -75,7 +75,7 @@ Lexaflow owns the native process handles and POSIX groups. Shutdown sends SIGTER
 
 ## Release checks
 
-Dispatch the release workflow on `main` with `bump=patch` for a patch release. Use `dry-run=true` to preview a release. Keep the mutation reports and Windows smoke results from the release run. After publication, verify all three versions on the npm registry and run the README quick start in a clean project.
+Set the same version in all three package manifests and update the changelog. Dispatch the release workflow on `main` with `dry-run=true` to validate the tarballs. After publishing, verify all three versions on npm and run the README quick start in a clean project.
 
 If the build passed and publishing failed, retry the publish job within seven days to reuse the original tarballs. Use the `databaseId` of the `release / publish` job.
 
