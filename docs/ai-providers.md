@@ -1,10 +1,8 @@
 # AI providers
 
-This page covers the `ai` adapter: providers, how a provider is chosen, settings, estimates, budgets, prompt caching and Message Batches.
-
 ## AI quick start
 
-The `ai` adapter can use six providers. Four call a vendor API with your API key. The other two, `claude-code` and `codex`, are experimental: they run your own logged-in Claude Code / Codex CLI on your machine (see [Subscription providers](#subscription-providers-experimental)).
+Choose a provider for the `ai` adapter. API providers use an API key. Experimental subscription providers use your local CLI login.
 
 | Provider | Kind | Credential | Default model | Install |
 | --- | --- | --- | --- | --- |
@@ -15,40 +13,26 @@ The `ai` adapter can use six providers. Four call a vendor API with your API key
 | `claude-code` | Subscription | Claude Code login (Claude subscription) | `claude-haiku-5-5` | `pnpm add -D @anthropic-ai/claude-agent-sdk` |
 | `codex` | Subscription | Codex login (ChatGPT subscription) | `gpt-6-luna` | `pnpm add -D @openai/codex-sdk` |
 
-For Anthropic, put the key in `.env`:
-
-```dotenv
-ANTHROPIC_API_KEY=your-key
-```
-
-Then use this config:
+Set the provider's key in your shell or project `.env`. Add the adapter and provider to your LexaFlow config. For example, with `ANTHROPIC_API_KEY` set:
 
 ```ts
-import { defineConfig } from '@bosdev/lexaflow-library'
-
-export default defineConfig({
-  sourceLocale: 'de',
-  targetLocales: ['en', 'fr'],
-  sourceFiles: ['locales/source/**/*.json'],
-  outputFormat: 'nuxt-i18n',
-  outputDir: 'locales',
-  adapter: 'ai',
-  ai: {
-    provider: 'anthropic',
-    apiKey: '$ANTHROPIC_API_KEY',
-  },
-})
+adapter: 'ai',
+ai: { provider: 'anthropic' },
 ```
 
-Run `pnpm exec lexaflow translate --dry` to inspect the request, token, and list-price estimate without an API call or file write. Then run `pnpm exec lexaflow translate`.
+Preview requests, tokens, and cost without an API call or file write.
 
-`adapter` defaults to `'ai'` when the config has an `ai` section and no `deepl` section; otherwise it defaults to `'deepl'`.
+```sh
+pnpm exec lexaflow translate --dry
+```
 
-The estimate counts tokens offline with the `o200k_base` encoding, adds the JSON the model returns around each item, and prices every request on its own, so a long-prompt price tier only applies when a single request exceeds it. For Anthropic it scales the counts to Claude's tokenizer and adds what the API adds per request, see [How the Anthropic estimate is calibrated](#how-the-anthropic-estimate-is-calibrated). It also adds collected retries for 1 percent of the items. It is an approximation. The usage summary after a run shows available measurements and marks missing measurements as unknown.
+Translate once you approve the estimate. See the [complete quick start](../README.md#translate-your-first-messages) for a sample catalog and config.
 
-The other API providers work the same way. Set the provider's variable from the table and change `provider` and `apiKey`, for example `provider: 'openai'` with `apiKey: '$OPENAI_API_KEY'`. If you leave `apiKey` out, lexaflow reads the provider's variable from the environment.
+```sh
+pnpm exec lexaflow translate
+```
 
-Environment references must match `$NAME`. An unset provider-key reference is a config error when eligible live work resolves that provider. Offline commands and no-work runs need no key. Use `$$NAME` when the literal value must be `$NAME`.
+`adapter` defaults to `'ai'` when only `ai` is configured, and to `'deepl'` otherwise. Omit `apiKey` to use the provider's variable from the table. To use a different variable, set `apiKey` to `$NAME`. Use `$$NAME` for a literal `$NAME`. Offline commands and runs with no pending work need no key.
 
 ### Settings per provider
 
@@ -149,7 +133,7 @@ Subscription runs send at most two requests at a time. The usage report shows `t
 | `providers` | none | Settings per provider; see [Settings per provider](#settings-per-provider) |
 | `model` | provider default | See the provider table |
 | `apiKey` | provider variable | Key value or an environment reference. Falls back to the provider's environment variable. Not used by subscription providers |
-| `tier` | provider default | `free` or `paid`; selects rate-limit defaults and billed-cost reporting. Defaults to `free` for Google and Mistral and `paid` for Anthropic and OpenAI. Subscription runs always report `subscription` |
+| `tier` | provider default | `free` for Google. `paid` for Anthropic, Mistral, and OpenAI. Selects rate limits and billed-cost reporting. Subscription runs report `subscription` |
 | `reasoning` | `none` | Translation reasoning: `provider-default`, `none`, `minimal`, `low`, `medium`, or `high` |
 | `review` | `true` | Second pass that returns corrections only: `true` reviews every batch, `'flagged'` only the items the [qa checks](qa-checks.md#checking-the-output) flag, `false` none |
 | `reviewMeaning` | `false` | Enable experimental [meaning checks](review.md#meaning-conflicts-during-translation) during AI review. They can add provider requests and leave a group pending. |
@@ -238,7 +222,7 @@ qa: { unchangedAllowlist: ['Lexaflow', '{{count}} PDF'] },
 
 ### Rate limits, stops, and budgets
 
-The built-in limits are approximate. Current free-tier defaults are 10 RPM and 250,000 TPM for Google flash models such as the default `gemini-3.6-flash` (15 RPM for flash-lite models, 5 RPM for other models), and 60 RPM and 500,000 TPM for Mistral. Paid defaults are 1,000 RPM and 1,000,000 TPM for Google flash models (4,000 RPM and 4,000,000 TPM for flash-lite models, 150 RPM and 1,000,000 TPM for other models), and 300 RPM and 2,000,000 TPM for Mistral. Anthropic defaults to 1,000 RPM and 400,000 TPM (roughly usage tier 2; lower tiers get 429 responses with a retry delay, which lexaflow waits for), OpenAI to 500 RPM and 200,000 TPM. Subscription providers have no built-in rate limit; their plan limits apply. Provider 429 responses remain authoritative. Set `ai.rateLimit.rpm`, `tpm`, or `rpd` to use limits from your account.
+The built-in limits are approximate. Google's free defaults are 10 RPM and 250,000 TPM for flash models (15 RPM for flash-lite and 5 RPM for other models). Paid defaults are 1,000 RPM and 1,000,000 TPM for Google flash models (4,000 RPM and 4,000,000 TPM for flash-lite models, 150 RPM and 1,000,000 TPM for other models), 300 RPM and 2,000,000 TPM for Mistral, 1,000 RPM and 400,000 TPM for Anthropic, and 500 RPM and 200,000 TPM for OpenAI. Subscription runs use the plan limits. Set `ai.rateLimit.rpm`, `tpm`, or `rpd` to match your account.
 
 When a daily quota, persistent rate limit, or budget stops a run, lexaflow writes completed translations and its lock file. It leaves unfinished items pending. Run the same command later to continue. A stopped run exits with code 4. In `--ci` mode it still exits with code 4.
 

@@ -57,7 +57,7 @@ The Haiku release sample produced 72 translations, each rendered on both Vue I18
 
 ## Notes from release testing
 
-For `anthropic` and `openai`, the assumption that the default models accept no reasoning has not been tested against the live APIs yet.
+The default Anthropic model passed a live translation and review with reasoning set to `none`. The default OpenAI model still needs that live check.
 
 The subscription providers were run live on Linux with `@anthropic-ai/claude-agent-sdk` 0.3.330 and `@openai/codex-sdk` 0.171.0 (November 2026): 10 messages into German each, all translated, `qa` without findings. When either SDK is updated, compare `codex features list` with `CODEX_DISABLED_FEATURES` in `src/adapters/ai/agent/codex.ts`, run `lexaflow provider --list`, and translate a small project with each provider. The unit and consumer tests use stubs and do not notice a changed CLI.
 

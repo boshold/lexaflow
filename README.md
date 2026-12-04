@@ -34,7 +34,7 @@ pnpm add -D @bosdev/lexaflow @bosdev/lexaflow-library
 
 ## Quick start
 
-Preview the starter catalog from your project root. You can run all three commands before choosing a provider or setting an API key.
+Preview the starter catalog from your project root. These commands need no API key.
 
 ```sh
 pnpm exec lexaflow init
@@ -48,7 +48,7 @@ In a fresh project, `validate` reports zero errors and the preview lists four pe
 
 This example uses Anthropic and writes files that Nuxt i18n can load. The CLI steps also work in a standalone project.
 
-1. Replace the contents of `locales/source/common.json` with these four messages. Use `{{name}}` for a value your app supplies at runtime.
+1. Replace `locales/source/common.json` with these messages. Use plain strings for ordinary values and `{{name}}` for a value your app supplies at runtime.
 
    ```json
    {
@@ -113,7 +113,7 @@ LexaFlow writes `i18n/locales/de.json`, `i18n/locales/fr.json`, the source local
 
 Commit the config, source catalogs, generated catalogs, lock file, and Git attributes. To try an incremental update, change only `save` in the source and run `pnpm exec lexaflow translate --dry` again. You should see two pending translations, one per target locale.
 
-A short label can have two meanings. For an "Open" button, write `"open": { "$value": "Open", "$note": "Button that opens a saved project" }` in the source. Run `pnpm exec lexaflow validate` to catch hints attached to a misspelled key. Have a fluent reviewer check wording that controls access, deadlines or sharing. [Source hints](docs/source-hints-and-plurals.md#source-hints)
+Use `$value` when a message object also has metadata or variants. For example, `"open": { "$value": "Open", "$note": "Button that opens a saved project" }` gives the translator context. [Source hints](docs/source-hints-and-plurals.md#source-hints)
 
 ## Use the files in Nuxt
 

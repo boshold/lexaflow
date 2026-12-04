@@ -429,6 +429,7 @@ function translationSummary(result: TranslateResult, config?: LexaflowConfig, ma
   if (result.outdatedProtected) lines.push(`${result.outdatedProtected} outdated hand-written value(s) kept; update them by hand or adopt them`)
   if (result.countPending) lines.push(`${result.countPending} count message(s) need plural forms`)
   for (const error of result.errors) lines.push(`[${error.locale}] ${error.key}: ${error.error}`)
+  if (result.billedCharacters !== undefined) lines.push(`Reported billed characters: ${result.billedCharacters}`)
   const report = result.usage ?? result.estimate
   if (report) {
     const context = reportContext(config, report.total.model, report.total.billing)
@@ -486,6 +487,10 @@ function reviewSummary(result: ReviewRunResult, config: LexaflowConfig | undefin
   if (result.cancelled) lines.push('Run cancelled.')
   if (result.deadlineExceeded) lines.push('Run deadline exceeded.')
   if (result.stopped) {
+    if (result.stopped.reason === 'fatal') {
+      lines.push(`Error: ${result.stopped.message}.`)
+      return lines.join('\n')
+    }
     let hint: string
     if (result.stopped.reason === 'quota') {
       const saved = result.locales.some(locale => locale.corrected > 0) ? 'Corrections so far are written. ' : ''

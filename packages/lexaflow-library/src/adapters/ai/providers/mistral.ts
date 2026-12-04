@@ -7,6 +7,7 @@ function mistralClassifyFatal(error: unknown): FatalProviderError | undefined {
   const callError = apiError(error)
   if (!callError) return undefined
   if (callError.statusCode === 401) return 'auth'
+  if (callError.statusCode === 402) return 'billing'
   const message = parseErrorBody(error).message ?? callError.message
   return (callError.statusCode === 400 || callError.statusCode === 404) && /model/i.test(message)
     ? 'model'

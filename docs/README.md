@@ -1,6 +1,6 @@
 # lexaflow documentation
 
-This is the index of the lexaflow reference pages. Start with the [README](../README.md) for install and a quick start.
+Install LexaFlow and translate your first messages with the [quick start](../README.md).
 
 ## Using lexaflow
 

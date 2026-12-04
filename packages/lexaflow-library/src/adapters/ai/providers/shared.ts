@@ -10,7 +10,7 @@ export interface ProviderLimits {
   tpm: number
 }
 
-export type FatalProviderError = 'auth' | 'model' | 'sdk-missing' | 'cli-missing' | 'tool-use' | 'unsupported'
+export type FatalProviderError = 'auth' | 'billing' | 'model' | 'sdk-missing' | 'cli-missing' | 'tool-use' | 'unsupported'
 
 export interface DailyQuotaStop {
   message: string

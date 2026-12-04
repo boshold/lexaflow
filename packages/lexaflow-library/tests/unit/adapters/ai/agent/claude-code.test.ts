@@ -715,7 +715,9 @@ describe('claude-code runner preflight()', () => {
 
   it('does not classify unrelated native diagnostics as a missing Claude executable', async () => {
     sdk.beforeAccount.mockRejectedValueOnce(new Error('Native CLI binary for linux-x64 not found in a model response'))
-    await expect(createClaudeCodeRunner().preflight()).rejects.toMatchObject({ kind: 'transient' })
+    await expect(createClaudeCodeRunner().preflight()).rejects.toMatchObject({
+      kind: 'transient', message: 'Claude Code account check failed',
+    })
   })
 })
 

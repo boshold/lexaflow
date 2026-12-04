@@ -173,9 +173,14 @@ describe('resolveAdapter', () => {
   })
 
   it('throws AI_KEY_MISSING when an API provider has no key', () => {
-    expect(() => resolveAdapter('ai', {
-      ...minimalConfig,
-      ai: { provider: 'anthropic' },
-    })).toThrow(/AI_KEY_MISSING.*ANTHROPIC_API_KEY/)
+    vi.stubEnv('ANTHROPIC_API_KEY', undefined)
+    try {
+      expect(() => resolveAdapter('ai', {
+        ...minimalConfig,
+        ai: { provider: 'anthropic' },
+      })).toThrow(/AI_KEY_MISSING.*ANTHROPIC_API_KEY/)
+    } finally {
+      vi.unstubAllEnvs()
+    }
   })
 })

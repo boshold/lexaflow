@@ -199,6 +199,9 @@ interface BatchStats {
 }
 
 class FatalAiError extends Error {}
+class BillingAiError extends FatalAiError {}
+
+type AdmissionStop = QuotaExhaustedError | BudgetExhaustedError | BillingAiError
 
 /** Request fields a review request needs */
 type ReviewScope = Pick<TranslateBatchRequest, 'sourceLocale' | 'targetLocale' | 'targetPluralForms' | 'budget' | 'signal' | 'deadlineAt' | 'shutdownTimeoutMs' | 'admit'>
@@ -206,7 +209,7 @@ type ReviewScope = Pick<TranslateBatchRequest, 'sourceLocale' | 'targetLocale' |
 interface ReviewRun {
   /** Corrections by request id */
   corrected: Map<string, string>
-  aborted?: QuotaExhaustedError | BudgetExhaustedError
+  aborted?: AdmissionStop
   dropped: number
   /** Request items in failed review requests */
   failed: number
@@ -497,9 +500,9 @@ export class AiAdapter implements TranslationAdapter {
         } catch (error) {
           // Not sent after a stop: the caller keeps these items pending
           if (error === abortError) throw error
-          if (error instanceof QuotaExhaustedError || error instanceof BudgetExhaustedError) {
+          if (isAdmissionStop(error)) {
             abortError = error
-            if (request.batch) {
+            if (request.batch && isQuotaOrBudget(error)) {
               this.state(request).replayOnly ??= error
               return { translations: [], errors: [], aborted: error }
             }
@@ -524,7 +527,7 @@ export class AiAdapter implements TranslationAdapter {
         continue
       }
       if (isExecutionStopped(result.reason)) throw result.reason
-      if (result.reason === abortError || result.reason instanceof QuotaExhaustedError || result.reason instanceof BudgetExhaustedError) continue
+      if (result.reason === abortError || isAdmissionStop(result.reason)) continue
       if (result.reason instanceof FatalAiError || result.reason instanceof ConfigError) {
         throw this.state(request).fatalError ?? result.reason
       }
@@ -544,7 +547,7 @@ export class AiAdapter implements TranslationAdapter {
         acceptedEchoIds.push(...retried.acceptedEchoIds ?? [])
         abortError = retried.aborted
       } catch (error) {
-        if (error instanceof QuotaExhaustedError || error instanceof BudgetExhaustedError) abortError = error
+        if (isAdmissionStop(error)) abortError = error
         else throw this.state(request).fatalError ?? error
       }
     }
@@ -645,7 +648,7 @@ export class AiAdapter implements TranslationAdapter {
       usage: this.state(request).usage.snapshot(),
       ...(run.aborted && {
         aborted: {
-          reason: run.aborted instanceof BudgetExhaustedError ? 'budget' as const : 'quota' as const,
+          reason: abortReason(run.aborted),
           message: run.aborted.message,
         },
       }),
@@ -1077,7 +1080,7 @@ export class AiAdapter implements TranslationAdapter {
           results.push(result)
           if (result.aborted) return this.mergeResults(results, result.aborted)
         } catch (error) {
-          if (error instanceof QuotaExhaustedError || error instanceof BudgetExhaustedError) {
+          if (isAdmissionStop(error)) {
             return this.mergeResults(results, error)
           }
           throw error
@@ -1126,7 +1129,7 @@ export class AiAdapter implements TranslationAdapter {
       if (result.status === 'fulfilled') {
         results.push(result.value)
         aborted ??= result.value.aborted
-      } else if (result.reason instanceof QuotaExhaustedError || result.reason instanceof BudgetExhaustedError) {
+      } else if (isAdmissionStop(result.reason)) {
         aborted ??= result.reason
       } else {
         failure ??= result.reason
@@ -1377,7 +1380,7 @@ export class AiAdapter implements TranslationAdapter {
         results.push(result)
         if (result.aborted) return this.mergeResults(results, result.aborted)
       } catch (error) {
-        if (error instanceof QuotaExhaustedError || error instanceof BudgetExhaustedError) {
+        if (isAdmissionStop(error)) {
           return this.mergeResults(results, error)
         }
         throw error
@@ -1451,7 +1454,7 @@ export class AiAdapter implements TranslationAdapter {
         }),
       }
     } catch (error) {
-      if (error instanceof QuotaExhaustedError || error instanceof BudgetExhaustedError) {
+      if (isAdmissionStop(error)) {
         return { ...result, aborted: error }
       }
       throw error
@@ -1565,7 +1568,8 @@ export class AiAdapter implements TranslationAdapter {
       async (batch, index) => {
         const requestIds = [...batch.idMap.values()].reduce((total, ids) => total + ids.length, 0)
         const fatal = this.state(request).fatalError
-        if (fatal) throw fatal
+        if (fatal instanceof BillingAiError) run.aborted ??= fatal
+        else if (fatal) throw fatal
         if (run.aborted) {
           run.notSent += requestIds
           return
@@ -1612,7 +1616,7 @@ export class AiAdapter implements TranslationAdapter {
           }
           for (const id of reviewed.confirmed) run.confirmed.push(...batch.idMap.get(id) ?? [])
         } catch (error) {
-          if (error instanceof QuotaExhaustedError || error instanceof BudgetExhaustedError) {
+          if (isAdmissionStop(error)) {
             run.aborted ??= error
             run.notSent += requestIds
             return
@@ -1624,7 +1628,7 @@ export class AiAdapter implements TranslationAdapter {
       request,
     )
     const fatal = this.state(request).fatalError
-    if (fatal) throw fatal
+    if (fatal && !(fatal instanceof BillingAiError)) throw fatal
     for (const result of settled) {
       if (result.status === 'rejected') throw result.reason
     }
@@ -1883,6 +1887,7 @@ export class AiAdapter implements TranslationAdapter {
     const observedSource = (source: unknown) => observations.length ? observeUsageError(source, observations) : source
     const dispatch = async () => {
       throwIfExecutionStopped(control)
+      if (state.fatalError instanceof BillingAiError) throw state.fatalError
       if (state.beforeProviderDispatch) {
         await state.beforeProviderDispatch()
         throwIfExecutionStopped(control)
@@ -1906,7 +1911,10 @@ export class AiAdapter implements TranslationAdapter {
         return await waitForExecution(Promise.race([running, expired]), control)
       } catch (error) {
         throwIfExecutionStopped(control)
-        if (!timeout.signal.aborted) throw error
+        if (!timeout.signal.aborted) {
+          if (this.meta.classifyFatal(error) === 'billing') state.fatalError ??= this.billingError()
+          throw error
+        }
         // An agent run settles once its child process has exited: never retry next to a live one
         if (this.info.kind === 'subscription') {
           const attempt = createExecutionControl(control)
@@ -2055,6 +2063,7 @@ export class AiAdapter implements TranslationAdapter {
   private providerError(error: unknown, model = `model "${this.modelName}"`): Error {
     if (isExecutionStopped(error)) return error
     const fatal = this.meta.classifyFatal(error)
+    if (fatal === 'billing') return this.billingError()
     const detail = this.meta.parseErrorBody(error).message ?? errorMessage(error)
     const agent = agentError(error)
     if (fatal === 'tool-use') {
@@ -2071,6 +2080,10 @@ export class AiAdapter implements TranslationAdapter {
     if (fatal === 'model') return new FatalAiError(`${this.config.provider}: ${model} not found (${detail})`)
     if (fatal === 'unsupported') return new FatalAiError(`${this.config.provider}: ${detail}`)
     return error instanceof Error ? error : new Error(`${this.config.provider}: ${detail}`)
+  }
+
+  private billingError(): BillingAiError {
+    return new BillingAiError(`${this.config.provider}: HTTP 402 Payment Required. Check the provider account's billing`)
   }
 
   async checkStatus(options: ExecutionControlOptions = {}): Promise<AdapterStatus> {
@@ -2109,8 +2122,12 @@ function abortReason(error: StopError): 'quota' | 'budget' | 'fatal' {
   return error instanceof QuotaExhaustedError ? 'quota' : 'fatal'
 }
 
-function isQuotaOrBudget(error: StopError): error is QuotaExhaustedError | BudgetExhaustedError {
+function isQuotaOrBudget(error: unknown): error is QuotaExhaustedError | BudgetExhaustedError {
   return error instanceof QuotaExhaustedError || error instanceof BudgetExhaustedError
+}
+
+function isAdmissionStop(error: unknown): error is AdmissionStop {
+  return isQuotaOrBudget(error) || error instanceof BillingAiError
 }
 
 /** A fatal review error keeps the paid translations; tool use never does */

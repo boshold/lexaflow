@@ -48,6 +48,43 @@ async function fixture(source: unknown, overrides: Record<string, unknown> = {})
 }
 
 describe('internal grouped translation pipeline', () => {
+  it('stops capped DeepL work before preflight, dispatch, or durable writes', async () => {
+    const f = await fixture({ greeting: 'Hello' }, { adapter: 'deepl', translation: { maxCost: 0.000000001 } })
+    const result = await runGroupedPipeline(f.context)
+    expect(result).toMatchObject({ translated: 0, pending: 1, stopped: { reason: 'budget' } })
+    expect(f.createAdapter).not.toHaveBeenCalled()
+    expect((await readdir(f.cwd)).toSorted()).toEqual(['out', 'source.json'])
+    expect(await readdir(join(f.cwd, 'out'))).toEqual([])
+    expect(await runGroupedPipeline(f.context, { check: true })).toMatchObject({ pending: 1 })
+    expect(f.createAdapter).not.toHaveBeenCalled()
+  })
+
+  it('reports confirmed DeepL characters and permits capped runs without provider work', async () => {
+    const f = await fixture({ greeting: 'Hello' }, { adapter: 'deepl', targetLocales: ['de', 'fr'] })
+    f.respond(request => ({
+      translations: request.texts.map(text => ({ id: text.id, translatedValue: `Translated ${text.value}` })),
+      billedCharacters: request.targetLocale === 'de' ? 5 : 6,
+    }))
+    expect(await runGroupedPipeline(f.context)).toMatchObject({ translated: 2, billedCharacters: 11 })
+    f.createAdapter.mockClear()
+    const noWork = await runGroupedPipeline(f.context, { maxCost: 0 })
+    expect(noWork).toMatchObject({ translated: 0, pending: 0 })
+    expect(noWork.stopped).toBeUndefined()
+    expect(noWork.billedCharacters).toBeUndefined()
+    expect(f.createAdapter).not.toHaveBeenCalled()
+  })
+
+  it('keeps completed locales and stops dispatching after a fatal billing response', async () => {
+    const f = await fixture({ greeting: 'Hello' }, { targetLocales: ['de', 'fr', 'pl'] })
+    f.respond(request => request.targetLocale === 'de'
+      ? { translations: request.texts.map(text => ({ id: text.id, translatedValue: 'Hallo' })) }
+      : { translations: [], aborted: { reason: 'fatal', message: 'mistral: HTTP 402 Payment Required' } })
+    const result = await runGroupedPipeline(f.context)
+    expect(result).toMatchObject({ translated: 1, pending: 2, stopped: { reason: 'fatal' } })
+    expect(f.calls.map(call => call.targetLocale)).toEqual(['de', 'fr'])
+    expect(await f.read()).toEqual({ greeting: 'Hallo' })
+  })
+
   it('keeps existing and missing translations pending after unresolved meaning, including a forced refresh', async () => {
     const f = await fixture({ existing: 'Original' })
     await runGroupedPipeline(f.context)
@@ -744,6 +781,16 @@ describe('internal grouped translation pipeline', () => {
     expect(await readdir(join(f.cwd, 'out'))).toEqual([])
     vi.mocked(f.adapter.checkStatus).mockResolvedValue({ available: true })
     expect(await runGroupedPipeline(f.context)).toMatchObject({ translated: 1, pending: 0, failed: 0 })
+  })
+
+  it.each([
+    ['HTTP 400', 'Translation adapter unavailable (HTTP 400)'],
+    ['HTTP 400\nSECRET_SENTINEL_private_token', 'Translation adapter unavailable'],
+  ])('reports only a safe provider preflight status', async (error, message) => {
+    const f = await fixture({ hello: 'Hello' })
+    vi.mocked(f.adapter.checkStatus).mockResolvedValue({ available: false, error })
+    await expect(runGroupedPipeline(f.context)).rejects.toMatchObject({ message })
+    expect(f.adapter.translateBatch).not.toHaveBeenCalled()
   })
 
   it('retains available usage even when the response item boundary is invalid', async () => {

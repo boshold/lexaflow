@@ -1,6 +1,6 @@
 # Set up lexaflow with a coding agent
 
-Give these instructions to a coding agent such as Claude Code or Codex. They set up lexaflow in an existing project. The agent asks before any step that costs money or needs a secret.
+Paste these instructions into your coding agent to set up LexaFlow in an existing project.
 
 ```text
 Set up lexaflow in this project. lexaflow translates i18n source files (JSON, JSON5, YAML) into vue-i18n, nuxt-i18n or i18next JSON with an AI provider or DeepL. Documentation: https://github.com/kboshold/lexaflow#readme
@@ -16,9 +16,9 @@ Rules for the whole task:
    - Find the package manager from the lock file (pnpm-lock.yaml, package-lock.json, yarn.lock, bun.lock or bun.lockb) or the "packageManager" field in package.json.
 
 2. Configure the package registry. The packages are on the npm registry under the @bosdev scope.
-   - Add these two lines to the project's .npmrc (create it if needed, keep existing lines):
-     The second line references an environment variable, not a token, so the file can be committed. If the package manager does not read .npmrc, set the same scope registry and token variable in its own config file.
-   - Ask me to set NODE_AUTH_TOKEN in my shell to a GitHub token that can read packages. Never write the token into a file.
+   - Add the scoped registry to the project's .npmrc:
+   - Add the token reference to the user-level ~/.npmrc. Preserve existing settings:
+   - If the package manager uses a different config, use its project-level registry and user-level auth settings. Ask me to set NODE_AUTH_TOKEN to a GitHub classic personal access token with read:packages access.
 
 3. Install the packages as dev dependencies, for example "pnpm add -D @bosdev/lexaflow @bosdev/lexaflow-library". For a Nuxt project, ask whether I also want the Nuxt module @bosdev/lexaflow-nuxt.
 
@@ -32,6 +32,7 @@ Rules for the whole task:
    - Placeholders in source files use {{name}} by default. lexaflow writes {name} for vue-i18n and nuxt-i18n output.
 
 6. Create the source files.
+   - Use a string directly for a plain message, even inside a nested object: "nav": { "home": "Home" }. Use $value when the same message object also has metadata or variants.
    - If the project already has runtime files for the source locale, convert each one into a source file: "lexaflow import --format <outputFormat> --input <runtime file> --output <source file> --locale <sourceLocale>". Then delete the example locales/source/common.json if it is not used.
    - If there are no locale files yet, keep or adapt the example source file.
    - Run "lexaflow validate" and fix all errors.

@@ -277,6 +277,10 @@ export function renderStop(result: Pick<TranslateResult, 'translated' | 'failed'
   const stopped = result.stopped
   if (!stopped) return ''
 
+  if (stopped.message === 'DeepL does not support a USD cap. No request was sent.') {
+    return `${stopped.message} Remove the cap to use DeepL.`
+  }
+
   if (stopped.message.startsWith('Estimate ')) {
     return `${stopped.message}. Raise --max-cost or narrow with --locales/--keys.`
   }
@@ -290,7 +294,7 @@ export function renderStop(result: Pick<TranslateResult, 'translated' | 'failed'
     `${result.pending} pending`,
   ].join(', ')
   if (!RETRY_LATER_REASONS.has(stopped.reason)) {
-    const fix = stopped.reason === 'fatal' ? '; fix the review model or its credentials, then rerun' : ''
+    const fix = stopped.reason === 'fatal' && !stopped.message.startsWith('mistral: HTTP 402 ') ? '; fix the review model or its credentials, then rerun' : ''
     return `Error: ${stopped.message}. ${counts}. Completed translations are written${fix}.`
   }
   if (stopped.reason === 'batch') return `Stopped: ${stopped.message}. ${counts}.`

@@ -94,6 +94,23 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
+it.each(['continue', 'abort'] as const)('stops Mistral on HTTP 402 and keeps completed batches in %s mode', async failureMode => {
+  const secret = 'billing-response-secret'
+  const rejected = new APICallError({ message: secret, url: 'https://provider.test', requestBodyValues: {}, statusCode: 402 })
+  const model = scriptedModel([output('Erster Text'), rejected, output('Dritter Text')])
+  const ai = config('mistral', { batchSize: 1 })
+  const adapter = new AiAdapter(ai, translationConfig({ concurrency: 1, retries: 2, failureMode }), {
+    ...resolveProvider(ai), model, reviewModel: model,
+  })
+  const result = await adapter.translateBatch(request(['First message', 'Second message', 'Third message']))
+  expect(result).toMatchObject({
+    translations: [{ id: 'app::key0', translatedValue: 'Erster Text' }],
+    aborted: { reason: 'fatal', message: expect.stringContaining('HTTP 402 Payment Required') },
+  })
+  expect(JSON.stringify(result)).not.toContain(secret)
+  expect(model.doGenerateCalls).toHaveLength(2)
+})
+
 describe('AiAdapter', () => {
   it.each(['google', 'mistral'] as const)('translates through a %s model instance', async (provider) => {
     const model = scriptedModel([output('Hallo')], { provider, modelId: 'test-model' })

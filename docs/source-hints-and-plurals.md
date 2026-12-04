@@ -1,6 +1,6 @@
 # Source hints and plurals
 
-This page covers per-message hints in source files, plural generation and the vue-i18n plural rules.
+Use plain strings for ordinary messages, including nested JSON values such as `"nav": { "home": "Home" }`. Use `$value` for the text when the same message object also contains metadata or variants.
 
 ## Source hints
 

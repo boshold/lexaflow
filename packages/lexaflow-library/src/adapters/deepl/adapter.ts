@@ -58,6 +58,9 @@ export class DeepLAdapter implements TranslationAdapter {
   }
 
   private async translateControlled(request: TranslateBatchRequest): Promise<TranslateBatchResult> {
+    if (request.texts.length > 0 && (request.budget !== undefined || this.translationConfig.maxCost !== undefined)) {
+      return { translations: [], aborted: { reason: 'budget', message: 'DeepL does not support a USD cap. No request was sent.' } }
+    }
     if (this.fatalError) throw this.fatalError
     if (this.quotaMessage !== undefined) return { translations: [], aborted: { reason: 'quota', message: this.quotaMessage } }
     const languages = { source: toDeepLSource(request.sourceLocale), target: toDeepLTarget(request.targetLocale) }

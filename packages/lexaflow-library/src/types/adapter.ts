@@ -172,7 +172,7 @@ export interface ReviewResult {
   /** Request items not sent because the run stopped (budget, quota) */
   notSent: number
   usage?: AdapterUsage
-  aborted?: { reason: 'quota' | 'budget'; message: string }
+  aborted?: { reason: 'quota' | 'budget' | 'fatal'; message: string }
 }
 
 /** The adapter lowered the batch size of a locale during a run */

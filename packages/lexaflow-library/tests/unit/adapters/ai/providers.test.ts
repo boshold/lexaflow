@@ -106,7 +106,7 @@ describe('resolveProvider', () => {
 })
 
 describe('provider info', () => {
-  it('describes google and mistral as free-tier API providers', () => {
+  it('defaults Google to free and Mistral to paid', () => {
     expect(PROVIDER_INFO.google).toEqual({
       kind: 'api',
       label: 'Gemini API',
@@ -118,7 +118,7 @@ describe('provider info', () => {
     expect(PROVIDER_INFO.mistral).toMatchObject({
       kind: 'api',
       apiKeyEnv: 'MISTRAL_AI_TOKEN',
-      defaultTier: 'free',
+      defaultTier: 'paid',
       defaultModel: 'mistral-small-latest',
       pricingProviderId: 'mistral',
     })
@@ -126,7 +126,8 @@ describe('provider info', () => {
 
   it('falls back to the provider default tier only when none is configured', () => {
     expect(effectiveTier({ provider: 'google' })).toBe('free')
-    expect(effectiveTier({ provider: 'mistral', tier: 'paid' })).toBe('paid')
+    expect(effectiveTier({ provider: 'mistral' })).toBe('paid')
+    expect(effectiveTier({ provider: 'mistral', tier: 'free' })).toBe('free')
   })
 
   it('creates models from the config with the provider default model', () => {

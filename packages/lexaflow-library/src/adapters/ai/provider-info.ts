@@ -34,7 +34,7 @@ export const PROVIDER_INFO: Record<AiProvider, ProviderInfo> = {
     kind: 'api',
     label: 'Mistral API',
     apiKeyEnv: 'MISTRAL_AI_TOKEN',
-    defaultTier: 'free',
+    defaultTier: 'paid',
     defaultModel: 'mistral-small-latest',
     pricingProviderId: 'mistral',
   },

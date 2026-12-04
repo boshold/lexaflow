@@ -68,6 +68,7 @@ const EstimateSchema = z.object({
 const ResponseSchema = z.object({
   translations: z.array(z.object({ id: z.string(), translatedValue: z.string() })),
   errors: z.array(z.object({ id: z.string(), error: z.string() })).optional(),
+  billedCharacters: z.number().int().nonnegative().optional(),
   acceptedEchoes: z.number().int().nonnegative().optional(),
   acceptedEchoIds: z.array(z.string()).optional(),
   reviewFlagged: z.object({ flagged: z.number().int().nonnegative(), total: z.number().int().nonnegative() }).optional(),
@@ -299,7 +300,10 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: T
       if (created === undefined) throw new Error('Eligible translation work requires an adapter factory')
       control.throwIfStopped()
       const status = await control.wait(created.checkStatus(control))
-      if (!status.available) throw new Error('Translation adapter unavailable')
+      if (!status.available) {
+        const httpStatus = /^HTTP [1-5]\d{2}$/.exec(status.error ?? '')?.[0]
+        throw new Error(httpStatus === undefined ? 'Translation adapter unavailable' : `Translation adapter unavailable (${httpStatus})`)
+      }
       adapter = created
       return created
     }
@@ -330,7 +334,11 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: T
       }
     }
     const maxCostUsd = options.maxCost ?? config.translation.maxCost
-    if (!options.check && (options.dry || maxCostUsd !== undefined)) {
+    const needsProvider = plan.actions.some(action => action.kind === 'translate' && !authoredBlank(action.group) && !invalidSources.has(pair(action.group)))
+    if (!options.check && config.adapter === 'deepl' && maxCostUsd !== undefined && needsProvider) {
+      result.stopped = { reason: 'budget', message: 'DeepL does not support a USD cap. No request was sent.', pending: result.pending }
+    }
+    if (!options.check && result.stopped === undefined && (options.dry || maxCostUsd !== undefined)) {
       const suppliedEstimate = context.estimateOffline === undefined ? context.adapter?.estimate?.bind(context.adapter) : undefined
       const estimateOffline: GroupedPipelineContext['estimateOffline'] = context.estimateOffline
         ?? (suppliedEstimate === undefined ? undefined : request => suppliedEstimate(request))
@@ -391,7 +399,6 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: T
     let fatalToolUse = false
     let fatalLocale: string | undefined
     if (await hasProviderReceipt(lockFile)) {
-      const needsProvider = plan.actions.some(action => action.kind === 'translate' && !authoredBlank(action.group) && !invalidSources.has(pair(action.group)))
       result.diagnostics.push({ code: 'PROVIDER_COST_UNKNOWN', file: lockFile, severity: needsProvider ? 'error' : 'warning', message: unknownProviderCost })
       if (needsProvider) return { ...result, duration: Date.now() - started }
     }
@@ -490,6 +497,7 @@ async function runControlledPipeline(context: GroupedPipelineContext, options: T
         }
         usageConsumed = true
         const checked = ResponseSchema.parse(response)
+        if (checked.billedCharacters !== undefined) result.billedCharacters = (result.billedCharacters ?? 0) + checked.billedCharacters
         const expected = new Set(request.texts.map(text => text.id))
         if (checked.acceptedEchoIds !== undefined) echoMembers.set(locale, new Set(checked.acceptedEchoIds.filter(id => expected.has(id))))
         else if (checked.acceptedEchoes !== undefined) unidentifiedEchoCounts.set(locale, checked.acceptedEchoes)

@@ -76,6 +76,8 @@ export interface TranslateResult {
   }>
   duration: number
   usage?: { perLocale: Record<string, AdapterUsage>; total: AdapterUsage }
+  /** Confirmed billed characters reported by the provider so far. */
+  billedCharacters?: number
   estimate?: { perLocale: Record<string, AdapterEstimate>; total: AdapterEstimate }
   stopped?: { reason: 'quota' | 'budget' | 'batch' | 'fatal'; message: string; pending: number }
   /** With `batch`: the Message Batch of this run */
@@ -251,5 +253,5 @@ export interface ReviewRunResult {
   duration: number
   usage?: { perLocale: Record<string, AdapterUsage>; total: AdapterUsage }
   estimate?: { perLocale: Record<string, AdapterEstimate>; total: AdapterEstimate }
-  stopped?: { reason: 'quota' | 'budget'; message: string }
+  stopped?: { reason: 'quota' | 'budget' | 'fatal'; message: string }
 }

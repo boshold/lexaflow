@@ -8,12 +8,14 @@ import { observeUsageError, type UsageObservation } from '../usage.js'
 import { sumNullable } from '../../../core/usage.js'
 import { baseAgentEnv, messageOf, sdkLoader, withTempDir, type WorkingDirectoryHook } from './shared.js'
 import { createOwnedProcesses } from './owned-process.js'
+import { createLogger } from '../../../utils/logger.js'
 
 type ClaudeSdk = typeof import('@anthropic-ai/claude-agent-sdk')
 
 const SDK_PACKAGE = '@anthropic-ai/claude-agent-sdk'
 const STRUCTURED_OUTPUT_TOOL = 'StructuredOutput'
 const PREFLIGHT_TIMEOUT_MS = 30_000
+const logger = createLogger('claude-code')
 
 const JsonObjectSchema = z.record(z.string(), z.unknown())
 
@@ -127,11 +129,12 @@ function planLimitError(state: RunState, detail: string): AgentError {
   )
 }
 
-function errorOfKind(kind: AgentErrorKind, state: RunState): AgentError {
+function errorOfKind(kind: AgentErrorKind, state: RunState, diagnostic: string): AgentError {
   if (kind === 'plan-limit') return planLimitError(state, 'Claude Code reached its plan limit')
   if (kind === 'auth') return subscriptionAuthError()
   if (kind === 'model') return new AgentError(kind, 'Claude Code rejected the configured model')
-  return new AgentError(kind, 'Claude Code request failed')
+  logger.debug(diagnostic)
+  return new AgentError(kind, diagnostic)
 }
 
 function observeMessage(message: SDKMessage, state: RunState): void {
@@ -200,7 +203,8 @@ function inspectMessage(message: SDKMessage, state: RunState): void {
   if (AUTH_ERRORS.has(error)) throw new AgentError('auth', `Claude Code is not usable with this login: ${error}`)
   if (error === 'model_not_found') throw new AgentError('model', 'Claude Code rejected the configured model')
   if (error === 'max_output_tokens') return
-  throw new AgentError('transient', 'Claude Code request failed')
+  const reason = error === 'invalid_request' || error === 'overloaded' || error === 'server_error' ? ` (${error})` : ''
+  throw errorOfKind('transient', state, `Claude Code generation failed${reason}`)
 }
 
 function finishOf(result: SDKResultMessage, state: RunState): Pick<AgentRunResult, 'finishReason' | 'rawFinishReason'> {
@@ -242,9 +246,11 @@ function toRunResult(result: SDKResultMessage, state: RunState): AgentRunResult 
     throw new AgentError('invalid-output', 'Claude Code did not return output matching the schema')
   }
   if (result.subtype !== 'success') {
-    throw errorOfKind(classifyText(result.errors.join('\n')), state)
+    const reason = result.terminal_reason
+    const detail = reason === 'turn_setup_failed' || reason === 'model_error' || reason === 'api_error' ? ` (${reason})` : ''
+    throw errorOfKind(classifyText(result.errors.join('\n')), state, `Claude Code generation failed${detail}`)
   }
-  if (result.is_error) throw errorOfKind(classifyText(result.result), state)
+  if (result.is_error) throw errorOfKind(classifyText(result.result), state, 'Claude Code generation failed')
   if (result.structured_output === undefined) {
     throw new AgentError('invalid-output', 'Claude Code returned no structured output')
   }
@@ -268,18 +274,21 @@ async function consume(query: Query, state: RunState): Promise<AgentRunResult> {
     inspectMessage(message, state)
     if (message.type === 'result') result = message
   }
-  if (!result) throw new AgentError('transient', 'Claude Code ended without a result')
+  if (!result) throw errorOfKind('transient', state, 'Claude Code ended without a result')
   return toRunResult(result, state)
 }
 
-function mapThrown(error: unknown): Error {
+function mapThrown(error: unknown, phase: 'startup' | 'account check' | 'generation', nativeExit?: number | null): Error {
   if (error instanceof AgentError || error instanceof BudgetExhaustedError || error instanceof QuotaExhaustedError || isExecutionStopped(error)) return error
   const text = messageOf(error)
   const missingPinnedNative = /^Native CLI binary for [a-z0-9]+-[a-z0-9]+ not found\. Reinstall @anthropic-ai\/claude-agent-sdk without --omit=optional, or set options\.pathToClaudeCodeExecutable\.$/.test(text)
   if (z.object({ code: z.literal('ENOENT') }).safeParse(error).success || /Claude Code executable not found|ENOENT/i.test(text) || missingPinnedNative) {
     return new AgentError('cli-missing', 'AI_CLI_MISSING: Claude Code executable is unavailable')
   }
-  return errorOfKind(classifyText(text), { assistantUsage: new Map() })
+  const diagnostic = nativeExit === undefined ? `Claude Code ${phase} failed`
+    : nativeExit === null ? `Claude Code native process exited during ${phase}`
+      : `Claude Code native process exited with code ${nativeExit} during ${phase}`
+  return errorOfKind(classifyText(text), { assistantUsage: new Map() }, diagnostic)
 }
 
 function subscriptionAuthError(): AgentError {
@@ -351,6 +360,8 @@ export function createClaudeCodeRunner(options: ClaudeCodeRunnerOptions = {}): A
           const onAbort = (): void => abortController.abort(control.signal.reason)
           control.signal.addEventListener('abort', onAbort, { once: true })
           let query: Query | undefined
+          let phase: 'startup' | 'account check' | 'generation' = 'startup'
+          let nativeExit: number | null | undefined
           try {
             query = sdk.query({
               prompt: admittedPrompt(input.prompt, admitted.promise, abortController.signal),
@@ -359,18 +370,21 @@ export function createClaudeCodeRunner(options: ClaudeCodeRunnerOptions = {}): A
                 ...(pathToClaudeCodeExecutable === undefined ? {} : { pathToClaudeCodeExecutable }),
                 spawnClaudeCodeProcess: child => {
                   const process = owned.spawn(child.command, child.args, { cwd: child.cwd, env: child.env })
+                  process.once('exit', code => { nativeExit = code })
                   if (process.pid !== undefined) onProcess?.(process.pid, 'native')
                   return process
                 },
               },
             })
+            phase = 'account check'
             checkSubscription(await withTimeout(query.accountInfo(), startupDeadline - Date.now(), 'Claude Code did not report account information in time', control))
             control.throwIfStopped()
+            phase = 'generation'
             admitted.resolve(true)
             return await control.wait(consume(query, state))
           } catch (error) {
             control.throwIfStopped()
-            throw mapThrown(error)
+            throw mapThrown(error, phase, nativeExit)
           } finally {
             control.signal.removeEventListener('abort', onAbort)
             admitted.resolve(false)
@@ -401,6 +415,8 @@ export function createClaudeCodeRunner(options: ClaudeCodeRunnerOptions = {}): A
           const onAbort = (): void => idle.abort(control.signal.reason)
           control.signal.addEventListener('abort', onAbort, { once: true })
           let query: Query | undefined
+          let phase: 'startup' | 'account check' = 'startup'
+          let nativeExit: number | null | undefined
           try {
             query = sdk.query({ prompt: idlePrompt(idle.signal), options: {
               ...lockdownOptions(cwd, env),
@@ -408,10 +424,12 @@ export function createClaudeCodeRunner(options: ClaudeCodeRunnerOptions = {}): A
               ...(pathToClaudeCodeExecutable === undefined ? {} : { pathToClaudeCodeExecutable }),
               spawnClaudeCodeProcess: child => {
                 const process = owned.spawn(child.command, child.args, { cwd: child.cwd, env: child.env })
+                process.once('exit', code => { nativeExit = code })
                 if (process.pid !== undefined) onProcess?.(process.pid, 'native')
                 return process
               },
             } })
+            phase = 'account check'
             const account = await withTimeout(
               query.accountInfo(), startupDeadline - Date.now(),
               'Claude Code did not report account information in time', control,
@@ -419,7 +437,7 @@ export function createClaudeCodeRunner(options: ClaudeCodeRunnerOptions = {}): A
             checkSubscription(account)
           } catch (error) {
             control.throwIfStopped()
-            throw mapThrown(error)
+            throw mapThrown(error, phase, nativeExit)
           } finally {
             control.signal.removeEventListener('abort', onAbort)
             idle.abort()

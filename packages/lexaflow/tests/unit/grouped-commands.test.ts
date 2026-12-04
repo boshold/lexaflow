@@ -795,6 +795,13 @@ describe('public CLI diagnostics and exit codes', () => {
     expect(test.stdout()).toBe(`de: 1 with findings, ${Number(progressed)} reviewed, 0 corrected, ${Number(progressed)} unchanged\nStopped: Limit reached. ${progressed ? 'Corrections so far are written; raise --max-cost or rerun later.' : 'Raise --max-cost or rerun later.'}\n`)
   })
 
+  it('reports a fatal review billing error without budget advice', async () => {
+    const message = 'mistral: HTTP 402 Payment Required. Check the provider account\'s billing'
+    const test = harness({ review: async () => reviewResult({ stopped: { reason: 'fatal', message } }) }, { json: false })
+    expect(await test.handlers.review({})).toBe(1)
+    expect(test.stdout()).toBe(`Error: ${message}.\n`)
+  })
+
   it('renders monitored prices and omits unavailable subscription caps for review and translation', async () => {
     const config = resolveConfig({ sourceFiles: [], targetLocales: [], outputFormat: 'i18next', adapter: 'ai', ai: { review: 'flagged', reviewFlaggedShare: 0.125 }, translation: { maxCost: 2 } })
     for (const known of [true, false]) {
