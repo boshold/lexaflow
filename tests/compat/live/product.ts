@@ -52,7 +52,7 @@ export async function runLexaflow(directory: string, corpus: LinguisticCorpus, p
   await writeFile(join(directory, 'guidance.json'), JSON.stringify(groups.map(group => ({ fixtureId: group.fixtureId, context: group.context, glossary: group.glossary })), null, 2))
   const guidance = groups.map(group => `${group.fixtureId}: ${group.context}\n${Object.entries(group.glossary).map(([term, note]) => `${term}: ${note}`).join('\n')}`).join('\n\n')
   const instructions = cldr
-    ? ['Check action labels, negation and whether each boundary is inclusive or exclusive. Express grammatical gender naturally without adding gender labels to the visible text.']
+    ? ['Check action labels, negation and whether each boundary is inclusive or exclusive. Preserve differences in who is addressed or counted. Use natural target wording when the variants differ only in grammatical agreement. Keep neutral variants inclusive.']
     : [`Frozen ID-keyed guidance (apply only to each named source group):\n${guidance}`]
   const ai: AiConfig = { provider, model, ...(key === undefined ? {} : { apiKey: key }), tier: 'paid', promptCache: workspace === liveWorkspace, ...(cldr ? releaseReview : { review: false }), reviewModel: model, reviewReasoning: 'none', temperature: 0.2, formality: 'default', formalityPerLocale: {}, glossary: cldr ? releaseGlossary : {}, termNotes: {}, includeKeyContext: true, customInstructions: instructions, batchSize: 100, adaptiveBatch: false, reasoning: 'none', echoThreshold: 1 }
   const translation: TranslationConfig = { mode: 'missing', retries: pipePlurals === 'cldr' ? 2 : 0, concurrency: 1, humanEdits: 'preserve', failureMode: pipePlurals === 'cldr' ? 'continue' : 'abort' }
