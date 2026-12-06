@@ -6,13 +6,14 @@ import { JudgeResponseSchema } from './judge.ts'
 import { AssessmentRecordSchema, CandidateSchema, HashSchema, IdentitySchema, candidateHash, type Candidate, type AssessmentRecord } from './schema.ts'
 import { liveModels } from '../live/transport.ts'
 
+export const ReleaseModelSchema = z.enum([liveModels.generator, liveModels.judge])
 export const ReleaseIdentitySchema = z.object({
   commit: z.string().regex(/^[a-f0-9]{40}$/),
   packageName: z.literal('@bosdev/lexaflow-library'),
   packageVersion: z.string().regex(/^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}$/),
   packageSha256: HashSchema,
   provider: z.literal('anthropic'),
-  model: z.literal(liveModels.generator),
+  model: ReleaseModelSchema,
   corpusHash: z.literal(frozenLinguisticCorpusHash),
 })
 export type ReleaseIdentity = z.infer<typeof ReleaseIdentitySchema>

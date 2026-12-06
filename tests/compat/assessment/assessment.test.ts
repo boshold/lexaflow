@@ -281,6 +281,17 @@ describe('stable release evidence', () => {
   function generation() {
     return { candidates: candidates().map(candidate => ({ ...candidate, version: identity.packageVersion })), provenance: identity }
   }
+  it('binds evidence to the selected release model', () => {
+    const input = generation()
+    const opus = ReleaseIdentitySchema.parse({ ...identity, model: 'claude-opus-5-5' })
+    const alternate = {
+      provenance: opus,
+      candidates: input.candidates.map(candidate => ({ ...candidate, generator: { ...candidate.generator, model: opus.model } })),
+    }
+    expect(verifyGeneration(corpus, alternate, opus).scope).not.toBe(verifyGeneration(corpus, input, identity).scope)
+    expect(() => verifyGeneration(corpus, alternate, identity)).toThrow('different release candidate')
+    expect(() => verifyGeneration(corpus, { ...input, provenance: opus }, opus)).toThrow('Candidate identity mismatch')
+  })
   it.each(['commit', 'packageSha256'] as const)('rejects missing %s', key => {
     const input = generation()
     expect(() => verifyGeneration(corpus, { ...input, provenance: { ...identity, [key]: undefined } }, identity)).toThrow()

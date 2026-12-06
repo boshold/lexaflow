@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import { currentConsumers, assertInstalledProduct } from '../../consumers/helpers/packages.ts'
 import { repositoryRoot, runProcess, workRoot } from '../../consumers/helpers/process.ts'
-import { ReleaseIdentitySchema, verifyGeneration, releaseReviewForm, prepareReleaseReviews } from '../assessment/release.ts'
+import { ReleaseIdentitySchema, ReleaseModelSchema, verifyGeneration, releaseReviewForm, prepareReleaseReviews } from '../assessment/release.ts'
 import { frozenLinguisticCorpusHash, loadLinguisticCorpus } from '../assessment/corpus.ts'
 import { AssessmentStore } from '../assessment/history.ts'
 import { evaluateLinguisticPaths } from '../assessment/aggregate.ts'
@@ -21,7 +21,7 @@ import { liveModels, withBudgetedAnthropic, type HttpAttempt } from './transport
 
 const corpus = await loadLinguisticCorpus()
 const [operation, directory, ...reviewFiles] = process.argv.slice(2)
-const model = liveModels.generator
+const model = ReleaseModelSchema.parse(process.env.LEXAFLOW_RELEASE_MODEL ?? liveModels.generator)
 
 async function currentReleaseIdentity() {
   const setup = await currentConsumers()
