@@ -47,19 +47,24 @@ describe('AI prompt builder', () => {
 
   it('tells the translator to inflect glossary terms and add nothing from key or context', () => {
     const instructions = buildInstructions(config())
-    expect(instructions).toContain('never add a word, qualifier, or product type that the source text does not contain')
+    expect(instructions).toContain('Leave out facts, permissions and qualifiers supplied only as background, including in custom instructions.')
     expect(instructions).toContain('A glossary translation takes the grammatical form the sentence needs')
   })
 
   it('keeps action roles, message intent and inclusive limits explicit during generation', () => {
     const instructions = buildInstructions(config())
     expect(instructions).toContain('same actor, action and object')
+    expect(instructions).toContain('Preserve every separate action, condition and consequence')
+    expect(instructions).toContain('keep the same role across gender variants')
     expect(instructions).toContain('user instruction as an instruction and a system status as a status')
     expect(instructions).toContain('whether a time or quantity limit includes its endpoint')
   })
 
   it('treats additions as errors in review and inflects a glossary term in a flagged correction', () => {
-    expect(buildReviewInstructions(config(), undefined, false)).toContain('Words, qualifiers, or product types that are not in the source are a real error.')
+    const instructions = buildReviewInstructions(config(), undefined, false)
+    expect(instructions).toContain('Remove facts, permissions and qualifiers supplied only as background, including in custom instructions.')
+    expect(instructions).toContain('Preserve every action, actor, condition and consequence.')
+    expect(instructions).toContain('Keep instructions as instructions and status messages as status messages.')
     expect(buildReviewInstructions(config(), undefined, false)).not.toContain('insert the term in the grammatical form')
     expect(buildReviewInstructions(config(), undefined, true)).toContain('when a glossary flag is a real error, insert the term in the grammatical form the sentence needs')
   })

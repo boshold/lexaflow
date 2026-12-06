@@ -2,6 +2,8 @@
 
 Assess each candidate against its source, context and glossary. Scores describe this fixed sample, not a language-wide quality guarantee. AI judgments stay AI-provisional; human review is optional and retained separately.
 
+Use context and the glossary to resolve ambiguity. Flag facts present only in the context if they appear in the translation. Check that the translation conveys each source action, condition and consequence. Runtime cases show how the source renders. Use them to check the meaning at each count in the target language. CLDR mode uses the target language's plural categories, so one form may cover several counts. Each count still needs to convey the intended meaning, including a distinct zero message when the source has one.
+
 | Score | Meaning | Terminology | Naturalness |
 | --- | --- | --- | --- |
 | 1 | Unusable or the intended message is lost. | Required terms or contextual senses are unusable. | Unreadable or unusable in the target language. |
