@@ -182,6 +182,7 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
+  minimatch@^11.0.0: ^11.0.10
   '@bosdev/lexaflow-library': file:../artifacts/library.tgz
   nuxt>vue: 3.5.45
   '@nuxtjs/i18n>vue-i18n': 11.4.22
@@ -189,7 +190,7 @@ overrides:
   '@intlify/core-base>@intlify/message-compiler': 11.4.22
   '@intlify/bundle-utils>@intlify/message-compiler': 11.4.22
   '@mapbox/node-pre-gyp>tar': 8.0.2
-  readdir-glob>minimatch: ^11.0.9
+  readdir-glob>minimatch: ^11.0.10
 
 importers:
 
@@ -402,7 +403,7 @@ packages:
 
   '@bosdev/lexaflow-library@file:../artifacts/library.tgz':
     resolution: {integrity: sha512-W3msh/qLACeLJazkfrLweoDuE9znXpvy32S/vdALk/HkYxJrXKfUtUsTYiDLycsIuhl91ayhDIV54VEnyyAdcg==, tarball: file:../artifacts/library.tgz}
-    version: 0.12.0
+    version: 0.12.1
     engines: {node: ^24.15.0 || ^26.0.0}
     peerDependencies:
       '@anthropic-ai/claude-agent-sdk': ~0.3.330
@@ -415,14 +416,14 @@ packages:
 
   '@bosdev/lexaflow-nuxt@file:../artifacts/nuxt.tgz':
     resolution: {integrity: sha512-w72ssk2JsRlzUCqi7kOp0Ga0e2vXFZ89EuGTWRXBkDvgVooGc6BUAGutglFl3w6g2Bs+7oFh101sK/3GMs4jzw==, tarball: file:../artifacts/nuxt.tgz}
-    version: 0.12.0
+    version: 0.12.1
     engines: {node: ^24.15.0 || ^26.0.0}
     peerDependencies:
       nuxt: ^4.0.0
 
   '@bosdev/lexaflow@file:../artifacts/cli.tgz':
     resolution: {integrity: sha512-SQEIuVWBXrusa7bTmc+UWolRsQxwBMriLXbJSD+mpVvifr2TUxmx1r1/uaVTZHXeY9ZWN4NyD958E+yfbiZoWw==, tarball: file:../artifacts/cli.tgz}
-    version: 0.12.0
+    version: 0.12.1
     engines: {node: ^24.15.0 || ^26.0.0}
     hasBin: true
 
