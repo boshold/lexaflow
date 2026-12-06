@@ -1,4 +1,6 @@
 import { releaseReviewForm, prepareReleaseReviews, ReleaseIdentitySchema, verifyGeneration } from './release.ts'
+import { sourceCatalog } from '../live/product.ts'
+import { buildSourceCatalog } from '../../../packages/lexaflow-library/src/core/source-catalog.js'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
@@ -265,6 +267,17 @@ describe('strict provenance, retained history and complete path gates', () => {
     await expect(store.read()).rejects.toThrow()
     expect(await readFile(recordPath, 'utf8')).toBe('{corrupt')
   })
+})
+
+it('preserves frozen gendered values as native source variants for the release profile', () => {
+  const group = corpus.groups.find(group => group.source.reviewers !== undefined)
+  if (!group) throw new Error('Missing gendered reviewer fixture')
+
+  const plain = sourceCatalog([group], false)
+  const native = buildSourceCatalog(sourceCatalog([group], true), { file: 'release.json', namespace: 'release' }).entries
+  expect(plain[group.fixtureId]).toEqual(group.source)
+  expect(Object.fromEntries(native.map(entry => [entry.contextVariant, entry.value]))).toEqual(group.source.reviewers)
+  expect(native.every(entry => entry.context?.includes(group.context))).toBe(true)
 })
 
 describe('stable release evidence', () => {
