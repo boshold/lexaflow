@@ -11,9 +11,12 @@ allowBuilds:
   esbuild: false
 
 minimumReleaseAge: 10080
+minimumReleaseAgeExclude:
+  - minimatch@11.0.10
 
 overrides:
+  'minimatch@^11.0.0': '^11.0.10'
   '@mapbox/node-pre-gyp>tar': '8.0.2'
-  'readdir-glob>minimatch': '^11.0.9'
-  '@stryker-mutator/core>minimatch': '^11.0.9'
+  'readdir-glob>minimatch': '^11.0.10'
+  '@stryker-mutator/core>minimatch': '^11.0.10'
   'typed-rest-client>qs': '^6.17.1'
