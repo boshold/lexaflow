@@ -18,8 +18,6 @@ Write your messages in JSON, JSON5, or YAML. LexaFlow generates the locale files
 
 ## Install
 
-Use Node 24.15.0 or later on Node 24, or use Node 26. Install from npm when version 0.12.0 is published.
-
 ```sh
 pnpm add -D @bosdev/lexaflow
 ```
