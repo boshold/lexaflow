@@ -25,6 +25,23 @@ The Nuxt module installs the translation engine automatically. It generates and 
 pnpm add @nuxtjs/i18n
 ```
 
+### Nuxt dependency audit
+
+Nuxt 4.7.1 can pull vulnerable versions of `tar` and `minimatch` through Nitro. If your audit reports these paths, merge the following into the root `pnpm-workspace.yaml` of your app and reinstall.
+
+```yaml
+overrides:
+  '@mapbox/node-pre-gyp>tar': '8.0.2'
+  'readdir-glob>minimatch': '^11.0.10'
+```
+
+```sh
+pnpm install
+pnpm audit --prod
+```
+
+The overrides apply to your app's dependency tree. Remove them once your Nuxt dependencies resolve patched versions on their own.
+
 ## Quick start
 
 1. Create `locales/source/common.json` with these messages.
