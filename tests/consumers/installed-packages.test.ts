@@ -41,7 +41,7 @@ beforeAll(async () => {
       expect(artifact).toBeDefined()
       if (artifact === undefined) throw new Error('Missing product artifact')
       await assertInstalledProduct(identity.directory, artifact, workspace)
-      expect(identity.engines.node).toBe('^22.22.0 || ^24.11.0 || >=26.0.0')
+      expect(identity.engines.node).toBe('^24.15.0 || ^26.0.0')
     }
     for (const edge of result.edges) {
       expect(edge.directory).toBe(result.direct['@bosdev/lexaflow-library']?.directory)

@@ -17,12 +17,13 @@ export const CriticalErrorSchema = z.object({
 export const LinguisticAssessmentSchema = z.object({
   assessmentId: z.string().min(1), fixtureId: z.string().min(1), tool: z.enum(['lexaflow', 'fixture']), locale: z.enum(['en', 'pl', 'ja']),
   candidateHash: HashSchema, sourceContextHash: HashSchema, rubricVersion: z.literal('lexaflow-linguistic-v1'),
-  evaluatorKind: z.enum(['ai', 'human']), evaluatorId: z.string().trim().min(1), independent: z.boolean(),
+  evaluatorKind: z.enum(['ai', 'human', 'agent']), evaluatorId: z.string().trim().min(1), independent: z.boolean(),
   judgeProvider: z.string().min(1).optional(), judgeModel: z.string().min(1).optional(), promptVersion: z.string().min(1).optional(),
-  scores: QualityScoresSchema, criticalErrors: z.array(CriticalErrorSchema), rationale: z.string().trim().min(1), status: z.enum(['ai-provisional', 'human-reviewed']),
+  scores: QualityScoresSchema, criticalErrors: z.array(CriticalErrorSchema), rationale: z.string().trim().min(1), status: z.enum(['ai-provisional', 'human-reviewed', 'agent-reviewed']),
 }).strict().superRefine((value, context) => {
   if (value.evaluatorKind === 'ai' && (value.status !== 'ai-provisional' || value.judgeProvider === undefined || value.judgeModel === undefined || value.promptVersion === undefined)) context.addIssue({ code: 'custom', message: 'AI assessments require provisional status and judge provenance' })
   if (value.evaluatorKind === 'human' && value.status !== 'human-reviewed') context.addIssue({ code: 'custom', message: 'Human assessments must remain separate from AI provenance' })
+  if (value.evaluatorKind === 'agent' && (value.status !== 'agent-reviewed' || value.judgeProvider === undefined || value.judgeModel === undefined || !value.independent)) context.addIssue({ code: 'custom', message: 'Agent reviews require independent reviewer provenance and agent-reviewed status' })
 })
 export type Candidate = z.infer<typeof CandidateSchema>
 export type Identity = z.infer<typeof IdentitySchema>
@@ -34,7 +35,7 @@ export function independentJudge(candidate: Candidate, judge: Identity): boolean
 }
 export const AssessmentRecordSchema = z.object({ candidate: CandidateSchema, assessment: LinguisticAssessmentSchema }).strict().superRefine(({ candidate, assessment }, context) => {
   if (candidate.support !== 'supported' || assessment.fixtureId !== candidate.fixtureId || assessment.tool !== candidate.tool || assessment.locale !== candidate.locale || assessment.candidateHash !== candidateHash(candidate.candidate) || assessment.sourceContextHash !== candidate.sourceContextHash) context.addIssue({ code: 'custom', message: 'Assessment must match the exact supported candidate and source/context' })
-  if (assessment.evaluatorKind === 'ai' && assessment.independent !== independentJudge(candidate, { provider: assessment.judgeProvider ?? '', model: assessment.judgeModel ?? '' })) context.addIssue({ code: 'custom', message: 'Judge independence disagrees with author provenance' })
+  if (assessment.evaluatorKind !== 'human' && assessment.independent !== independentJudge(candidate, { provider: assessment.judgeProvider ?? '', model: assessment.judgeModel ?? '' })) context.addIssue({ code: 'custom', message: 'Judge independence disagrees with author provenance' })
 })
 export const AdjudicationSchema = z.object({
   adjudicationId: z.string().min(1), assessmentId: z.string().min(1), candidateHash: HashSchema, sourceContextHash: HashSchema,

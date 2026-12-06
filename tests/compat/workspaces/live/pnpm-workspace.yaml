@@ -1,5 +1,6 @@
 packages: []
 overrides:
+  "@modelcontextprotocol/sdk>cross-spawn": "^7.1.2"
   ai: 7.0.170
   "@ai-sdk/anthropic": 4.0.102
   "@anthropic-ai/sdk": 1.8.0

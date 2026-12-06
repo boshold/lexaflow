@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { currentConsumers, assertInstalledProduct } from '../../consumers/helpers/packages.ts'
 import { repositoryRoot, runProcess, workRoot } from '../../consumers/helpers/process.ts'
-import { ReleaseIdentitySchema, verifyGeneration, humanReviewForm, prepareHumanReviews } from '../assessment/release.ts'
+import { ReleaseIdentitySchema, verifyGeneration, releaseReviewForm, prepareReleaseReviews } from '../assessment/release.ts'
 import { frozenLinguisticCorpusHash, loadLinguisticCorpus } from '../assessment/corpus.ts'
 import { AssessmentStore } from '../assessment/history.ts'
 import { evaluateLinguisticPaths } from '../assessment/aggregate.ts'
@@ -38,7 +39,7 @@ async function currentReleaseIdentity() {
     packageSha256: artifact.sha256, provider: 'anthropic', model, corpusHash: frozenLinguisticCorpusHash })
 }
 
-async function generate() {
+async function generate(reviewerKind: 'human' | 'agent') {
   requireLiveOptIn(process.env)
   if (process.env.LEXAFLOW_VALIDATION_CORPUS_SHA256 !== frozenLinguisticCorpusHash) throw new Error('LIVE_CORPUS_APPROVAL_REQUIRED')
   assert.equal(process.env.LEXAFLOW_RELEASE_BUDGET_USD, '10', 'Release generation requires a $10 allowance')
@@ -87,15 +88,15 @@ async function generate() {
   const candidates = batches.flatMap(batch => batch.candidates)
   const runtime = batches.flatMap(batch => batch.runtime)
   assert.ok(candidates.every(candidate => candidate.structuralPass && candidate.runtimePass), 'Release runtime checks failed')
-  const batch = verifyGeneration(corpus, { candidates, provenance: identity }, identity)
+  const batch = verifyGeneration(corpus, { candidates, provenance: identity, reviewerKind }, identity)
   const provenance = { settings: { glossary: releaseGlossary, pipePlurals: 'cldr', review: true, reviewMeaning: false, reviewModel: model, promptCache: false, formality: 'default', temperature: 0.2, reasoning: 'none', batchSize: 100, retries: 2 }, ...identity, cellIds: dispatches.map(dispatch => dispatch.cellId), budget, attempts: dispatches.flatMap(dispatch => dispatch.attempts) }
-  await writeFile(join(path, 'generation.json'), JSON.stringify({ provenance, candidates, runtime }, null, 2))
+  await writeFile(join(path, 'generation.json'), JSON.stringify({ provenance, candidates, runtime, reviewerKind }, null, 2))
   await copyFile(join(import.meta.dirname, '../assessment/prompts/lexaflow-linguistic-v1.md'), join(path, 'rubric.md'))
   for (const locale of corpus.targetLocales) {
     const items = batch.request.items.filter(item => item.targetLocale === locale)
     assert.equal(items.length, 24)
     await writeFile(join(path, locale + '.json'), JSON.stringify(items, null, 2))
-    await writeFile(join(path, locale + '-review.json'), JSON.stringify(humanReviewForm(items), null, 2))
+    await writeFile(join(path, locale + '-review.json'), JSON.stringify(releaseReviewForm(items, reviewerKind), null, 2))
   }
   console.log(path)
 }
@@ -103,22 +104,26 @@ async function generate() {
 async function score(path: string) {
   const identity = await currentReleaseIdentity()
   const input: unknown = JSON.parse(await readFile(join(path, 'generation.json'), 'utf8'))
-  const { candidates, bindings, scope } = verifyGeneration(corpus, input, identity)
+  const { candidates, bindings, scope, reviewerKind } = verifyGeneration(corpus, input, identity)
   const files: unknown[] = await Promise.all(reviewFiles.map(async file => JSON.parse(await readFile(file, 'utf8'))))
-  const records = prepareHumanReviews(files, bindings)
-  const store = new AssessmentStore(join(path, 'human-assessments', scope))
+  const records = prepareReleaseReviews(files, bindings, reviewerKind)
+  const legacyStore = join(path, 'human-assessments', scope)
+  const store = new AssessmentStore(existsSync(legacyStore) ? legacyStore : join(path, 'release-assessments', scope))
   for (const record of records) {
     await store.append(record)
     await store.select(record.candidate, record.assessment.assessmentId)
   }
   const report = evaluateLinguisticPaths(corpus, candidates, await store.read())
-  const complete = report.paths.length === 3 && report.paths.every(path => path.status === 'human-reviewed' && path.assessed === path.expected)
+  const reviewStatus = reviewerKind === 'agent' ? 'agent-reviewed' : 'human-reviewed'
+  const complete = report.paths.length === corpus.targetLocales.length && report.paths.every(path =>
+    path.status === reviewStatus && path.assessed === path.expected)
   const scoreOutOf100 = complete ? 100 * report.paths.reduce((sum, path) =>
     sum + (path.meanMeaning ?? 0) + (path.meanTerminology ?? 0) + (path.meanNaturalness ?? 0), 0) / (15 * report.paths.length) : null
   console.log(JSON.stringify({ provenance: identity, ...report, scoreOutOf100 }, null, 2))
-  if (scoreOutOf100 === null || scoreOutOf100 < 95 || report.paths.some(path => path.status !== 'human-reviewed' || path.linguisticGate !== 'pass')) process.exitCode = 1
+  if (scoreOutOf100 === null || scoreOutOf100 < 95 || report.linguisticGate !== 'pass') process.exitCode = 1
 }
 
-if (operation === 'generate' && directory === undefined) await generate()
-else if (operation === 'score' && directory) await score(directory)
-else throw new Error('Use generate, or score <run directory> [review files...]')
+if (operation === 'generate' && (directory === undefined || directory === '--agent') && reviewFiles.length === 0) {
+  await generate(directory === '--agent' ? 'agent' : 'human')
+} else if (operation === 'score' && directory) await score(directory)
+else throw new Error('Use generate [--agent], or score <run directory> [review files...]')

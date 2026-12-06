@@ -45,9 +45,7 @@ export async function initHandler(opts: { ci?: boolean }, cwd = process.cwd()): 
     logger.info(`Created example source: locales/source/common.json`)
   }
 
-  const configContent = `import { defineConfig } from '@bosdev/lexaflow-library'
-
-export default defineConfig({
+  const configContent = `export default {
   sourceLocale: '${DEFAULT_SOURCE_LOCALE}',
   targetLocales: ['de', 'fr'],
   sourceFiles: ['locales/source/**/*.json'],
@@ -74,7 +72,7 @@ export default defineConfig({
   //   review: true,
   //   formality: 'prefer_more',
   // },
-})
+}
 `
 
   writeFileSync(configPath, configContent)

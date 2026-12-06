@@ -58,11 +58,11 @@ describe('pinned installed Nuxt consumer', () => {
     }
     expect(graph.cliLibrary.directory).toBe(graph.library.directory)
     expect(graph.moduleLibrary.directory).toBe(graph.library.directory)
-    expect(graph.nuxt.version).toBe('4.5.1')
+    expect(graph.nuxt.version).toBe('4.6.4')
     expect(graph.i18n.version).toBe('10.2.3')
-    expect(graph.vue.version).toBe('3.5.40')
-    expect(graph.runtimeVue.version).toBe('3.5.40')
-    for (const item of [graph.runtime, graph.core, graph.runtimeCompiler, graph.buildCompiler]) expect(item.version).toBe('11.1.11')
+    expect(graph.vue.version).toBe('3.5.45')
+    expect(graph.runtimeVue.version).toBe('3.5.45')
+    for (const item of [graph.runtime, graph.core, graph.runtimeCompiler, graph.buildCompiler]) expect(item.version).toBe('11.4.22')
     expect(graph.productCompiler.version).toBe('11.4.23')
     for (const item of [graph.nuxt, graph.i18n, graph.vue, graph.runtime, graph.runtimeCompiler, graph.buildCompiler, graph.productCompiler]) expect(inside(nuxtWorkspace, item.entry)).toBe(true)
     for (const locale of ['de', 'en', 'pl']) {
@@ -122,30 +122,26 @@ describe('pinned installed Nuxt consumer', () => {
     await writeFile(join(nuxtWorkspace, `ssr-${locale}.html`), html)
   })
 
-  it('pins actual older/newer parser outcomes without normalizing whitespace', async () => {
+  it('checks both supported parser profiles without normalizing whitespace', async () => {
     const older = await nodeProgram('parser-oracle.mjs', [join(nuxtWorkspace, 'package.json')])
     expect(older.code, older.stderr).toBe(0)
     const old = Parser.parse(JSON.parse(older.stdout))
-    expect(old.versions).toEqual({ vue: '3.5.40', runtime: '11.1.11', compiler: '11.1.11' })
+    expect(old.versions).toEqual({ vue: '3.5.45', runtime: '11.4.22', compiler: '11.4.22' })
     const newer = await runProcess(process.execPath, ['--import', join(repositoryRoot, 'tests/setup/offline.mjs'), join(nuxtWorkspace, 'parser-oracle.mjs'), join(repositoryRoot, 'packages/lexaflow-library/package.json')], { cwd: repositoryRoot, env: { PATH: process.env.PATH, NO_COLOR: '1' } })
     expect(newer.code, newer.stderr).toBe(0)
     const modern = Parser.parse(JSON.parse(newer.stdout))
-    expect(modern.versions).toEqual({ vue: '3.5.45', runtime: '11.4.23', compiler: '11.4.23' })
+    expect(modern.versions).toEqual({ vue: '3.5.46', runtime: '11.4.23', compiler: '11.4.23' })
     for (const result of [old, modern]) {
       expect(result.results.linked?.rendered).toBe('Paper')
       expect(result.results.modified?.rendered).toBe('PAPER')
       expect(result.results.quoted?.rendered).toBe('Paper')
       expect(result.results.malformed?.errors.length).toBeGreaterThan(0)
+      expect(result.results.malformed?.renderError).toBe(true)
+      expect(result.results.linkedNewline?.rendered).toBe('Paper\nweiter')
+      expect(result.results.linkedTab?.rendered).toBe('Paper\tweiter')
       expect(result.plurals.edgeLiteral).toEqual(['Anhang: ', 'Anhänge: '])
       expect(result.plurals.edgePlain).toEqual(['Anhang:', 'Anhänge: '])
     }
-    expect(old.results.malformed?.renderError).toBe(false)
-    expect(old.results.malformed?.rendered).toBe('{name')
-    expect(modern.results.malformed?.renderError).toBe(true)
-    expect(old.results.linkedNewline?.rendered).toBe('')
-    expect(old.results.linkedTab?.rendered).toBe('')
-    expect(modern.results.linkedNewline?.rendered).toBe('Paper\nweiter')
-    expect(modern.results.linkedTab?.rendered).toBe('Paper\tweiter')
     await writeFile(join(nuxtWorkspace, 'parser-profiles.json'), JSON.stringify({ older: old, standalone: modern }, null, 2))
   })
 

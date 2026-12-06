@@ -18,10 +18,10 @@ Write your messages in JSON, JSON5, or YAML. LexaFlow generates the locale files
 
 ## Install
 
-Use Node.js 22 (22.22.0 or newer), 24 (24.11.0 or newer), or 26 and above. Packages are available from the npm registry.
+Use Node 24.15.0 or later on Node 24, or use Node 26. Install from npm when version 0.12.0 is published.
 
 ```sh
-pnpm add -D @bosdev/lexaflow @bosdev/lexaflow-library
+pnpm add -D @bosdev/lexaflow
 ```
 
 ## Quick start
@@ -56,9 +56,7 @@ This example uses Anthropic and writes files that Nuxt i18n can load. The CLI st
 2. Open `lexaflow.config.ts`. The starter uses DeepL. For this example, replace its contents with the Anthropic config below.
 
    ```ts
-   import { defineConfig } from '@bosdev/lexaflow-library'
-
-   export default defineConfig({
+   export default {
      sourceLocale: 'en',
      targetLocales: ['de', 'fr'],
      sourceFiles: ['locales/source/**/*.json'],
@@ -69,7 +67,7 @@ This example uses Anthropic and writes files that Nuxt i18n can load. The CLI st
        provider: 'anthropic',
        apiKey: '$ANTHROPIC_API_KEY',
      },
-   })
+   }
    ```
 
    `$ANTHROPIC_API_KEY` refers to an environment variable. LexaFlow also reads a `.env` file in the working directory. Keep that file out of Git.
@@ -109,7 +107,7 @@ Use `$value` when a message object also has metadata or variants. For example, `
 
 ## Use the files in Nuxt
 
-In a Nuxt 4 app with `@nuxtjs/i18n` installed, open `nuxt.config.ts` and register the generated files with Nuxt i18n. Merge these options with your existing modules and locales.
+Use a Node version supported by your Nuxt release. In a Nuxt 4 app with `@nuxtjs/i18n` installed, open `nuxt.config.ts` and register the generated files with Nuxt i18n. Merge these options with your existing modules and locales.
 
 ```ts
 export default defineNuxtConfig({

@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "engines": {
-    "node": "^22.22.0 || ^24.11.0 || >=26.0.0"
+    "node": "^24.15.0 || ^26.0.0"
   },
   "packageManager": "pnpm@12.23.0+sha512.02da94ffaf133f46074322afe552f90d40b5f71ae259aefbccdacc5085b1d617e98d65e0131f5748b9b67445978ee5055d7d59a473f1eef0d504854fefcd5975",
   "scripts": {
@@ -27,13 +27,13 @@
   "devDependencies": {
     "@stryker-mutator/core": "^10.1.1",
     "@stryker-mutator/vitest-runner": "^10.1.1",
-    "@types/node": "^26.6.6",
-    "@vitest/coverage-v8": "5.1.1",
+    "@types/node": "^26.6.11",
+    "@vitest/coverage-v8": "5.1.2",
     "oxlint": "1.94.0",
     "tsdown": "^0.23.7",
     "typescript": "~7.0.2",
-    "vite": "^8.3.8",
-    "vitest": "^5.1.1",
+    "vite": "^8.4.0",
+    "vitest": "^5.1.2",
     "yaml": "2.9.1",
     "zod": "4.6.7"
   }

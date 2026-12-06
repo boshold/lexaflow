@@ -37,8 +37,17 @@ jobs:
           registry-url: https://registry.npmjs.org
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      - run: pnpm -r --filter './packages/*' publish --dry-run --access public
+      - name: Pack release tarballs
+        run: |
+          for package in lexaflow-library lexaflow lexaflow-nuxt; do
+            pnpm --dir "packages/$package" pack --out "$RUNNER_TEMP/$package.tgz"
+            sha256sum "$RUNNER_TEMP/$package.tgz"
+            pnpm publish "$RUNNER_TEMP/$package.tgz" --dry-run --access public --provenance
+          done
       - if: ${{ !inputs.dry-run }}
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_PUBLISH_TOKEN }}
-        run: pnpm -r --filter './packages/*' publish --access public
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          for package in lexaflow-library lexaflow lexaflow-nuxt; do
+            pnpm publish "$RUNNER_TEMP/$package.tgz" --access public --provenance
+          done

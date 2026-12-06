@@ -11,7 +11,7 @@
   },
   "type": "module",
   "engines": {
-    "node": "^22.22.0 || ^24.11.0 || >=26.0.0"
+    "node": "^24.15.0 || ^26.0.0"
   },
   "main": "dist/index.cjs",
   "types": "dist/index.d.ts",
@@ -65,15 +65,15 @@
     "lint": "oxlint -c ../../.oxlintrc.json src tests"
   },
   "dependencies": {
-    "@ai-sdk/anthropic": "^4.0.107",
-    "@ai-sdk/google": "^4.0.124",
-    "@ai-sdk/mistral": "^4.0.89",
-    "@ai-sdk/openai": "^4.0.122",
+    "@ai-sdk/anthropic": "^4.0.111",
+    "@ai-sdk/google": "^4.0.128",
+    "@ai-sdk/mistral": "^4.0.91",
+    "@ai-sdk/openai": "^4.0.125",
     "@ai-sdk/provider": "^4.0.39",
     "@intlify/message-compiler": "11.4.23",
     "@pydantic/genai-prices": "^0.2.5",
     "@types/json-schema": "7.0.15",
-    "ai": "^7.0.179",
+    "ai": "^7.0.184",
     "c12": "^3.3.4",
     "chokidar": "^6.0.0",
     "consola": "^3.4.2",
@@ -100,8 +100,8 @@
   "devDependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.330",
     "@openai/codex-sdk": "0.171.0",
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.11",
     "@types/picomatch": "^4.0.3",
-    "vue-i18n": "^11.4.23"
+    "vue-i18n": "11.4.23"
   }
 }

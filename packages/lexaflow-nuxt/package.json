@@ -11,7 +11,7 @@
   },
   "type": "module",
   "engines": {
-    "node": "^22.22.0 || ^24.11.0 || >=26.0.0"
+    "node": "^24.15.0 || ^26.0.0"
   },
   "exports": {
     ".": {
@@ -37,8 +37,8 @@
   },
   "dependencies": {
     "@bosdev/lexaflow-library": "workspace:*",
-    "@nuxt/kit": "^4.6.4",
-    "@nuxt/schema": "^4.6.4"
+    "@nuxt/kit": "^4.7.0",
+    "@nuxt/schema": "^4.7.0"
   },
   "peerDependencies": {
     "nuxt": "^4.0.0"

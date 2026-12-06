@@ -10,6 +10,7 @@
 ### Changed
 
 - First npm release under `@bosdev`.
+- Require Node 24.15.0 or a newer Node 24 patch, or Node 26.
 - After an interrupted provider request, `recover --dry-run` reports possible charges. Check provider usage before allowing another request with `recover --acknowledge-provider-cost`.
 - CLI help and version lookup load without starting the translation runtime.
 

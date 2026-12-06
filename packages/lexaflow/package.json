@@ -11,7 +11,7 @@
   },
   "type": "module",
   "engines": {
-    "node": "^22.22.0 || ^24.11.0 || >=26.0.0"
+    "node": "^24.15.0 || ^26.0.0"
   },
   "bin": {
     "lexaflow": "dist/bin/lexaflow.js"
@@ -22,7 +22,10 @@
       "import": "./dist/src/cli/index.js"
     }
   },
-  "files": ["dist", "AGENTS.md"],
+  "files": [
+    "dist",
+    "AGENTS.md"
+  ],
   "publishConfig": {
     "access": "public",
     "registry": "https://registry.npmjs.org"
@@ -43,6 +46,6 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/node": "^26.6.6"
+    "@types/node": "^26.6.11"
   }
 }

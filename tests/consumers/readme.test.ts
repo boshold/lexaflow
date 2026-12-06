@@ -26,10 +26,11 @@ it('runs the README quick start with packed packages and no provider credentials
   }
   const git = await runProcess('git', ['init', '--quiet'], { cwd })
   expect(git.code, git.stderr).toBe(0)
-  expect(readme).toContain('pnpm add -D @bosdev/lexaflow @bosdev/lexaflow-library')
+  expect(readme).toContain('pnpm add -D @bosdev/lexaflow\n')
   const initialized = await run(['init'])
   expect(initialized.code, initialized.stderr).toBe(0)
   expect((await run(['validate'])).code).toBe(0)
+  expect(await readFile(join(cwd, 'lexaflow.config.ts'), 'utf8')).not.toContain('@bosdev/lexaflow-library')
   const starter = await run(['translate', '--dry', '--json'])
   expect(ObjectSchema.parse(output(starter))).toMatchObject({ pending: 4, failed: 0 })
   const source = snippet('json')

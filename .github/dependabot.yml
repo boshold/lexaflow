@@ -10,12 +10,7 @@ multi-ecosystem-groups:
 
 updates:
   - package-ecosystem: npm
-    directories:
-      - /
-      - /tests/compat/workspaces/live
-      - /tests/consumers/fixtures/api
-      - /tests/consumers/fixtures/subscriptions
-      - /tests/consumers/nuxt
+    directory: /
     patterns: ['*']
     multi-ecosystem-group: dependencies
     cooldown:

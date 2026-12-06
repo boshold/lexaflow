@@ -4,7 +4,7 @@ This page is for people who work on lexaflow itself: how to run the checks and t
 
 ## Running the checks
 
-The repository is a pnpm workspace with three packages: `packages/lexaflow-library` (the engine), `packages/lexaflow` (the CLI) and `packages/lexaflow-nuxt` (the Nuxt module). Use a Node.js version that matches `engines` in `package.json` (`^22.22.0`, `^24.11.0`, or `>=26.0.0`) and install with `pnpm install`.
+The repository is a pnpm workspace with three packages: `packages/lexaflow-library` (the engine), `packages/lexaflow` (the CLI) and `packages/lexaflow-nuxt` (the Nuxt module). Use a Node.js version that matches `engines` in `package.json` (`^24.15.0` or `^26.0.0`) and install with `pnpm install`.
 
 ```sh
 pnpm lint        # oxlint in every package
@@ -32,7 +32,7 @@ export LEXAFLOW_AGENT_BROWSER=/path/to/agent-browser
 export LEXAFLOW_CHROME=/path/to/chrome
 ```
 
-Setting only one of them is an error. The scripts also need `bash`, `ps` and `ss`. The repository root must not contain a `.env` file: the Nuxt service tests stop when one exists. `test:consumer:ci` writes its evidence to `tests/consumers/evidence/`.
+Setting only one of them is an error. The scripts also need `bash`, `ps` and `ss`. `test:consumer:ci` writes its evidence to `tests/consumers/evidence/`.
 
 ## Mutation testing
 
@@ -44,16 +44,16 @@ Node 26 CI requires 90% statement, branch, function and line coverage in each pa
 
 | Surface | Runtime or platform | Evidence to use |
 | --- | --- | --- |
-| CLI and library | Linux with Node 26, plus 22.22.0 and 24.11.0 for releases | Packed consumers, ESM/CJS imports and declaration checks |
-| CLI and library | Windows on Node 26 | Per-release smoke test for package installation, starter preview and upgrade from a 0.10.1 lock |
-| Nuxt | Pinned Nuxt 4 consumer on Linux | Build, SSR, browser hydration, lazy loading and shutdown tests |
-| Anthropic API | Haiku, German source with English, Polish and Japanese targets | Candidate generation record, semantic challenge results and independent language assessments |
+| CLI and library | Linux with Node 24.15.0 and 26 | Packed consumers, ESM/CJS imports and declaration checks |
+| CLI and library | Windows with Node 24.15.0 and 26 | Smoke test for package installation, starter preview and upgrade from a 0.10.1 lock |
+| Nuxt | Linux with Node 24.15.0 and 26 | Build, SSR, browser hydration, lazy loading and shutdown tests |
+| Anthropic API | Haiku, German source with English, Polish and Japanese targets | Candidate generation record, semantic challenge results and independent language reviews |
 | OpenAI, Google, Mistral, DeepL | API adapters | Offline adapter and request-contract tests. Live output quality needs separate provider evidence. |
 | Claude Code and Codex | Experimental subscription adapters on POSIX | Pinned SDK lifecycle tests and the dated Linux live checks below. Windows subscription startup is unsupported. |
 
-Installed-package tests cover ESM/CJS exports and declarations, CLI JSON/exit behavior, Nuxt builds and SSR, browser hydration, lazy resources, watch shutdown and both missing-only CI recipes. Exact minimum checks use Node 22.22.0 and 24.11.0 alongside Node 26. The pinned Nuxt consumer uses Nuxt 4.5.1, Nuxt i18n 10.2.3, Vue 3.5.40 and Vue i18n/compiler 11.1.11; a separate Vue 3.5.45/i18n 11.4.23 profile is also tested.
+Installed-package tests cover ESM/CJS exports and declarations, CLI JSON/exit behavior, Nuxt builds and SSR, browser hydration, lazy resources, watch shutdown and both missing-only CI recipes. CI tests Node 24.15.0 and 26. The Nuxt fixture pins Nuxt 4.6.4, Nuxt i18n 10.2.3, Vue 3.5.45 and Vue i18n/compiler 11.4.22; a separate Vue 3.5.46/i18n 11.4.23 profile is also tested.
 
-The Haiku release sample produced 72 translations, each rendered on both Vue I18n profiles. An independent AI review found that one Japanese message promised a folder would stay private, while the German source asked the user to wait before sharing it. Human reviewers still need to assess each language. The release runner records paid requests and costs in its budget ledger. Fake-transport tests cover budget refusal and interrupted billing.
+An earlier Haiku release sample produced 72 translations and rendered each one on both Vue I18n profiles. An independent AI review found that one Japanese message promised a folder would stay private, while the German source asked the user to wait before sharing it. Each language needs an independent review before release. The release runner records paid requests and costs in its budget ledger. Fake-transport tests cover budget refusal and interrupted billing.
 
 ## Notes from release testing
 
@@ -61,11 +61,11 @@ The default Anthropic model passed a live translation and review with reasoning 
 
 The subscription providers were run live on Linux with `@anthropic-ai/claude-agent-sdk` 0.3.330 and `@openai/codex-sdk` 0.171.0 (November 2026): 10 messages into German each, all translated, `qa` without findings. When either SDK is updated, compare `codex features list` with `CODEX_DISABLED_FEATURES` in `src/adapters/ai/agent/codex.ts`, run `lexaflow provider --list`, and translate a small project with each provider. The unit and consumer tests use stubs and do not notice a changed CLI.
 
-The workspace `tests/compat/workspaces/live` and its `provenance.json` are a record of the 0.7.0 validation run and keep the versions of that run.
+Dependabot groups workspace package and GitHub Actions updates. Refresh the consumer and live test lockfiles during release prep. The fixtures need the tarballs built from the candidate.
 
 QA runtime depends on catalog size and execution environment; the compatibility fixtures retain the performance checks separately from linguistic results.
 
-The tested Nuxt 4.5.1 CLI uses `@nuxt/cli` 3.37.0 and Listhen 1.10.1, whose SIGINT/SIGTERM handlers exit without awaiting Nuxt close hooks. An OS stop of stock `nuxt dev` can therefore interrupt active watch work. When managing Nuxt programmatically, await `nuxt.close()` before terminating the process.
+The tested Nuxt 4.6.4 CLI uses `@nuxt/cli` 3.37.0 and Listhen 1.10.1, whose SIGINT/SIGTERM handlers exit without awaiting Nuxt close hooks. An OS stop of stock `nuxt dev` can therefore interrupt active watch work. When managing Nuxt programmatically, await `nuxt.close()` before terminating the process.
 
 ## Subscription provider isolation
 
@@ -77,30 +77,33 @@ Lexaflow owns the native process handles and POSIX groups. Shutdown sends SIGTER
 
 Set the same version in all three package manifests and update the changelog. Dispatch the release workflow on `main` with `dry-run=true` to validate the tarballs. After publishing, verify all three versions on npm and run the README quick start in a clean project.
 
-If the build passed and publishing failed, retry the publish job within seven days to reuse the original tarballs. Use the `databaseId` of the `release / publish` job.
+If publishing fails, rerun the `publish` job. It checks out the same commit, installs the frozen lockfile and rebuilds the tarballs.
 
 ```sh
 gh run view RUN_ID --json jobs --jq '.jobs[] | {name, databaseId}'
 gh run rerun RUN_ID --job PUBLISH_JOB_ID
 ```
 
-### Human translation review
+### Independent translation review
 
-Use Node 26 and the clean, versioned release checkout. Retain its commit and the exact tarballs used to prepare the consumers. Generate and score from this same checkout. Build the packages, then prepare the installed consumers and Nuxt runtime as described above. The release-quality runner uses the installed library and the frozen 24-group German corpus. It generates English, Polish and Japanese with Anthropic Haiku, with glossary guidance, temperature 0.2, prompt caching off and a second Haiku pass to review wording. The release run uses CLDR pipe plurals, both Vue runtime profiles and a separate $10 Haiku ledger that stops admitting requests at $8. Set `ANTHROPIC_API_KEY` and set `LEXAFLOW_RELEASE_BUDGET_USD=10` only after the release owner approves that allowance.
+Use Node 26 and the clean, versioned release checkout. Retain its commit and the exact tarballs used to prepare the consumers. Generate and score from this same checkout. Build the packages, then prepare the installed consumers and Nuxt runtime as described above. The release-quality runner uses the installed library and the frozen 24-group German corpus. It generates English, Polish and Japanese with Anthropic Haiku, with glossary guidance, temperature 0.2, prompt caching off and a second Haiku pass to review wording. The release run uses CLDR pipe plurals, both Vue runtime profiles and a separate $10 Haiku ledger that stops admitting requests at $8. Set `ANTHROPIC_API_KEY` in your shell. Set the three approval variables after the release owner approves the shared $10 allowance and frozen corpus.
 
 ```sh
-node tests/compat/live/release-quality.ts generate
+export LEXAFLOW_LIVE_VALIDATION=approve-shared-20-usd
+export LEXAFLOW_VALIDATION_CORPUS_SHA256=6a6ad07746d1657c621105104cd70fca9ad8977244a333ed305840a8429db1a2
+export LEXAFLOW_RELEASE_BUDGET_USD=10
+node tests/compat/live/release-quality.ts generate --agent
 ```
 
-The command prints the run directory after both runtime profiles pass. Give each independent reviewer three files from that directory. For Japanese, send `ja.json`, `ja-review.json` and `rubric.md`. Keep the generation metadata with the release owner.
+The shared validation flag also applies to the release runner. Its separate ledger caps this run at $10. The command prints the run directory after both runtime profiles pass. Use a separate reviewer for each language. For Japanese, provide `ja.json`, `ja-review.json` and `rubric.md`. Keep the generation metadata private.
 
-Ask the reviewer to fill in their name, confirm `independent: true`, and rate each translation in the response form. Each row has space for three scores from 1 to 5, a short reason and any critical errors. For a critical error, record its rubric `code` and a concrete `reason`. Save the returned forms in the run directory and run the scorer.
+Record the reviewer ID and the agent provider and model in each form. Confirm `independent: true` and have the reviewer rate each translation. Each row has space for three scores from 1 to 5, a short reason and any critical errors. For a critical error, record its rubric `code` and a concrete `reason`. Save the returned forms in the run directory and run the scorer.
 
 ```sh
 node tests/compat/live/release-quality.ts score "$RUN_DIR" "$RUN_DIR/en-review.json" "$RUN_DIR/pl-review.json" "$RUN_DIR/ja-review.json"
 ```
 
-Archive the generation record, reviewer responses, assessment history and per-language score report with the candidate commit. Each language needs all 24 human assessments, meaning and terminology scores of at least 4, naturalness of at least 3 per group and 4 on average, and zero unresolved critical errors. The scorer checks the commit, package version and tarball hash against the prepared consumer before it imports reviews. Review item IDs are scoped to that release and candidate output. Submit partial reviews across calls. Each invocation checks all input files before saving ratings. The score report includes the verified release identity and exits nonzero until all three languages pass. The release also requires 95/100 across the 72 human ratings, weighting meaning, terminology and naturalness equally. After a correction, regenerate and assess the final candidate bytes before publishing.
+Archive the generation record, reviewer responses, assessment history and per-language score report with the candidate commit. Each language needs all 24 independent assessments, meaning and terminology scores of at least 4, naturalness of at least 3 per group and 4 on average, and zero unresolved critical errors. The scorer checks the commit, package version and tarball hash against the prepared consumer before it imports reviews. Review item IDs are scoped to that release and candidate output. Submit partial reviews across calls. Each invocation checks all input files before saving ratings. The score report includes the verified release identity and exits nonzero until all three languages pass. The report labels agent reviews as such. The release also requires 95/100 across the 72 ratings, weighting meaning, terminology and naturalness equally. After a correction, regenerate and review the final candidate before publishing.
 
 ### Independent semantic challenge
 

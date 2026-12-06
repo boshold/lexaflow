@@ -1,12 +1,12 @@
 # Pinned Nuxt consumer
 
-Synthetic fixture for Nuxt 4.5.1, Nuxt i18n 10.2.3, Vue 3.5.40 and Vue i18n/message compiler 11.1.11. The product compiler stays at 11.4.23; the separate workspace oracle uses Vue 3.5.45 and i18n/compiler 11.4.23. Tests resolve the compiler from both the actual build plugin and rendering runtime.
+Synthetic fixture for Nuxt 4.6.4, Nuxt i18n 10.2.3, Vue 3.5.45 and Vue i18n/message compiler 11.4.22. The product compiler stays at 11.4.23; the separate workspace oracle uses Vue 3.5.46 and i18n/compiler 11.4.23. Tests resolve the compiler from both the actual build plugin and rendering runtime.
 
 The installed Lexaflow Nuxt module is enabled with provider opt-ins off by default. The installed CLI prepares healthy locale resources from the three JSON5 sources with a deterministic fake adapter. Separate lifecycle and browser cases verify offline defaults, explicit build/watch opt-ins and bounded shutdown. Expected strings are independent fixture data, not calls to the helper under test.
 
 ## Setup and execution
 
-Prepare and run the packed consumer suite from the repository root.
+Run the packed consumer suite from the repository root on Node 24.15.0 or later on Node 24, or on Node 26.
 
 ```sh
 pnpm test:consumer:prepare
@@ -25,8 +25,6 @@ Preparation uses the frozen lockfile and replaces local tarballs with the curren
 
 ## Grammar differences
 
-The unchanged strings `@:product\nweiter` and `@:product\tweiter` render empty with 11.1.11, while 11.4.23 renders `Paper` followed by the original whitespace and text. Both compile without an error. These shorthand forms are not a supported common-case guarantee for the older consumer. Ordinary quoted links are covered separately.
-
-For malformed `{name`, both compilers report error 7. The older runtime returns the literal string; the newer runtime throws. The product's mandatory message gate still rejects malformed existing targets, including raw values. The tests keep these outcomes separate instead of replacing whitespace or upgrading the consumer.
+Both profiles preserve the newline and tab after a link. Both reject the malformed `{name` message. The tests check exact output and keep ordinary quoted links covered.
 
 The consumer suite verifies SSR, hydration, reactive count/locale changes, interactive lazy loading and development watch behavior. Its held-request close case explicitly awaits public `nuxt.close()` before OS termination, proving drain and target preservation. The pinned stock Nuxt CLI/Listhen signal handlers do not await close hooks; runner signal cleanup is a separate physical-process check.

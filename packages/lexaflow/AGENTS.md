@@ -12,10 +12,10 @@ Rules for the whole task:
 - Run the CLI through the project's package manager: "pnpm exec lexaflow", "npx lexaflow", "yarn lexaflow" or "bunx lexaflow". Below, "lexaflow" means that command.
 
 1. Check the environment.
-   - Run "node --version". lexaflow needs Node.js ^22.22.0, ^24.11.0 or >=26.0.0. If the version does not match, stop and tell me.
+   - Run "node --version". lexaflow needs Node.js ^24.15.0 or ^26.0.0. If the version does not match, stop and tell me.
    - Find the package manager from the lock file (pnpm-lock.yaml, package-lock.json, yarn.lock, bun.lock or bun.lockb) or the "packageManager" field in package.json.
 
-2. Install the packages as dev dependencies, for example "pnpm add -D @bosdev/lexaflow @bosdev/lexaflow-library". For a Nuxt project, ask whether I also want the Nuxt module @bosdev/lexaflow-nuxt.
+2. Install the CLI as a dev dependency with "pnpm add -D @bosdev/lexaflow". Install @bosdev/lexaflow-library directly if the project imports its SDK or defineConfig. For a Nuxt project, ask whether I also want the Nuxt module @bosdev/lexaflow-nuxt.
 
 3. Run "lexaflow init". It creates lexaflow.config.ts and, if missing, the example locales/source/common.json, adds ignore entries to .gitignore and registers the lock merge driver in a git repository. It stops if any lexaflow.config.* file already exists (for example lexaflow.config.mts or .json); then edit the existing config instead.
 

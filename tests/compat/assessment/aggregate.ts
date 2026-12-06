@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { CandidateSchema, candidateHash, pathKey, resultKey, type Candidate } from './schema.ts'
+import { CandidateSchema, candidateHash, pathKey, resultKey, type Candidate, type LinguisticAssessment } from './schema.ts'
 import { HistorySchema, matchesCandidate, sameCandidateContent, type AssessmentHistory } from './history.ts'
 import { LinguisticCorpusSchema, sourceContextHash, linguisticCorpusHash, frozenLinguisticCorpusHash, type LinguisticCorpus } from './corpus.ts'
 
@@ -16,7 +16,7 @@ export interface LinguisticPathReport {
   meanTerminology: number | null
   meanNaturalness: number | null
   linguisticGate: 'pass' | 'fail' | 'not-evaluated'
-  status: 'ai-provisional' | 'human-reviewed' | 'not-evaluated'
+  status: LinguisticAssessment['status'] | 'not-evaluated'
 }
 export function meetsNaturalnessMean(mean: number): boolean { return Number.isFinite(mean) && mean >= 4 }
 export function evaluateLinguisticPaths(corpusInput: LinguisticCorpus, candidateInput: Candidate[], historyInput: AssessmentHistory): { corpusVersion: string; paths: LinguisticPathReport[]; linguisticGate: 'pass' | 'fail' | 'not-evaluated' } {
@@ -37,7 +37,7 @@ export function evaluateLinguisticPaths(corpusInput: LinguisticCorpus, candidate
     const pathCandidates = candidates.filter(candidate => pathKey(candidate) === path)
     const report: LinguisticPathReport = { path, expected: corpus.fixtureIds.length, assessed: 0, missing: [], unsupported: [], invalid: [], unresolvedCriticalErrors: 0, meanMeaning: null, meanTerminology: null, meanNaturalness: null, linguisticGate: 'not-evaluated', status: 'not-evaluated' }
     const scores = []
-    let hasAi = false
+    const reviewKinds = new Set<LinguisticAssessment['evaluatorKind']>()
     let thresholdFailure = false
     for (const fixtureId of corpus.fixtureIds) {
       const candidate = pathCandidates.find(row => row.fixtureId === fixtureId)
@@ -55,14 +55,16 @@ export function evaluateLinguisticPaths(corpusInput: LinguisticCorpus, candidate
       if (record === undefined || !record.assessment.independent) { report.missing.push(fixtureId); continue }
       report.assessed++
       scores.push(record.assessment.scores)
-      hasAi ||= record.assessment.evaluatorKind === 'ai'
+      reviewKinds.add(record.assessment.evaluatorKind)
       if (record.assessment.scores.meaning < 4 || record.assessment.scores.terminology < 4 || record.assessment.scores.naturalness < 3) thresholdFailure = true
     }
     if (scores.length !== 0) {
       report.meanMeaning = scores.reduce((sum, value) => sum + value.meaning, 0) / scores.length
       report.meanTerminology = scores.reduce((sum, value) => sum + value.terminology, 0) / scores.length
       report.meanNaturalness = scores.reduce((sum, value) => sum + value.naturalness, 0) / scores.length
-      report.status = hasAi ? 'ai-provisional' : 'human-reviewed'
+      report.status = 'human-reviewed'
+      if (reviewKinds.has('agent')) report.status = 'agent-reviewed'
+      if (reviewKinds.has('ai')) report.status = 'ai-provisional'
       thresholdFailure ||= !meetsNaturalnessMean(report.meanNaturalness)
     }
     if (thresholdFailure || report.unresolvedCriticalErrors > 0 || report.invalid.length > 0) report.linguisticGate = 'fail'

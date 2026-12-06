@@ -15,7 +15,7 @@ QA reports invalid output. The completeness check exits 3 when translations are 
 
 ## Configure the consumer
 
-Install a pinned Lexaflow version in your project's frozen pnpm dependency graph. Use your pinned Node and pnpm setup before the template's install step. Supported Node versions are 22.22.0+, 24.11.0+, or 26+ within the declared engine ranges. No Bun or native build is required for the Anthropic API path; optional subscription SDKs need not be installed for it.
+Install a pinned Lexaflow version in your project's frozen pnpm dependency graph. Use your pinned Node and pnpm setup before the template's install step. Use Node 24.15.0 or later on Node 24, or use Node 26. No Bun or native build is required for the Anthropic API path; optional subscription SDKs need not be installed for it.
 
 The example script assumes `lexaflow.config.ts`, `outputDir: 'locales'`, and `lockFile: '.lexaflow-lock.json'`, all relative to the project root. Adapt both the CLI configuration and artifact paths together. Keep translation output and lock in dedicated paths that contain no credentials. Configure German source and every target, including English:
 

@@ -1,4 +1,4 @@
-import { humanReviewForm, prepareHumanReviews, ReleaseIdentitySchema, verifyGeneration } from './release.ts'
+import { releaseReviewForm, prepareReleaseReviews, ReleaseIdentitySchema, verifyGeneration } from './release.ts'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
@@ -31,7 +31,7 @@ function historyFor(values: Candidate[]): AssessmentHistory {
   for (const candidate of values) { const entry = record(candidate); history = selectAssessment(retainAssessment(history, entry), candidate, entry.assessment.assessmentId) }
   return history
 }
-function first(values: Candidate[]): Candidate { const value = values[0]; if (value === undefined) throw new Error('TEST_CANDIDATE_MISSING'); return value }
+function first<T>(values: readonly T[]): T { const value = values[0]; if (value === undefined) throw new Error('TEST_ITEM_MISSING'); return value }
 function benchmark(candidate: Candidate) {
   return BenchmarkResultSchema.parse({ fixtureId: candidate.fixtureId, tool: candidate.tool, version: candidate.version, provider: candidate.generator.provider, model: candidate.generator.model, reviewProvider: null, reviewModel: null, locale: candidate.locale, outcome: 'pass', reason: null, durationMs: 1, inputTokens: null, outputTokens: null, costUsd: null, paidEquivalentUsd: null, billing: 'free', artifacts: [], structuralPass: true, runtimePass: true, assessmentIds: [], activeAssessmentId: null, qualityScores: null })
 }
@@ -302,31 +302,59 @@ describe('stable release evidence', () => {
   it('scopes blank response forms to the reviewed language and requires explicit ratings', () => {
     const { request, bindings } = verifyGeneration(corpus, generation(), identity)
     const items = request.items.filter(row => row.targetLocale === 'ja')
-    const form = humanReviewForm(items)
+    const form = releaseReviewForm(items)
     expect(form.assessments.map(row => row.opaqueId)).toEqual(items.map(row => row.opaqueId))
     expect(form.assessments).toHaveLength(24)
-    expect(() => prepareHumanReviews([{ ...form, reviewer: 'fixture', independent: true }], bindings)).toThrow()
+    expect(() => prepareReleaseReviews([{ ...form, reviewer: 'fixture', independent: true }], bindings)).toThrow()
   })
   it('rejects repeated and cross-build reviews before producing records for storage', () => {
     const input = generation()
     const { request, bindings } = verifyGeneration(corpus, input, identity)
     const file = { reviewer: 'fixture', independent: true, assessments: [{ opaqueId: request.items[0]!.opaqueId, scores: { meaning: 5, terminology: 5, naturalness: 5 }, criticalErrors: [], rationale: 'Synthetic control' }] }
-    expect(() => prepareHumanReviews([file, file], bindings)).toThrow('duplicate')
+    expect(() => prepareReleaseReviews([file, file], bindings)).toThrow('duplicate')
     const other = { ...identity, commit: '2'.repeat(40) }
     const previous = verifyGeneration(corpus, { ...input, provenance: other }, other)
-    expect(() => prepareHumanReviews([file], previous.bindings)).toThrow('stale')
+    expect(() => prepareReleaseReviews([file], previous.bindings)).toThrow('stale')
   })
-  it('passes complete matching human evidence and independently gates each language', () => {
+  it('requires agent provenance from a reviewer separate from the generator and editor', () => {
+    const input = generation()
+    const editor = { provider: 'fixture-provider', model: 'fixture-editor' }
+    input.candidates = input.candidates.map(candidate => ({ ...candidate, reviewer: editor }))
+    const { request, bindings } = verifyGeneration(corpus, { ...input, reviewerKind: 'agent' }, identity)
+    const form = releaseReviewForm(request.items, 'agent')
+    expect(form).toMatchObject({ reviewerKind: 'agent', agent: { provider: '', model: '' } })
+    const review = {
+      ...form, reviewer: 'fixture-agent', independent: true,
+      assessments: [{ opaqueId: first(request.items).opaqueId, scores: { meaning: 5, terminology: 5, naturalness: 5 }, criticalErrors: [], rationale: 'Synthetic control' }],
+    }
+    const human = { reviewer: 'fixture-human', independent: true, assessments: review.assessments }
+    expect(() => prepareReleaseReviews([human], bindings, 'agent')).toThrow('Review kind')
+    const separate = { provider: 'fixture-provider', model: 'fixture-agent-model' }
+    expect(() => prepareReleaseReviews([review], bindings, 'agent')).toThrow()
+    expect(() => prepareReleaseReviews([{ ...review, agent: separate, independent: false }], bindings, 'agent')).toThrow()
+    expect(() => prepareReleaseReviews([{ ...review, agent: { provider: identity.provider, model: identity.model } }], bindings, 'agent')).toThrow('independence')
+    expect(() => prepareReleaseReviews([{ ...review, agent: editor }], bindings, 'agent')).toThrow('independence')
+    expect(first(prepareReleaseReviews([{ ...review, agent: separate }], bindings, 'agent')).assessment).toMatchObject({
+      evaluatorId: 'fixture-agent', evaluatorKind: 'agent', status: 'agent-reviewed',
+      judgeProvider: separate.provider, judgeModel: separate.model,
+    })
+  })
+
+  it('gates each language with complete human or agent review evidence', () => {
     const input = generation()
     const batch = verifyGeneration(corpus, input, identity)
     const rows = batch.request.items.map(item => ({ opaqueId: item.opaqueId, scores: { meaning: 5, terminology: 5, naturalness: 5 }, criticalErrors: [], rationale: 'Synthetic control' }))
-    const score = (assessments: unknown[]) => {
-      const records = prepareHumanReviews([{ reviewer: 'fixture', independent: true, assessments }], batch.bindings)
+    const score = (assessments: unknown[], reviewerKind: 'human' | 'agent' = 'human') => {
+      const agent = { provider: 'fixture-provider', model: 'fixture-agent-model' }
+      const records = prepareReleaseReviews([{ reviewer: 'fixture', independent: true, assessments, reviewerKind,
+        ...(reviewerKind === 'agent' ? { agent } : {}),
+      }], batch.bindings, reviewerKind)
       const active = records.map(({ candidate, assessment }) => ({ key: resultKey(candidate), assessmentId: assessment.assessmentId }))
       return evaluateLinguisticPaths(corpus, input.candidates, { records, active, adjudications: [] })
     }
     expect(score(rows).paths.every(path => path.status === 'human-reviewed' && path.linguisticGate === 'pass')).toBe(true)
-    expect(score(rows.slice(1)).linguisticGate).toBe('not-evaluated')
+    expect(score(rows, 'agent').paths.every(path => path.status === 'agent-reviewed' && path.linguisticGate === 'pass')).toBe(true)
+    expect(score(rows.slice(1), 'agent').linguisticGate).toBe('not-evaluated')
     expect(score(rows.map(row => batch.bindings.get(row.opaqueId)?.locale === 'ja' ? { ...row, scores: { ...row.scores, naturalness: 3 } } : row)).linguisticGate).toBe('fail')
     expect(score(rows.map((row, index) => index ? row : { ...row, criticalErrors: [{ code: 'wrong-action', reason: 'Synthetic control' }] })).linguisticGate).toBe('fail')
   })

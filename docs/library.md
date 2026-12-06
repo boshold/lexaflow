@@ -1,6 +1,10 @@
 # Library use
 
-This page covers using `@bosdev/lexaflow-library` from code.
+Install the library directly if your project imports the SDK or uses `defineConfig` for typed configuration.
+
+```sh
+pnpm add @bosdev/lexaflow-library
+```
 
 ## Compatibility surface
 

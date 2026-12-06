@@ -7,7 +7,7 @@ import { CandidateSchema, type Candidate } from '../assessment/schema.ts'
 import { liveWorkspace, readTarget } from './product.ts'
 
 export const liveArtifactRoot = join(repositoryRoot, 'tests/compat/artifacts/live')
-const RuntimeSchema = z.object({ version: z.enum(['11.1.11', '11.4.23']), values: z.array(z.string()), warnings: z.array(z.string()) }).strict()
+const RuntimeSchema = z.object({ version: z.enum(['11.4.22', '11.4.23']), values: z.array(z.string()), warnings: z.array(z.string()) }).strict()
 export function productSucceeded(input: unknown): boolean {
   const report = z.record(z.string(), z.unknown()).parse(input)
   return report.failed === 0 && report.pending === 0 && !(Array.isArray(report.diagnostics) && report.diagnostics.some(row => typeof row === 'object' && row !== null && 'severity' in row && row.severity === 'error'))
@@ -68,7 +68,7 @@ export async function runtimeCheck(directory: string, locale: string, group: Lin
   const checkFew = pipePlurals === 'cldr' && locale === 'pl' && group.fixtureId === 'L13-available-sheets'
   const cases = checkFew ? [...group.runtimeCases, ...[2, 22].map(count => ({ api: 't', key: 'message', arguments: { count }, count }))] : group.runtimeCases
   const profiles: unknown[] = []
-  for (const [version, manifest] of [['11.4.23', join(repositoryRoot, 'packages/lexaflow-library/package.json')], ['11.1.11', join(repositoryRoot, 'tests/consumers/.work/nuxt/package.json')]]) {
+  for (const [version, manifest] of [['11.4.23', join(repositoryRoot, 'packages/lexaflow-library/package.json')], ['11.4.22', join(repositoryRoot, 'tests/consumers/.work/nuxt/package.json')]]) {
     const path = join(directory, `${group.fixtureId}-${locale}-${version}.runtime.json`)
     await writeFile(path, JSON.stringify({ manifest, libraryManifest: join(workspace, 'package.json'), locale, messages, cases, pipePlurals }))
     const result = await runProcess(process.execPath, [join(repositoryRoot, 'tests/compat/live/runtime.mjs'), path], { cwd: directory, env: { PATH: process.env.PATH, HOME: directory, NODE_OPTIONS: `--import=${join(repositoryRoot, 'tests/setup/offline.mjs')}` } })

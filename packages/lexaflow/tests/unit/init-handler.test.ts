@@ -6,7 +6,6 @@ import { tmpdir } from 'node:os'
 
 vi.mock('@bosdev/lexaflow-library', async importOriginal => ({
   ...await importOriginal<typeof import('@bosdev/lexaflow-library')>(),
-  defineConfig: vi.fn((c: LexaflowConfig) => c),
   detectFramework: vi.fn(() => 'vue-i18n'),
   createLogger: vi.fn(() => ({
     info: vi.fn(),
@@ -16,7 +15,6 @@ vi.mock('@bosdev/lexaflow-library', async importOriginal => ({
   })),
 }))
 
-import type { LexaflowConfig } from '@bosdev/lexaflow-library'
 import { LexaflowConfigSchema, detectFramework } from '@bosdev/lexaflow-library'
 import { initHandler } from '../../src/cli/commands/init.js'
 
@@ -79,7 +77,7 @@ describe('initHandler', () => {
       .replace(/^ {2}\/\/ (?!To translate)/gm, '  ')
       .replace("adapter: 'deepl'", "adapter: 'ai'")
       .replace(/^import .*$/m, '')
-      .replace('export default defineConfig(', 'return (')
+      .replace('export default ', 'return ')
     const config: unknown = new Function(uncommented)()
 
     const result = LexaflowConfigSchema.safeParse(config)
