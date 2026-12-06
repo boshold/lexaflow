@@ -1,6 +1,7 @@
 packages: []
 autoInstallPeers: false
 overrides:
+  'minimatch@^11.0.0': '^11.0.10'
   '@bosdev/lexaflow-library': 'file:../artifacts/library.tgz'
   'nuxt>vue': '3.5.45'
   '@nuxtjs/i18n>vue-i18n': '11.4.22'
@@ -9,6 +10,8 @@ overrides:
   '@intlify/bundle-utils>@intlify/message-compiler': '11.4.22'
 
   '@mapbox/node-pre-gyp>tar': '8.0.2'
-  'readdir-glob>minimatch': '^11.0.9'
+  'readdir-glob>minimatch': '^11.0.10'
 
 minimumReleaseAge: 10080
+minimumReleaseAgeExclude:
+  - minimatch@11.0.10
