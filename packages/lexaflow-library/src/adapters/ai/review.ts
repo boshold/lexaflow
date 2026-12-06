@@ -23,6 +23,7 @@ export interface ReviewItem {
 
 export interface ReviewBatchContext {
   sourceLocale?: string
+  separateDistinctSources?: boolean
   locale: string
   batchIndex: number
   batchCount: number
@@ -43,6 +44,7 @@ export interface ReviewBatchContext {
 }
 
 export interface ReviewBatchResult {
+  interrupted?: { error: unknown }
   unresolved?: ReviewOutput['unresolved']
   corrections: Map<string, string>
   warnings: string[]
@@ -62,10 +64,54 @@ function truncate(value: string, length = 200): string {
   return value.length <= length ? value : `${value.slice(0, length - 1)}…`
 }
 
-export async function reviewBatch(
-  ctx: ReviewBatchContext,
-  items: ReviewItem[],
-): Promise<ReviewBatchResult> {
+function partitionBySource(items: ReviewItem[]): ReviewItem[][] {
+  const sourcesByTranslation = new Map<string, Map<string, number>>()
+  const partitions: ReviewItem[][] = []
+  for (const item of items) {
+    const sources = sourcesByTranslation.get(item.translation) ?? new Map<string, number>()
+    sourcesByTranslation.set(item.translation, sources)
+    const partition = sources.get(item.item.value) ?? sources.size
+    sources.set(item.item.value, partition)
+    const entries = partitions[partition] ??= []
+    entries.push(item)
+  }
+  return partitions
+}
+
+export async function reviewBatch(ctx: ReviewBatchContext, items: ReviewItem[]): Promise<ReviewBatchResult> {
+  const partitions = ctx.separateDistinctSources ? partitionBySource(items) : [items]
+  const results: ReviewBatchResult[] = []
+  let interrupted: ReviewBatchResult['interrupted']
+  for (const partition of partitions) {
+    try {
+      results.push(await reviewSingleBatch(ctx, partition))
+    } catch (error) {
+      if (results.length === 0 || !ctx.isStopError(error)) throw error
+      interrupted = { error }
+      break
+    }
+  }
+
+  const corrections = new Map(results.flatMap(result => [...result.corrections]))
+  const warnings = results.flatMap(result => result.warnings)
+  const unresolved = results.flatMap(result => result.unresolved ?? [])
+  if (corrections.size > items.length / 2) {
+    const warning = `${ctx.locale}: review changed ${corrections.size} of ${items.length} items`
+    logger.warn(warning)
+    warnings.push(warning)
+  }
+  return {
+    corrections,
+    warnings,
+    dropped: results.reduce((total, result) => total + result.dropped, 0),
+    failed: results.some(result => result.failed),
+    confirmed: results.flatMap(result => result.confirmed),
+    ...(unresolved.length > 0 && { unresolved }),
+    ...(interrupted && { interrupted }),
+  }
+}
+
+async function reviewSingleBatch(ctx: ReviewBatchContext, items: ReviewItem[]): Promise<ReviewBatchResult> {
   const corrections = new Map<string, string>()
   const warnings: string[] = []
   let dropped = 0
@@ -252,10 +298,5 @@ export async function reviewBatch(
     }
   }
 
-  if (corrections.size > items.length / 2) {
-    const warning = `${ctx.locale}: review changed ${corrections.size} of ${items.length} items`
-    logger.warn(warning)
-    warnings.push(warning)
-  }
   return { corrections, warnings, dropped, failed: false, confirmed, ...(unresolved.length && { unresolved }) }
 }
