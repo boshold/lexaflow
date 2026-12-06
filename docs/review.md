@@ -63,6 +63,10 @@ Each batch of reviewed values uses one review request. With `ai.reviewMeaning: t
 
 All requests use `ai.reviewModel` or fall back to `ai.model`. Failed attempts can incur charges. Use `review --dry` to see how many values would be sent (`toReview`) and their estimated cost. The run exits with code 4 if the estimate exceeds the cap. If the run reaches the cap partway through, it keeps corrections already written. The `review` command requires the `ai` adapter and exits with code 2 for `deepl`.
 
+## Reviewing all translations
+
+During `translate` with `review: true` and meaning checks off, LexaFlow reviews distinct source messages separately when they produce identical translations. This can add requests after the estimate. The budget cap still applies to every request.
+
 ## Reviewing only flagged items
 
 `review: 'flagged'` reviews only the items that need it. After every batch of a locale is translated, the warning checks of [`qa`](qa-checks.md#checking-the-output) run on each translation: glossary term missing, value unchanged, length ratio outlier, capitalization mismatch, mis-decoded characters, letters of a foreign script, letters outside the target language's alphabet, unpaired quotes and invisible characters. Checks with severity `off` or `info` are skipped, so length outliers are flagged only when `qa.severity.length` is `warning` or `error`.

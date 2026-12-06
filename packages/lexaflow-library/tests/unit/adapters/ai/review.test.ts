@@ -24,6 +24,57 @@ function context(corrections: Array<{ id: string; text: string; reason: string; 
 afterEach(() => vi.clearAllMocks())
 
 describe('reviewBatch', () => {
+  it('isolates distinct sources that share a translation and rejects IDs outside each request', async () => {
+    const shared = 'Die Datei darf geöffnet werden.'
+    const items = [
+      item('first', 'The file can be opened.', shared),
+      item('second', 'The file cannot be opened.', shared),
+      item('third', 'The file is available.', 'Die Datei ist verfügbar.'),
+      item('repeat', 'The file can be opened.', shared),
+    ]
+    const request = vi.fn<ReviewBatchContext['request']>()
+      .mockResolvedValueOnce({
+        confirmedIds: ['first', 'third', 'repeat'],
+        corrections: [{ id: 'second', text: 'Unpassender Vorschlag.', reason: 'Wrong batch' }],
+      })
+      .mockResolvedValueOnce({
+        confirmedIds: [],
+        corrections: [{ id: 'second', text: 'Die Datei darf nicht geöffnet werden.', reason: 'Preserve the restriction' }],
+      })
+    const reviewed = await reviewBatch({ ...context(), separateDistinctSources: true, request }, items)
+    expect(request.mock.calls.map(([items]) => items.map(({ item }) => item.id))).toEqual([
+      ['first', 'third', 'repeat'],
+      ['second'],
+    ])
+    expect(reviewed.confirmed).toEqual(['first', 'third', 'repeat'])
+    expect([...reviewed.corrections]).toEqual([['second', 'Die Datei darf nicht geöffnet werden.']])
+    expect(reviewed.warnings).toEqual(['de: review response has unknown, duplicate or missing IDs'])
+  })
+
+  it('keeps earlier corrections and stops issuing requests on an admission stop', async () => {
+    const stop = new Error('Review budget reached')
+    const request = vi.fn<ReviewBatchContext['request']>()
+      .mockResolvedValueOnce({
+        corrections: [{ id: 'first', text: 'Öffnen Sie die Datei.', reason: 'Formal voice' }],
+        confirmedIds: [],
+      })
+      .mockRejectedValueOnce(stop)
+    const inputs = [
+      item('first', 'Open the file.', 'Datei öffnen.'),
+      item('second', 'Close the file.', 'Datei öffnen.'),
+      item('third', 'Save the file.', 'Datei öffnen.'),
+    ]
+    const reviewed = await reviewBatch({
+      ...context(),
+      separateDistinctSources: true,
+      request,
+      isStopError: error => error === stop,
+    }, inputs)
+    expect(reviewed.interrupted?.error).toBe(stop)
+    expect([...reviewed.corrections]).toEqual([['first', 'Öffnen Sie die Datei.']])
+    expect(request).toHaveBeenCalledTimes(2)
+  })
+
   it('applies verified corrections and repairs tag names', async () => {
     const result = await reviewBatch(context([{
       id: '1', text: 'Hallo <x id="1">Name</x>', reason: 'More natural',

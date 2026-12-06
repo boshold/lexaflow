@@ -1417,6 +1417,7 @@ export class AiAdapter implements TranslationAdapter {
     try {
       const reviewed = await reviewBatch({
         sourceLocale: this.config.reviewMeaning ? request.sourceLocale : undefined,
+        separateDistinctSources: !this.config.reviewMeaning,
         locale: request.targetLocale,
         batchIndex,
         batchCount: batchCount(),
@@ -1434,6 +1435,11 @@ export class AiAdapter implements TranslationAdapter {
           || error instanceof FatalAiError
           || error instanceof ConfigError,
       }, items)
+      if (reviewed.interrupted) {
+        const { error } = reviewed.interrupted
+        if (!isAdmissionStop(error)) throw error
+        result = { ...result, aborted: error }
+      }
       for (const item of reviewed.unresolved ?? []) {
         for (const id of batch.idMap.get(item.id) ?? []) this.state(request).unresolved.set(id, item.reason)
       }
