@@ -8,6 +8,8 @@ Install the module and library:
 pnpm add -D @bosdev/lexaflow-nuxt @bosdev/lexaflow-library
 ```
 
+If a Nuxt 4.7.1 install reports vulnerable Nitro dependencies, see the [tested pnpm overrides](../packages/lexaflow-nuxt/README.md#nuxt-dependency-audit).
+
 Configure it in `nuxt.config.ts`. Nuxt loads `.env`; provider credentials resolve only when eligible live work needs the adapter.
 
 ```ts
