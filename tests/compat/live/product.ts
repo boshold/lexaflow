@@ -13,7 +13,13 @@ import { type LinguisticCorpus, type LinguisticCorpusGroup } from '../assessment
 
 export const releaseGlossary = {
   en: { Mappe: 'folder', Blatt: 'sheet', Papierpilot: 'Papierpilot' },
-  pl: { Mappe: 'folder', Blatt: 'arkusz', Papierpilot: 'Papierpilot' },
+  pl: {
+    Mappe: 'folder',
+    Blatt: 'arkusz',
+    Papierpilot: 'Papierpilot',
+    Bearbeiter: 'osoba edytująca',
+    Bearbeiterin: 'osoba edytująca',
+  },
   ja: { Mappe: 'フォルダー', Blatt: '用紙', Papierpilot: 'Papierpilot' },
 }
 export const releaseReview = { review: true, reviewMeaning: true }
