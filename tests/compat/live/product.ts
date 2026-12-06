@@ -16,6 +16,7 @@ export const releaseGlossary = {
   pl: { Mappe: 'folder', Blatt: 'arkusz', Papierpilot: 'Papierpilot' },
   ja: { Mappe: 'フォルダー', Blatt: '用紙', Papierpilot: 'Papierpilot' },
 }
+export const releaseReview = { review: true, reviewMeaning: true }
 export const liveWorkspace = join(repositoryRoot, 'tests/compat/workspaces/live')
 const LexaflowModuleSchema = z.object({ createEngine: z.custom<typeof createEngine>(value => typeof value === 'function'), setLogLevel: z.custom<(level: number) => void>(value => typeof value === 'function'), AiAdapter: z.custom<typeof AiAdapter>(value => typeof value === 'function'), resolveProvider: z.custom<typeof resolveProvider>(value => typeof value === 'function') })
 export const ProductReportSchema = z.object({ failed: z.number().optional(), pending: z.number().optional(), diagnostics: z.array(z.object({ severity: z.string() }).passthrough()).optional() }).passthrough()
@@ -46,12 +47,14 @@ export async function runLexaflow(directory: string, corpus: LinguisticCorpus, p
   library.setLogLevel(-999)
   await mkdir(directory, { recursive: true, mode: 0o700 })
   const groups = probe ? corpus.groups.slice(0, 1) : corpus.groups
-  await writeFile(join(directory, 'source.json'), JSON.stringify(sourceCatalog(groups, false), null, 2))
+  const cldr = pipePlurals === 'cldr'
+  await writeFile(join(directory, 'source.json'), JSON.stringify(sourceCatalog(groups, cldr), null, 2))
   await writeFile(join(directory, 'guidance.json'), JSON.stringify(groups.map(group => ({ fixtureId: group.fixtureId, context: group.context, glossary: group.glossary })), null, 2))
   const guidance = groups.map(group => `${group.fixtureId}: ${group.context}\n${Object.entries(group.glossary).map(([term, note]) => `${term}: ${note}`).join('\n')}`).join('\n\n')
-  const instructions = [`Frozen ID-keyed guidance (apply only to each named source group):\n${guidance}`]
-  if (pipePlurals === 'cldr') instructions.push('Check action labels, negation and whether each boundary is inclusive or exclusive. Express grammatical gender naturally without adding gender labels to the visible text.')
-  const ai: AiConfig = { provider, model, ...(key === undefined ? {} : { apiKey: key }), tier: 'paid', promptCache: workspace === liveWorkspace, review: pipePlurals === 'cldr', reviewModel: model, reviewReasoning: 'none', temperature: 0.2, formality: 'default', formalityPerLocale: {}, glossary: pipePlurals === 'cldr' ? releaseGlossary : {}, termNotes: {}, includeKeyContext: true, customInstructions: instructions, batchSize: 100, adaptiveBatch: false, reasoning: 'none', echoThreshold: 1 }
+  const instructions = cldr
+    ? ['Check action labels, negation and whether each boundary is inclusive or exclusive. Express grammatical gender naturally without adding gender labels to the visible text.']
+    : [`Frozen ID-keyed guidance (apply only to each named source group):\n${guidance}`]
+  const ai: AiConfig = { provider, model, ...(key === undefined ? {} : { apiKey: key }), tier: 'paid', promptCache: workspace === liveWorkspace, ...(cldr ? releaseReview : { review: false }), reviewModel: model, reviewReasoning: 'none', temperature: 0.2, formality: 'default', formalityPerLocale: {}, glossary: cldr ? releaseGlossary : {}, termNotes: {}, includeKeyContext: true, customInstructions: instructions, batchSize: 100, adaptiveBatch: false, reasoning: 'none', echoThreshold: 1 }
   const translation: TranslationConfig = { mode: 'missing', retries: pipePlurals === 'cldr' ? 2 : 0, concurrency: 1, humanEdits: 'preserve', failureMode: pipePlurals === 'cldr' ? 'continue' : 'abort' }
   let adapter: 'ai' | InstanceType<typeof AiAdapter> = 'ai'
   if (provider !== 'anthropic') {
