@@ -89,7 +89,7 @@ async function generate(reviewerKind: 'human' | 'agent') {
   const runtime = batches.flatMap(batch => batch.runtime)
   assert.ok(candidates.every(candidate => candidate.structuralPass && candidate.runtimePass), 'Release runtime checks failed')
   const batch = verifyGeneration(corpus, { candidates, provenance: identity, reviewerKind }, identity)
-  const provenance = { settings: { glossary: releaseGlossary, pipePlurals: 'cldr', contextMode: 'source-metadata', ...releaseReview, reviewModel: model, promptCache: false, formality: 'default', temperature: 0.2, reasoning: 'none', batchSize: 100, retries: 2 }, ...identity, cellIds: dispatches.map(dispatch => dispatch.cellId), budget, attempts: dispatches.flatMap(dispatch => dispatch.attempts) }
+  const provenance = { settings: { glossary: releaseGlossary, pipePlurals: 'cldr', contextMode: 'source-metadata', variantMode: 'native', ...releaseReview, reviewModel: model, promptCache: false, formality: 'default', temperature: 0.2, reasoning: 'none', batchSize: 100, retries: 2 }, ...identity, cellIds: dispatches.map(dispatch => dispatch.cellId), budget, attempts: dispatches.flatMap(dispatch => dispatch.attempts) }
   await writeFile(join(path, 'generation.json'), JSON.stringify({ provenance, candidates, runtime, reviewerKind }, null, 2))
   await copyFile(join(import.meta.dirname, '../assessment/prompts/lexaflow-linguistic-v1.md'), join(path, 'rubric.md'))
   for (const locale of corpus.targetLocales) {

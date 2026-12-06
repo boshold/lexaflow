@@ -20,8 +20,24 @@ export const releaseReview = { review: true, reviewMeaning: true }
 export const liveWorkspace = join(repositoryRoot, 'tests/compat/workspaces/live')
 const LexaflowModuleSchema = z.object({ createEngine: z.custom<typeof createEngine>(value => typeof value === 'function'), setLogLevel: z.custom<(level: number) => void>(value => typeof value === 'function'), AiAdapter: z.custom<typeof AiAdapter>(value => typeof value === 'function'), resolveProvider: z.custom<typeof resolveProvider>(value => typeof value === 'function') })
 export const ProductReportSchema = z.object({ failed: z.number().optional(), pending: z.number().optional(), diagnostics: z.array(z.object({ severity: z.string() }).passthrough()).optional() }).passthrough()
+const genderKeys = new Set(['female', 'male', 'neutral'])
+
+function nativeVariants(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(nativeVariants)
+  if (typeof value !== 'object' || value === null) return value
+  const entries: [string, unknown][] = Object.entries(value)
+  const isVariantGroup = entries.length === genderKeys.size && entries.every(([key, text]) => genderKeys.has(key) && typeof text === 'string')
+  return Object.fromEntries(entries.map(([key, child]) => [isVariantGroup ? '$' + key : key, nativeVariants(child)]))
+}
+
 export function sourceCatalog(groups: LinguisticCorpusGroup[], metadata: boolean): Record<string, unknown> {
-  return Object.fromEntries(groups.map(group => [group.fixtureId, metadata ? { $context: `${group.context}\n${Object.entries(group.glossary).map(([term, note]) => `${term}: ${note}`).join('\n')}`, ...group.source } : group.source]))
+  return Object.fromEntries(groups.map(group => [
+    group.fixtureId,
+    metadata ? {
+      $context: `${group.context}\n${Object.entries(group.glossary).map(([term, note]) => `${term}: ${note}`).join('\n')}`,
+      ...Object.fromEntries(Object.entries(group.source).map(([key, value]) => [key, nativeVariants(value)])),
+    } : group.source,
+  ]))
 }
 export function containsArray(value: unknown): boolean {
   return Array.isArray(value) || (typeof value === 'object' && value !== null && Object.values(value).some(containsArray))
@@ -54,7 +70,7 @@ export async function runLexaflow(directory: string, corpus: LinguisticCorpus, p
   const instructions = cldr
     ? [
         'Check action labels, negation and whether each boundary is inclusive or exclusive. Use context to resolve what an action targets. A search may find items or look within their contents. Use a description of a role when a job title would imply different work.',
-        'When a source counts distinct groups of people, preserve who belongs to each count. Use a natural qualifier if needed. When variants differ only in grammatical agreement, use natural target wording and keep neutral variants inclusive.',
+        'Preserve who each count refers to. When a gendered variant counts a group marked for gender in the source, make that group explicit in the target wording. Add a natural qualifier if the target role noun is gender-neutral. Keep the neutral variant inclusive. For variants that differ only in grammatical agreement, use natural target wording.',
       ]
     : [`Frozen ID-keyed guidance (apply only to each named source group):\n${guidance}`]
   const ai: AiConfig = { provider, model, ...(key === undefined ? {} : { apiKey: key }), tier: 'paid', promptCache: workspace === liveWorkspace, ...(cldr ? releaseReview : { review: false }), reviewModel: model, reviewReasoning: 'none', temperature: 0.2, formality: 'default', formalityPerLocale: {}, glossary: cldr ? releaseGlossary : {}, termNotes: {}, includeKeyContext: true, customInstructions: instructions, batchSize: 100, adaptiveBatch: false, reasoning: 'none', echoThreshold: 1 }
