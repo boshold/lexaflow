@@ -17,8 +17,8 @@ export const releaseGlossary = {
     Mappe: 'folder',
     Blatt: 'arkusz',
     Papierpilot: 'Papierpilot',
-    Bearbeiter: 'osoba edytująca',
-    Bearbeiterin: 'osoba edytująca',
+    Bearbeiter: 'użytkownik edytujący folder',
+    Bearbeiterin: 'użytkowniczka edytująca folder',
   },
   ja: { Mappe: 'フォルダー', Blatt: '用紙', Papierpilot: 'Papierpilot', Freigabe: '共有許可' },
 }
