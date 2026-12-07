@@ -1,7 +1,7 @@
 <h1 align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/kboshold/lexaflow/main/lexaflow.svg">
-    <img src="https://raw.githubusercontent.com/kboshold/lexaflow/main/lexaflow-light.svg" alt="LexaFlow" width="600">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/boshold/lexaflow/main/lexaflow.svg">
+    <img src="https://raw.githubusercontent.com/boshold/lexaflow/main/lexaflow-light.svg" alt="LexaFlow" width="600">
   </picture>
 </h1>
 
@@ -9,9 +9,9 @@
 
 <p align="center">
   <a href="#install">Get&nbsp;started</a> ·
-  <a href="https://github.com/kboshold/lexaflow/blob/main/docs/adopting.md">Existing&nbsp;translations</a> ·
-  <a href="https://github.com/kboshold/lexaflow/blob/main/docs/cli.md">CLI&nbsp;reference</a> ·
-  <a href="https://github.com/kboshold/lexaflow/blob/main/docs/configuration.md">Configuration</a>
+  <a href="https://github.com/boshold/lexaflow/blob/main/docs/adopting.md">Existing&nbsp;translations</a> ·
+  <a href="https://github.com/boshold/lexaflow/blob/main/docs/cli.md">CLI&nbsp;reference</a> ·
+  <a href="https://github.com/boshold/lexaflow/blob/main/docs/configuration.md">Configuration</a>
 </p>
 
 Write your messages in JSON, JSON5, or YAML. LexaFlow generates the locale files your Vue i18n, Nuxt i18n, or i18next app reads. You can preview changes and cost before making a provider call.
@@ -103,7 +103,7 @@ LexaFlow writes `i18n/locales/de.json`, `i18n/locales/fr.json`, the source local
 
 Commit the config, source catalogs, generated catalogs, lock file, and Git attributes. To try an incremental update, change only `save` in the source and run `pnpm exec lexaflow translate --dry` again. You should see two pending translations, one per target locale.
 
-Use `$value` when a message object also has metadata or variants. For example, `"open": { "$value": "Open", "$note": "Button that opens a saved project" }` gives the translator context. [Source hints](https://github.com/kboshold/lexaflow/blob/main/docs/source-hints-and-plurals.md#source-hints)
+Use `$value` when a message object also has metadata or variants. For example, `"open": { "$value": "Open", "$note": "Button that opens a saved project" }` gives the translator context. [Source hints](https://github.com/boshold/lexaflow/blob/main/docs/source-hints-and-plurals.md#source-hints)
 
 ## Use the files in Nuxt
 
@@ -130,44 +130,44 @@ Use the greeting in a page template. With German selected and the sample output 
 <p>{{ $t('greeting', { name: 'Ada' }) }}</p>
 ```
 
-For languages such as Polish, set `output.pipePlurals` to `cldr` and install matching plural rules so counts like 2, 5, and 22 render correctly. [Vue plural configuration](https://github.com/kboshold/lexaflow/blob/main/docs/source-hints-and-plurals.md#vue-i18n-pipe-plurals)
+For languages such as Polish, set `output.pipePlurals` to `cldr` and install matching plural rules so counts like 2, 5, and 22 render correctly. [Vue plural configuration](https://github.com/boshold/lexaflow/blob/main/docs/source-hints-and-plurals.md#vue-i18n-pipe-plurals)
 
 ## Set up with an AI agent
 
-Paste this prompt into your coding agent. The [setup instructions](https://github.com/kboshold/lexaflow/blob/main/packages/lexaflow/AGENTS.md) also ship in the CLI package.
+Paste this prompt into your coding agent. The [setup instructions](https://github.com/boshold/lexaflow/blob/main/packages/lexaflow/AGENTS.md) also ship in the CLI package.
 
 ```text
-Follow https://github.com/kboshold/lexaflow/blob/main/packages/lexaflow/AGENTS.md to set up lexaflow in this project. Preserve existing translations and show me the estimate before calling a provider.
+Follow https://github.com/boshold/lexaflow/blob/main/packages/lexaflow/AGENTS.md to set up lexaflow in this project. Preserve existing translations and show me the estimate before calling a provider.
 ```
 
 ## Providers
 
 | Provider | Adapter | Credential | Docs |
 | --- | --- | --- | --- |
-| `anthropic` | `ai` | `ANTHROPIC_API_KEY` | [AI providers](https://github.com/kboshold/lexaflow/blob/main/docs/ai-providers.md#ai-quick-start) |
-| `openai` | `ai` | `OPENAI_API_KEY` | [AI providers](https://github.com/kboshold/lexaflow/blob/main/docs/ai-providers.md#ai-quick-start) |
-| `google` | `ai` | `GOOGLE_AI_TOKEN` | [AI providers](https://github.com/kboshold/lexaflow/blob/main/docs/ai-providers.md#ai-quick-start) |
-| `mistral` | `ai` | `MISTRAL_AI_TOKEN` | [AI providers](https://github.com/kboshold/lexaflow/blob/main/docs/ai-providers.md#ai-quick-start) |
-| `claude-code` (experimental) | `ai` | Claude Code login | [Subscription providers](https://github.com/kboshold/lexaflow/blob/main/docs/ai-providers.md#subscription-providers-experimental) |
-| `codex` (experimental) | `ai` | Codex login | [Subscription providers](https://github.com/kboshold/lexaflow/blob/main/docs/ai-providers.md#subscription-providers-experimental) |
-| DeepL | `deepl` | `DEEPL_API_KEY` | [DeepL](https://github.com/kboshold/lexaflow/blob/main/docs/deepl.md) |
+| `anthropic` | `ai` | `ANTHROPIC_API_KEY` | [AI providers](https://github.com/boshold/lexaflow/blob/main/docs/ai-providers.md#ai-quick-start) |
+| `openai` | `ai` | `OPENAI_API_KEY` | [AI providers](https://github.com/boshold/lexaflow/blob/main/docs/ai-providers.md#ai-quick-start) |
+| `google` | `ai` | `GOOGLE_AI_TOKEN` | [AI providers](https://github.com/boshold/lexaflow/blob/main/docs/ai-providers.md#ai-quick-start) |
+| `mistral` | `ai` | `MISTRAL_AI_TOKEN` | [AI providers](https://github.com/boshold/lexaflow/blob/main/docs/ai-providers.md#ai-quick-start) |
+| `claude-code` (experimental) | `ai` | Claude Code login | [Subscription providers](https://github.com/boshold/lexaflow/blob/main/docs/ai-providers.md#subscription-providers-experimental) |
+| `codex` (experimental) | `ai` | Codex login | [Subscription providers](https://github.com/boshold/lexaflow/blob/main/docs/ai-providers.md#subscription-providers-experimental) |
+| DeepL | `deepl` | `DEEPL_API_KEY` | [DeepL](https://github.com/boshold/lexaflow/blob/main/docs/deepl.md) |
 
 ## Commands
 
 | Command | What it does | Docs |
 | --- | --- | --- |
 | `init` | Creates a config and an example source file | [Quick start](#quick-start) |
-| `translate` | Translates missing and changed messages; `--dry` estimates, `--check` only reports | [CLI reference](https://github.com/kboshold/lexaflow/blob/main/docs/cli.md) |
-| `status` | Lists present, missing and outdated messages per locale | [CLI reference](https://github.com/kboshold/lexaflow/blob/main/docs/cli.md#cli-basics) |
-| `validate` | Checks config, source and output structure | [CLI reference](https://github.com/kboshold/lexaflow/blob/main/docs/cli.md#exit-codes) |
-| `qa` | Checks the output against the source offline | [Checking the output](https://github.com/kboshold/lexaflow/blob/main/docs/qa-checks.md) |
-| `review` | Sends values with `qa` findings to the review model and writes verified corrections | [Repairing flagged values](https://github.com/kboshold/lexaflow/blob/main/docs/review.md) |
-| `adopt` | Accepts existing translations in the lock file | [Existing and hand-written translations](https://github.com/kboshold/lexaflow/blob/main/docs/adopting.md) |
-| `import` | Converts an existing runtime file into a source file | [CLI reference](https://github.com/kboshold/lexaflow/blob/main/docs/cli.md#cli-basics) |
-| `glossary suggest` | Drafts glossary entries for review | [Drafting a glossary](https://github.com/kboshold/lexaflow/blob/main/docs/glossary-and-notes.md#drafting-a-glossary) |
-| `provider` | Chooses the AI provider or lists detected ones | [Choosing a provider](https://github.com/kboshold/lexaflow/blob/main/docs/ai-providers.md#choosing-a-provider) |
-| `lock setup-git`, `lock merge` | Registers the lock merge driver; merges lock files | [Lock file](https://github.com/kboshold/lexaflow/blob/main/docs/lock-file.md), [Namespaces](https://github.com/kboshold/lexaflow/blob/main/docs/namespaces.md#moving-from-one-config-per-namespace) |
-| `recover` | Finishes or rolls back an interrupted write | [CLI reference](https://github.com/kboshold/lexaflow/blob/main/docs/cli.md#exit-codes) |
+| `translate` | Translates missing and changed messages; `--dry` estimates, `--check` only reports | [CLI reference](https://github.com/boshold/lexaflow/blob/main/docs/cli.md) |
+| `status` | Lists present, missing and outdated messages per locale | [CLI reference](https://github.com/boshold/lexaflow/blob/main/docs/cli.md#cli-basics) |
+| `validate` | Checks config, source and output structure | [CLI reference](https://github.com/boshold/lexaflow/blob/main/docs/cli.md#exit-codes) |
+| `qa` | Checks the output against the source offline | [Checking the output](https://github.com/boshold/lexaflow/blob/main/docs/qa-checks.md) |
+| `review` | Sends values with `qa` findings to the review model and writes verified corrections | [Repairing flagged values](https://github.com/boshold/lexaflow/blob/main/docs/review.md) |
+| `adopt` | Accepts existing translations in the lock file | [Existing and hand-written translations](https://github.com/boshold/lexaflow/blob/main/docs/adopting.md) |
+| `import` | Converts an existing runtime file into a source file | [CLI reference](https://github.com/boshold/lexaflow/blob/main/docs/cli.md#cli-basics) |
+| `glossary suggest` | Drafts glossary entries for review | [Drafting a glossary](https://github.com/boshold/lexaflow/blob/main/docs/glossary-and-notes.md#drafting-a-glossary) |
+| `provider` | Chooses the AI provider or lists detected ones | [Choosing a provider](https://github.com/boshold/lexaflow/blob/main/docs/ai-providers.md#choosing-a-provider) |
+| `lock setup-git`, `lock merge` | Registers the lock merge driver; merges lock files | [Lock file](https://github.com/boshold/lexaflow/blob/main/docs/lock-file.md), [Namespaces](https://github.com/boshold/lexaflow/blob/main/docs/namespaces.md#moving-from-one-config-per-namespace) |
+| `recover` | Finishes or rolls back an interrupted write | [CLI reference](https://github.com/boshold/lexaflow/blob/main/docs/cli.md#exit-codes) |
 
 Run `pnpm exec lexaflow <command> --help` for all options.
 
@@ -175,25 +175,25 @@ Run `pnpm exec lexaflow <command> --help` for all options.
 
 | If you want to… | Start here |
 | --- | --- |
-| Keep translations you already have | [Adopt existing catalogs](https://github.com/kboshold/lexaflow/blob/main/docs/adopting.md) |
-| Run translations or check for pending work in CI | [CI recipes and exit codes](https://github.com/kboshold/lexaflow/blob/main/docs/ci-translation.md) |
-| Control tone, terminology, plurals, or layout | [Glossary and notes](https://github.com/kboshold/lexaflow/blob/main/docs/glossary-and-notes.md) · [Plurals](https://github.com/kboshold/lexaflow/blob/main/docs/source-hints-and-plurals.md) · [Namespaces](https://github.com/kboshold/lexaflow/blob/main/docs/namespaces.md) |
-| Call LexaFlow from your app or a build | [Library API](https://github.com/kboshold/lexaflow/blob/main/docs/library.md) · [Nuxt module](https://github.com/kboshold/lexaflow/blob/main/docs/nuxt.md) |
-| Upgrade or contribute | [Upgrade from 0.9](https://github.com/kboshold/lexaflow/blob/main/docs/migration-0.10.md) · [Changelog](https://github.com/kboshold/lexaflow/blob/main/CHANGELOG.md) · [Development](https://github.com/kboshold/lexaflow/blob/main/docs/development.md) |
+| Keep translations you already have | [Adopt existing catalogs](https://github.com/boshold/lexaflow/blob/main/docs/adopting.md) |
+| Run translations or check for pending work in CI | [CI recipes and exit codes](https://github.com/boshold/lexaflow/blob/main/docs/ci-translation.md) |
+| Control tone, terminology, plurals, or layout | [Glossary and notes](https://github.com/boshold/lexaflow/blob/main/docs/glossary-and-notes.md) · [Plurals](https://github.com/boshold/lexaflow/blob/main/docs/source-hints-and-plurals.md) · [Namespaces](https://github.com/boshold/lexaflow/blob/main/docs/namespaces.md) |
+| Call LexaFlow from your app or a build | [Library API](https://github.com/boshold/lexaflow/blob/main/docs/library.md) · [Nuxt module](https://github.com/boshold/lexaflow/blob/main/docs/nuxt.md) |
+| Upgrade or contribute | [Upgrade from 0.9](https://github.com/boshold/lexaflow/blob/main/docs/migration-0.10.md) · [Changelog](https://github.com/boshold/lexaflow/blob/main/CHANGELOG.md) · [Development](https://github.com/boshold/lexaflow/blob/main/docs/development.md) |
 
-[Browse all documentation](https://github.com/kboshold/lexaflow/blob/main/docs/README.md)
+[Browse all documentation](https://github.com/boshold/lexaflow/blob/main/docs/README.md)
 
 ## Troubleshooting your first run
 
 | What you see | What to check |
 | --- | --- |
 | Translation reports that a credential is missing | Set the variable named in the error in your shell or project `.env`. For the Anthropic example above, use `ANTHROPIC_API_KEY`. Run `pnpm exec lexaflow translate --dry` to preview without credentials. |
-| A key stays pending | Run `pnpm exec lexaflow translate --check --json`. Find its locale, key, and reason in `pendingGroups`. For example, `missing` means that the target value is absent. Exit 3 means work remains. See [pending work and exit codes](https://github.com/kboshold/lexaflow/blob/main/docs/cli.md#exit-codes). |
+| A key stays pending | Run `pnpm exec lexaflow translate --check --json`. Find its locale, key, and reason in `pendingGroups`. For example, `missing` means that the target value is absent. Exit 3 means work remains. See [pending work and exit codes](https://github.com/boshold/lexaflow/blob/main/docs/cli.md#exit-codes). |
 
 ## Privacy
 
-LexaFlow sends source strings and prompt context to the selected provider. API keys are not logged. With `claude-code` or `codex`, the content goes to Anthropic or OpenAI under your own subscription's terms; see [Subscription providers](https://github.com/kboshold/lexaflow/blob/main/docs/ai-providers.md#subscription-providers-experimental). Google may use content submitted through the Gemini free tier to improve its products. Use a paid tier key for confidential strings and set `tier: 'paid'` so rate limits and billed-cost reports match it.
+LexaFlow sends source strings and prompt context to the selected provider. API keys are not logged. With `claude-code` or `codex`, the content goes to Anthropic or OpenAI under your own subscription's terms; see [Subscription providers](https://github.com/boshold/lexaflow/blob/main/docs/ai-providers.md#subscription-providers-experimental). Google may use content submitted through the Gemini free tier to improve its products. Use a paid tier key for confidential strings and set `tier: 'paid'` so rate limits and billed-cost reports match it.
 
 ## License
 
-MIT, see [LICENSE](https://github.com/kboshold/lexaflow/blob/main/LICENSE).
+MIT, see [LICENSE](https://github.com/boshold/lexaflow/blob/main/LICENSE).

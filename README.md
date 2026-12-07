@@ -135,7 +135,7 @@ For languages such as Polish, set `output.pipePlurals` to `cldr` and install mat
 Paste this prompt into your coding agent. The [setup instructions](packages/lexaflow/AGENTS.md) also ship in the CLI package.
 
 ```text
-Follow https://github.com/kboshold/lexaflow/blob/main/packages/lexaflow/AGENTS.md to set up lexaflow in this project. Preserve existing translations and show me the estimate before calling a provider.
+Follow https://github.com/boshold/lexaflow/blob/main/packages/lexaflow/AGENTS.md to set up lexaflow in this project. Preserve existing translations and show me the estimate before calling a provider.
 ```
 
 ## Providers

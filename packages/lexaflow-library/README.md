@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/kboshold/lexaflow/main/lexaflow.svg">
-    <img src="https://raw.githubusercontent.com/kboshold/lexaflow/main/lexaflow-light.svg" alt="LexaFlow" width="600">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/boshold/lexaflow/main/lexaflow.svg">
+    <img src="https://raw.githubusercontent.com/boshold/lexaflow/main/lexaflow-light.svg" alt="LexaFlow" width="600">
   </picture>
 </p>
 
@@ -9,7 +9,7 @@
 
 Run LexaFlow from Node.js to validate catalogs, preview pending translations, and write locale files for Vue I18n, Nuxt I18n, or i18next. The library uses the same config and lock file as the [LexaFlow CLI](https://www.npmjs.com/package/@bosdev/lexaflow).
 
-[Install](#install) · [Quick start](#quick-start) · [Write translations](#write-translations) · [Library guide](https://github.com/kboshold/lexaflow/blob/main/docs/library.md)
+[Install](#install) · [Quick start](#quick-start) · [Write translations](#write-translations) · [Library guide](https://github.com/boshold/lexaflow/blob/main/docs/library.md)
 
 ## Install
 
@@ -89,7 +89,7 @@ if (result.pending > 0 || result.failed > 0) {
 }
 ```
 
-The example writes `locales/de.json` and `locales/fr.json` alongside the source-language output. Commit the generated catalogs and `.lexaflow-lock.json` with your source. Change one source message and the next check reports that message for each target language. Adopt existing catalogs to preserve hand-edited wording. [Adopt existing translations](https://github.com/kboshold/lexaflow/blob/main/docs/adopting.md)
+The example writes `locales/de.json` and `locales/fr.json` alongside the source-language output. Commit the generated catalogs and `.lexaflow-lock.json` with your source. Change one source message and the next check reports that message for each target language. Adopt existing catalogs to preserve hand-edited wording. [Adopt existing translations](https://github.com/boshold/lexaflow/blob/main/docs/adopting.md)
 
 ## Engine methods
 
@@ -101,8 +101,8 @@ The example writes `locales/de.json` and `locales/fr.json` alongside the source-
 | `qa()` | Check generated messages against the source. |
 | `watch()` | Translate on source edits. Call `session.stop()` when shutting down. |
 
-The package includes ESM, CommonJS, and TypeScript declarations. Import `@bosdev/lexaflow-library/plural-rules` for Vue plural helpers. [Library API](https://github.com/kboshold/lexaflow/blob/main/docs/library.md) · [Configuration](https://github.com/kboshold/lexaflow/blob/main/docs/configuration.md) · [Provider setup](https://github.com/kboshold/lexaflow/blob/main/docs/ai-providers.md)
+The package includes ESM, CommonJS, and TypeScript declarations. Import `@bosdev/lexaflow-library/plural-rules` for Vue plural helpers. [Library API](https://github.com/boshold/lexaflow/blob/main/docs/library.md) · [Configuration](https://github.com/boshold/lexaflow/blob/main/docs/configuration.md) · [Provider setup](https://github.com/boshold/lexaflow/blob/main/docs/ai-providers.md)
 
 ## License
 
-MIT. [License](https://github.com/kboshold/lexaflow/blob/main/LICENSE)
+MIT. [License](https://github.com/boshold/lexaflow/blob/main/LICENSE)

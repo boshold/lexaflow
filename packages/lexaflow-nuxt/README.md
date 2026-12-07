@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/kboshold/lexaflow/main/lexaflow.svg">
-    <img src="https://raw.githubusercontent.com/kboshold/lexaflow/main/lexaflow-light.svg" alt="LexaFlow" width="600">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/boshold/lexaflow/main/lexaflow.svg">
+    <img src="https://raw.githubusercontent.com/boshold/lexaflow/main/lexaflow-light.svg" alt="LexaFlow" width="600">
   </picture>
 </p>
 
@@ -9,7 +9,7 @@
 
 Validate translation catalogs when Nuxt builds. LexaFlow can also generate updated locale files when source messages change in development or before a production build.
 
-[Install](#install) · [Quick start](#quick-start) · [Generate translations](#generate-translations) · [Module guide](https://github.com/kboshold/lexaflow/blob/main/docs/nuxt.md)
+[Install](#install) · [Quick start](#quick-start) · [Generate translations](#generate-translations) · [Module guide](https://github.com/boshold/lexaflow/blob/main/docs/nuxt.md)
 
 ## Install
 
@@ -104,7 +104,7 @@ LexaFlow writes the source and target files to `i18n/locales`. Use the generated
 <p>{{ $t('greeting', { name: 'Ada' }) }}</p>
 ```
 
-Commit the generated catalogs and `.lexaflow-lock.json` with the source messages. If you already have translations, adopt them before the first run. [Adopt existing catalogs](https://github.com/kboshold/lexaflow/blob/main/docs/adopting.md)
+Commit the generated catalogs and `.lexaflow-lock.json` with the source messages. If you already have translations, adopt them before the first run. [Adopt existing catalogs](https://github.com/boshold/lexaflow/blob/main/docs/adopting.md)
 
 ## Choose when to translate
 
@@ -114,8 +114,8 @@ Commit the generated catalogs and `.lexaflow-lock.json` with the source messages
 | `watchOnDev: true` | Development sessions translate when source files change. |
 | `translateOnBuild: true` | Production builds translate pending messages and fail if the translation cannot complete. |
 
-Use `lexaflow.config.ts` to share settings with the CLI. Keep the Nuxt-specific options in `nuxt.config.ts`. The module loads the shared file automatically, and inline options override it. Use `configFile` for a different path. [Module configuration](https://github.com/kboshold/lexaflow/blob/main/docs/nuxt.md) · [CLI and CI recipes](https://github.com/kboshold/lexaflow/blob/main/docs/ci-translation.md) · [Provider setup](https://github.com/kboshold/lexaflow/blob/main/docs/ai-providers.md)
+Use `lexaflow.config.ts` to share settings with the CLI. Keep the Nuxt-specific options in `nuxt.config.ts`. The module loads the shared file automatically, and inline options override it. Use `configFile` for a different path. [Module configuration](https://github.com/boshold/lexaflow/blob/main/docs/nuxt.md) · [CLI and CI recipes](https://github.com/boshold/lexaflow/blob/main/docs/ci-translation.md) · [Provider setup](https://github.com/boshold/lexaflow/blob/main/docs/ai-providers.md)
 
 ## License
 
-MIT. [License](https://github.com/kboshold/lexaflow/blob/main/LICENSE)
+MIT. [License](https://github.com/boshold/lexaflow/blob/main/LICENSE)
