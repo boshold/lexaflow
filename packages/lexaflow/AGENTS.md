@@ -3,7 +3,7 @@
 Paste these instructions into your coding agent to set up LexaFlow in an existing project.
 
 ```text
-Set up lexaflow in this project. lexaflow translates i18n source files (JSON, JSON5, YAML) into vue-i18n, nuxt-i18n or i18next JSON with an AI provider or DeepL. Documentation: https://github.com/kboshold/lexaflow#readme
+Set up lexaflow in this project. lexaflow translates i18n source files (JSON, JSON5, YAML) into vue-i18n, nuxt-i18n or i18next JSON with an AI provider or DeepL. Documentation: https://github.com/boshold/lexaflow#readme
 
 Rules for the whole task:
 - Never print, log, or commit an API key or package token. Do not read .env files. Refer to keys only through environment variable names.

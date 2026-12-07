@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.2
+
+- Point npm metadata and documentation links at the new GitHub repository under the Boshold organization.
+
 ## 0.12.1
 
 - Expanded the npm READMEs with setup examples for the CLI, library, and Nuxt module.
