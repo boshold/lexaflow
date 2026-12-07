@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.3
+
+- Publish to npm through trusted publishing (OIDC) instead of a long-lived token.
+
 ## 0.12.2
 
 - Point npm metadata and documentation links at the new GitHub repository under the Boshold organization.

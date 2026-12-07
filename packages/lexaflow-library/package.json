@@ -1,6 +1,6 @@
 {
   "name": "@bosdev/lexaflow-library",
-  "version": "0.12.2",
+  "version": "0.12.3",
   "description": "Configure lexaflow and translate i18n catalogs from Node.js.",
   "license": "MIT",
   "homepage": "https://github.com/boshold/lexaflow/blob/main/docs/library.md",
